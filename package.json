@@ -8,7 +8,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json",
     "doctor": "tsx packages/cli/src/index.ts doctor",
     "serve": "tsx packages/cli/src/index.ts serve"
   },
