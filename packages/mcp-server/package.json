@@ -1,0 +1,14 @@
+{
+  "name": "@hypercrawl/mcp-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@hypercrawl/core": "*",
+    "@hypercrawl/registry": "*",
+    "@hypercrawl/shared": "*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.24.0"
+  }
+}
