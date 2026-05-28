@@ -15,11 +15,16 @@
     npx tsx packages/cli/src/index.ts extract https://example.com --domain example.com --tool example_titles
     npx tsx packages/cli/src/index.ts cookies sync github.com   # requires Collector loaded in Chrome
     npx tsx packages/cli/src/index.ts import ~/.hypercrawl/registry.db
-    npx tsx packages/cli/src/index.ts serve   # MCP + bridge on stdio
+    npx tsx packages/cli/src/index.ts serve                              # stdio MCP + bridge
+    npx tsx packages/cli/src/index.ts serve --transport http             # HTTP MCP on 127.0.0.1:9967/mcp + bridge
+    npx tsx packages/cli/src/index.ts serve --transport http --http-host 0.0.0.0 --http-port 9967
 
-## Register with Claude Code (local)
+## Register with Claude Code (local, stdio)
 Add to your MCP config:
     { "command": "npx", "args": ["tsx", "<repo>/packages/cli/src/index.ts", "serve"] }
+
+## Wire openclaw / remote agents (HTTP)
+Point an HTTP MCP client at `http://<host>:9967/mcp`. Loopback by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` to listen on the Tailscale interface.
 
 Tools exposed:
 - `hypercrawl_status`
@@ -30,15 +35,13 @@ Tools exposed:
 - `hypercrawl_cookie_sync`
 
 ## Cookie Collector extension
-
 The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chrome on demand. Load it once:
 
-1. Run `npx tsx packages/cli/src/index.ts serve` (starts the bridge on `ws://localhost:9867`).
-2. Open `chrome://extensions` → enable Developer mode → "Load unpacked" → select `packages/extension/`.
-3. Click the Collector icon to verify "Connected to bridge", and (optionally) set a per-domain allowlist.
+1. Start the bridge: `npx tsx packages/cli/src/index.ts serve` (ws://localhost:9867).
+2. `chrome://extensions` → Developer mode → "Load unpacked" → select `packages/extension/`.
+3. Open the popup to verify "Connected to bridge" and (optionally) set a per-domain allowlist.
 
-Then `hypercrawl_cookie_sync` (MCP) or `hypercrawl cookies sync <domain>` (CLI) returns fresh cookies for any domain you visit.
+`hypercrawl_cookie_sync` (MCP) and `hypercrawl cookies sync <domain>` (CLI) then return live cookies for any domain you're signed into.
 
-## Roadmap
-
-Phase 4 (neb-server runtime — systemd, headless stealth profile, HTTP MCP for openclaw, proxy rotation) is tracked in a separate plan.
+## Deploy (neb-server)
+See `deploy/README.md` for the `systemd --user` install. tl;dr: clone, edit `~/.config/hypercrawl/env`, run `bash ~/hypercrawl/deploy/install.sh`, then point openclaw at `http://<neb-server>:9967/mcp`.
