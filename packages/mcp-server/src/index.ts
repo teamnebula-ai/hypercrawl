@@ -3,12 +3,14 @@ import { z } from "zod";
 import { htmlToMarkdown, runExtractTool } from "@hypercrawl/core";
 import type { Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
+import type { Cookie } from "@hypercrawl/bridge";
 
 export interface ServerDeps {
   fetchHtml: (url: string) => Promise<string>;
   registry: Registry;
   version: string;
   generate?: (input: { url: string; html: string }) => Promise<Template>;
+  getCookies?: (domain: string) => Promise<Cookie[]>;
 }
 
 export function createServer(deps: ServerDeps): McpServer {
@@ -95,6 +97,37 @@ export function createServer(deps: ServerDeps): McpServer {
           {
             type: "text" as const,
             text: `Generated ${template.tools.length} tools for ${template.domain}: ${names || "(none)"}.`,
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_cookie_sync",
+    {
+      description: "Pull fresh cookies for a domain from the connected Collector browser (via the WS bridge).",
+      inputSchema: { domain: z.string().min(1) },
+    },
+    async ({ domain }) => {
+      if (!deps.getCookies) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: "Cookie bridge not configured. Run `hypercrawl serve` and load the Collector extension.",
+            },
+          ],
+        };
+      }
+      const cookies = await deps.getCookies(domain);
+      const names = cookies.map((c) => c.name).join(", ");
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: `Synced ${cookies.length} cookies for ${domain}: ${names || "(none)"}.`,
           },
         ],
       };

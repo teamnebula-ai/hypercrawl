@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb, Registry } from "@hypercrawl/registry";
-import { doctor, toolsCmd, generateCmd, extractCmd } from "./commands.js";
+import { doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd } from "./commands.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -107,5 +107,17 @@ describe("extractCmd", () => {
       async () => "",
     );
     expect(out).toContain("not found");
+  });
+});
+
+describe("cookiesSyncCmd", () => {
+  it("returns cookies as JSON via injected pullCookies", async () => {
+    const out = await cookiesSyncCmd(
+      { HYPERCRAWL_DATA_DIR: join(dir, "ck1") },
+      "github.com",
+      { pullCookies: async (d) => [{ name: "s", value: "v", domain: d, path: "/" }] },
+    );
+    expect(out).toContain("github.com");
+    expect(out).toContain('"name": "s"');
   });
 });

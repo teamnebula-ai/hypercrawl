@@ -6,7 +6,8 @@ import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { createServer } from "@hypercrawl/mcp-server";
-import { crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
+import { cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 
 const VERSION = "0.2.0";
 
@@ -46,17 +47,29 @@ async function main(): Promise<void> {
       if (!values.tool) throw new Error("hypercrawl extract: --tool is required");
       console.log(await extractCmd(process.env, arg, values.domain, values.tool));
       return;
+    case "cookies": {
+      if (arg !== "sync") throw new Error("usage: hypercrawl cookies sync <domain>");
+      const domain = positionals[2];
+      if (!domain) throw new Error("usage: hypercrawl cookies sync <domain>");
+      console.log(await cookiesSyncCmd(process.env, domain));
+      return;
+    }
     case "serve": {
       const cfg = loadConfig();
       const registry = new Registry(openDb(cfg.dbPath));
       const llm: LlmClient | undefined = cfg.hasAnthropicKey && process.env.ANTHROPIC_API_KEY
         ? createAnthropicClient(process.env.ANTHROPIC_API_KEY)
         : undefined;
+      const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
       const server = createServer({
         fetchHtml: (u) => fetchRenderedHtml(u),
         registry,
         version: VERSION,
         ...(llm ? { generate: (input) => generateTemplate(input, llm) } : {}),
+        getCookies: async (domain: string): Promise<Cookie[]> => {
+          const raw = await bridge.callExtension({ type: "cookies.pull", domain });
+          return CookieSchema.array().parse(raw);
+        },
       });
       await server.connect(new StdioServerTransport());
       return;
@@ -71,7 +84,8 @@ async function main(): Promise<void> {
           "  import <registry.db>                    import a legacy registry",
           "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
           "  extract <url> --domain <d> --tool <t>   run a generated tool",
-          "  serve                                   run the MCP server over stdio",
+          "  cookies sync <domain>                   pull cookies from the Collector extension",
+          "  serve                                   run the MCP server + bridge on stdio",
         ].join("\n"),
       );
   }
