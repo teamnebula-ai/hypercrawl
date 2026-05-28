@@ -81,16 +81,29 @@ async function main(): Promise<void> {
       });
       if (serveOpts.transport === "http") {
         const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-        await server.connect(transport);
         const http = await import("node:http");
         const httpServer = http.createServer((req, res) => {
           let body = "";
           req.on("data", (chunk) => { body += chunk; });
-          req.on("end", () => {
+          req.on("end", async () => {
             let parsed: unknown;
             try { parsed = body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
-            void transport.handleRequest(req, res, parsed);
+            // Stateless: a fresh transport per request (SDK enforces single-use).
+            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+            try {
+              await server.connect(transport);
+              await transport.handleRequest(req, res, parsed);
+              res.on("close", () => { void transport.close(); });
+            } catch (err) {
+              if (!res.headersSent) {
+                res.statusCode = 500;
+                res.setHeader("content-type", "application/json");
+              }
+              const message = err instanceof Error ? err.message : String(err);
+              try {
+                res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message }, id: null }));
+              } catch { /* res may already be ended */ }
+            }
           });
         });
         httpServer.listen(serveOpts.httpPort, serveOpts.httpHost, () => {
