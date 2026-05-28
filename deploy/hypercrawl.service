@@ -1,0 +1,15 @@
+[Unit]
+Description=HyperCrawl — self-hosted web-automation MCP + WS bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/hypercrawl
+EnvironmentFile=%h/.config/hypercrawl/env
+ExecStart=/usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

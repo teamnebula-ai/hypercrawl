@@ -7,7 +7,7 @@ import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
-import { cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 
 const VERSION = "0.2.0";
 
@@ -18,6 +18,9 @@ async function main(): Promise<void> {
       format: { type: "string", default: "markdown" },
       domain: { type: "string" },
       tool: { type: "string" },
+      transport: { type: "string" },
+      "http-port": { type: "string" },
+      "http-host": { type: "string" },
     },
   });
   const [cmd, arg] = positionals;
@@ -71,6 +74,43 @@ async function main(): Promise<void> {
           return CookieSchema.array().parse(raw);
         },
       });
+      const serveOpts = buildServeOptions(process.env, {
+        transport: values.transport === "http" ? "http" : undefined,
+        httpHost: values["http-host"],
+        httpPort: values["http-port"] ? Number(values["http-port"]) : undefined,
+      });
+      if (serveOpts.transport === "http") {
+        const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+        const http = await import("node:http");
+        const httpServer = http.createServer((req, res) => {
+          let body = "";
+          req.on("data", (chunk) => { body += chunk; });
+          req.on("end", async () => {
+            let parsed: unknown;
+            try { parsed = body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
+            // Stateless: a fresh transport per request (SDK enforces single-use).
+            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+            try {
+              await server.connect(transport);
+              await transport.handleRequest(req, res, parsed);
+              res.on("close", () => { void transport.close(); });
+            } catch (err) {
+              if (!res.headersSent) {
+                res.statusCode = 500;
+                res.setHeader("content-type", "application/json");
+              }
+              const message = err instanceof Error ? err.message : String(err);
+              try {
+                res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message }, id: null }));
+              } catch { /* res may already be ended */ }
+            }
+          });
+        });
+        httpServer.listen(serveOpts.httpPort, serveOpts.httpHost, () => {
+          console.error(`hypercrawl HTTP MCP listening on http://${serveOpts.httpHost}:${serveOpts.httpPort}/mcp`);
+        });
+        return;
+      }
       await server.connect(new StdioServerTransport());
       return;
     }
@@ -85,7 +125,8 @@ async function main(): Promise<void> {
           "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
           "  extract <url> --domain <d> --tool <t>   run a generated tool",
           "  cookies sync <domain>                   pull cookies from the Collector extension",
-          "  serve                                   run the MCP server + bridge on stdio",
+          "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp",
+          "         [--http-port N] [--http-host H]",
         ].join("\n"),
       );
   }

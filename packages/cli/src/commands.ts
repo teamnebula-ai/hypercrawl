@@ -108,3 +108,23 @@ export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts
     await bridge.stop();
   }
 }
+
+export interface ServeOptions {
+  transport: "stdio" | "http";
+  httpHost: string;
+  httpPort: number;
+}
+
+export interface ServeOverrides {
+  transport?: "stdio" | "http";
+  httpHost?: string;
+  httpPort?: number;
+}
+
+export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): ServeOptions {
+  return {
+    transport: overrides.transport ?? "stdio",
+    httpHost: overrides.httpHost ?? env.HYPERCRAWL_HTTP_HOST ?? "127.0.0.1",
+    httpPort: Number(overrides.httpPort ?? env.HYPERCRAWL_HTTP_PORT ?? 9967),
+  };
+}
