@@ -6,6 +6,7 @@
   "bin": { "hypercrawl": "./src/index.ts" },
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
+    "@hypercrawl/bridge": "*",
     "@hypercrawl/core": "*",
     "@hypercrawl/mcp-server": "*",
     "@hypercrawl/registry": "*",
