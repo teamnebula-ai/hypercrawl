@@ -4,10 +4,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fetchRenderedHtml } from "@hypercrawl/core";
 import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
+import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { createServer } from "@hypercrawl/mcp-server";
-import { crawlCmd, doctor, importCmd, toolsCmd } from "./commands.js";
+import { crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
@@ -15,6 +16,7 @@ async function main(): Promise<void> {
     options: {
       format: { type: "string", default: "markdown" },
       domain: { type: "string" },
+      tool: { type: "string" },
     },
   });
   const [cmd, arg] = positionals;
@@ -34,10 +36,28 @@ async function main(): Promise<void> {
       if (!arg) throw new Error("usage: hypercrawl import <path-to-registry.db>");
       console.log(importCmd(process.env, arg));
       return;
+    case "generate":
+      if (!arg) throw new Error("usage: hypercrawl generate <url>");
+      console.log(await generateCmd(process.env, arg));
+      return;
+    case "extract":
+      if (!arg) throw new Error("usage: hypercrawl extract <url> --domain <d> --tool <t>");
+      if (!values.domain) throw new Error("hypercrawl extract: --domain is required");
+      if (!values.tool) throw new Error("hypercrawl extract: --tool is required");
+      console.log(await extractCmd(process.env, arg, values.domain, values.tool));
+      return;
     case "serve": {
       const cfg = loadConfig();
       const registry = new Registry(openDb(cfg.dbPath));
-      const server = createServer({ fetchHtml: (u) => fetchRenderedHtml(u), registry, version: VERSION });
+      const llm: LlmClient | undefined = cfg.hasAnthropicKey && process.env.ANTHROPIC_API_KEY
+        ? createAnthropicClient(process.env.ANTHROPIC_API_KEY)
+        : undefined;
+      const server = createServer({
+        fetchHtml: (u) => fetchRenderedHtml(u),
+        registry,
+        version: VERSION,
+        ...(llm ? { generate: (input) => generateTemplate(input, llm) } : {}),
+      });
       await server.connect(new StdioServerTransport());
       return;
     }
@@ -45,11 +65,13 @@ async function main(): Promise<void> {
       console.log(
         [
           "hypercrawl <command>",
-          "  doctor                      env/health check",
-          "  crawl <url> [--format ..]   fetch + markdown (or html)",
-          "  tools [--domain d]          list registry tools",
-          "  import <registry.db>        import a legacy registry",
-          "  serve                       run the MCP server over stdio",
+          "  doctor                                  env/health check",
+          "  crawl <url> [--format ..]               fetch + markdown (or html)",
+          "  tools [--domain d]                      list registry tools",
+          "  import <registry.db>                    import a legacy registry",
+          "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
+          "  extract <url> --domain <d> --tool <t>   run a generated tool",
+          "  serve                                   run the MCP server over stdio",
         ].join("\n"),
       );
   }

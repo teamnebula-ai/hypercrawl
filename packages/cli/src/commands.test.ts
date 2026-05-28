@@ -2,7 +2,8 @@ import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctor, toolsCmd } from "./commands.js";
+import { openDb, Registry } from "@hypercrawl/registry";
+import { doctor, toolsCmd, generateCmd, extractCmd } from "./commands.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -24,5 +25,87 @@ describe("toolsCmd", () => {
   it("reports an empty registry on a fresh data dir", () => {
     const out = toolsCmd({ HYPERCRAWL_DATA_DIR: join(dir, "d3") }, undefined);
     expect(out).toContain("No tools");
+  });
+});
+
+const cannedTools = JSON.stringify({
+  tools: [{
+    name: "x_titles",
+    description: "Extract h1 titles.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    _ghost_meta: {
+      domain: "x.com", url_pattern: "x.com/",
+      type: "extract", version: 1, generated_at: "2026-05-27T00:00:00.000Z",
+      selectors: { titles: { primary: { method: "by_context", selector: "h1", confidence: 0.9 }, fallbacks: [] } },
+    },
+  }],
+});
+
+describe("generateCmd", () => {
+  it("writes a generated template to the registry (DI llm + fetchHtml)", async () => {
+    const dataDir = join(dir, "gen1");
+    const out = await generateCmd(
+      { HYPERCRAWL_DATA_DIR: dataDir },
+      "https://x.com/",
+      { llm: { complete: async () => cannedTools }, fetchHtml: async () => "<h1>hi</h1>" },
+    );
+    expect(out).toContain("x_titles");
+    expect(toolsCmd({ HYPERCRAWL_DATA_DIR: dataDir }, undefined)).toContain("x_titles");
+  });
+  it("reports a clear missing-key message when no Anthropic key and no llm injected", async () => {
+    const out = await generateCmd({ HYPERCRAWL_DATA_DIR: join(dir, "gen2") }, "https://x.com/");
+    expect(out).toContain("ANTHROPIC_API_KEY");
+  });
+});
+
+describe("extractCmd", () => {
+  it("runs an extract tool against fetched HTML (DI fetchHtml)", async () => {
+    const dataDir = join(dir, "ex1");
+    const reg = new Registry(openDb(join(dataDir, "registry.db")));
+    reg.upsert({
+      domain: "x.com",
+      url_pattern: "x.com/",
+      template_version: "1.0.0",
+      version: 1,
+      hit_count: 0,
+      created_at: "2026-05-27T00:00:00.000Z",
+      updated_at: "2026-05-27T00:00:00.000Z",
+      tools: [
+        {
+          name: "x_titles",
+          description: "Extract h1 titles.",
+          inputSchema: { type: "object", properties: {}, required: [] },
+          _ghost_meta: {
+            domain: "x.com",
+            url_pattern: "x.com/",
+            type: "extract",
+            version: 1,
+            generated_at: "2026-05-27T00:00:00.000Z",
+            selectors: {
+              titles: { primary: { method: "by_context", selector: "h1", confidence: 0.9 }, fallbacks: [] },
+            },
+          },
+        },
+      ],
+    });
+    const out = await extractCmd(
+      { HYPERCRAWL_DATA_DIR: dataDir },
+      "https://x.com/",
+      "x.com",
+      "x_titles",
+      async () => "<h1>Hi</h1><h1>There</h1>",
+    );
+    expect(out).toContain("Hi");
+    expect(out).toContain("There");
+  });
+  it("reports tool-not-found clearly", async () => {
+    const out = await extractCmd(
+      { HYPERCRAWL_DATA_DIR: join(dir, "ex2") },
+      "https://x.com/",
+      "x.com",
+      "nope",
+      async () => "",
+    );
+    expect(out).toContain("not found");
   });
 });
