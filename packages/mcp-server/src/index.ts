@@ -2,11 +2,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { htmlToMarkdown, runExtractTool } from "@hypercrawl/core";
 import type { Registry } from "@hypercrawl/registry";
+import type { Template } from "@hypercrawl/shared";
 
 export interface ServerDeps {
   fetchHtml: (url: string) => Promise<string>;
   registry: Registry;
   version: string;
+  generate?: (input: { url: string; html: string }) => Promise<Template>;
 }
 
 export function createServer(deps: ServerDeps): McpServer {
@@ -63,6 +65,39 @@ export function createServer(deps: ServerDeps): McpServer {
       const html = await deps.fetchHtml(url);
       const result = runExtractTool(def, html);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_generate",
+    {
+      description: "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry.",
+      inputSchema: { url: z.string().url() },
+    },
+    async ({ url }) => {
+      if (!deps.generate) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: "Tool generation is not configured (set ANTHROPIC_API_KEY and pass a `generate` dep).",
+            },
+          ],
+        };
+      }
+      const html = await deps.fetchHtml(url);
+      const template = await deps.generate({ url, html });
+      deps.registry.upsert(template);
+      const names = template.tools.map((t) => t.name).join(", ");
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: `Generated ${template.tools.length} tools for ${template.domain}: ${names || "(none)"}.`,
+          },
+        ],
+      };
     },
   );
 
