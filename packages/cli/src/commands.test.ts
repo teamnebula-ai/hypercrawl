@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb, Registry } from "@hypercrawl/registry";
-import { doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd } from "./commands.js";
+import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd } from "./commands.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -119,5 +119,22 @@ describe("cookiesSyncCmd", () => {
     );
     expect(out).toContain("github.com");
     expect(out).toContain('"name": "s"');
+  });
+});
+
+describe("buildServeOptions", () => {
+  it("defaults to stdio transport", () => {
+    expect(buildServeOptions({})).toEqual({ transport: "stdio", httpHost: "127.0.0.1", httpPort: 9967 });
+  });
+  it("honors --transport http and overrides", () => {
+    expect(
+      buildServeOptions({}, { transport: "http", httpPort: 8123, httpHost: "0.0.0.0" }),
+    ).toEqual({ transport: "http", httpHost: "0.0.0.0", httpPort: 8123 });
+  });
+  it("derives httpPort from HYPERCRAWL_HTTP_PORT env when set", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "9000" }).httpPort).toBe(9000);
+  });
+  it("derives httpHost from HYPERCRAWL_HTTP_HOST env when set", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_HOST: "10.0.0.5" }).httpHost).toBe("10.0.0.5");
   });
 });
