@@ -10,6 +10,7 @@
     "@hypercrawl/mcp-server": "*",
     "@hypercrawl/registry": "*",
     "@hypercrawl/shared": "*",
+    "@hypercrawl/toolgen": "*",
     "@modelcontextprotocol/sdk": "^1.12.1"
   }
 }
