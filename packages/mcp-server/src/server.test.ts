@@ -34,7 +34,7 @@ describe("createServer", () => {
     expect(text).toContain("# Doc");
   });
 
-  it("lists all 5 registered tools", async () => {
+  it("lists all 6 registered tools", async () => {
     const reg = new Registry(openDb(":memory:"));
     const client = await connectedClient({ fetchHtml: async () => "", registry: reg, version: "1.0.0" });
     const { tools } = await client.listTools();
@@ -46,6 +46,7 @@ describe("createServer", () => {
         "hypercrawl_tools",
         "hypercrawl_extract",
         "hypercrawl_generate",
+        "hypercrawl_cookie_sync",
       ]),
     );
   });
@@ -92,5 +93,37 @@ describe("createServer", () => {
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toContain("reddit_extract_posts");
     expect(reg.findByDomain("www.reddit.com")).toHaveLength(1);
+  });
+
+  it("hypercrawl_cookie_sync returns the cookies pulled via getCookies", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      registry: reg,
+      version: "1.0.0",
+      getCookies: async (domain) => [
+        { name: "session", value: "abc", domain, path: "/" },
+        { name: "csrf", value: "xyz", domain, path: "/" },
+      ],
+    });
+    const res = await client.callTool({ name: "hypercrawl_cookie_sync", arguments: { domain: "github.com" } });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toContain("github.com");
+    expect(text).toContain("2");
+    expect(text).toContain("session");
+    expect(text).toContain("csrf");
+  });
+
+  it("hypercrawl_cookie_sync returns isError when no bridge is configured", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      registry: reg,
+      version: "1.0.0",
+    });
+    const res = await client.callTool({ name: "hypercrawl_cookie_sync", arguments: { domain: "github.com" } });
+    expect(res.isError).toBe(true);
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toMatch(/bridge/i);
   });
 });
