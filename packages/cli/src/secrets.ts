@@ -135,6 +135,28 @@ export interface LoadSessionOpts {
   client?: SecretClient;
 }
 
+/**
+ * Read a plain string secret's latest version (e.g. service-caller credentials).
+ * Unlike loadSession this does NOT treat NOT_FOUND as a soft fallback — an absent
+ * or empty secret is a hard, typed error so a misconfigured caller fails loudly
+ * rather than producing an empty credential.
+ */
+export async function loadSecretString(
+  env: Env,
+  secretId: string,
+  opts: LoadSessionOpts = {},
+): Promise<string> {
+  const project = requireProject(env);
+  const client = opts.client ?? (await defaultClient());
+  const name = `projects/${project}/secrets/${secretId}/versions/latest`;
+  const res = await client.accessSecretVersion({ name });
+  const data = res.payload?.data;
+  if (data === null || data === undefined) {
+    throw new Error(`secret_unavailable: ${secretId} is empty or missing`);
+  }
+  return typeof data === "string" ? data : Buffer.from(data).toString("utf8");
+}
+
 export async function loadSession(
   env: Env,
   domain: string,

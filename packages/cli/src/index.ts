@@ -9,6 +9,7 @@ import { createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import { authList, authSave } from "./session.js";
+import { authToken } from "./token.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 
@@ -85,7 +86,14 @@ async function main(): Promise<void> {
         console.log(`Pushed session/${result.domain} -> secret ${result.secretId} version ${result.version}`);
         return;
       }
-      throw new Error("usage: hypercrawl auth <save|list|push> <domain>");
+      if (sub === "token") {
+        const { idToken, expiresInSec } = await authToken(process.env);
+        // stdout = token only (pipeable: TOKEN=$(hypercrawl auth token)); diagnostics to stderr.
+        console.error(`hypercrawl: minted Firebase ID token (expires in ~${expiresInSec}s)`);
+        console.log(idToken);
+        return;
+      }
+      throw new Error("usage: hypercrawl auth <save|list|push> <domain> | token");
     }
     case "serve": {
       const cfg = loadConfig();
@@ -200,6 +208,7 @@ async function main(): Promise<void> {
           "  auth save <domain>                      capture a logged-in session (storageState) locally",
           "  auth list                               list saved sessions (domain, cookies, mtime)",
           "  auth push <domain>                      upload a saved session to Secret Manager",
+          "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
           "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp",
           "         [--http-port N] [--http-host H]",
         ].join("\n"),
