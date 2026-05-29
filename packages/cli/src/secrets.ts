@@ -27,6 +27,21 @@ export interface SecretClient {
 const ALREADY_EXISTS = 6;
 const NOT_FOUND = 5;
 
+/**
+ * Thrown only when a session secret is genuinely absent (gRPC NOT_FOUND or an
+ * empty payload). The serve path treats this — and ONLY this — as "no session
+ * configured, fall back to a plain unauthed fetch". Any other failure
+ * (PERMISSION_DENIED, network, transport, parse) propagates as a real error so
+ * a misconfigured IAM binding or outage fails loudly instead of silently
+ * downgrading an authed crawl to an anonymous one.
+ */
+export class SessionUnavailableError extends Error {
+  constructor(domain: string) {
+    super("secret_unavailable: session/" + domain);
+    this.name = "SessionUnavailableError";
+  }
+}
+
 function statusCode(err: unknown): number | undefined {
   return typeof err === "object" && err !== null && "code" in err
     ? (err as { code?: number }).code
@@ -135,13 +150,17 @@ export async function loadSession(
     const res = await client.accessSecretVersion({ name });
     data = res.payload?.data;
   } catch (err) {
+    // Only a genuinely-missing secret maps to the fall-back sentinel. Every
+    // other gRPC status (PERMISSION_DENIED, UNAVAILABLE, DEADLINE_EXCEEDED),
+    // ADC/credential failure, or transport error must propagate so the caller
+    // surfaces the misconfiguration rather than silently crawling unauthed.
     if (statusCode(err) === NOT_FOUND) {
-      throw new Error("secret_unavailable: session/" + domain);
+      throw new SessionUnavailableError(domain);
     }
-    throw new Error("secret_unavailable: session/" + domain);
+    throw err;
   }
   if (data === null || data === undefined) {
-    throw new Error("secret_unavailable: session/" + domain);
+    throw new SessionUnavailableError(domain);
   }
 
   const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
