@@ -1,0 +1,149 @@
+import { readFile as fsReadFile } from "node:fs/promises";
+import { join } from "node:path";
+import { loadConfig } from "@hypercrawl/shared";
+import type { StorageState } from "./session.js";
+
+type Env = Record<string, string | undefined>;
+
+// Minimal subset of @google-cloud/secret-manager's SecretManagerServiceClient that
+// these functions need. Injectable so tests pass a fake; the real client is
+// lazy-constructed only when none is given.
+export interface SecretClient {
+  createSecret(req: {
+    parent: string;
+    secretId: string;
+    secret: { replication: { automatic: Record<string, never> } };
+  }): Promise<unknown>;
+  addSecretVersion(req: {
+    parent: string;
+    payload: { data: Buffer };
+  }): Promise<{ name?: string | null }>;
+  accessSecretVersion(req: {
+    name: string;
+  }): Promise<{ payload?: { data?: Uint8Array | string | null } | null }>;
+}
+
+// gRPC status codes we care about.
+const ALREADY_EXISTS = 6;
+const NOT_FOUND = 5;
+
+function statusCode(err: unknown): number | undefined {
+  return typeof err === "object" && err !== null && "code" in err
+    ? (err as { code?: number }).code
+    : undefined;
+}
+
+function isAlreadyExists(err: unknown): boolean {
+  if (statusCode(err) === ALREADY_EXISTS) return true;
+  return err instanceof Error && /already.?exists/i.test(err.message);
+}
+
+function secretIdFor(domain: string): string {
+  return "session__" + domain.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function requireProject(env: Env): string {
+  const project = env.HYPERCRAWL_GCP_PROJECT;
+  if (!project) {
+    throw new Error("HYPERCRAWL_GCP_PROJECT is not set. Set it to the target GCP project id.");
+  }
+  return project;
+}
+
+let realClient: SecretClient | undefined;
+async function defaultClient(): Promise<SecretClient> {
+  if (realClient) return realClient;
+  const { SecretManagerServiceClient } = await import("@google-cloud/secret-manager");
+  const sm = new SecretManagerServiceClient();
+  realClient = {
+    async createSecret(req) {
+      const [res] = await sm.createSecret(req);
+      return res;
+    },
+    async addSecretVersion(req) {
+      const [res] = await sm.addSecretVersion(req);
+      return res;
+    },
+    async accessSecretVersion(req) {
+      const [res] = await sm.accessSecretVersion(req);
+      return res;
+    },
+  };
+  return realClient;
+}
+
+export interface PushSessionOpts {
+  client?: SecretClient;
+  readFile?: (path: string) => Promise<string>;
+}
+
+export interface PushSessionResult {
+  domain: string;
+  secretId: string;
+  version: string;
+}
+
+export async function pushSession(
+  env: Env,
+  domain: string,
+  opts: PushSessionOpts = {},
+): Promise<PushSessionResult> {
+  const project = requireProject(env);
+  const cfg = loadConfig(env);
+  const readFile = opts.readFile ?? ((p: string) => fsReadFile(p, "utf8"));
+  const client = opts.client ?? (await defaultClient());
+
+  const secretId = secretIdFor(domain);
+  const payload = await readFile(join(cfg.dataDir, "sessions", `${domain}.json`));
+
+  // Create-if-missing; ignore ALREADY_EXISTS.
+  try {
+    await client.createSecret({
+      parent: `projects/${project}`,
+      secretId,
+      secret: { replication: { automatic: {} } },
+    });
+  } catch (err) {
+    if (!isAlreadyExists(err)) throw err;
+  }
+
+  const added = await client.addSecretVersion({
+    parent: `projects/${project}/secrets/${secretId}`,
+    payload: { data: Buffer.from(payload, "utf8") },
+  });
+
+  const version = (added.name ?? "").split("/").pop() ?? "";
+  return { domain, secretId, version };
+}
+
+export interface LoadSessionOpts {
+  client?: SecretClient;
+}
+
+export async function loadSession(
+  env: Env,
+  domain: string,
+  opts: LoadSessionOpts = {},
+): Promise<StorageState> {
+  const project = requireProject(env);
+  const client = opts.client ?? (await defaultClient());
+  const secretId = secretIdFor(domain);
+  const name = `projects/${project}/secrets/${secretId}/versions/latest`;
+
+  let data: Uint8Array | string | null | undefined;
+  try {
+    const res = await client.accessSecretVersion({ name });
+    data = res.payload?.data;
+  } catch (err) {
+    if (statusCode(err) === NOT_FOUND) {
+      throw new Error("secret_unavailable: session/" + domain);
+    }
+    throw new Error("secret_unavailable: session/" + domain);
+  }
+  if (data === null || data === undefined) {
+    throw new Error("secret_unavailable: session/" + domain);
+  }
+
+  const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
+  return JSON.parse(text) as StorageState;
+}
