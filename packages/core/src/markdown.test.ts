@@ -18,4 +18,15 @@ describe("htmlToMarkdown", () => {
     const html = "<body><header>site</header><main><p>article body</p></main></body>";
     expect(htmlToMarkdown(html)).toBe("article body");
   });
+  it("preserves content wrapped in a <form> (JSF/PrimeFaces/ASP.NET tables)", () => {
+    // OregonBuys (PrimeFaces) and Cal eProcure (PeopleSoft) wrap their entire
+    // results table inside a <form>; we must keep that content, not delete it.
+    const html =
+      "<body><form id='j_id'><h1>Open Bids</h1>" +
+      "<a href='bidDetail?docId=S-1'>RFP One</a></form></body>";
+    const md = htmlToMarkdown(html);
+    expect(md).toContain("# Open Bids");
+    expect(md).toContain("RFP One");
+    expect(md).toContain("bidDetail?docId=S-1");
+  });
 });
