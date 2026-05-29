@@ -8,6 +8,9 @@ import { createAnthropicClient, generateTemplate, type LlmClient } from "@hyperc
 import { createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { authList, authSave } from "./session.js";
+import { loadSession, pushSession } from "./secrets.js";
+import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 
 const VERSION = "0.2.0";
 
@@ -57,6 +60,33 @@ async function main(): Promise<void> {
       console.log(await cookiesSyncCmd(process.env, domain));
       return;
     }
+    case "auth": {
+      const sub = arg;
+      if (sub === "save") {
+        const domain = positionals[2];
+        if (!domain) throw new Error("usage: hypercrawl auth save <domain>");
+        const result = await authSave(process.env, domain);
+        console.log(`Saved session for ${result.domain}: ${result.cookieCount} cookies -> ${result.path}`);
+        return;
+      }
+      if (sub === "list") {
+        const entries = authList(process.env);
+        if (entries.length === 0) {
+          console.log("No saved sessions. Run `hypercrawl auth save <domain>`.");
+          return;
+        }
+        console.log(entries.map((e) => `${e.domain}\t${e.cookieCount} cookies\t${e.savedAt}`).join("\n"));
+        return;
+      }
+      if (sub === "push") {
+        const domain = positionals[2];
+        if (!domain) throw new Error("usage: hypercrawl auth push <domain>");
+        const result = await pushSession(process.env, domain);
+        console.log(`Pushed session/${result.domain} -> secret ${result.secretId} version ${result.version}`);
+        return;
+      }
+      throw new Error("usage: hypercrawl auth <save|list|push> <domain>");
+    }
     case "serve": {
       const cfg = loadConfig();
       const registry = new Registry(openDb(cfg.dbPath));
@@ -64,8 +94,30 @@ async function main(): Promise<void> {
         ? createAnthropicClient(process.env.ANTHROPIC_API_KEY)
         : undefined;
       const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
+      // On the VM, seed authed contexts from Secret Manager sessions when a project
+      // is configured. No project -> plain (unauthed) fetch. A missing session for a
+      // domain falls back to a plain fetch rather than failing the whole crawl.
+      const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
+      const fetchHtml = async (u: string): Promise<string> => {
+        if (!gcpProject) return fetchRenderedHtml(u);
+        let domain: string;
+        try {
+          domain = new URL(u).hostname.replace(/^www\./, "");
+        } catch {
+          return fetchRenderedHtml(u);
+        }
+        try {
+          const storageState = await loadSession(process.env, domain);
+          return fetchRenderedHtml(u, { storageState });
+        } catch (err) {
+          if (err instanceof Error && /^secret_unavailable:/.test(err.message)) {
+            return fetchRenderedHtml(u);
+          }
+          throw err;
+        }
+      };
       const server = createServer({
-        fetchHtml: (u) => fetchRenderedHtml(u),
+        fetchHtml,
         registry,
         version: VERSION,
         ...(llm ? { generate: (input) => generateTemplate(input, llm) } : {}),
@@ -82,18 +134,34 @@ async function main(): Promise<void> {
       if (serveOpts.transport === "http") {
         const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
         const http = await import("node:http");
+        // Firebase Auth gate. Verified by the Admin SDK against HYPERCRAWL_GCP_PROJECT.
+        // Loopback/local dev can bypass with HYPERCRAWL_AUTH_DISABLED=1 (never default).
+        const authDisabled = process.env.HYPERCRAWL_AUTH_DISABLED === "1";
+        if (!authDisabled && !gcpProject) {
+          throw new Error(
+            "HTTP transport requires HYPERCRAWL_GCP_PROJECT (for Firebase token verification) " +
+              "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
+          );
+        }
+        const mcpHandler: GatedHandler = async (req, res, parsed) => {
+          // Stateless: a fresh transport per request (SDK enforces single-use).
+          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+          await server.connect(transport);
+          await transport.handleRequest(req, res, parsed);
+          res.on("close", () => { void transport.close(); });
+        };
+        const gated = withFirebaseAuth(
+          { verify: firebaseVerifier(gcpProject ?? ""), disabled: authDisabled },
+          mcpHandler,
+        );
         const httpServer = http.createServer((req, res) => {
           let body = "";
           req.on("data", (chunk) => { body += chunk; });
           req.on("end", async () => {
             let parsed: unknown;
             try { parsed = body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
-            // Stateless: a fresh transport per request (SDK enforces single-use).
-            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
             try {
-              await server.connect(transport);
-              await transport.handleRequest(req, res, parsed);
-              res.on("close", () => { void transport.close(); });
+              await gated(req, res, parsed);
             } catch (err) {
               if (!res.headersSent) {
                 res.statusCode = 500;
@@ -125,6 +193,9 @@ async function main(): Promise<void> {
           "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
           "  extract <url> --domain <d> --tool <t>   run a generated tool",
           "  cookies sync <domain>                   pull cookies from the Collector extension",
+          "  auth save <domain>                      capture a logged-in session (storageState) locally",
+          "  auth list                               list saved sessions (domain, cookies, mtime)",
+          "  auth push <domain>                      upload a saved session to Secret Manager",
           "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp",
           "         [--http-port N] [--http-host H]",
         ].join("\n"),
