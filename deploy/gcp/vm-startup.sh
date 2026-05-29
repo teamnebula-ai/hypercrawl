@@ -48,12 +48,14 @@ export DEBIAN_FRONTEND=noninteractive
 
 # ----------------------------------------------------------------------------
 # 1) Base packages: git, curl, gnupg, build deps for better-sqlite3, Xvfb.
+#    xauth is REQUIRED by xvfb-run (it errors "xauth command not found" without
+#    it) and is NOT pulled in under --no-install-recommends, so list it explicitly.
 # ----------------------------------------------------------------------------
 echo "==> [1/7] apt base packages"
 apt-get update -y
 apt-get install -y --no-install-recommends \
   ca-certificates curl gnupg git build-essential python3 \
-  xvfb
+  xvfb xauth
 
 # ----------------------------------------------------------------------------
 # 2) Node 20 via NodeSource.
