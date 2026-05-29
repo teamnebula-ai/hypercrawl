@@ -28,6 +28,9 @@ async function main(): Promise<void> {
       "http-host": { type: "string" },
       "wait-until": { type: "string" },
       actions: { type: "string" },
+      "paginate-next": { type: "string" },
+      "max-pages": { type: "string" },
+      "page-wait": { type: "string" },
     },
   });
   const [cmd, arg] = positionals;
@@ -57,10 +60,18 @@ async function main(): Promise<void> {
           throw new Error(`--actions must be a JSON array of steps: ${(e as Error).message}`);
         }
       }
+      const paginate = values["paginate-next"]
+        ? {
+            nextSelector: values["paginate-next"],
+            maxPages: values["max-pages"] ? Number(values["max-pages"]) : undefined,
+            waitMs: values["page-wait"] ? Number(values["page-wait"]) : undefined,
+          }
+        : undefined;
       console.log(
         await crawlCmd(process.env, arg, values.format === "html" ? "html" : "markdown", {
           waitUntil: waitUntilRaw as "load" | "domcontentloaded" | "networkidle" | undefined,
           actions,
+          paginate,
         }),
       );
       return;
@@ -134,24 +145,27 @@ async function main(): Promise<void> {
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
-      const fetchHtml = async (u: string): Promise<string> => {
-        if (!gcpProject) return fetchRenderedHtml(u);
+      const fetchHtml = async (
+        u: string,
+        fopts?: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; actions?: CrawlAction[] },
+      ): Promise<string> => {
+        if (!gcpProject) return fetchRenderedHtml(u, fopts);
         let domain: string;
         try {
           domain = new URL(u).hostname.replace(/^www\./, "");
         } catch {
-          return fetchRenderedHtml(u);
+          return fetchRenderedHtml(u, fopts);
         }
         try {
           const storageState = await loadSession(process.env, domain);
-          return fetchRenderedHtml(u, { storageState });
+          return fetchRenderedHtml(u, { ...fopts, storageState });
         } catch (err) {
           // Only a genuinely-absent session falls back to an unauthed fetch.
           // Permission/network/transport errors propagate so a misconfiguration
           // fails loudly instead of silently degrading the crawl.
           if (err instanceof SessionUnavailableError) {
             console.error(`hypercrawl: no session for ${domain}, falling back to unauthed fetch`);
-            return fetchRenderedHtml(u);
+            return fetchRenderedHtml(u, fopts);
           }
           throw err;
         }
@@ -230,6 +244,8 @@ async function main(): Promise<void> {
           "  crawl <url> [--format ..]               fetch + markdown (or html)",
           "         [--wait-until networkidle]        wait for network idle before capture (SPAs)",
           "         [--actions '<json>']              run steps before capture: [{\"type\":\"click\",\"selector\":..}]",
+          "         [--paginate-next <selector>]      walk pages by clicking this 'next' control",
+          "         [--max-pages N] [--page-wait ms]  pagination cap + settle delay",
           "  tools [--domain d]                      list registry tools",
           "  import <registry.db>                    import a legacy registry",
           "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",

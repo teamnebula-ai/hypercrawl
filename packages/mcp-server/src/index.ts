@@ -1,17 +1,30 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { htmlToMarkdown, runExtractTool } from "@hypercrawl/core";
+import { htmlToMarkdown, runExtractTool, type CrawlAction } from "@hypercrawl/core";
 import type { Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 
+export interface FetchOpts {
+  waitUntil?: "load" | "domcontentloaded" | "networkidle";
+  actions?: CrawlAction[];
+}
+
 export interface ServerDeps {
-  fetchHtml: (url: string) => Promise<string>;
+  fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   registry: Registry;
   version: string;
   generate?: (input: { url: string; html: string }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
 }
+
+// zod mirror of core's CrawlAction, so MCP callers can drive SPA/search portals.
+const actionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("click"), selector: z.string(), timeoutMs: z.number().optional() }),
+  z.object({ type: z.literal("fill"), selector: z.string(), value: z.string(), timeoutMs: z.number().optional() }),
+  z.object({ type: z.literal("waitForSelector"), selector: z.string(), timeoutMs: z.number().optional() }),
+  z.object({ type: z.literal("waitForTimeout"), ms: z.number() }),
+]);
 
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
@@ -28,11 +41,18 @@ export function createServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "hypercrawl_crawl",
     {
-      description: "Fetch a URL (rendered) and return LLM-ready markdown.",
-      inputSchema: { url: z.string().url(), format: z.enum(["markdown", "html"]).optional() },
+      description:
+        "Fetch a URL (rendered) and return LLM-ready markdown. For SPA/search portals, " +
+        "pass waitUntil='networkidle' and actions (click/fill/wait) to drive the page before capture.",
+      inputSchema: {
+        url: z.string().url(),
+        format: z.enum(["markdown", "html"]).optional(),
+        waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
+        actions: z.array(actionSchema).optional(),
+      },
     },
-    async ({ url, format }) => {
-      const html = await deps.fetchHtml(url);
+    async ({ url, format, waitUntil, actions }) => {
+      const html = await deps.fetchHtml(url, { waitUntil, actions: actions as CrawlAction[] | undefined });
       const out = format === "html" ? html : htmlToMarkdown(html);
       deps.registry.recordRequest(new URL(url).hostname, "ok");
       return { content: [{ type: "text" as const, text: out }] };
