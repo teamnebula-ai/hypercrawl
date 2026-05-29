@@ -9,7 +9,7 @@ import { createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import { authList, authSave } from "./session.js";
-import { loadSession, pushSession } from "./secrets.js";
+import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 
 const VERSION = "0.2.0";
@@ -110,7 +110,11 @@ async function main(): Promise<void> {
           const storageState = await loadSession(process.env, domain);
           return fetchRenderedHtml(u, { storageState });
         } catch (err) {
-          if (err instanceof Error && /^secret_unavailable:/.test(err.message)) {
+          // Only a genuinely-absent session falls back to an unauthed fetch.
+          // Permission/network/transport errors propagate so a misconfiguration
+          // fails loudly instead of silently degrading the crawl.
+          if (err instanceof SessionUnavailableError) {
+            console.error(`hypercrawl: no session for ${domain}, falling back to unauthed fetch`);
             return fetchRenderedHtml(u);
           }
           throw err;

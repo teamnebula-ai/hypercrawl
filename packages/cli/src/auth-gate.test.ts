@@ -1,5 +1,22 @@
 import { describe, it, expect, vi } from "vitest";
-import { withFirebaseAuth, type TokenVerifier } from "./auth-gate.js";
+import { withFirebaseAuth, firebaseVerifier, type TokenVerifier } from "./auth-gate.js";
+
+// Reproduce firebase-admin's real ESM interop shape: a CommonJS package whose
+// dynamic-import namespace surfaces members ONLY under `default` (no top-level
+// `apps`/`credential`/`auth`). This is the exact contract that broke the gate.
+const fbApps: unknown[] = [];
+const verifyIdToken = vi.fn(async (token: string) => ({ uid: "uid-for-" + token }));
+const initializeApp = vi.fn(() => {
+  fbApps.push({});
+});
+vi.mock("firebase-admin", () => ({
+  default: {
+    apps: fbApps,
+    initializeApp,
+    credential: { applicationDefault: () => ({ kind: "adc" }) },
+    auth: () => ({ verifyIdToken }),
+  },
+}));
 
 interface FakeReq {
   headers: Record<string, string | undefined>;
@@ -115,5 +132,26 @@ describe("withFirebaseAuth", () => {
     expect(verify).toHaveBeenCalledWith("goodtoken");
     expect(handler).toHaveBeenCalledOnce();
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe("firebaseVerifier (firebase-admin ESM interop)", () => {
+  it("reaches admin members via the default export and verifies the token", async () => {
+    // If the verifier touched the namespace's top-level `apps`/`credential`/
+    // `auth` (all undefined under CJS interop), this would throw a TypeError.
+    const verify = firebaseVerifier("hypercrawl-neb");
+    const result = await verify("tok-abc");
+
+    expect(result).toEqual({ uid: "uid-for-tok-abc" });
+    expect(initializeApp).toHaveBeenCalledOnce();
+    expect(verifyIdToken).toHaveBeenCalledWith("tok-abc");
+  });
+
+  it("does not re-initialize when an app already exists", async () => {
+    // fbApps now has one entry from the previous test → initializeApp skipped.
+    initializeApp.mockClear();
+    const verify = firebaseVerifier("hypercrawl-neb");
+    await verify("tok-def");
+    expect(initializeApp).not.toHaveBeenCalled();
   });
 });

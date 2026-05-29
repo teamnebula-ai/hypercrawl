@@ -70,7 +70,13 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
  */
 export function firebaseVerifier(projectId: string): TokenVerifier {
   return async (token: string) => {
-    const admin = await import("firebase-admin");
+    // firebase-admin is a CommonJS package without an `__esModule` marker, so
+    // under NodeNext ESM resolution the dynamic-import namespace only surfaces
+    // `{ default, 'module.exports' }` — `apps`/`credential`/`auth` live solely
+    // on the default export. Reaching for them on the namespace yields
+    // `undefined` and throws at runtime. Unwrap the default export first.
+    const adminMod = await import("firebase-admin");
+    const admin = (adminMod as unknown as { default?: typeof adminMod }).default ?? adminMod;
     if (admin.apps.length === 0) {
       admin.initializeApp({ credential: admin.credential.applicationDefault(), projectId });
     }
