@@ -42,9 +42,31 @@ describe("fetchRenderedHtml", () => {
     });
 
     expect(html).toBe("<html>authed</html>");
-    expect((browser.newContext as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith({ storageState });
+    expect((browser.newContext as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
+      expect.objectContaining({ storageState, userAgent: expect.any(String) }),
+    );
     expect((context.newPage as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
     expect((browser.newPage as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
     expect((context.close as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a realistic (non-headless) User-Agent by default", async () => {
+    const page = {
+      goto: vi.fn().mockResolvedValue(undefined),
+      content: vi.fn().mockResolvedValue("<html>ok</html>"),
+    };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue(context),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Browser;
+
+    await fetchRenderedHtml("https://example.com", { browser });
+
+    const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(opts.userAgent).toMatch(/Chrome\/\d/);
+    expect(opts.userAgent).not.toMatch(/Headless/i);
+    expect(opts.storageState).toBeUndefined();
   });
 });
