@@ -8,6 +8,7 @@ import { createAnthropicClient, generateTemplate, type LlmClient } from "@hyperc
 import { createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import type { CrawlAction } from "@hypercrawl/core";
 import { authList, authSave } from "./session.js";
 import { authToken } from "./token.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
@@ -25,6 +26,8 @@ async function main(): Promise<void> {
       transport: { type: "string" },
       "http-port": { type: "string" },
       "http-host": { type: "string" },
+      "wait-until": { type: "string" },
+      actions: { type: "string" },
     },
   });
   const [cmd, arg] = positionals;
@@ -33,10 +36,35 @@ async function main(): Promise<void> {
     case "doctor":
       console.log(await doctor());
       return;
-    case "crawl":
-      if (!arg) throw new Error("usage: hypercrawl crawl <url> [--format markdown|html]");
-      console.log(await crawlCmd(process.env, arg, values.format === "html" ? "html" : "markdown"));
+    case "crawl": {
+      if (!arg) {
+        throw new Error(
+          "usage: hypercrawl crawl <url> [--format markdown|html] [--wait-until networkidle] [--actions '<json>']",
+        );
+      }
+      const waitUntilRaw = values["wait-until"];
+      const allowedWaits = ["load", "domcontentloaded", "networkidle"] as const;
+      if (waitUntilRaw && !allowedWaits.includes(waitUntilRaw as (typeof allowedWaits)[number])) {
+        throw new Error(`--wait-until must be one of: ${allowedWaits.join(", ")}`);
+      }
+      let actions: CrawlAction[] | undefined;
+      if (values.actions) {
+        try {
+          const parsed = JSON.parse(values.actions);
+          if (!Array.isArray(parsed)) throw new Error("must be a JSON array");
+          actions = parsed as CrawlAction[];
+        } catch (e) {
+          throw new Error(`--actions must be a JSON array of steps: ${(e as Error).message}`);
+        }
+      }
+      console.log(
+        await crawlCmd(process.env, arg, values.format === "html" ? "html" : "markdown", {
+          waitUntil: waitUntilRaw as "load" | "domcontentloaded" | "networkidle" | undefined,
+          actions,
+        }),
+      );
       return;
+    }
     case "tools":
       console.log(toolsCmd(process.env, values.domain ?? arg));
       return;
@@ -200,6 +228,8 @@ async function main(): Promise<void> {
           "hypercrawl <command>",
           "  doctor                                  env/health check",
           "  crawl <url> [--format ..]               fetch + markdown (or html)",
+          "         [--wait-until networkidle]        wait for network idle before capture (SPAs)",
+          "         [--actions '<json>']              run steps before capture: [{\"type\":\"click\",\"selector\":..}]",
           "  tools [--domain d]                      list registry tools",
           "  import <registry.db>                    import a legacy registry",
           "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",

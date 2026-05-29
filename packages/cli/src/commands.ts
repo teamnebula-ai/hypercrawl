@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, htmlToMarkdown, runExtractTool } from "@hypercrawl/core";
+import { fetchRenderedHtml, htmlToMarkdown, runExtractTool, type CrawlAction } from "@hypercrawl/core";
 import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
@@ -18,8 +18,13 @@ export async function doctor(env: Env = process.env): Promise<string> {
   return lines.join("\n");
 }
 
-export async function crawlCmd(env: Env, url: string, format: "markdown" | "html"): Promise<string> {
-  const html = await fetchRenderedHtml(url);
+export async function crawlCmd(
+  env: Env,
+  url: string,
+  format: "markdown" | "html",
+  opts: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; actions?: CrawlAction[] } = {},
+): Promise<string> {
+  const html = await fetchRenderedHtml(url, { waitUntil: opts.waitUntil, actions: opts.actions });
   return format === "html" ? html : htmlToMarkdown(html);
 }
 
