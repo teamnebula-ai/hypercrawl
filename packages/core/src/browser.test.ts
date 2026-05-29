@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Browser } from "playwright";
-import { fetchRenderedHtml } from "./browser.js";
+import { fetchRenderedHtml, runActions, type ActionablePage } from "./browser.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -68,5 +68,41 @@ describe("fetchRenderedHtml", () => {
     expect(opts.userAgent).toMatch(/Chrome\/\d/);
     expect(opts.userAgent).not.toMatch(/Headless/i);
     expect(opts.storageState).toBeUndefined();
+  });
+});
+
+describe("runActions", () => {
+  it("runs click/fill/wait steps in order with the right args", async () => {
+    const calls: string[] = [];
+    const page = {
+      click: vi.fn(async (s: string) => { calls.push(`click:${s}`); }),
+      fill: vi.fn(async (s: string, v: string) => { calls.push(`fill:${s}=${v}`); }),
+      waitForSelector: vi.fn(async (s: string) => { calls.push(`waitSel:${s}`); }),
+      waitForTimeout: vi.fn(async (ms: number) => { calls.push(`waitMs:${ms}`); }),
+    } satisfies ActionablePage;
+
+    await runActions(page, [
+      { type: "fill", selector: "#q", value: "data" },
+      { type: "click", selector: "button:has-text('Search')" },
+      { type: "waitForTimeout", ms: 500 },
+      { type: "waitForSelector", selector: "a[href*='AUC']" },
+    ]);
+
+    expect(calls).toEqual([
+      "fill:#q=data",
+      "click:button:has-text('Search')",
+      "waitMs:500",
+      "waitSel:a[href*='AUC']",
+    ]);
+  });
+
+  it("propagates a step failure (fail-fast, no swallow)", async () => {
+    const page = {
+      click: vi.fn(async () => { throw new Error("element not found"); }),
+      fill: vi.fn(),
+      waitForSelector: vi.fn(),
+      waitForTimeout: vi.fn(),
+    } as unknown as ActionablePage;
+    await expect(runActions(page, [{ type: "click", selector: "#nope" }])).rejects.toThrow(/element not found/);
   });
 });
