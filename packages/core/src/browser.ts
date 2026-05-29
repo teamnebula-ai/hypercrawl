@@ -1,4 +1,4 @@
-import { chromium, type Browser, type LaunchOptions } from "playwright";
+import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 
 /**
  * Structural shape of a Playwright storageState (authed session).
@@ -81,7 +81,15 @@ export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: La
   }
 }
 
-async function renderWith(browser: Browser, url: string, opts: FetchOptions): Promise<string> {
+// Open a realistic context, navigate, run any interactive actions, then hand the
+// live page to `capture`. Centralizes UA/session/action setup so single-page and
+// paginated fetches share one code path.
+async function withContextPage<T>(
+  browser: Browser,
+  url: string,
+  opts: FetchOptions,
+  capture: (page: Page) => Promise<T>,
+): Promise<T> {
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -105,15 +113,69 @@ async function renderWith(browser: Browser, url: string, opts: FetchOptions): Pr
     if (opts.actions?.length) {
       await runActions(page as unknown as ActionablePage, opts.actions);
     }
-    return await page.content();
+    return await capture(page);
   } finally {
     await context.close();
   }
 }
 
 export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
-  if (opts.browser) {
-    return renderWith(opts.browser, url, opts);
+  const run = (browser: Browser) => withContextPage(browser, url, opts, (page) => page.content());
+  return opts.browser ? run(opts.browser) : withBrowser(run, opts.launch);
+}
+
+/** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */
+export interface PaginateOptions {
+  /** Selector for the "next page" control. */
+  nextSelector: string;
+  /** Hard cap on pages collected (default 10). */
+  maxPages?: number;
+  /** Pause after each next-click to let the page settle (ms, default 3000). */
+  waitMs?: number;
+}
+
+/**
+ * Collect content across pages: capture, then while there is a next page and the
+ * cap is not hit, advance and capture again. Pure (no browser dependency) so the
+ * loop logic is unit-testable; the real fetch wires Playwright calls into the
+ * callbacks.
+ */
+export async function collectPages(
+  capture: () => Promise<string>,
+  hasNext: () => Promise<boolean>,
+  advance: () => Promise<void>,
+  maxPages = 10,
+): Promise<string[]> {
+  const limit = Math.max(1, maxPages);
+  const pages: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    pages.push(await capture());
+    if (i === limit - 1) break;
+    if (!(await hasNext())) break;
+    await advance();
   }
-  return withBrowser((browser) => renderWith(browser, url, opts), opts.launch);
+  return pages;
+}
+
+/** Like fetchRenderedHtml but walks a paginator, returning one HTML string per page. */
+export async function fetchRenderedPages(
+  url: string,
+  opts: FetchOptions & { paginate: PaginateOptions },
+): Promise<string[]> {
+  const { nextSelector, maxPages = 10, waitMs = 3000 } = opts.paginate;
+  const run = (browser: Browser) =>
+    withContextPage(browser, url, opts, async (page) => {
+      const next = () => page.locator(nextSelector).first();
+      const hasNext = async (): Promise<boolean> => {
+        if ((await next().count()) === 0) return false;
+        if (!(await next().isVisible().catch(() => false))) return false;
+        return !(await next().isDisabled().catch(() => false));
+      };
+      const advance = async (): Promise<void> => {
+        await next().click();
+        await page.waitForTimeout(waitMs);
+      };
+      return collectPages(() => page.content(), hasNext, advance, maxPages);
+    });
+  return opts.browser ? run(opts.browser) : withBrowser(run, opts.launch);
 }

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, htmlToMarkdown, runExtractTool, type CrawlAction } from "@hypercrawl/core";
+import { fetchRenderedHtml, fetchRenderedPages, htmlToMarkdown, runExtractTool, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
@@ -22,8 +22,21 @@ export async function crawlCmd(
   env: Env,
   url: string,
   format: "markdown" | "html",
-  opts: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; actions?: CrawlAction[] } = {},
+  opts: {
+    waitUntil?: "load" | "domcontentloaded" | "networkidle";
+    actions?: CrawlAction[];
+    paginate?: PaginateOptions;
+  } = {},
 ): Promise<string> {
+  if (opts.paginate) {
+    const pages = await fetchRenderedPages(url, {
+      waitUntil: opts.waitUntil,
+      actions: opts.actions,
+      paginate: opts.paginate,
+    });
+    const sep = format === "html" ? "\n<!-- ── page break ── -->\n" : "\n\n---\n\n";
+    return pages.map((h) => (format === "html" ? h : htmlToMarkdown(h))).join(sep);
+  }
   const html = await fetchRenderedHtml(url, { waitUntil: opts.waitUntil, actions: opts.actions });
   return format === "html" ? html : htmlToMarkdown(html);
 }

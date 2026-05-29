@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Browser } from "playwright";
-import { fetchRenderedHtml, runActions, type ActionablePage } from "./browser.js";
+import { fetchRenderedHtml, runActions, collectPages, type ActionablePage } from "./browser.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -104,5 +104,26 @@ describe("runActions", () => {
       waitForTimeout: vi.fn(),
     } as unknown as ActionablePage;
     await expect(runActions(page, [{ type: "click", selector: "#nope" }])).rejects.toThrow(/element not found/);
+  });
+});
+
+describe("collectPages", () => {
+  it("advances while hasNext is true, capturing each page, stopping when exhausted", async () => {
+    let n = 0;
+    const capture = vi.fn(async () => `page${n}`);
+    const hasNext = vi.fn(async () => n < 2); // pages 0,1,2 then no more
+    const advance = vi.fn(async () => { n += 1; });
+    const pages = await collectPages(capture, hasNext, advance, 10);
+    expect(pages).toEqual(["page0", "page1", "page2"]);
+    expect(advance).toHaveBeenCalledTimes(2);
+  });
+
+  it("respects maxPages and never advances past the cap", async () => {
+    const capture = vi.fn(async () => "p");
+    const hasNext = vi.fn(async () => true); // always more
+    const advance = vi.fn(async () => {});
+    const pages = await collectPages(capture, hasNext, advance, 3);
+    expect(pages).toHaveLength(3);
+    expect(advance).toHaveBeenCalledTimes(2); // capture,advance,capture,advance,capture
   });
 });
