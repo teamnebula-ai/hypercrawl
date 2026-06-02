@@ -126,4 +126,54 @@ describe("createServer", () => {
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toMatch(/bridge/i);
   });
+
+  it("registers hypercrawl_agent", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const client = await connectedClient({ fetchHtml: async () => "", registry: reg, version: "1.0.0" });
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toContain("hypercrawl_agent");
+  });
+
+  it("hypercrawl_agent runs the injected runAgent and returns its JSON result", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    let seenConfig: { goal: string; startUrl: string; guard: { allowDomains: string[]; allowActions: string[]; maxSteps: number; maxUsd: number } } | undefined;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      registry: reg,
+      version: "1.0.0",
+      runAgent: async (config) => {
+        seenConfig = config as typeof seenConfig;
+        return {
+          data: { found: 3 },
+          transcript: [],
+          finalUrl: "https://example.com/results",
+          finalMarkdown: "# Results",
+          stoppedReason: "finished" as const,
+          steps: 2,
+          usdSpent: 0.05,
+        };
+      },
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_agent",
+      arguments: {
+        url: "https://example.com/search",
+        goal: "find the thing",
+        allowActions: ["navigate", "read_page", "finish"],
+        maxSteps: 9,
+        maxUsd: 0.5,
+      },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as { stoppedReason: string; data: { found: number } };
+    expect(parsed.stoppedReason).toBe("finished");
+    expect(parsed.data).toEqual({ found: 3 });
+    // arg->config wiring: goal, startUrl, defaulted allowDomains=[host], explicit caps + allowActions
+    expect(seenConfig?.goal).toBe("find the thing");
+    expect(seenConfig?.startUrl).toBe("https://example.com/search");
+    expect(seenConfig?.guard.allowDomains).toEqual(["example.com"]);
+    expect(seenConfig?.guard.allowActions).toEqual(["navigate", "read_page", "finish"]);
+    expect(seenConfig?.guard.maxSteps).toBe(9);
+    expect(seenConfig?.guard.maxUsd).toBe(0.5);
+  });
 });

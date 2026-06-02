@@ -1,0 +1,384 @@
+import { describe, it, expect } from "vitest";
+import { runAgent } from "./loop.js";
+import type {
+  AgentModel,
+  AgentMessage,
+  AssistantTurn,
+  AgentRunConfig,
+  DriverResult,
+  Guard,
+  GuardConfig,
+  GuardDecision,
+  GuardState,
+  ImageBlock,
+  NavigateParams,
+  ClickParams,
+  TypeParams,
+  ScrollParams,
+  KeyParams,
+  OpenTabParams,
+  SwitchTabParams,
+  PageDriver,
+  PageSnapshot,
+  ToolCall,
+  ToolSpec,
+} from "./types.js";
+import { ALL_TOOL_TYPES, type ToolType } from "./tools.js";
+
+// ---------------------------------------------------------------------------
+// Test doubles
+// ---------------------------------------------------------------------------
+
+let _callId = 0;
+function call(name: ToolType, input: unknown): ToolCall {
+  return { id: `tc${++_callId}`, name, input };
+}
+
+function turn(toolCalls: ToolCall[], extra: Partial<AssistantTurn> = {}): AssistantTurn {
+  return {
+    text: extra.text ?? "",
+    toolCalls,
+    stopReason: extra.stopReason ?? (toolCalls.length ? "tool_use" : "end_turn"),
+    usdCost: extra.usdCost ?? 0,
+    usage: extra.usage,
+  };
+}
+
+/** Scripted model: returns queued turns in order; throws if it runs dry. */
+class FakeModel implements AgentModel {
+  public stepCount = 0;
+  public seen: AgentMessage[][] = [];
+  constructor(private readonly queue: AssistantTurn[]) {}
+  async step(messages: AgentMessage[], _tools: ToolSpec[]): Promise<AssistantTurn> {
+    this.stepCount++;
+    // snapshot a shallow copy of the transcript handed in this step
+    this.seen.push(messages.slice());
+    const t = this.queue.shift();
+    if (!t) throw new Error("FakeModel queue exhausted");
+    return t;
+  }
+}
+
+/** Fake driver: records calls, returns canned results. Models multiple tabs. */
+class FakeDriver implements PageDriver {
+  public calls: Array<{ method: string; params?: unknown }> = [];
+  /** Per-tab state; tab 0 is the initial tab. */
+  public tabs: Array<{ url: string; snapshot: PageSnapshot }> = [
+    {
+      url: "https://example.com/",
+      snapshot: {
+        url: "https://example.com/",
+        title: "Example",
+        markdown: "# Example\nhello",
+        elements: [{ ref: "e1", role: "button", name: "Go" }],
+      },
+    },
+  ];
+  public active = 0;
+
+  get url(): string {
+    return this.tabs[this.active]!.url;
+  }
+  set url(v: string) {
+    this.tabs[this.active]!.url = v;
+    this.tabs[this.active]!.snapshot.url = v;
+  }
+  get snapshot(): PageSnapshot {
+    return this.tabs[this.active]!.snapshot;
+  }
+
+  async navigate(params: NavigateParams): Promise<DriverResult> {
+    this.calls.push({ method: "navigate", params });
+    this.url = params.url;
+    return { text: "navigated" };
+  }
+  async click(params: ClickParams): Promise<DriverResult> {
+    this.calls.push({ method: "click", params });
+    return { text: "clicked", screenshotBase64: "AAAA" };
+  }
+  async type(params: TypeParams): Promise<DriverResult> {
+    this.calls.push({ method: "type", params });
+    return { text: "typed" };
+  }
+  async scroll(params: ScrollParams): Promise<DriverResult> {
+    this.calls.push({ method: "scroll", params });
+    return { text: "scrolled" };
+  }
+  async key(params: KeyParams): Promise<DriverResult> {
+    this.calls.push({ method: "key", params });
+    return { text: "key" };
+  }
+  async openTab(params: OpenTabParams): Promise<DriverResult> {
+    this.calls.push({ method: "openTab", params });
+    const url = params.url ?? "about:blank";
+    this.tabs.push({
+      url,
+      snapshot: {
+        url,
+        title: `Tab ${this.tabs.length}`,
+        markdown: `# Tab ${this.tabs.length}`,
+        elements: [{ ref: "e1", role: "button", name: "Tab Button" }],
+      },
+    });
+    this.active = this.tabs.length - 1;
+    return { text: `opened tab ${this.active}` };
+  }
+  async switchTab(params: SwitchTabParams): Promise<DriverResult> {
+    this.calls.push({ method: "switchTab", params });
+    if (params.index < 0 || params.index >= this.tabs.length) {
+      throw new Error(`switchTab: index ${params.index} out of range`);
+    }
+    this.active = params.index;
+    return { text: `switched to tab ${this.active}` };
+  }
+  async readPage(): Promise<PageSnapshot> {
+    this.calls.push({ method: "readPage" });
+    return this.snapshot;
+  }
+  async screenshot(): Promise<string> {
+    this.calls.push({ method: "screenshot" });
+    return "PNGPNG";
+  }
+  currentUrl(): string {
+    return this.url;
+  }
+}
+
+/** A REAL, conformant Guard (pure policy) — clock injected via state.now. */
+function makeGuard(config: GuardConfig): Guard {
+  return {
+    check(toolCall: ToolCall, state: GuardState): GuardDecision {
+      if (state.steps > config.maxSteps) {
+        return { allow: false, reason: "max_steps exceeded" };
+      }
+      if (state.usdSpent > config.maxUsd) {
+        return { allow: false, reason: "max_usd exceeded" };
+      }
+      if (state.now - state.startedAtMs > config.timeoutMs) {
+        return { allow: false, reason: "timeout exceeded" };
+      }
+      if (!config.allowActions.includes(toolCall.name)) {
+        return { allow: false, reason: `action not allowed: ${toolCall.name}` };
+      }
+      if (toolCall.name === "navigate") {
+        const url = (toolCall.input as { url?: string }).url ?? "";
+        let host = "";
+        try {
+          host = new URL(url).hostname;
+        } catch {
+          return { allow: false, reason: "invalid url" };
+        }
+        if (!config.allowDomains.includes(host)) {
+          return { allow: false, reason: `domain not allowed: ${host}` };
+        }
+      }
+      return { allow: true };
+    },
+  };
+}
+
+function baseConfig(
+  overrides: Partial<Omit<AgentRunConfig, "guard">> & { guard?: Partial<GuardConfig> } = {},
+): AgentRunConfig {
+  const guard: GuardConfig = {
+    allowDomains: ["example.com"],
+    allowActions: [...ALL_TOOL_TYPES],
+    maxSteps: 20,
+    maxUsd: 10,
+    timeoutMs: 60_000,
+    ...(overrides.guard ?? {}),
+  };
+  const { guard: _ignored, ...rest } = overrides;
+  return {
+    goal: "do the thing",
+    startUrl: "https://example.com/",
+    guard,
+    ...rest,
+  };
+}
+
+// fixed-clock now() so guard wall-clock is deterministic
+const fixedNow = () => 1_000_000;
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe("runAgent", () => {
+  it("drives to finish with schema-valid data", async () => {
+    const model = new FakeModel([
+      turn([call("read_page", {})]),
+      turn([call("finish", { data: { answer: "42" }, summary: "done" })]),
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const config = baseConfig({
+      schema: {
+        type: "object",
+        required: ["answer"],
+        properties: { answer: { type: "string" } },
+      },
+    });
+
+    const result = await runAgent(config, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ answer: "42" });
+    expect(result.transcript.length).toBe(2);
+    expect(result.transcript[0]?.index).toBe(1);
+    expect(result.finalUrl).toBe("https://example.com/");
+    expect(result.finalMarkdown).toContain("Example");
+    // initial navigate happened
+    expect(driver.calls.some((c) => c.method === "navigate")).toBe(true);
+    // read_page ran
+    expect(driver.calls.some((c) => c.method === "readPage")).toBe(true);
+  });
+
+  it("triggers one corrective retry then schema_invalid on persistent mismatch", async () => {
+    const model = new FakeModel([
+      // first finish: data is wrong type (number, schema wants object w/ answer)
+      turn([call("finish", { data: 123 })]),
+      // corrective retry: model still returns bad data
+      turn([call("finish", { data: 456 })]),
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const config = baseConfig({
+      schema: {
+        type: "object",
+        required: ["answer"],
+        properties: { answer: { type: "string" } },
+      },
+    });
+
+    const result = await runAgent(config, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("schema_invalid");
+    // exactly two model turns: original finish + one corrective retry
+    expect(model.stepCount).toBe(2);
+  });
+
+  it("accepts data on the corrective retry", async () => {
+    const model = new FakeModel([
+      turn([call("finish", { data: { answer: 7 } })]), // wrong: answer is number
+      turn([call("finish", { data: { answer: "7" } })]), // corrected
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const config = baseConfig({
+      schema: {
+        type: "object",
+        required: ["answer"],
+        properties: { answer: { type: "string" } },
+      },
+    });
+
+    const result = await runAgent(config, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ answer: "7" });
+    expect(model.stepCount).toBe(2);
+  });
+
+  it("stops with partial result and max_steps when the step cap trips", async () => {
+    // model keeps reading the page forever; never finishes
+    const queue: AssistantTurn[] = [];
+    for (let i = 0; i < 10; i++) queue.push(turn([call("read_page", {})]));
+    const model = new FakeModel(queue);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { maxSteps: 3 } });
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("max_steps");
+    expect(result.steps).toBe(3);
+    expect(result.transcript.length).toBe(3);
+    // partial result is still well-formed
+    expect(result.finalUrl).toBe("https://example.com/");
+    expect(typeof result.finalMarkdown).toBe("string");
+  });
+
+  it("denies an off-allowlist action and the next turn observes the error tool_result", async () => {
+    const model = new FakeModel([
+      // try to navigate off the allowlist
+      turn([call("navigate", { url: "https://evil.test/" })]),
+      // next turn: finish
+      turn([call("finish", { data: { ok: true } })]),
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const config = baseConfig();
+
+    const result = await runAgent(config, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    // driver.navigate was NOT called for the denied evil.test (only the initial seed nav)
+    const evilNav = driver.calls.find(
+      (c) => c.method === "navigate" && (c.params as NavigateParams).url === "https://evil.test/",
+    );
+    expect(evilNav).toBeUndefined();
+
+    // the guard decision was recorded as a deny in the transcript
+    const denied = result.transcript[0]?.results[0];
+    expect(denied?.guard.allow).toBe(false);
+
+    // the SECOND model.step saw a tool_result with isError === true in its messages
+    const messagesAtSecondStep = model.seen[1] ?? [];
+    const hasErrorResult = messagesAtSecondStep.some((m) =>
+      (m.content as Array<{ type: string; isError?: boolean }>).some(
+        (b) => b.type === "tool_result" && b.isError === true,
+      ),
+    );
+    expect(hasErrorResult).toBe(true);
+  });
+
+  it("dispatches open_tab and switch_tab and acts on the active tab", async () => {
+    const model = new FakeModel([
+      turn([call("open_tab", { url: "https://example.com/two" })]),
+      turn([call("read_page", {})]),
+      turn([call("switch_tab", { index: 0 })]),
+      turn([call("finish", { data: { ok: true } })]),
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+
+    const result = await runAgent(baseConfig(), { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    // open_tab and switch_tab both reached the driver.
+    expect(driver.calls.some((c) => c.method === "openTab")).toBe(true);
+    expect(driver.calls.some((c) => c.method === "switchTab")).toBe(true);
+    // open_tab made the new tab active; read_page after it saw the new tab.
+    const openIdx = driver.calls.findIndex((c) => c.method === "openTab");
+    const readIdx = driver.calls.findIndex((c) => c.method === "readPage");
+    expect(readIdx).toBeGreaterThan(openIdx);
+    // switch_tab(0) returned to the original tab → finalUrl is tab 0's url.
+    expect(result.finalUrl).toBe("https://example.com/");
+  });
+
+  it("passes a clear-screen text + image tool_result through to the model", async () => {
+    const model = new FakeModel([
+      turn([call("click", { ref: "e1" })]),
+      turn([call("finish", { data: { ok: true } })]),
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const result = await runAgent(baseConfig(), { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    // click recorded in transcript with its driver result (screenshot present)
+    const clickStep = result.transcript[0]?.results[0];
+    expect(clickStep?.driver?.screenshotBase64).toBe("AAAA");
+
+    // second step's messages carry the post-click screenshot inside the
+    // tool_result block's `image` field (hybrid action model).
+    const secondMsgs = model.seen[1] ?? [];
+    const hasImage = secondMsgs.some((m) =>
+      (m.content as Array<{ type: string; image?: ImageBlock }>).some(
+        (b) => b.type === "tool_result" && b.image?.type === "image",
+      ),
+    );
+    expect(hasImage).toBe(true);
+  });
+});

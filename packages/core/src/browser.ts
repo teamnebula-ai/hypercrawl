@@ -81,6 +81,27 @@ export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: La
   }
 }
 
+/**
+ * Build the realistic browser-context options shared by every context we open
+ * (single-page fetch, paginated fetch, and the drivable agent page): a non-headless
+ * desktop-Chrome UA, en-US locale, a 1366x900 viewport, an Accept-Language header,
+ * and an optional authed storageState. Centralized so all code paths present the
+ * same fingerprint. The public StorageState type is structural; the cast to
+ * Playwright's strict options happens only here at the boundary.
+ */
+function buildContextOptions(opts: {
+  userAgent?: string;
+  storageState?: StorageState | unknown;
+}): Parameters<Browser["newContext"]>[0] {
+  return {
+    userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
+    locale: "en-US",
+    viewport: { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    ...(opts.storageState ? { storageState: opts.storageState } : {}),
+  } as Parameters<Browser["newContext"]>[0];
+}
+
 // Open a realistic context, navigate, run any interactive actions, then hand the
 // live page to `capture`. Centralizes UA/session/action setup so single-page and
 // paginated fetches share one code path.
@@ -96,16 +117,8 @@ async function withContextPage<T>(
   };
 
   // Always run in a context with a realistic UA + headers (defeats naive WAF/bot
-  // blocks). storageState is merged in when an authed session is supplied. The
-  // public StorageState type is structural; cast to Playwright's strict options
-  // only at this boundary.
-  const contextOpts = {
-    userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
-    locale: "en-US",
-    viewport: { width: 1366, height: 900 },
-    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
-    ...(opts.storageState ? { storageState: opts.storageState } : {}),
-  } as Parameters<Browser["newContext"]>[0];
+  // blocks). storageState is merged in when an authed session is supplied.
+  const contextOpts = buildContextOptions(opts);
   const context = await browser.newContext(contextOpts);
   try {
     const page = await context.newPage();
@@ -122,6 +135,51 @@ async function withContextPage<T>(
 export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
   const run = (browser: Browser) => withContextPage(browser, url, opts, (page) => page.content());
   return opts.browser ? run(opts.browser) : withBrowser(run, opts.launch);
+}
+
+/** Options for {@link withDrivablePage}. */
+export interface DrivablePageOptions {
+  /** Inject a Browser (e.g. a fake in tests). When omitted, a real chromium browser is launched. */
+  browser?: Browser;
+  /** Launch options used only when `browser` is omitted. */
+  launch?: LaunchOptions;
+  /** Override the default realistic User-Agent. */
+  userAgent?: string;
+  /** Seed the context with an authed session (from loadLocalSession). */
+  storageState?: StorageState | unknown;
+}
+
+/** A live, caller-owned drivable page plus a teardown handle. */
+export interface DrivablePage {
+  /** The open Playwright page. NOT auto-closed — the caller owns its lifecycle. */
+  page: Page;
+  /** Tear down the context (and the browser when this call launched it). */
+  close: () => Promise<void>;
+}
+
+/**
+ * Open a realistic browser context (same UA/viewport/extraHTTPHeaders + optional
+ * storageState as the fetch helpers) and a page inside it, and hand them back to
+ * the caller WITHOUT auto-closing. The agent's PageDriver drives this live page;
+ * the caller MUST call `close()` to release the context (and the browser, if one
+ * was launched here). Inject `browser` to reuse an existing one (it is left open
+ * by `close()`); omit it to launch+own a chromium that `close()` also tears down.
+ */
+export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
+  const ownsBrowser = !opts.browser;
+  const browser = opts.browser ?? (await chromium.launch({ headless: true, ...opts.launch }));
+  try {
+    const context = await browser.newContext(buildContextOptions(opts));
+    const page = await context.newPage();
+    const close = async (): Promise<void> => {
+      await context.close();
+      if (ownsBrowser) await browser.close();
+    };
+    return { page, close };
+  } catch (err) {
+    if (ownsBrowser) await browser.close();
+    throw err;
+  }
 }
 
 /** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */
