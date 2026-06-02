@@ -1,0 +1,64 @@
+import { describe, it, expect } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { openDb, Registry } from "@hypercrawl/registry";
+import { createStdioServer, chromiumStatus, VERSION } from "./server.js";
+
+async function connect(env: Record<string, string | undefined>, deps: Record<string, unknown>) {
+  const server = createStdioServer(env, { deps });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return client;
+}
+
+describe("createStdioServer", () => {
+  it("exposes the full HyperCrawl tool surface incl. the agent", async () => {
+    const registry = new Registry(openDb(":memory:"));
+    const client = await connect({}, { registry, fetchHtml: async () => "" });
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "hypercrawl_status",
+        "hypercrawl_crawl",
+        "hypercrawl_tools",
+        "hypercrawl_extract",
+        "hypercrawl_generate",
+        "hypercrawl_cookie_sync",
+        "hypercrawl_agent",
+      ]),
+    );
+  });
+
+  it("hypercrawl_status reports the package VERSION", async () => {
+    const registry = new Registry(openDb(":memory:"));
+    const client = await connect({}, { registry, fetchHtml: async () => "" });
+    const res = await client.callTool({ name: "hypercrawl_status", arguments: {} });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toContain(VERSION);
+  });
+
+  it("routes the injected runAgent through hypercrawl_agent (no real browser)", async () => {
+    const registry = new Registry(openDb(":memory:"));
+    const fakeResult = { data: { ok: true }, transcript: [], finalUrl: "https://x.test", finalMarkdown: "", stoppedReason: "finished", steps: 1, usdSpent: 0 };
+    const client = await connect(
+      {},
+      { registry, fetchHtml: async () => "", runAgent: async () => fakeResult },
+    );
+    const res = await client.callTool({
+      name: "hypercrawl_agent",
+      arguments: { url: "https://x.test", goal: "do the thing" },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toContain("finished");
+  });
+});
+
+describe("chromiumStatus", () => {
+  it("returns an installed flag and a path string", () => {
+    const status = chromiumStatus();
+    expect(typeof status.installed).toBe("boolean");
+    expect(typeof status.path).toBe("string");
+  });
+});
