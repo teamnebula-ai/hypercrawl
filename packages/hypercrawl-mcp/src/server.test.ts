@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { openDb, Registry } from "@hypercrawl/registry";
@@ -52,6 +53,13 @@ describe("createStdioServer", () => {
     });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toContain("finished");
+  });
+});
+
+describe("VERSION", () => {
+  it("matches package.json version (no drift)", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(VERSION).toBe(pkg.version);
   });
 });
 
