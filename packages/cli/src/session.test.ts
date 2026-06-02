@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, utimesSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Cookie } from "@hypercrawl/bridge";
-import { cookiesToStorageState, authSave, authList } from "./session.js";
+import { cookiesToStorageState, authSave, authList, loadLocalSession } from "./session.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-session-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -121,5 +121,26 @@ describe("authList", () => {
     expect(out[0]!.domain).toBe("x.com");
     expect(out[0]!.cookieCount).toBe(2);
     expect(out[0]!.savedAt).toBe(when.toISOString());
+  });
+});
+
+describe("loadLocalSession", () => {
+  it("returns null when no session file exists for the domain", () => {
+    const out = loadLocalSession({ HYPERCRAWL_DATA_DIR: join(dir, "ls-missing") }, "example.com");
+    expect(out).toBeNull();
+  });
+
+  it("reads back a session written by authSave", async () => {
+    const dataDir = join(dir, "ls-read");
+    await authSave({ HYPERCRAWL_DATA_DIR: dataDir }, "example.com", {
+      pullCookies: async () => [
+        { name: "sid", value: "abc", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+      ],
+    });
+    const out = loadLocalSession({ HYPERCRAWL_DATA_DIR: dataDir }, "example.com");
+    expect(out).not.toBeNull();
+    expect(out!.origins).toEqual([]);
+    expect(out!.cookies).toHaveLength(1);
+    expect(out!.cookies[0]!.name).toBe("sid");
   });
 });

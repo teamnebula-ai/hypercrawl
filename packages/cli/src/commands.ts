@@ -4,6 +4,7 @@ import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
+import { loadLocalSession } from "./session.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -26,18 +27,36 @@ export async function crawlCmd(
     waitUntil?: "load" | "domcontentloaded" | "networkidle";
     actions?: CrawlAction[];
     paginate?: PaginateOptions;
+    // Injectable for tests; default to the real Playwright-backed fetchers.
+    fetchHtml?: typeof fetchRenderedHtml;
+    fetchPages?: typeof fetchRenderedPages;
   } = {},
 ): Promise<string> {
+  const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
+  const fetchPages = opts.fetchPages ?? fetchRenderedPages;
+
+  // Seed the context with a locally-saved authed session when one exists for the
+  // host (matching the serve path's www-normalization). No session -> plain crawl.
+  let storageState;
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "");
+    storageState = loadLocalSession(env, host) ?? undefined;
+  } catch {
+    storageState = undefined;
+  }
+  const session = storageState ? { storageState } : {};
+
   if (opts.paginate) {
-    const pages = await fetchRenderedPages(url, {
+    const pages = await fetchPages(url, {
       waitUntil: opts.waitUntil,
       actions: opts.actions,
       paginate: opts.paginate,
+      ...session,
     });
     const sep = format === "html" ? "\n<!-- ── page break ── -->\n" : "\n\n---\n\n";
     return pages.map((h) => (format === "html" ? h : htmlToMarkdown(h))).join(sep);
   }
-  const html = await fetchRenderedHtml(url, { waitUntil: opts.waitUntil, actions: opts.actions });
+  const html = await fetchHtml(url, { waitUntil: opts.waitUntil, actions: opts.actions, ...session });
   return format === "html" ? html : htmlToMarkdown(html);
 }
 
