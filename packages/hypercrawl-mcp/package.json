@@ -1,0 +1,31 @@
+{
+  "name": "hypercrawl-mcp",
+  "version": "0.2.0",
+  "description": "HyperCrawl as an MCP server — autonomous browser agent, crawl, extract, and on-the-fly tool generation over the Model Context Protocol.",
+  "keywords": ["mcp", "model-context-protocol", "browser-agent", "web-scraping", "crawler", "playwright"],
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "hypercrawl-mcp": "dist/index.cjs"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "engines": { "node": ">=18" },
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "build": "tsup",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "playwright": "^1.49.0"
+  },
+  "devDependencies": {
+    "@hypercrawl/core": "*",
+    "@hypercrawl/mcp-server": "*",
+    "@hypercrawl/registry": "*",
+    "@hypercrawl/shared": "*",
+    "@hypercrawl/toolgen": "*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "tsup": "^8.3.0"
+  }
+}
