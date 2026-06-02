@@ -2,8 +2,10 @@ import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { FetchOptions } from "@hypercrawl/core";
 import { openDb, Registry } from "@hypercrawl/registry";
-import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd } from "./commands.js";
+import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd, crawlCmd } from "./commands.js";
+import { authSave } from "./session.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -119,6 +121,57 @@ describe("cookiesSyncCmd", () => {
     );
     expect(out).toContain("github.com");
     expect(out).toContain('"name": "s"');
+  });
+});
+
+describe("crawlCmd", () => {
+  const saveSession = (dataDir: string) =>
+    authSave({ HYPERCRAWL_DATA_DIR: dataDir }, "example.com", {
+      pullCookies: async () => [
+        { name: "sid", value: "abc", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+      ],
+    });
+
+  it("passes a saved local session as storageState to the single-page fetcher", async () => {
+    const dataDir = join(dir, "crawl-auth");
+    await saveSession(dataDir);
+    let seen: FetchOptions | undefined;
+    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://example.com/page", "html", {
+      fetchHtml: async (_u, o) => { seen = o; return "<html></html>"; },
+    });
+    expect(seen?.storageState).toBeDefined();
+    expect((seen!.storageState!.cookies[0] as { name: string }).name).toBe("sid");
+  });
+
+  it("omits storageState when no session is saved for the host", async () => {
+    const dataDir = join(dir, "crawl-noauth");
+    let seen: FetchOptions | undefined;
+    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://nope.example.org/", "html", {
+      fetchHtml: async (_u, o) => { seen = o; return ""; },
+    });
+    expect(seen?.storageState).toBeUndefined();
+  });
+
+  it("matches a session saved without www when crawling the www host", async () => {
+    const dataDir = join(dir, "crawl-www");
+    await saveSession(dataDir);
+    let seen: FetchOptions | undefined;
+    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://www.example.com/", "html", {
+      fetchHtml: async (_u, o) => { seen = o; return ""; },
+    });
+    expect(seen?.storageState).toBeDefined();
+  });
+
+  it("passes storageState to the paginated fetcher too", async () => {
+    const dataDir = join(dir, "crawl-page");
+    await saveSession(dataDir);
+    let seen: (FetchOptions & { paginate?: { nextSelector: string } }) | undefined;
+    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://example.com/", "html", {
+      paginate: { nextSelector: "a.next" },
+      fetchPages: async (_u, o) => { seen = o; return ["<p>1</p>"]; },
+    });
+    expect(seen?.storageState).toBeDefined();
+    expect(seen?.paginate?.nextSelector).toBe("a.next");
   });
 });
 

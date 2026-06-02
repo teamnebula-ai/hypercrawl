@@ -94,6 +94,19 @@ export interface AuthListEntry {
   savedAt: string;
 }
 
+/**
+ * Load a session saved locally by `auth save` from
+ * `<dataDir>/sessions/<domain>.json`. Returns null when no session exists for
+ * the domain so callers can fall back to a plain unauthed crawl. The on-disk
+ * shape is a Playwright storageState (written by authSave/cookiesToStorageState).
+ */
+export function loadLocalSession(env: Env, domain: string): StorageState | null {
+  const cfg = loadConfig(env);
+  const path = join(cfg.dataDir, "sessions", `${domain}.json`);
+  if (!existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, "utf8")) as StorageState;
+}
+
 export function authList(env: Env): AuthListEntry[] {
   const cfg = loadConfig(env);
   const sessionsDir = join(cfg.dataDir, "sessions");
