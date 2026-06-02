@@ -35,6 +35,8 @@ export interface ServerDeps {
   runAgent?: (config: AgentRunConfig) => Promise<AgentResult>;
 }
 
+export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
+
 /**
  * Default production runAgent: construct the real Anthropic model + Playwright
  * driver + guard, launch a session-less chromium page, drive it, then tear down.
