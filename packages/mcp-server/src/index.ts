@@ -1,6 +1,17 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { htmlToMarkdown, runExtractTool, type CrawlAction } from "@hypercrawl/core";
+import { htmlToMarkdown, runExtractTool, withDrivablePage, type CrawlAction } from "@hypercrawl/core";
+import {
+  ALL_TOOL_TYPES,
+  createAnthropicAgentModel,
+  createGuard,
+  createPlaywrightDriver,
+  isToolType,
+  runAgent as runAgentReal,
+  type AgentRunConfig,
+  type AgentResult,
+  type ToolType,
+} from "@hypercrawl/agent";
 import type { Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -16,6 +27,28 @@ export interface ServerDeps {
   version: string;
   generate?: (input: { url: string; html: string }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
+  /**
+   * Run the autonomous browse-AND-act agent. Injectable for tests (a fake avoids
+   * any network/browser); when omitted, a real model + Playwright driver + guard
+   * are constructed and a chromium page is launched + torn down per call.
+   */
+  runAgent?: (config: AgentRunConfig) => Promise<AgentResult>;
+}
+
+/**
+ * Default production runAgent: construct the real Anthropic model + Playwright
+ * driver + guard, launch a session-less chromium page, drive it, then tear down.
+ */
+async function defaultRunAgent(config: AgentRunConfig): Promise<AgentResult> {
+  const model = createAnthropicAgentModel({ apiKey: process.env.ANTHROPIC_API_KEY });
+  const guard = createGuard(config.guard);
+  const drivable = await withDrivablePage({ storageState: config.storageState });
+  try {
+    const driver = createPlaywrightDriver(drivable.page);
+    return await runAgentReal(config, { model, driver, guard });
+  } finally {
+    await drivable.close();
+  }
 }
 
 // zod mirror of core's CrawlAction, so MCP callers can drive SPA/search portals.
@@ -151,6 +184,59 @@ export function createServer(deps: ServerDeps): McpServer {
           },
         ],
       };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_agent",
+    {
+      description:
+        "Autonomous browse-AND-act agent: given a goal + start URL, an LLM drives a live " +
+        "browser (read_page/click/type/navigate) under an allowlist + budget guard until it " +
+        "finishes. Returns the structured result (data, finalUrl, finalMarkdown, transcript, " +
+        "stoppedReason). Pass `schema` to constrain the final `data` (one corrective retry).",
+      inputSchema: {
+        url: z.string().url(),
+        goal: z.string().min(1),
+        schema: z.record(z.unknown()).optional(),
+        allowDomains: z.array(z.string()).optional(),
+        allowActions: z.array(z.string()).optional(),
+        maxSteps: z.number().optional(),
+        maxUsd: z.number().optional(),
+      },
+    },
+    async ({ url, goal, schema, allowDomains, allowActions, maxSteps, maxUsd }) => {
+      let host: string;
+      try {
+        host = new URL(url).hostname.replace(/^www\./, "");
+      } catch {
+        return { isError: true, content: [{ type: "text" as const, text: `Invalid url: ${url}` }] };
+      }
+      let actions: ToolType[];
+      if (allowActions && allowActions.length > 0) {
+        const bad = allowActions.filter((a) => !isToolType(a));
+        if (bad.length) {
+          return { isError: true, content: [{ type: "text" as const, text: `Unknown allowActions: ${bad.join(", ")}` }] };
+        }
+        actions = allowActions.filter(isToolType);
+      } else {
+        actions = [...ALL_TOOL_TYPES];
+      }
+      const config: AgentRunConfig = {
+        goal,
+        startUrl: url,
+        guard: {
+          allowDomains: allowDomains && allowDomains.length > 0 ? allowDomains : [host],
+          allowActions: actions,
+          maxSteps: maxSteps ?? 25,
+          maxUsd: maxUsd ?? 1.0,
+          timeoutMs: 300000,
+        },
+        ...(schema ? { schema } : {}),
+      };
+      const run = deps.runAgent ?? defaultRunAgent;
+      const result = await run(config);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
 

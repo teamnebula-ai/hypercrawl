@@ -4,8 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FetchOptions } from "@hypercrawl/core";
 import { openDb, Registry } from "@hypercrawl/registry";
-import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd, crawlCmd } from "./commands.js";
+import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd, crawlCmd, agentCmd } from "./commands.js";
 import { authSave } from "./session.js";
+import type {
+  AgentModel,
+  AgentResult,
+  AssistantTurn,
+  PageDriver,
+  PageSnapshot,
+} from "@hypercrawl/agent";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -172,6 +179,102 @@ describe("crawlCmd", () => {
     });
     expect(seen?.storageState).toBeDefined();
     expect(seen?.paginate?.nextSelector).toBe("a.next");
+  });
+});
+
+describe("agentCmd", () => {
+  // A scripted model that immediately finishes with structured data.
+  function fakeModel(turn: AssistantTurn): AgentModel {
+    let called = false;
+    return {
+      async step() {
+        if (called) throw new Error("model.step called twice");
+        called = true;
+        return turn;
+      },
+    };
+  }
+
+  // A recording driver that captures navigate() targets.
+  function fakeDriver(): { driver: PageDriver; navigations: string[]; url: string } {
+    const navigations: string[] = [];
+    let url = "about:blank";
+    const snap: PageSnapshot = { url: "https://example.com/", title: "Example", markdown: "# Example", elements: [] };
+    const driver: PageDriver = {
+      async navigate(p) { navigations.push(p.url); url = p.url; return { text: "navigated" }; },
+      async click() { return {}; },
+      async type() { return {}; },
+      async scroll() { return {}; },
+      async key() { return {}; },
+      async openTab() { return {}; },
+      async switchTab() { return {}; },
+      async readPage() { return { ...snap, url }; },
+      async screenshot() { return ""; },
+      currentUrl() { return url; },
+    };
+    return { driver, get navigations() { return navigations; }, get url() { return url; } };
+  }
+
+  const finishTurn: AssistantTurn = {
+    text: "done",
+    toolCalls: [{ id: "t1", name: "finish", input: { data: { ok: true }, summary: "done" } }],
+    stopReason: "tool_use",
+    usdCost: 0.01,
+  };
+
+  it("builds config from args/env, runs runAgent, and prints JSON AgentResult", async () => {
+    const fd = fakeDriver();
+    const out = await agentCmd({ HYPERCRAWL_DATA_DIR: join(dir, "agent1") }, "https://example.com/search", {
+      goal: "find the thing",
+      model: fakeModel(finishTurn),
+      driver: fd.driver,
+    });
+    const parsed = JSON.parse(out) as AgentResult;
+    expect(parsed.stoppedReason).toBe("finished");
+    expect(parsed.data).toEqual({ ok: true });
+    // navigated to the start URL as the seed action.
+    expect(fd.navigations[0]).toBe("https://example.com/search");
+  });
+
+  it("defaults allowDomains to the start-url host and threads explicit caps into the guard", async () => {
+    let seenAllowDomains: string[] | undefined;
+    let seenMaxSteps: number | undefined;
+    // A model whose single step is an off-allowlist navigate, then we never see it because finish.
+    // Instead, capture the guard config by using a driver-less probe: run with maxSteps=1 and inspect result.
+    const fd = fakeDriver();
+    const out = await agentCmd({ HYPERCRAWL_DATA_DIR: join(dir, "agent2") }, "https://shop.example.com/", {
+      goal: "g",
+      maxSteps: 7,
+      maxUsd: 2.5,
+      buildGuard: (cfg) => {
+        seenAllowDomains = cfg.allowDomains;
+        seenMaxSteps = cfg.maxSteps;
+        return undefined; // use default real guard
+      },
+      model: fakeModel(finishTurn),
+      driver: fd.driver,
+    });
+    JSON.parse(out);
+    expect(seenAllowDomains).toEqual(["shop.example.com"]);
+    expect(seenMaxSteps).toBe(7);
+  });
+
+  it("honors explicit --allow-domains and --allow-actions overrides", async () => {
+    let seen: { allowDomains: string[]; allowActions: string[] } | undefined;
+    const fd = fakeDriver();
+    await agentCmd({ HYPERCRAWL_DATA_DIR: join(dir, "agent3") }, "https://a.com/", {
+      goal: "g",
+      allowDomains: ["a.com", "b.com"],
+      allowActions: ["navigate", "read_page", "finish"],
+      buildGuard: (cfg) => {
+        seen = { allowDomains: cfg.allowDomains, allowActions: cfg.allowActions as string[] };
+        return undefined;
+      },
+      model: fakeModel(finishTurn),
+      driver: fd.driver,
+    });
+    expect(seen?.allowDomains).toEqual(["a.com", "b.com"]);
+    expect(seen?.allowActions).toEqual(["navigate", "read_page", "finish"]);
   });
 });
 

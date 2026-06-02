@@ -7,8 +7,9 @@ import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
-import { buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
+import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
 import { authToken } from "./token.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
@@ -31,6 +32,13 @@ async function main(): Promise<void> {
       "paginate-next": { type: "string" },
       "max-pages": { type: "string" },
       "page-wait": { type: "string" },
+      goal: { type: "string" },
+      schema: { type: "string" },
+      "allow-domains": { type: "string" },
+      "allow-actions": { type: "string" },
+      "max-steps": { type: "string" },
+      "max-usd": { type: "string" },
+      model: { type: "string" },
     },
   });
   const [cmd, arg] = positionals;
@@ -133,6 +141,50 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error("usage: hypercrawl auth <save|list|push> <domain> | token");
+    }
+    case "agent": {
+      if (!arg) {
+        throw new Error(
+          "usage: hypercrawl agent <start-url> --goal '<goal>' [--schema '<json>'] " +
+            "[--allow-domains a.com,b.com] [--allow-actions navigate,read_page,click,...] " +
+            "[--max-steps N] [--max-usd N] [--model <id>]",
+        );
+      }
+      if (!values.goal) throw new Error("hypercrawl agent: --goal is required");
+      let schema: Record<string, unknown> | undefined;
+      if (values.schema) {
+        try {
+          const parsed = JSON.parse(values.schema);
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            throw new Error("must be a JSON object");
+          }
+          schema = parsed as Record<string, unknown>;
+        } catch (e) {
+          throw new Error(`--schema must be a JSON Schema object: ${(e as Error).message}`);
+        }
+      }
+      const allowDomains = values["allow-domains"]
+        ? values["allow-domains"].split(",").map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      let allowActions: ToolType[] | undefined;
+      if (values["allow-actions"]) {
+        const parts = values["allow-actions"].split(",").map((s) => s.trim()).filter(Boolean);
+        const bad = parts.filter((p) => !isToolType(p));
+        if (bad.length) throw new Error(`--allow-actions has unknown tool(s): ${bad.join(", ")}`);
+        allowActions = parts.filter(isToolType);
+      }
+      console.log(
+        await agentCmd(process.env, arg, {
+          goal: values.goal,
+          schema,
+          allowDomains,
+          allowActions,
+          maxSteps: values["max-steps"] ? Number(values["max-steps"]) : undefined,
+          maxUsd: values["max-usd"] ? Number(values["max-usd"]) : undefined,
+          model: values.model,
+        }),
+      );
+      return;
     }
     case "serve": {
       const cfg = loadConfig();
@@ -250,6 +302,11 @@ async function main(): Promise<void> {
           "  import <registry.db>                    import a legacy registry",
           "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
           "  extract <url> --domain <d> --tool <t>   run a generated tool",
+          "  agent <start-url> --goal '<goal>'        autonomous browse-AND-act agent",
+          "         [--schema '<json>']               JSON Schema the final data must satisfy",
+          "         [--allow-domains a.com,b.com]      navigable hosts (default: start-url host)",
+          "         [--allow-actions navigate,click..] permitted tools (default: all)",
+          "         [--max-steps N] [--max-usd N] [--model <id>]",
           "  cookies sync <domain>                   pull cookies from the Collector extension",
           "  auth save <domain>                      capture a logged-in session (storageState) locally",
           "  auth list                               list saved sessions (domain, cookies, mtime)",

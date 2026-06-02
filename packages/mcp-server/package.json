@@ -5,6 +5,7 @@
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
+    "@hypercrawl/agent": "*",
     "@hypercrawl/bridge": "*",
     "@hypercrawl/core": "*",
     "@hypercrawl/registry": "*",

@@ -1,9 +1,23 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, fetchRenderedPages, htmlToMarkdown, runExtractTool, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
+import { fetchRenderedHtml, fetchRenderedPages, htmlToMarkdown, runExtractTool, withDrivablePage, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
+import {
+  ALL_TOOL_TYPES,
+  createAnthropicAgentModel,
+  createGuard,
+  createPlaywrightDriver,
+  runAgent,
+  type AgentModel,
+  type AgentResult,
+  type AgentRunConfig,
+  type Guard,
+  type GuardConfig,
+  type PageDriver,
+  type ToolType,
+} from "@hypercrawl/agent";
 import { loadLocalSession } from "./session.js";
 
 type Env = Record<string, string | undefined>;
@@ -58,6 +72,93 @@ export async function crawlCmd(
   }
   const html = await fetchHtml(url, { waitUntil: opts.waitUntil, actions: opts.actions, ...session });
   return format === "html" ? html : htmlToMarkdown(html);
+}
+
+export interface AgentOpts {
+  /** Natural-language goal driving the run (required). */
+  goal: string;
+  /** Optional JSON Schema (already parsed) for the final `data` payload. */
+  schema?: Record<string, unknown>;
+  /** Hostnames the agent may navigate to. Defaults to [host of start-url]. */
+  allowDomains?: string[];
+  /** Permitted tool types. Defaults to ALL_TOOL_TYPES. */
+  allowActions?: ToolType[];
+  /** Max model steps. Default 25. */
+  maxSteps?: number;
+  /** Max cumulative USD spend. Default 1.0. */
+  maxUsd?: number;
+  /** Wall-clock budget ms. Default 300000. */
+  timeoutMs?: number;
+  /** Anthropic model id. Default claude-sonnet-4-6. */
+  model?: string | AgentModel;
+  /** Injectable real/fake PageDriver (tests inject a fake; prod launches Playwright). */
+  driver?: PageDriver;
+  /**
+   * Injectable guard factory (tests inspect the resolved GuardConfig; return a
+   * Guard to override, or undefined/void to use the default createGuard).
+   */
+  buildGuard?: (cfg: GuardConfig) => Guard | undefined | void;
+}
+
+/**
+ * Run the autonomous browse-AND-act agent and return the AgentResult as JSON.
+ *
+ * Builds an AgentRunConfig from args + env (defaults: maxSteps=25, maxUsd=1.0,
+ * allowActions=ALL_TOOL_TYPES, allowDomains=[host of start-url] when omitted,
+ * timeoutMs=300000, model=claude-sonnet-4-6), seeds storageState via
+ * loadLocalSession for the start host, constructs the real model + driver + guard
+ * (each injectable for tests), runs runAgent, and serializes the result.
+ */
+export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Promise<string> {
+  let host: string;
+  try {
+    host = new URL(startUrl).hostname.replace(/^www\./, "");
+  } catch {
+    throw new Error(`hypercrawl agent: <start-url> must be an absolute URL, got "${startUrl}"`);
+  }
+
+  const allowDomains = opts.allowDomains && opts.allowDomains.length > 0 ? opts.allowDomains : [host];
+  const allowActions = opts.allowActions && opts.allowActions.length > 0 ? opts.allowActions : [...ALL_TOOL_TYPES];
+  const guardConfig: GuardConfig = {
+    allowDomains,
+    allowActions,
+    maxSteps: opts.maxSteps ?? 25,
+    maxUsd: opts.maxUsd ?? 1.0,
+    timeoutMs: opts.timeoutMs ?? 300000,
+  };
+
+  const storageState = loadLocalSession(env, host) ?? undefined;
+
+  const config: AgentRunConfig = {
+    goal: opts.goal,
+    startUrl,
+    guard: guardConfig,
+    ...(opts.schema ? { schema: opts.schema } : {}),
+    ...(storageState ? { storageState } : {}),
+  };
+
+  const guard: Guard = opts.buildGuard?.(guardConfig) ?? createGuard(guardConfig);
+
+  const model: AgentModel =
+    typeof opts.model === "object"
+      ? opts.model
+      : createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model });
+
+  // Driver: injected fake in tests; otherwise launch a real, session-seeded
+  // Playwright page and tear it down after the run.
+  if (opts.driver) {
+    const result = await runAgent(config, { model, driver: opts.driver, guard });
+    return JSON.stringify(result, null, 2);
+  }
+
+  const drivable = await withDrivablePage({ storageState });
+  try {
+    const driver = createPlaywrightDriver(drivable.page);
+    const result: AgentResult = await runAgent(config, { model, driver, guard });
+    return JSON.stringify(result, null, 2);
+  } finally {
+    await drivable.close();
+  }
 }
 
 export function toolsCmd(env: Env, domain: string | undefined): string {

@@ -1,0 +1,16 @@
+/**
+ * @hypercrawl/agent — public barrel.
+ *
+ * Autonomous, goal-driven browse-AND-act agent (computer-use / Comet style).
+ * given a natural-language goal + start URL, an AgentModel drives a live browser
+ * screenshot->action->screenshot until done, under an allowlist/budget Guard.
+ */
+
+export * from "./types.js";
+export * from "./tools.js";
+export * from "./guard.js";
+export * from "./model.js";
+export * from "./driver.js";
+export * from "./loop.js";
+export * from "./learn.js";
+export * from "./artifacts.js";

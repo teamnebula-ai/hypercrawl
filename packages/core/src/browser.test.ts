@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Browser } from "playwright";
-import { fetchRenderedHtml, runActions, collectPages, type ActionablePage } from "./browser.js";
+import { fetchRenderedHtml, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -104,6 +104,53 @@ describe("runActions", () => {
       waitForTimeout: vi.fn(),
     } as unknown as ActionablePage;
     await expect(runActions(page, [{ type: "click", selector: "#nope" }])).rejects.toThrow(/element not found/);
+  });
+});
+
+describe("withDrivablePage", () => {
+  it("opens a realistic context + page and returns { page, close } WITHOUT auto-closing", async () => {
+    const page = { close: vi.fn() };
+    const context = {
+      newPage: vi.fn().mockResolvedValue(page),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue(context),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Browser;
+
+    const storageState = { cookies: [{ name: "sid" }], origins: [] };
+    const { page: returnedPage, close } = await withDrivablePage({ browser, storageState });
+
+    // realistic UA + storageState merged into the context options
+    const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(opts.userAgent).toMatch(/Chrome\/\d/);
+    expect(opts.userAgent).not.toMatch(/Headless/i);
+    expect(opts.viewport).toEqual({ width: 1366, height: 900 });
+    expect(opts.extraHTTPHeaders).toEqual({ "Accept-Language": "en-US,en;q=0.9" });
+    expect(opts.storageState).toBe(storageState);
+
+    // returns the live page, did NOT auto-close it
+    expect(returnedPage).toBe(page);
+    expect((context.close as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+
+    // close() tears down the context (caller-owned lifecycle)
+    await close();
+    expect((context.close as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits storageState when not provided", async () => {
+    const page = { close: vi.fn() };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue(context),
+      close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Browser;
+
+    await withDrivablePage({ browser });
+    const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(opts.storageState).toBeUndefined();
   });
 });
 
