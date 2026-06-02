@@ -2,10 +2,8 @@
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml } from "@hypercrawl/core";
-import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
-import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
-import { createServer } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
@@ -188,10 +186,6 @@ async function main(): Promise<void> {
     }
     case "serve": {
       const cfg = loadConfig();
-      const registry = new Registry(openDb(cfg.dbPath));
-      const llm: LlmClient | undefined = cfg.hasAnthropicKey && process.env.ANTHROPIC_API_KEY
-        ? createAnthropicClient(process.env.ANTHROPIC_API_KEY)
-        : undefined;
       const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
       // On the VM, seed authed contexts from Secret Manager sessions when a project
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
@@ -222,16 +216,19 @@ async function main(): Promise<void> {
           throw err;
         }
       };
-      const server = createServer({
-        fetchHtml,
-        registry,
-        version: VERSION,
-        ...(llm ? { generate: (input) => generateTemplate(input, llm) } : {}),
-        getCookies: async (domain: string): Promise<Cookie[]> => {
-          const raw = await bridge.callExtension({ type: "cookies.pull", domain });
-          return CookieSchema.array().parse(raw);
-        },
-      });
+      // Shared base wiring (registry + generate gated on the key) comes from
+      // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
+      // fetcher above and adds a bridge-backed cookie source.
+      const server = createServer(
+        buildServerDeps(process.env, {
+          version: VERSION,
+          fetchHtml,
+          getCookies: async (domain: string): Promise<Cookie[]> => {
+            const raw = await bridge.callExtension({ type: "cookies.pull", domain });
+            return CookieSchema.array().parse(raw);
+          },
+        }),
+      );
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
         httpHost: values["http-host"],

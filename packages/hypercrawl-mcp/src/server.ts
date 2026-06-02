@@ -11,18 +11,12 @@
 import { existsSync } from "node:fs";
 import { chromium } from "playwright";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createServer } from "@hypercrawl/mcp-server";
-import { openDb, Registry } from "@hypercrawl/registry";
-import { loadConfig } from "@hypercrawl/shared";
-import { fetchRenderedHtml } from "@hypercrawl/core";
-import { createAnthropicClient, generateTemplate } from "@hypercrawl/toolgen";
+import { buildServerDeps, createServer, type ServerDeps } from "@hypercrawl/mcp-server";
 
-/** Published package version (kept in sync with package.json). */
+/** Published package version (kept in sync with package.json; a test guards drift). */
 export const VERSION = "0.2.0";
 
 type Env = Record<string, string | undefined>;
-/** The dependency bag createServer accepts; we inject a subset in tests. */
-type ServerDeps = Parameters<typeof createServer>[0];
 
 export interface BuildOpts {
   /** Inject partial deps (registry/fetchHtml/generate/runAgent) for tests. */
@@ -30,31 +24,23 @@ export interface BuildOpts {
 }
 
 /**
- * Build the stdio MCP server with the full HyperCrawl tool surface. The agent
- * tool's runAgent defaults inside @hypercrawl/mcp-server (real model + Playwright
- * driver) unless an override is injected. cookie_sync degrades gracefully when no
- * bridge is wired (the published server omits it — use `hypercrawl serve` for the
- * Collector bridge).
+ * Build the stdio MCP server with the full HyperCrawl tool surface. Wiring comes
+ * from the shared buildServerDeps so this stays in lockstep with `hypercrawl
+ * serve`. The agent tool's runAgent defaults inside @hypercrawl/mcp-server (real
+ * model + Playwright driver) unless an override is injected. cookie_sync degrades
+ * gracefully when no bridge is wired (the published server omits it — use
+ * `hypercrawl serve` for the Collector bridge).
  */
 export function createStdioServer(env: Env = process.env, opts: BuildOpts = {}): McpServer {
-  const cfg = loadConfig(env);
-  const registry = opts.deps?.registry ?? new Registry(openDb(cfg.dbPath));
-  const apiKey = env.ANTHROPIC_API_KEY;
-
-  const fetchHtml: ServerDeps["fetchHtml"] =
-    opts.deps?.fetchHtml ?? ((u, fopts) => fetchRenderedHtml(u, fopts));
-
-  const generate: ServerDeps["generate"] | undefined =
-    opts.deps?.generate ??
-    (apiKey ? (input) => generateTemplate(input, createAnthropicClient(apiKey)) : undefined);
-
-  return createServer({
-    fetchHtml,
-    registry,
-    version: VERSION,
-    ...(generate ? { generate } : {}),
-    ...(opts.deps?.runAgent ? { runAgent: opts.deps.runAgent } : {}),
-  });
+  return createServer(
+    buildServerDeps(env, {
+      version: VERSION,
+      ...(opts.deps?.registry ? { registry: opts.deps.registry } : {}),
+      ...(opts.deps?.fetchHtml ? { fetchHtml: opts.deps.fetchHtml } : {}),
+      ...(opts.deps?.generate ? { generate: opts.deps.generate } : {}),
+      ...(opts.deps?.runAgent ? { runAgent: opts.deps.runAgent } : {}),
+    }),
+  );
 }
 
 /**
