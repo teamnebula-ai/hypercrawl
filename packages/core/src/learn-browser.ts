@@ -14,7 +14,7 @@
  * stored, so every subsequent acquisition short-circuits to browserless replay.
  */
 
-import { withDrivablePage, type DrivablePageOptions } from "./browser.js";
+import { withDrivablePage, gotoWithFallback, type DrivablePageOptions, type NavigablePage } from "./browser.js";
 import { recordApiTraffic, type CapturedResponse, type NetworkRecorder, type ResponseEmitter } from "./network.js";
 import { learnApiFromCaptured } from "./waterfall.js";
 import type { CapturedRequest } from "./api-replay.js";
@@ -75,7 +75,10 @@ export async function openBrowserRecordingSession(opts: DrivablePageOptions = {}
   return {
     recorder,
     navigate: async (url) => {
-      await drivable.page.goto(url, { waitUntil: "networkidle", timeout: 30_000 });
+      await gotoWithFallback(drivable.page as unknown as NavigablePage, url, {
+        waitUntil: "networkidle",
+        timeout: 30_000,
+      });
     },
     settle: async (ms) => {
       await drivable.page.waitForTimeout(ms);

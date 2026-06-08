@@ -192,6 +192,44 @@ function buildContextOptions(opts: {
   } as Parameters<Browser["newContext"]>[0];
 }
 
+/** Playwright navigation wait strategies, narrowest to broadest. */
+export type WaitUntil = "load" | "domcontentloaded" | "networkidle";
+
+/** Minimal navigation surface the fallback navigator needs (Playwright's Page satisfies it). */
+export interface NavigablePage {
+  goto(url: string, opts: { waitUntil: WaitUntil; timeout: number }): Promise<unknown>;
+}
+
+/** True for a Playwright navigation TimeoutError (name === "TimeoutError"). */
+function isNavigationTimeout(err: unknown): boolean {
+  return err instanceof Error && err.name === "TimeoutError";
+}
+
+/**
+ * Navigate with a resilient wait strategy. `networkidle` is ideal for capturing
+ * XHR-driven data, but ad/analytics-heavy pages (e.g. IMDb) never reach network-idle
+ * and Playwright throws a TimeoutError after the budget — losing the whole fetch even
+ * though the DOM rendered long ago. When an explicit `networkidle` navigation times
+ * out, retry once with `domcontentloaded` (which resolves immediately on the now-loaded
+ * page) so we still capture the rendered HTML. Non-idle waits and non-timeout errors
+ * (DNS, connection refused) propagate unchanged.
+ */
+export async function gotoWithFallback(
+  page: NavigablePage,
+  url: string,
+  opts: { waitUntil: WaitUntil; timeout: number },
+): Promise<void> {
+  try {
+    await page.goto(url, opts);
+  } catch (err) {
+    if (opts.waitUntil === "networkidle" && isNavigationTimeout(err)) {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: opts.timeout });
+      return;
+    }
+    throw err;
+  }
+}
+
 // Open a realistic context, navigate, run any interactive actions, then hand the
 // live page to `capture`. Centralizes UA/session/action setup so single-page and
 // paginated fetches share one code path.
@@ -218,7 +256,7 @@ async function withContextPage<T>(
     // (required under tsx in production; e.g. the agent's read_page snapshot).
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
-    await page.goto(url, goto);
+    await gotoWithFallback(page as unknown as NavigablePage, url, goto);
     if (opts.actions?.length) {
       await runActions(page as unknown as ActionablePage, opts.actions);
     }
