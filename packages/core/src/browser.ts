@@ -1,4 +1,5 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
+import { applyStealth, type InitScriptTarget } from "./stealth.js";
 
 /**
  * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
@@ -82,6 +83,8 @@ export interface FetchOptions {
   userAgent?: string;
   /** Interactive steps to run after load, before capturing HTML (click/fill/wait). */
   actions?: CrawlAction[];
+  /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
+  stealth?: boolean;
   /**
    * Inject a pre-constructed Browser (e.g. a fake in tests). When omitted, a real
    * chromium browser is launched and closed automatically.
@@ -139,6 +142,9 @@ async function withContextPage<T>(
   const contextOpts = buildContextOptions(opts);
   const context = await browser.newContext(contextOpts);
   try {
+    // Inject anti-bot stealth before any navigation so the page presents like a real
+    // desktop browser (default on; opt out via stealth:false / HYPERCRAWL_STEALTH=0).
+    await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     const page = await context.newPage();
     await page.goto(url, goto);
     if (opts.actions?.length) {
@@ -165,6 +171,8 @@ export interface DrivablePageOptions {
   userAgent?: string;
   /** Seed the context with an authed session (from loadLocalSession). */
   storageState?: StorageState | unknown;
+  /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
+  stealth?: boolean;
 }
 
 /** A live, caller-owned drivable page plus a teardown handle. */
@@ -189,6 +197,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   const browser = opts.browser ?? (await chromium.launch({ headless: true, ...opts.launch, args: launchArgs }));
   try {
     const context = await browser.newContext(buildContextOptions(opts));
+    await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     const page = await context.newPage();
     const close = async (): Promise<void> => {
       await context.close();
