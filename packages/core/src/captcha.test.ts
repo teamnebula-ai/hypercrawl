@@ -1,0 +1,112 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  detectCaptcha,
+  createCapSolver,
+  solverFromEnv,
+  solveCaptchaOnPage,
+  type SolvablePage,
+} from "./captcha.js";
+
+describe("detectCaptcha", () => {
+  it("detects reCAPTCHA v2 + sitekey", () => {
+    const html = `<form><div class="g-recaptcha" data-sitekey="6Lc_v2KEY_aaa"></div></form><script src="https://www.google.com/recaptcha/api.js"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v2", sitekey: "6Lc_v2KEY_aaa" });
+  });
+
+  it("detects reCAPTCHA v3 via the render= param", () => {
+    const html = `<script src="https://www.google.com/recaptcha/api.js?render=6Lc_v3KEY_bbb"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v3", sitekey: "6Lc_v3KEY_bbb" });
+  });
+
+  it("detects hCaptcha + sitekey", () => {
+    const html = `<div class="h-captcha" data-sitekey="hc-KEY-ccc"></div><script src="https://js.hcaptcha.com/1/api.js"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "hcaptcha", sitekey: "hc-KEY-ccc" });
+  });
+
+  it("detects Cloudflare Turnstile + sitekey", () => {
+    const html = `<div class="cf-turnstile" data-sitekey="0x4AAA_ddd"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "turnstile", sitekey: "0x4AAA_ddd" });
+  });
+
+  it("returns null on a normal page", () => {
+    expect(detectCaptcha(`<html><body><h1>Hello</h1></body></html>`)).toBeNull();
+  });
+});
+
+describe("createCapSolver", () => {
+  const okFetch = (responses: unknown[]) => {
+    let i = 0;
+    return vi.fn(async () => ({ json: async () => responses[Math.min(i++, responses.length - 1)] }) as Response);
+  };
+
+  it("creates a task then polls until ready and returns the token", async () => {
+    const fetchImpl = okFetch([
+      { errorId: 0, taskId: "t1" },
+      { status: "processing" },
+      { status: "ready", solution: { gRecaptchaResponse: "TOKEN-XYZ" } },
+    ]);
+    const solver = createCapSolver({ apiKey: "k", fetchImpl: fetchImpl as unknown as typeof fetch, pollIntervalMs: 1, sleep: async () => {} });
+    const token = await solver.solve({ type: "recaptcha-v2", sitekey: "sk", url: "https://x.com" });
+    expect(token).toBe("TOKEN-XYZ");
+    // first call createTask, then getTaskResult(s)
+    expect((fetchImpl as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toContain("/createTask");
+    expect((fetchImpl as ReturnType<typeof vi.fn>).mock.calls[1]![0]).toContain("/getTaskResult");
+  });
+
+  it("returns the turnstile token field", async () => {
+    const fetchImpl = okFetch([
+      { errorId: 0, taskId: "t2" },
+      { status: "ready", solution: { token: "CF-TOKEN" } },
+    ]);
+    const solver = createCapSolver({ apiKey: "k", fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} });
+    expect(await solver.solve({ type: "turnstile", sitekey: "sk", url: "https://x.com" })).toBe("CF-TOKEN");
+  });
+
+  it("throws on a CapSolver error response", async () => {
+    const fetchImpl = okFetch([{ errorId: 1, errordescription: "ERROR_KEY_DENIED" }]);
+    const solver = createCapSolver({ apiKey: "bad", fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} });
+    await expect(solver.solve({ type: "hcaptcha", sitekey: "sk", url: "https://x.com" })).rejects.toThrow(/ERROR_KEY_DENIED/);
+  });
+});
+
+describe("solverFromEnv", () => {
+  it("returns a solver when HYPERCRAWL_CAPTCHA_API_KEY is set", () => {
+    expect(solverFromEnv({ HYPERCRAWL_CAPTCHA_API_KEY: "k" })).not.toBeNull();
+  });
+  it("returns null when no key is set (dormant)", () => {
+    expect(solverFromEnv({})).toBeNull();
+  });
+});
+
+describe("solveCaptchaOnPage", () => {
+  function fakePage(html: string): SolvablePage & { evals: { fn: unknown; arg: unknown }[] } {
+    const evals: { fn: unknown; arg: unknown }[] = [];
+    return {
+      evals,
+      content: async () => html,
+      url: () => "https://target.test/login",
+      evaluate: (async (fn: unknown, arg: unknown) => {
+        evals.push({ fn, arg });
+      }) as SolvablePage["evaluate"],
+    };
+  }
+
+  it("detects, solves, and injects the token", async () => {
+    const page = fakePage(`<div class="h-captcha" data-sitekey="hc-1"></div>`);
+    const solver = { solve: vi.fn(async () => "HC-TOKEN") };
+    const r = await solveCaptchaOnPage(page, solver);
+    expect(r).toEqual({ solved: true, type: "hcaptcha" });
+    expect(solver.solve).toHaveBeenCalledWith({ type: "hcaptcha", sitekey: "hc-1", url: "https://target.test/login" });
+    // a token was injected via page.evaluate
+    expect(page.evals.length).toBe(1);
+    expect(page.evals[0]!.arg).toMatchObject({ type: "hcaptcha", token: "HC-TOKEN" });
+  });
+
+  it("no-ops (solved:false) when there is no captcha", async () => {
+    const page = fakePage(`<html><h1>fine</h1></html>`);
+    const solver = { solve: vi.fn() };
+    const r = await solveCaptchaOnPage(page, solver);
+    expect(r).toEqual({ solved: false });
+    expect(solver.solve).not.toHaveBeenCalled();
+  });
+});

@@ -1,0 +1,216 @@
+/**
+ * Visible-CAPTCHA handling — the one anti-bot tier that can't be solved in-browser for
+ * free (unlike the AWS WAF / Cloudflare JS challenges, which a real browser self-solves).
+ * A visible puzzle (reCAPTCHA, hCaptcha, Turnstile) requires an external solving service.
+ *
+ * This module is everything UP TO the paid call: precise detection (type + sitekey) and a
+ * pluggable solver with a CapSolver adapter. It is DORMANT unless HYPERCRAWL_CAPTCHA_API_KEY
+ * is set — no key, no cost, no behavior change. With a key, `solveCaptchaOnPage` detects the
+ * captcha, asks the solver for a token, and injects it into the page so the caller can submit.
+ *
+ * NOTE: detection + solver-protocol logic is unit-tested with fakes/mocks; the live
+ * end-to-end solve (real captcha -> real CapSolver -> token accepted by the site) needs a key
+ * to verify, and token-injection specifics vary per site.
+ */
+
+export type CaptchaType = "recaptcha-v2" | "recaptcha-v3" | "hcaptcha" | "turnstile";
+
+export interface CaptchaChallenge {
+  type: CaptchaType;
+  sitekey?: string;
+}
+
+/** Pull the nearest data-sitekey to an anchor (the widget div), scanning a window around it. */
+function sitekeyNear(html: string, anchorIdx: number): string | undefined {
+  const slice = html.slice(Math.max(0, anchorIdx - 300), anchorIdx + 300);
+  return /data-sitekey=["']([^"']+)["']/.exec(slice)?.[1];
+}
+
+/**
+ * Identify a visible captcha in rendered HTML and extract its sitekey. Checks the
+ * distinctive widget classes / script srcs in priority order. Returns null when none.
+ */
+export function detectCaptcha(html: string): CaptchaChallenge | null {
+  // Cloudflare Turnstile
+  let idx = html.search(/class=["'][^"']*cf-turnstile/);
+  if (idx >= 0 || html.includes("challenges.cloudflare.com/turnstile")) {
+    const sitekey = idx >= 0 ? sitekeyNear(html, idx) : undefined;
+    return sitekey ? { type: "turnstile", sitekey } : { type: "turnstile" };
+  }
+
+  // hCaptcha
+  idx = html.search(/class=["'][^"']*h-captcha/);
+  if (idx >= 0 || html.includes("js.hcaptcha.com")) {
+    const sitekey = idx >= 0 ? sitekeyNear(html, idx) : undefined;
+    return sitekey ? { type: "hcaptcha", sitekey } : { type: "hcaptcha" };
+  }
+
+  // reCAPTCHA v3 (invisible, score-based) — identified by the render= param.
+  const v3 = /recaptcha\/api\.js\?render=([\w-]+)/.exec(html);
+  if (v3) return { type: "recaptcha-v3", sitekey: v3[1] };
+
+  // reCAPTCHA v2
+  idx = html.search(/class=["'][^"']*g-recaptcha/);
+  if (idx >= 0 || /recaptcha\/api\.js/.test(html)) {
+    const sitekey = idx >= 0 ? sitekeyNear(html, idx) : undefined;
+    return sitekey ? { type: "recaptcha-v2", sitekey } : { type: "recaptcha-v2" };
+  }
+
+  return null;
+}
+
+export interface SolveRequest {
+  type: CaptchaType;
+  sitekey: string;
+  url: string;
+  /** reCAPTCHA v3 page action (optional). */
+  action?: string;
+}
+
+/** A captcha solver returns a token for the given challenge. */
+export interface CaptchaSolver {
+  solve(req: SolveRequest): Promise<string>;
+}
+
+export interface CapSolverOptions {
+  apiKey: string;
+  fetchImpl?: typeof fetch;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+  /** Injectable sleep (tests pass a no-op). */
+  sleep?: (ms: number) => Promise<void>;
+  endpoint?: string;
+}
+
+const CAPSOLVER_TASK: Record<CaptchaType, string> = {
+  "recaptcha-v2": "ReCaptchaV2TaskProxyLess",
+  "recaptcha-v3": "ReCaptchaV3TaskProxyLess",
+  hcaptcha: "HCaptchaTaskProxyLess",
+  turnstile: "AntiTurnstileTaskProxyLess",
+};
+
+/**
+ * CapSolver adapter (https://docs.capsolver.com). createTask -> poll getTaskResult ->
+ * return the token. Covers reCAPTCHA v2/v3, hCaptcha, and Cloudflare Turnstile via the
+ * ...ProxyLess task types. All IO is injectable so the protocol is unit-tested without
+ * network.
+ */
+export function createCapSolver(opts: CapSolverOptions): CaptchaSolver {
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const base = opts.endpoint ?? "https://api.capsolver.com";
+  const pollIntervalMs = opts.pollIntervalMs ?? 3000;
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+
+  const post = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+    const res = await fetchImpl(`${base}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return (await res.json()) as Record<string, unknown>;
+  };
+
+  const errDesc = (r: Record<string, unknown>): string =>
+    String(r.errorDescription ?? r.errordescription ?? "unknown");
+
+  return {
+    async solve(req: SolveRequest): Promise<string> {
+      const task: Record<string, unknown> = {
+        type: CAPSOLVER_TASK[req.type],
+        websiteURL: req.url,
+        websiteKey: req.sitekey,
+      };
+      if (req.type === "recaptcha-v3") task.pageAction = req.action ?? "verify";
+
+      const created = await post("/createTask", { clientKey: opts.apiKey, task });
+      if (created.errorId && created.errorId !== 0) {
+        throw new Error(`capsolver_create_failed: ${errDesc(created)}`);
+      }
+      const taskId = created.taskId as string;
+
+      let elapsed = 0;
+      while (elapsed < timeoutMs) {
+        const r = await post("/getTaskResult", { clientKey: opts.apiKey, taskId });
+        if (r.errorId && r.errorId !== 0) {
+          throw new Error(`capsolver_result_failed: ${errDesc(r)}`);
+        }
+        if (r.status === "ready") {
+          const sol = (r.solution ?? {}) as Record<string, unknown>;
+          const token = (sol.gRecaptchaResponse ?? sol.token ?? sol.captchaToken) as string | undefined;
+          if (!token) throw new Error("capsolver_no_token_in_solution");
+          return token;
+        }
+        await sleep(pollIntervalMs);
+        elapsed += pollIntervalMs;
+      }
+      throw new Error("capsolver_timeout");
+    },
+  };
+}
+
+/** Build a solver from the environment. Returns null (dormant) when no key is configured. */
+export function solverFromEnv(env: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch): CaptchaSolver | null {
+  const apiKey = env.HYPERCRAWL_CAPTCHA_API_KEY?.trim();
+  if (!apiKey) return null;
+  return createCapSolver(fetchImpl ? { apiKey, fetchImpl } : { apiKey });
+}
+
+/** Minimal page surface the on-page solver needs (Playwright's Page satisfies it). */
+export interface SolvablePage {
+  content(): Promise<string>;
+  url(): string;
+  evaluate(
+    fn: (arg: { type: CaptchaType; token: string }) => void,
+    arg: { type: CaptchaType; token: string },
+  ): Promise<unknown>;
+}
+
+export interface SolveOnPageResult {
+  solved: boolean;
+  type?: CaptchaType;
+}
+
+/**
+ * Browser-page script that injects a solved token into the captcha's response field(s) so
+ * the page's own form can submit. Runs in page context. Serialized by Playwright; written
+ * as a normal function for readability.
+ */
+function injectToken(arg: { type: CaptchaType; token: string }): void {
+  const { type, token } = arg;
+  // Runs in page context. `document` is the page DOM; typed loosely so this Node-target
+  // package compiles without pulling in the whole DOM lib.
+  const doc = (globalThis as unknown as {
+    document?: { querySelectorAll(s: string): { forEach(cb: (el: { value: string }) => void): void } };
+  }).document;
+  if (!doc) return;
+  const setVal = (selector: string): void => {
+    doc.querySelectorAll(selector).forEach((el) => {
+      el.value = token;
+    });
+  };
+  if (type === "recaptcha-v2" || type === "recaptcha-v3") {
+    setVal('textarea[name="g-recaptcha-response"]');
+    setVal("#g-recaptcha-response");
+  } else if (type === "hcaptcha") {
+    setVal('textarea[name="h-captcha-response"]');
+    setVal('textarea[name="g-recaptcha-response"]'); // hCaptcha also populates this
+  } else if (type === "turnstile") {
+    setVal('input[name="cf-turnstile-response"]');
+  }
+}
+
+/**
+ * Detect a captcha on the live page, solve it via `solver`, and inject the token. Returns
+ * { solved:false } when there is no captcha or no sitekey. The caller is responsible for
+ * submitting the form / re-navigating after a solve.
+ */
+export async function solveCaptchaOnPage(page: SolvablePage, solver: CaptchaSolver): Promise<SolveOnPageResult> {
+  const html = await page.content();
+  const challenge = detectCaptcha(html);
+  if (!challenge || !challenge.sitekey) return { solved: false };
+
+  const token = await solver.solve({ type: challenge.type, sitekey: challenge.sitekey, url: page.url() });
+  await page.evaluate(injectToken, { type: challenge.type, token });
+  return { solved: true, type: challenge.type };
+}
