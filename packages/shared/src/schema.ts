@@ -6,6 +6,7 @@ export const SelectorSchema = z.object({
   method: SelectorMethodSchema,
   selector: z.string().min(1),
   confidence: z.number().min(0).max(1),
+  fingerprint: z.string().optional(),
 });
 export type Selector = z.infer<typeof SelectorSchema>;
 
@@ -15,16 +16,51 @@ export const SelectorSetSchema = z.object({
 });
 export type SelectorSet = z.infer<typeof SelectorSetSchema>;
 
-export const ToolTypeSchema = z.enum(["extract", "click", "fill", "navigate"]);
+export const ToolTypeSchema = z.enum(["extract", "click", "fill", "navigate", "api", "hydration"]);
 
-export const GhostMetaSchema = z.object({
+// Mirrors api-replay.ts CapturedRequest.
+export const CapturedRequestSchema = z.object({
+  url: z.string(),
+  method: z.string(),
+  headers: z.record(z.string(), z.string()),
+  body: z.string().optional(),
+});
+export type CapturedRequest = z.infer<typeof CapturedRequestSchema>;
+
+// Shared base across every ghost-meta shape; the `type` field keys the union.
+const ghostMetaBase = {
   domain: z.string(),
   url_pattern: z.string(),
-  type: ToolTypeSchema,
   version: z.number().int().default(1),
   generated_at: z.string(),
+};
+
+// Selector-based tools (DOM extract/click/fill/navigate).
+export const SelectorsMetaSchema = z.object({
+  ...ghostMetaBase,
+  type: z.enum(["extract", "click", "fill", "navigate"]),
   selectors: z.record(z.string(), SelectorSetSchema),
 });
+export type SelectorsMeta = z.infer<typeof SelectorsMetaSchema>;
+
+// API-replay tools: a captured request replayed with fresh cookies.
+export const ApiMetaSchema = z.object({
+  ...ghostMetaBase,
+  type: z.literal("api"),
+  request: CapturedRequestSchema,
+});
+export type ApiMeta = z.infer<typeof ApiMetaSchema>;
+
+// Hydration tools: data lifted from embedded JSON (e.g. __NEXT_DATA__, json-ld).
+export const HydrationMetaSchema = z.object({
+  ...ghostMetaBase,
+  type: z.literal("hydration"),
+  source: z.string(),
+  path: z.array(z.string()).optional(),
+});
+export type HydrationMeta = z.infer<typeof HydrationMetaSchema>;
+
+export const GhostMetaSchema = z.union([SelectorsMetaSchema, ApiMetaSchema, HydrationMetaSchema]);
 export type GhostMeta = z.infer<typeof GhostMetaSchema>;
 
 export const ToolDefSchema = z.object({

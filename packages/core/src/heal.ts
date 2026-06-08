@@ -1,0 +1,252 @@
+import type { CheerioAPI } from "cheerio";
+import type { Element } from "domhandler";
+
+// Self-healing selector cascade, ported from Ghost. When a stored CSS selector
+// breaks (site redesign) we recover the element via a structural-fingerprint
+// cascade instead of failing. This operates purely on a cheerio document so it
+// is deterministic and unit-testable without a browser.
+//
+// Types stay LOCAL here. HealInput is structurally compatible with the shared
+// SelectorSet but stays decoupled on purpose.
+
+// djb2 text hash — ported EXACTLY for cross-tool compatibility with Ghost.
+export function djb2(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(16).padStart(8, "0").slice(0, 8);
+}
+
+export interface Fingerprint {
+  tagPath: string;
+  textHash: string;
+  landmark: string;
+  position: number;
+}
+
+const LANDMARK_TAGS = ["main", "nav", "header", "footer", "aside", "article", "section", "form"];
+const ROLE_TO_TAG: Record<string, string> = {
+  main: "main",
+  navigation: "nav",
+  banner: "header",
+  contentinfo: "footer",
+  complementary: "aside",
+};
+
+function tagOf(el: Element): string {
+  return el.tagName.toLowerCase();
+}
+
+function isElement(node: unknown): node is Element {
+  return !!node && (node as { type?: string }).type === "tag";
+}
+
+// Element.parent is loosely typed (ParentNode | null); return the parent as a
+// real Element when it is one, else undefined. Annotated to avoid TS circular
+// self-reference inference in the ancestor-walking loops below.
+function parentElement(el: Element): Element | undefined {
+  const parent: unknown = el.parent;
+  return isElement(parent) ? parent : undefined;
+}
+
+// Lowercased tag names of the element and up to 4 ancestors, joined by "/"
+// (root-first), e.g. "div/ul/li/a".
+function tagPathOf(el: Element): string {
+  const chain: string[] = [tagOf(el)];
+  let cur: Element | undefined = el;
+  while (chain.length < 5) {
+    const parent = parentElement(cur);
+    if (!parent) break;
+    chain.push(tagOf(parent));
+    cur = parent;
+  }
+  return chain.reverse().join("/");
+}
+
+// Nearest ancestor (incl. self, within 10 hops) that is a landmark tag OR has a
+// mapped ARIA role; else "none".
+function landmarkOf(el: Element): string {
+  let cur: Element | undefined = el;
+  let hops = 0;
+  while (cur && hops < 10) {
+    const tag = tagOf(cur);
+    if (LANDMARK_TAGS.includes(tag)) return tag;
+    const role = (cur.attribs?.role ?? "").trim().toLowerCase();
+    const mapped = ROLE_TO_TAG[role];
+    if (mapped) return mapped;
+    cur = parentElement(cur);
+    hops++;
+  }
+  return "none";
+}
+
+// Index of the element among its parent's children OF THE SAME TAG (0-based;
+// 0 if no parent).
+function positionOf(el: Element): number {
+  const parent = parentElement(el);
+  if (!parent) return 0;
+  const tag = tagOf(el);
+  let idx = 0;
+  for (const child of parent.children) {
+    if (!isElement(child)) continue;
+    if (child === el) return idx;
+    if (tagOf(child) === tag) idx++;
+  }
+  return idx;
+}
+
+export function computeFingerprint($: CheerioAPI, el: Element): Fingerprint {
+  const text = $(el).text().trim().slice(0, 200);
+  return {
+    tagPath: tagPathOf(el),
+    textHash: text ? djb2(text) : "00000000",
+    landmark: landmarkOf(el),
+    position: positionOf(el),
+  };
+}
+
+export function fingerprintString(fp: Fingerprint): string {
+  return `${fp.tagPath}>${fp.textHash}>${fp.landmark}>${fp.position}`;
+}
+
+export function parseFingerprint(s: string): Fingerprint {
+  const [tagPath = "", textHash = "00000000", landmark = "none", position = "0"] = s.split(">");
+  return { tagPath, textHash, landmark, position: Number(position) || 0 };
+}
+
+// Fraction of the last-N tag steps that match, aligned from the leaf.
+function tagPathSimilarity(a: string, b: string): number {
+  const as = a.split("/");
+  const bs = b.split("/");
+  const n = Math.min(as.length, bs.length);
+  if (n === 0) return 0;
+  let matched = 0;
+  for (let i = 1; i <= n; i++) {
+    if (as[as.length - i] === bs[bs.length - i]) matched++;
+  }
+  return matched / n;
+}
+
+function positionScore(candidate: number, stored: number): number {
+  const d = Math.abs(candidate - stored);
+  if (d === 0) return 0.2;
+  if (d <= 3) return 0.2 * (1 - Math.min(d, 4) / 4);
+  return 0;
+}
+
+// Score a candidate element against a stored fingerprint. Weights are
+// load-bearing — match Ghost exactly. Returns 0..1.
+export function scoreCandidate($: CheerioAPI, el: Element, fp: Fingerprint): number {
+  const cand = computeFingerprint($, el);
+  let score = 0;
+  score += tagPathSimilarity(cand.tagPath, fp.tagPath) * 0.3;
+  if (fp.textHash !== "00000000" && cand.textHash === fp.textHash) score += 0.35;
+  if (cand.landmark === fp.landmark) score += 0.15;
+  score += positionScore(cand.position, fp.position);
+  return score;
+}
+
+export type HealStrategy = "by_fingerprint" | "text_match" | "aria_fuzzy" | "sibling_proximity";
+
+export interface HealResult {
+  strategy: HealStrategy;
+  selector: string;
+  confidence: number;
+}
+
+export interface HealInput {
+  primary: { selector: string; method?: string };
+  fallbacks?: { selector: string; method?: string }[];
+  fingerprint?: string;
+  textHint?: string;
+  ariaHint?: string;
+}
+
+// Leading tag of a CSS selector, e.g. "li.item" -> "li", "#id" -> "*".
+function baseTagOf(selector: string): string {
+  const m = selector.trim().match(/^([a-zA-Z][\w-]*)/);
+  return m?.[1] ? m[1].toLowerCase() : "*";
+}
+
+function attr(el: Element, name: string): string | undefined {
+  const v = el.attribs?.[name];
+  return v && v.length ? v : undefined;
+}
+
+// Build a stable selector for a recovered element. Mirrors Ghost's f() helper:
+// prefer #id, then data-* hooks, then aria-label, then a unique class selector,
+// else the bare tag.
+function buildSelector($: CheerioAPI, el: Element): string {
+  const tag = tagOf(el);
+  const id = attr(el, "id");
+  if (id) return `#${id}`;
+  const testid = attr(el, "data-testid");
+  if (testid) return `${tag}[data-testid="${testid}"]`;
+  const dataId = attr(el, "data-id");
+  if (dataId) return `${tag}[data-id="${dataId}"]`;
+  const aria = attr(el, "aria-label");
+  if (aria) return `${tag}[aria-label="${aria}"]`;
+  const cls = (attr(el, "class") ?? "").trim().split(/\s+/).filter(Boolean);
+  if (cls.length) {
+    const sel = `${tag}.${cls.join(".")}`;
+    if ($(sel).length === 1) return sel;
+  }
+  return tag;
+}
+
+export function healSelector($: CheerioAPI, input: HealInput): HealResult | null {
+  const baseTag = baseTagOf(input.primary.selector);
+  // NOTE: cheerio has no visibility/getBoundingClientRect, so every parsed
+  // element is a candidate — we skip the browser-only visibility filter here.
+  // This is the cheerio-vs-browser divergence from Ghost.
+  const candidates = $(baseTag).toArray() as Element[];
+
+  // a) by_fingerprint
+  if (input.fingerprint) {
+    const fp = parseFingerprint(input.fingerprint);
+    let best: Element | null = null;
+    let bestScore = -1;
+    for (const el of candidates) {
+      const score = scoreCandidate($, el, fp);
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    if (best && bestScore >= 0.5) {
+      return {
+        strategy: "by_fingerprint",
+        selector: buildSelector($, best),
+        confidence: Math.min(bestScore * 0.8, 0.65),
+      };
+    }
+  }
+
+  // b) text_match
+  if (input.textHint) {
+    const hint = input.textHint.toLowerCase();
+    for (const el of candidates) {
+      if ($(el).text().toLowerCase().includes(hint)) {
+        return { strategy: "text_match", selector: buildSelector($, el), confidence: 0.8 };
+      }
+    }
+  }
+
+  // c) aria_fuzzy
+  if (input.ariaHint) {
+    const hint = input.ariaHint.toLowerCase();
+    for (const el of candidates) {
+      const aria = (attr(el, "aria-label") ?? "").toLowerCase();
+      if (aria.includes(hint)) {
+        return { strategy: "aria_fuzzy", selector: buildSelector($, el), confidence: 0.85 };
+      }
+    }
+  }
+
+  // d) sibling_proximity
+  const first = candidates[0];
+  if (baseTag !== "*" && first) {
+    return { strategy: "sibling_proximity", selector: buildSelector($, first), confidence: 0.4 };
+  }
+
+  return null;
+}

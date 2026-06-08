@@ -1,0 +1,159 @@
+import { describe, it, expect } from "vitest";
+import * as cheerio from "cheerio";
+import type { Element } from "domhandler";
+import {
+  djb2,
+  computeFingerprint,
+  fingerprintString,
+  parseFingerprint,
+  scoreCandidate,
+  healSelector,
+} from "./heal.js";
+
+describe("djb2", () => {
+  it("returns a stable known 8-hex digest", () => {
+    expect(djb2("hello")).toBe("0f923099");
+    expect(djb2("Save")).toBe("7c8c3f34");
+  });
+  it("always returns 8 hex chars", () => {
+    expect(djb2("")).toMatch(/^[0-9a-f]{8}$/);
+    expect(djb2("a much longer string for hashing")).toMatch(/^[0-9a-f]{8}$/);
+  });
+});
+
+describe("computeFingerprint", () => {
+  it("captures tagPath, textHash, landmark, and position", () => {
+    const $ = cheerio.load(
+      `<main><ul><li><a>$19.99</a></li><li><a>$29.99</a></li></ul></main>`,
+    );
+    const el = $("a").eq(1)[0] as Element;
+    const fp = computeFingerprint($, el);
+    // cheerio auto-wraps fragments in <html><body>; tagPath is the element plus
+    // up to 4 ancestors (root-first), so <body> is the 5th step here.
+    expect(fp.tagPath).toBe("body/main/ul/li/a");
+    expect(fp.textHash).toBe(djb2("$29.99"));
+    expect(fp.landmark).toBe("main");
+    expect(fp.position).toBe(0); // single <a> child of its <li>
+  });
+
+  it("uses '00000000' textHash for empty text", () => {
+    const $ = cheerio.load(`<div><span></span></div>`);
+    const el = $("span")[0] as Element;
+    expect(computeFingerprint($, el).textHash).toBe("00000000");
+  });
+
+  it("resolves landmark via ARIA role mapping", () => {
+    const $ = cheerio.load(`<div role="navigation"><a>Home</a></div>`);
+    const el = $("a")[0] as Element;
+    expect(computeFingerprint($, el).landmark).toBe("nav");
+  });
+
+  it("reports 'none' when no landmark ancestor exists", () => {
+    const $ = cheerio.load(`<div><p><b>hi</b></p></div>`);
+    const el = $("b")[0] as Element;
+    expect(computeFingerprint($, el).landmark).toBe("none");
+  });
+
+  it("position counts same-tag siblings only", () => {
+    const $ = cheerio.load(`<ul><li>a</li><li>b</li><li>c</li></ul>`);
+    const el = $("li").eq(2)[0] as Element;
+    expect(computeFingerprint($, el).position).toBe(2);
+  });
+});
+
+describe("fingerprintString / parseFingerprint", () => {
+  it("round-trips a fingerprint", () => {
+    const fp = { tagPath: "div/ul/li/a", textHash: "0f923099", landmark: "nav", position: 3 };
+    const s = fingerprintString(fp);
+    expect(s).toBe("div/ul/li/a>0f923099>nav>3");
+    expect(parseFingerprint(s)).toEqual(fp);
+  });
+});
+
+describe("scoreCandidate", () => {
+  it("scores an exact structural match near 1", () => {
+    const $ = cheerio.load(`<main><ul><li><a>$29.99</a></li></ul></main>`);
+    const el = $("a")[0] as Element;
+    const fp = computeFingerprint($, el);
+    expect(scoreCandidate($, el, fp)).toBeCloseTo(1, 5);
+  });
+
+  it("does not credit textHash when stored hash is the empty sentinel", () => {
+    const $ = cheerio.load(`<main><a>anything</a></main>`);
+    const el = $("a")[0] as Element;
+    const fp = { tagPath: "main/a", textHash: "00000000", landmark: "main", position: 0 };
+    // tagPath 0.30 + landmark 0.15 + position 0.20 = 0.65 (no 0.35 textHash credit)
+    expect(scoreCandidate($, el, fp)).toBeCloseTo(0.65, 5);
+  });
+});
+
+describe("healSelector", () => {
+  it("recovers via fingerprint when the primary selector is gone", () => {
+    // stored fingerprint was captured when the price lived at main/div/span.price
+    const original = cheerio.load(
+      `<main><div><span class="price">$19.99</span></div></main>`,
+    );
+    const oel = original("span")[0] as Element;
+    const stored = fingerprintString(computeFingerprint(original, oel));
+
+    // site redesign: class renamed, but the structure + text are unchanged
+    const $ = cheerio.load(
+      `<main><div><span class="cost" id="amt">$19.99</span></div></main>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "span.price" },
+      fingerprint: stored,
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("by_fingerprint");
+    expect(r!.selector).toBe("#amt");
+    expect(r!.confidence).toBeGreaterThan(0);
+    expect(r!.confidence).toBeLessThanOrEqual(0.65);
+  });
+
+  it("recovers a button by visible text", () => {
+    const $ = cheerio.load(
+      `<form><button class="x">Cancel</button><button class="y">Save changes</button></form>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "button.submit" },
+      textHint: "Save Changes",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    expect(r!.confidence).toBe(0.8);
+    expect($(r!.selector).text()).toContain("Save changes");
+  });
+
+  it("recovers by aria-label fuzzy match", () => {
+    const $ = cheerio.load(
+      `<nav><a aria-label="Close dialog">x</a><a aria-label="Open user menu">m</a></nav>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "a.menu" },
+      ariaHint: "user menu",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("aria_fuzzy");
+    expect(r!.confidence).toBe(0.85);
+    expect($(r!.selector).attr("aria-label")).toContain("user menu");
+  });
+
+  it("falls back to sibling_proximity when only a base tag is known", () => {
+    const $ = cheerio.load(`<ul><li>a</li><li>b</li></ul>`);
+    const r = healSelector($, { primary: { selector: "li.item" } });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("sibling_proximity");
+    expect(r!.confidence).toBe(0.4);
+  });
+
+  it("returns null when nothing matches and the base tag is '*'", () => {
+    const $ = cheerio.load(`<div>nothing useful here</div>`);
+    const r = healSelector($, {
+      primary: { selector: "#missing" },
+      textHint: "not present",
+      ariaHint: "also missing",
+    });
+    expect(r).toBeNull();
+  });
+});

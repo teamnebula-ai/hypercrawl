@@ -15,13 +15,14 @@ import {
   TemplateSchema,
   type Template,
   type ToolDef,
+  type SelectorsMeta,
   type SelectorSet,
 } from "@hypercrawl/shared";
 import type { AgentResult, ToolCall } from "./types.js";
 import type { ToolType } from "./tools.js";
 
 /** Agent tool name -> the shared Template tool category (extract|click|fill|navigate). */
-const TOOL_TYPE_MAP: Partial<Record<ToolType, ToolDef["_ghost_meta"]["type"]>> = {
+const TOOL_TYPE_MAP: Partial<Record<ToolType, SelectorsMeta["type"]>> = {
   navigate: "navigate",
   read_page: "extract",
   type: "fill",
