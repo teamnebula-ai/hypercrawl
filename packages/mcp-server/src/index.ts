@@ -8,7 +8,7 @@ import {
   acquireData,
   toApiTemplateMeta,
   replayApi as defaultReplayApi,
-  makeLearnApi,
+  makeSinglePassLearn,
   openBrowserRecordingSession,
   type CrawlAction,
   type CapturedRequest,
@@ -60,11 +60,16 @@ export interface ServerDeps {
 }
 
 /**
- * Default production learnApi: open a real recording session, navigate, let the
- * network settle, and distill the data API into a replayable request. Mirrors
+ * Default production one-pass learn: a {fetchHtml, learnApi} pair backed by a
+ * SINGLE recording browser session. fetchHtml renders the page and caches the
+ * captured data API; learnApi distills it from that cache — so learn=true reuses
+ * the one HTML pass instead of double-launching a second browser. A fresh pair is
+ * built per request so its capture cache never leaks across calls. Mirrors
  * defaultRunAgent — browser-touching glue constructed only when not injected.
  */
-const defaultLearnApi = makeLearnApi(() => openBrowserRecordingSession());
+function defaultSinglePassLearn(): ReturnType<typeof makeSinglePassLearn> {
+  return makeSinglePassLearn(() => openBrowserRecordingSession());
+}
 
 export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
 
@@ -147,6 +152,15 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: { url: z.string().url(), needle: z.string().optional(), learn: z.boolean().optional() },
     },
     async ({ url, needle, learn }) => {
+      // For learn=true: an injected learnApi (tests) keeps the explicit two-call
+      // contract; otherwise build a one-pass pair so the single HTML render also
+      // captures the data API — no second browser launch.
+      const onePass = learn && !deps.learnApi ? defaultSinglePassLearn() : null;
+      const learnDeps = learn
+        ? onePass
+          ? { fetchHtml: onePass.fetchHtml, learnApi: onePass.learnApi }
+          : { learnApi: deps.learnApi! }
+        : {};
       const result = await acquireData(url, needle ?? "", {
         replay: deps.replayApi ?? defaultReplayApi,
         fetchHtml: (u) => deps.fetchHtml(u),
@@ -155,7 +169,7 @@ export function createServer(deps: ServerDeps): McpServer {
           return r ? { request: r.meta.request } : null;
         },
         storeApiTemplate: (d, p, req) => deps.registry.upsertApiTemplate(toApiTemplateMeta(d, p, req, () => new Date())),
-        ...(learn ? { learnApi: deps.learnApi ?? defaultLearnApi } : {}),
+        ...learnDeps,
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },

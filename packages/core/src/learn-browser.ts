@@ -15,7 +15,7 @@
  */
 
 import { withDrivablePage, type DrivablePageOptions } from "./browser.js";
-import { recordApiTraffic, type NetworkRecorder, type ResponseEmitter } from "./network.js";
+import { recordApiTraffic, type CapturedResponse, type NetworkRecorder, type ResponseEmitter } from "./network.js";
 import { learnApiFromCaptured } from "./waterfall.js";
 import type { CapturedRequest } from "./api-replay.js";
 
@@ -26,6 +26,8 @@ export interface RecordingHandle {
   navigate: (url: string) => Promise<void>;
   /** Pause to let late XHR/fetch traffic settle into the recorder. */
   settle: (ms: number) => Promise<void>;
+  /** Capture the rendered HTML of the recording page (the same navigation). */
+  content: () => Promise<string>;
   /** Tear down the page/context (and browser when this call launched it). */
   close: () => Promise<void>;
 }
@@ -64,7 +66,8 @@ export function makeLearnApi(
 /**
  * Open a real recording session: a drivable Playwright page with a network
  * recorder attached. Navigation waits for "networkidle" so XHR/fetch APIs have
- * fired by the time the recorder is stopped.
+ * fired by the time the recorder is stopped. `content()` reads the rendered HTML
+ * of that same navigation, so one pass yields both the HTML and the data API.
  */
 export async function openBrowserRecordingSession(opts: DrivablePageOptions = {}): Promise<RecordingHandle> {
   const drivable = await withDrivablePage(opts);
@@ -77,6 +80,49 @@ export async function openBrowserRecordingSession(opts: DrivablePageOptions = {}
     settle: async (ms) => {
       await drivable.page.waitForTimeout(ms);
     },
+    content: () => drivable.page.content(),
     close: drivable.close,
+  };
+}
+
+/** A fetchHtml/learnApi pair that share ONE recording browser pass. */
+export interface SinglePassLearn {
+  /** Fetch rendered HTML via a recording session, caching the captured API traffic. */
+  fetchHtml: (url: string) => Promise<string>;
+  /** Distill the data API from the capture cached by a prior fetchHtml of that URL. */
+  learnApi: (url: string, needle: string) => Promise<CapturedRequest | null>;
+}
+
+/**
+ * Build a one-pass {fetchHtml, learnApi} pair from a session opener. `fetchHtml`
+ * opens ONE recording session: navigate -> settle -> capture HTML -> stop -> cache
+ * the recorded responses keyed by URL, then close. `learnApi` distills a replayable
+ * request from that cached capture WITHOUT opening a second browser — so the
+ * acquisition waterfall learns the data API during its single existing HTML pass
+ * instead of double-launching. learnApi yields null when no fetchHtml ran for the
+ * URL (nothing cached) or when the capture didn't carry the needle.
+ */
+export function makeSinglePassLearn(open: OpenRecordingSession, opts: LearnApiOptions = {}): SinglePassLearn {
+  const settleMs = opts.settleMs ?? 2500;
+  const cache = new Map<string, CapturedResponse[]>();
+  return {
+    fetchHtml: async (url) => {
+      const handle = await open();
+      try {
+        await handle.navigate(url);
+        await handle.settle(settleMs);
+        const html = await handle.content();
+        await handle.recorder.stop();
+        cache.set(url, handle.recorder.captured);
+        return html;
+      } finally {
+        await handle.close();
+      }
+    },
+    learnApi: async (url, needle) => {
+      const captured = cache.get(url);
+      if (!captured) return null;
+      return learnApiFromCaptured(captured, needle);
+    },
   };
 }
