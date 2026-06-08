@@ -148,6 +148,19 @@ export interface InitScriptTarget {
 }
 
 /**
+ * Define a no-op esbuild `__name` helper in page context. Functions passed to
+ * page.evaluate are rewritten by esbuild/tsx with `__name(fn,"fn")` refs that don't exist
+ * in the browser (ReferenceError); an identity `globalThis.__name` lets those serialized
+ * functions run. Production runs via tsx, so this is required for any evaluate-with-named-
+ * function (e.g. the agent's read_page snapshot). Guarded no-op on a target lacking
+ * addInitScript (test fakes).
+ */
+export async function applyEvalShim(target: InitScriptTarget | undefined): Promise<void> {
+  if (!target || typeof target.addInitScript !== "function") return;
+  await target.addInitScript("globalThis.__name=globalThis.__name||function(f){return f};");
+}
+
+/**
  * Whether stealth is enabled. An explicit `option` wins; otherwise `HYPERCRAWL_STEALTH`
  * ("0"/"false"/"" disables); default ON so the engine reaches hard-defended front ends
  * out of the box.

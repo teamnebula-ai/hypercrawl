@@ -173,6 +173,8 @@ async function runDriver(
       const png = await driver.screenshot();
       return { text: "screenshot captured", screenshotBase64: png };
     }
+    case "solve_captcha":
+      return driver.solveCaptcha();
     case "finish":
       // finish does not touch the driver; handled by the loop directly.
       return {};

@@ -210,6 +210,7 @@ describe("agentCmd", () => {
       async switchTab() { return {}; },
       async readPage() { return { ...snap, url }; },
       async screenshot() { return ""; },
+      async solveCaptcha() { return { text: "no solvable captcha detected on this page" }; },
       currentUrl() { return url; },
     };
     return { driver, get navigations() { return navigations; }, get url() { return url; } };

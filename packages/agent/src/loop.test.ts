@@ -139,6 +139,10 @@ class FakeDriver implements PageDriver {
     this.calls.push({ method: "screenshot" });
     return "PNGPNG";
   }
+  async solveCaptcha(): Promise<DriverResult> {
+    this.calls.push({ method: "solveCaptcha" });
+    return { text: "no solvable captcha detected on this page" };
+  }
   currentUrl(): string {
     return this.url;
   }
@@ -232,6 +236,22 @@ describe("runAgent", () => {
     expect(driver.calls.some((c) => c.method === "navigate")).toBe(true);
     // read_page ran
     expect(driver.calls.some((c) => c.method === "readPage")).toBe(true);
+  });
+
+  it("dispatches a solve_captcha tool call to the driver", async () => {
+    const model = new FakeModel([
+      turn([call("solve_captcha", {})]),
+      turn([call("finish", { data: { ok: true } })]),
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const result = await runAgent(baseConfig(), { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(driver.calls.some((c) => c.method === "solveCaptcha")).toBe(true);
+    // the driver's result text was surfaced back to the model as a tool_result
+    const step = result.transcript[0];
+    expect(step?.results[0]?.driver?.text).toContain("captcha");
   });
 
   it("triggers one corrective retry then schema_invalid on persistent mismatch", async () => {
