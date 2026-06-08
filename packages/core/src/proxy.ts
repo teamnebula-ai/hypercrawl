@@ -48,3 +48,74 @@ export class ProxyPool {
     s.trippedAt = null;
   }
 }
+
+/**
+ * Playwright's per-context proxy shape. `server` carries scheme+host+port only;
+ * credentials are separate (Playwright rejects creds embedded in `server`).
+ */
+export interface PlaywrightProxy {
+  server: string;
+  username?: string;
+  password?: string;
+}
+
+/**
+ * Parse a proxy URL (`http`/`https`/`socks5`, optional `user:pass@`) into Playwright's
+ * proxy shape. Residential-proxy credentials frequently contain reserved characters,
+ * so userinfo is URL-decoded. Returns undefined for empty/unparseable input.
+ */
+export function parseProxyUrl(url: string | undefined): PlaywrightProxy | undefined {
+  if (!url) return undefined;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (!u.host) return undefined;
+  const proxy: PlaywrightProxy = { server: `${u.protocol}//${u.host}` };
+  if (u.username) proxy.username = decodeURIComponent(u.username);
+  if (u.password) proxy.password = decodeURIComponent(u.password);
+  return proxy;
+}
+
+// Module-level rotation pool for HYPERCRAWL_PROXIES, rebuilt when the list changes so
+// round-robin state persists across fetches in a process.
+let envPool: ProxyPool | undefined;
+let envPoolKey = "";
+
+/** Test seam: reset the cached env rotation pool. */
+export function __resetEnvProxyPool(): void {
+  envPool = undefined;
+  envPoolKey = "";
+}
+
+/**
+ * Pick the next proxy URL from the environment: a single `HYPERCRAWL_PROXY`, or the
+ * next entry of a comma-separated `HYPERCRAWL_PROXIES` rotation pool (round-robin with
+ * the same circuit-breaking as {@link ProxyPool}). Returns undefined when neither is set.
+ */
+export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const single = env.HYPERCRAWL_PROXY?.trim();
+  if (single) return single;
+  const list = env.HYPERCRAWL_PROXIES?.trim();
+  if (!list) return undefined;
+  if (envPoolKey !== list) {
+    envPool = new ProxyPool(
+      list
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    envPoolKey = list;
+  }
+  return envPool?.next();
+}
+
+/** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */
+export function resolveProxyUrl(
+  explicit: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return explicit ?? nextEnvProxy(env);
+}
