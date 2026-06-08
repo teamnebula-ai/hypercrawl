@@ -1,6 +1,23 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 
 /**
+ * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
+ * When `HYPERCRAWL_BROWSER_NOSANDBOX` is set to any non-empty value, appends
+ * `--no-sandbox` and `--disable-dev-shm-usage` so chromium can launch without a
+ * user namespace sandbox. Accepts a `base` list so callers can merge with their
+ * own args; pure and injectable for unit tests.
+ */
+export function serverBrowserArgs(
+  env: Record<string, string | undefined> = process.env,
+  base: string[] = [],
+): string[] {
+  if (env.HYPERCRAWL_BROWSER_NOSANDBOX) {
+    return [...base, "--no-sandbox", "--disable-dev-shm-usage"];
+  }
+  return base.length ? [...base] : [];
+}
+
+/**
  * Structural shape of a Playwright storageState (authed session).
  * Defined locally so core never depends on cli for the cookie/session types.
  */
@@ -73,7 +90,8 @@ export interface FetchOptions {
 }
 
 export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: LaunchOptions): Promise<T> {
-  const browser = await chromium.launch({ headless: true, ...launch });
+  const args = serverBrowserArgs(process.env, launch?.args ?? []);
+  const browser = await chromium.launch({ headless: true, ...launch, args });
   try {
     return await fn(browser);
   } finally {
@@ -167,7 +185,8 @@ export interface DrivablePage {
  */
 export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
   const ownsBrowser = !opts.browser;
-  const browser = opts.browser ?? (await chromium.launch({ headless: true, ...opts.launch }));
+  const launchArgs = serverBrowserArgs(process.env, opts.launch?.args ?? []);
+  const browser = opts.browser ?? (await chromium.launch({ headless: true, ...opts.launch, args: launchArgs }));
   try {
     const context = await browser.newContext(buildContextOptions(opts));
     const page = await context.newPage();
