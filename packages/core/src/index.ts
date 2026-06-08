@@ -13,3 +13,4 @@ export * from "./heal.js";
 export * from "./waterfall.js";
 export * from "./learn-browser.js";
 export * from "./stealth.js";
+export * from "./escalate.js";

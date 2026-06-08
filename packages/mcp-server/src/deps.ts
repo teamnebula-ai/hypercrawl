@@ -12,7 +12,7 @@
 
 import { openDb, Registry } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
-import { fetchRenderedHtml } from "@hypercrawl/core";
+import { fetchRenderedHtml, fetchWithEscalation } from "@hypercrawl/core";
 import { createAnthropicClient, generateTemplate } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 
@@ -39,8 +39,18 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const registry = opts.registry ?? new Registry(openDb(cfg.dbPath));
   const apiKey = env.ANTHROPIC_API_KEY;
 
+  // Production fetcher: direct first, then escalate ONCE through the residential proxy
+  // (HYPERCRAWL_RESIDENTIAL_PROXY) only when the direct result looks blocked. An injected
+  // fetchHtml (tests) is used verbatim — no escalation wrapping.
   const fetchHtml: ServerDeps["fetchHtml"] =
-    opts.fetchHtml ?? ((u, fopts) => fetchRenderedHtml(u, fopts));
+    opts.fetchHtml ??
+    (async (u, fopts) => {
+      const r = await fetchWithEscalation(u, {
+        fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
+        env,
+      });
+      return r.html;
+    });
 
   const generate: ServerDeps["generate"] | undefined =
     opts.generate ??
