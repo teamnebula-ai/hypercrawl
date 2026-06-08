@@ -2,6 +2,7 @@ import { chromium, type Browser, type LaunchOptions, type Page } from "playwrigh
 import { applyStealth, type InitScriptTarget } from "./stealth.js";
 import { parseProxyUrl, resolveProxyUrl } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
+import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 
 /**
  * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
@@ -95,6 +96,9 @@ export interface FetchOptions {
   solveChallenge?: boolean;
   /** Max time to wait for a JS challenge to resolve (ms, default 20000). */
   challengeTimeoutMs?: number;
+  /** Opt-in PAID visible-CAPTCHA solving (reCAPTCHA/hCaptcha/Turnstile) via the configured
+   *  solver (HYPERCRAWL_CAPTCHA_API_KEY). Off by default — each solve costs money. */
+  solveCaptcha?: boolean;
   /**
    * Inject a pre-constructed Browser (e.g. a fake in tests). When omitted, a real
    * chromium browser is launched and closed automatically.
@@ -220,6 +224,24 @@ async function withContextPage<T>(
       enabled: opts.solveChallenge,
       ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
     });
+    // Opt-in PAID captcha solving: only when explicitly requested AND a solver key is set.
+    // solveCaptchaOnPage no-ops when no captcha is present, so a non-captcha page costs nothing.
+    if (opts.solveCaptcha) {
+      const solver = solverFromEnv();
+      if (solver) {
+        try {
+          const res = await solveCaptchaOnPage(page as unknown as SolvablePage, solver);
+          if (res.solved) {
+            await (page as unknown as SolvablePage).evaluate(buildAdvanceExpression());
+            await waitForChallengeResolved(page as unknown as ChallengePage, {
+              ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
+            });
+          }
+        } catch {
+          // best-effort — fall through and capture whatever we have
+        }
+      }
+    }
     return await capture(page);
   } finally {
     await context.close();
