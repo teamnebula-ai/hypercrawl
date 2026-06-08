@@ -160,10 +160,8 @@ export function solverFromEnv(env: NodeJS.ProcessEnv = process.env, fetchImpl?: 
 export interface SolvablePage {
   content(): Promise<string>;
   url(): string;
-  evaluate(
-    fn: (arg: { type: CaptchaType; token: string }) => void,
-    arg: { type: CaptchaType; token: string },
-  ): Promise<unknown>;
+  /** Evaluate a JS expression string in page context (Playwright's string overload). */
+  evaluate(expression: string): Promise<unknown>;
 }
 
 export interface SolveOnPageResult {
@@ -172,32 +170,33 @@ export interface SolveOnPageResult {
 }
 
 /**
- * Browser-page script that injects a solved token into the captcha's response field(s) so
- * the page's own form can submit. Runs in page context. Serialized by Playwright; written
- * as a normal function for readability.
+ * Page-context injector, kept as a STRING (not a TS function passed to evaluate) on purpose:
+ * bundlers like esbuild/tsx rewrite named functions with helper refs (e.g. `__name`) that
+ * don't exist in the browser, which breaks Playwright's function serialization. A plain
+ * string expression is bundler-proof. Sets the captcha's response field(s) so the page's
+ * own form can submit.
  */
-function injectToken(arg: { type: CaptchaType; token: string }): void {
-  const { type, token } = arg;
-  // Runs in page context. `document` is the page DOM; typed loosely so this Node-target
-  // package compiles without pulling in the whole DOM lib.
-  const doc = (globalThis as unknown as {
-    document?: { querySelectorAll(s: string): { forEach(cb: (el: { value: string }) => void): void } };
-  }).document;
-  if (!doc) return;
-  const setVal = (selector: string): void => {
-    doc.querySelectorAll(selector).forEach((el) => {
-      el.value = token;
-    });
-  };
-  if (type === "recaptcha-v2" || type === "recaptcha-v3") {
-    setVal('textarea[name="g-recaptcha-response"]');
-    setVal("#g-recaptcha-response");
-  } else if (type === "hcaptcha") {
-    setVal('textarea[name="h-captcha-response"]');
-    setVal('textarea[name="g-recaptcha-response"]'); // hCaptcha also populates this
-  } else if (type === "turnstile") {
-    setVal('input[name="cf-turnstile-response"]');
-  }
+const INJECT_SRC = `function(arg){
+  var token = arg.token, type = arg.type;
+  function setVal(sel){ var n = document.querySelectorAll(sel); for (var i=0;i<n.length;i++){ n[i].value = token; } }
+  if (type === "recaptcha-v2" || type === "recaptcha-v3") { setVal('textarea[name="g-recaptcha-response"]'); setVal("#g-recaptcha-response"); }
+  else if (type === "hcaptcha") { setVal('textarea[name="h-captcha-response"]'); setVal('textarea[name="g-recaptcha-response"]'); }
+  else if (type === "turnstile") { setVal('input[name="cf-turnstile-response"]'); }
+}`;
+
+/** Build the page.evaluate() expression string that injects `token` for `type`. */
+export function buildInjectExpression(type: CaptchaType, token: string): string {
+  return `(${INJECT_SRC})(${JSON.stringify({ type, token })})`;
+}
+
+/**
+ * Best-effort page expression to ADVANCE after a token injection: click a submit control,
+ * else submit the nearest form. Generic across form-based captcha pages (verified on the
+ * reCAPTCHA-v2 demo); callback-only widgets may resolve without this. Kept as a string for
+ * the same bundler-proofing reason as the injector.
+ */
+export function buildAdvanceExpression(): string {
+  return `(function(){var b=document.querySelector('button[type=submit],input[type=submit],#recaptcha-demo-submit');if(b){b.click();return;}var f=document.querySelector('form');if(f){try{f.submit();}catch(e){}}})()`;
 }
 
 /**
@@ -211,6 +210,6 @@ export async function solveCaptchaOnPage(page: SolvablePage, solver: CaptchaSolv
   if (!challenge || !challenge.sitekey) return { solved: false };
 
   const token = await solver.solve({ type: challenge.type, sitekey: challenge.sitekey, url: page.url() });
-  await page.evaluate(injectToken, { type: challenge.type, token });
+  await page.evaluate(buildInjectExpression(challenge.type, token));
   return { solved: true, type: challenge.type };
 }

@@ -79,14 +79,14 @@ describe("solverFromEnv", () => {
 });
 
 describe("solveCaptchaOnPage", () => {
-  function fakePage(html: string): SolvablePage & { evals: { fn: unknown; arg: unknown }[] } {
-    const evals: { fn: unknown; arg: unknown }[] = [];
+  function fakePage(html: string): SolvablePage & { evals: string[] } {
+    const evals: string[] = [];
     return {
       evals,
       content: async () => html,
       url: () => "https://target.test/login",
-      evaluate: (async (fn: unknown, arg: unknown) => {
-        evals.push({ fn, arg });
+      evaluate: (async (expr: string) => {
+        evals.push(expr);
       }) as SolvablePage["evaluate"],
     };
   }
@@ -97,9 +97,10 @@ describe("solveCaptchaOnPage", () => {
     const r = await solveCaptchaOnPage(page, solver);
     expect(r).toEqual({ solved: true, type: "hcaptcha" });
     expect(solver.solve).toHaveBeenCalledWith({ type: "hcaptcha", sitekey: "hc-1", url: "https://target.test/login" });
-    // a token was injected via page.evaluate
+    // a token was injected via a page.evaluate(string) expression (bundler-proof, no fn ref)
     expect(page.evals.length).toBe(1);
-    expect(page.evals[0]!.arg).toMatchObject({ type: "hcaptcha", token: "HC-TOKEN" });
+    expect(page.evals[0]!).toContain("HC-TOKEN");
+    expect(page.evals[0]!).toContain("h-captcha-response");
   });
 
   it("no-ops (solved:false) when there is no captcha", async () => {
