@@ -20,6 +20,21 @@ describe("fetchRenderedHtml", () => {
     expect(html).toContain("rendered");
   }, 30000);
 
+  it("masks navigator.webdriver via the stealth layer (real browser)", async () => {
+    // Headless Chromium reports navigator.webdriver === true; the stealth init script
+    // must make it undefined so bot detectors don't fingerprint the headless flag.
+    const file = join(dir, "wd.html");
+    writeFileSync(
+      file,
+      `<html><body><div id="wd"></div><script>document.getElementById('wd').textContent='wd='+String(navigator.webdriver)</script></body></html>`,
+    );
+    const on = await fetchRenderedHtml(pathToFileURL(file).href);
+    expect(on).toContain("wd=undefined");
+    // With stealth explicitly off, the headless flag is visible again.
+    const off = await fetchRenderedHtml(pathToFileURL(file).href, { stealth: false });
+    expect(off).toContain("wd=true");
+  }, 30000);
+
   it("routes through newContext seeded with storageState when provided", async () => {
     const page = {
       goto: vi.fn().mockResolvedValue(undefined),
