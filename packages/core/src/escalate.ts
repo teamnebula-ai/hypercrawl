@@ -26,6 +26,8 @@ const BLOCK_MARKERS = [
   "you don't have permission to access", // Akamai
   "request unsuccessful. incapsula", // Imperva/Incapsula
   "datadome", // DataDome
+  "gokuprops", // AWS WAF challenge SDK
+  "awswafcookie", // AWS WAF challenge
   "captcha",
   "are you a human",
   "enable js and cookies",

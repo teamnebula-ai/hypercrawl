@@ -1,6 +1,7 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { applyStealth, type InitScriptTarget } from "./stealth.js";
 import { parseProxyUrl, resolveProxyUrl } from "./proxy.js";
+import { looksBlocked } from "./escalate.js";
 
 /**
  * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
@@ -89,11 +90,65 @@ export interface FetchOptions {
   /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
    *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
   proxy?: string;
+  /** Wait for an in-browser JS challenge (AWS WAF / Cloudflare) to self-solve before
+   *  capturing. Default on; set false to capture immediately. */
+  solveChallenge?: boolean;
+  /** Max time to wait for a JS challenge to resolve (ms, default 20000). */
+  challengeTimeoutMs?: number;
   /**
    * Inject a pre-constructed Browser (e.g. a fake in tests). When omitted, a real
    * chromium browser is launched and closed automatically.
    */
   browser?: Browser;
+}
+
+/** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
+export interface ChallengePage {
+  content(): Promise<string>;
+  waitForTimeout(ms: number): Promise<void>;
+}
+
+export interface ChallengeOptions {
+  /** Default true. When false, returns the current content without waiting. */
+  enabled?: boolean;
+  /** Max total wait (ms, default 20000). */
+  timeoutMs?: number;
+  /** Poll interval (ms, default 1500). */
+  intervalMs?: number;
+  /** Injectable clock for tests. */
+  now?: () => number;
+}
+
+export interface ChallengeResult {
+  solved: boolean;
+  html: string;
+}
+
+/**
+ * Many sites (AWS WAF, Cloudflare managed-challenge) serve a tiny JS proof-of-work
+ * interstitial first; a real browser runs it, earns a token cookie, and reloads to the
+ * real page. Capturing at domcontentloaded grabs the interstitial. This polls the page
+ * content until it no longer {@link looksBlocked} (the challenge resolved) or the budget
+ * elapses. Near-zero cost on normal pages: one content() read, not blocked, return.
+ */
+export async function waitForChallengeResolved(
+  page: ChallengePage,
+  opts: ChallengeOptions = {},
+): Promise<ChallengeResult> {
+  let html = await page.content();
+  if (opts.enabled === false) return { solved: !looksBlocked(html), html };
+  if (!looksBlocked(html)) return { solved: true, html };
+
+  const timeoutMs = opts.timeoutMs ?? 20000;
+  const intervalMs = opts.intervalMs ?? 1500;
+  const now = opts.now ?? Date.now;
+  const start = now();
+  while (now() - start < timeoutMs) {
+    await page.waitForTimeout(intervalMs);
+    html = await page.content();
+    if (!looksBlocked(html)) return { solved: true, html };
+  }
+  return { solved: false, html };
 }
 
 export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: LaunchOptions): Promise<T> {
@@ -160,6 +215,11 @@ async function withContextPage<T>(
     if (opts.actions?.length) {
       await runActions(page as unknown as ActionablePage, opts.actions);
     }
+    // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before capturing.
+    await waitForChallengeResolved(page as unknown as ChallengePage, {
+      enabled: opts.solveChallenge,
+      ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
+    });
     return await capture(page);
   } finally {
     await context.close();
