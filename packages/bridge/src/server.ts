@@ -55,7 +55,40 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
     ws.on("close", () => { if (current === ws) current = null; });
   });
 
-  await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+  // Wait for the bind, but degrade gracefully if the port is already taken.
+  // The bridge is an optional browser-extension channel; a port collision
+  // (stale process, second session, or an MCP reconnect racing the old
+  // child's teardown) must NOT take down the MCP stdio server that shares
+  // this process. Before this guard, an unhandled EADDRINUSE 'error' event
+  // crashed serve outright and surfaced to the client as a -32000 failure.
+  const bound = await new Promise<boolean>((resolve, reject) => {
+    wss.once("listening", () => resolve(true));
+    wss.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EADDRINUSE") {
+        // stderr only — stdout carries the MCP JSON-RPC stream.
+        console.error(`[hypercrawl] bridge port ${opts.port} already in use; running without browser bridge`);
+        resolve(false);
+      } else {
+        reject(err);
+      }
+    });
+  });
+
+  if (!bound) {
+    wss.close();
+    return {
+      port: opts.port,
+      callExtension<T>(): Promise<T> {
+        return Promise.reject(new Error("bridge_unavailable: port in use by another instance"));
+      },
+      stop: () => Promise.resolve(),
+    };
+  }
+
+  // Keep a persistent error handler so a post-bind socket error can't crash
+  // the stdio MCP process either — same failure class as the bind race above.
+  wss.on("error", (err) => console.error(`[hypercrawl] bridge server error: ${(err as Error).message}`));
+
   const addr = wss.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
 

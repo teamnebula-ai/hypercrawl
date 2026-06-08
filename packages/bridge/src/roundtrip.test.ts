@@ -42,6 +42,17 @@ describe("bridge", () => {
     expect(res).toEqual([{ name: "ext", value: "x", domain: "github.com", path: "/" }]);
   });
 
+  it("degrades gracefully when the port is already in use", async () => {
+    const first = await startBridgeServer({ port: 0, handlers: {} });
+    stops.push(first.stop);
+    // A second instance on the same port must NOT crash the process — the
+    // bridge is optional, so it degrades to an unavailable stub instead.
+    const second = await startBridgeServer({ port: first.port, handlers: {} });
+    stops.push(second.stop);
+    expect(second.port).toBe(first.port);
+    await expect(second.callExtension({ type: "ping" })).rejects.toThrow(/bridge_unavailable/);
+  });
+
   it("propagates handler errors as bridge errors", async () => {
     const srv = await startBridgeServer({
       port: 0,
