@@ -1,5 +1,6 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { applyStealth, type InitScriptTarget } from "./stealth.js";
+import { parseProxyUrl, resolveProxyUrl } from "./proxy.js";
 
 /**
  * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
@@ -85,6 +86,9 @@ export interface FetchOptions {
   actions?: CrawlAction[];
   /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
   stealth?: boolean;
+  /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
+   *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
+  proxy?: string;
   /**
    * Inject a pre-constructed Browser (e.g. a fake in tests). When omitted, a real
    * chromium browser is launched and closed automatically.
@@ -113,12 +117,18 @@ export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: La
 function buildContextOptions(opts: {
   userAgent?: string;
   storageState?: StorageState | unknown;
+  proxy?: string;
 }): Parameters<Browser["newContext"]>[0] {
+  // Route through a residential/rotating proxy when one is configured (explicit option
+  // or HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env) so requests don't originate from a
+  // flagged datacenter IP. No proxy key is added when none resolves.
+  const proxy = parseProxyUrl(resolveProxyUrl(opts.proxy));
   return {
     userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
     locale: "en-US",
     viewport: { width: 1366, height: 900 },
     extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    ...(proxy ? { proxy } : {}),
     ...(opts.storageState ? { storageState: opts.storageState } : {}),
   } as Parameters<Browser["newContext"]>[0];
 }
@@ -173,6 +183,9 @@ export interface DrivablePageOptions {
   storageState?: StorageState | unknown;
   /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
   stealth?: boolean;
+  /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
+   *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
+  proxy?: string;
 }
 
 /** A live, caller-owned drivable page plus a teardown handle. */

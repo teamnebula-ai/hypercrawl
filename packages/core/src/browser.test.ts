@@ -65,6 +65,48 @@ describe("fetchRenderedHtml", () => {
     expect((context.close as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
   });
 
+  it("routes the context through an explicit proxy (server + credentials split out)", async () => {
+    const page = {
+      goto: vi.fn().mockResolvedValue(undefined),
+      content: vi.fn().mockResolvedValue("<html>via-proxy</html>"),
+    };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue(context),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Browser;
+
+    const html = await fetchRenderedHtml("https://example.com", {
+      proxy: "http://resi:p%40ss@gw.residential.io:8080",
+      browser,
+    });
+
+    expect(html).toBe("<html>via-proxy</html>");
+    expect((browser.newContext as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        proxy: { server: "http://gw.residential.io:8080", username: "resi", password: "p@ss" },
+      }),
+    );
+  });
+
+  it("adds no proxy to the context when none is configured", async () => {
+    const page = {
+      goto: vi.fn().mockResolvedValue(undefined),
+      content: vi.fn().mockResolvedValue("<html>ok</html>"),
+    };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue(context),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Browser;
+
+    await fetchRenderedHtml("https://example.com", { browser });
+    const passed = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(passed).not.toHaveProperty("proxy");
+  });
+
   it("sends a realistic (non-headless) User-Agent by default", async () => {
     const page = {
       goto: vi.fn().mockResolvedValue(undefined),
