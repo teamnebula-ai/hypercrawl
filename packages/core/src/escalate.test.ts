@@ -1,0 +1,70 @@
+import { describe, it, expect, vi } from "vitest";
+import { looksBlocked, fetchWithEscalation } from "./escalate.js";
+
+describe("looksBlocked", () => {
+  it("flags anti-bot challenge markers", () => {
+    expect(looksBlocked("<html><title>Just a moment...</title><body>checking your browser</body></html>")).toBe(true);
+    expect(looksBlocked("<html>Pardon Our Interruption</html>")).toBe(true);
+    expect(looksBlocked("<html>Please enable JS and cookies to continue</html>")).toBe(true);
+    expect(looksBlocked("<html>Access Denied</html>")).toBe(true);
+    expect(looksBlocked("<html><div id='px-captcha'></div></html>")).toBe(true);
+  });
+
+  it("flags blocking HTTP status codes", () => {
+    expect(looksBlocked("<html><h1>real</h1></html>", 403)).toBe(true);
+    expect(looksBlocked("<html><h1>real</h1></html>", 429)).toBe(true);
+    expect(looksBlocked("<html><h1>real</h1></html>", 503)).toBe(true);
+  });
+
+  it("flags a tiny contentless stub (the IMDb-style challenge page)", () => {
+    // Small body, no heading, no structured data — a challenge stub, not a real page.
+    expect(looksBlocked("<html><head></head><body><script>x()</script></body></html>")).toBe(true);
+  });
+
+  it("passes a small BUT content-bearing page (has an h1 / structured data)", () => {
+    expect(looksBlocked("<html><body><h1>Hello</h1></body></html>")).toBe(false);
+    expect(looksBlocked(`<html><body><script type="application/ld+json">{"a":1}</script></body></html>`)).toBe(false);
+  });
+
+  it("passes a normal large page", () => {
+    expect(looksBlocked("<html><body><main>" + "x".repeat(5000) + "</main></body></html>", 200)).toBe(false);
+  });
+});
+
+describe("fetchWithEscalation", () => {
+  it("returns the direct fetch when it is not blocked (no proxy used)", async () => {
+    const fetchHtml = vi.fn(async (_u: string, _p?: string) => "<html><h1>ok</h1></html>");
+    const r = await fetchWithEscalation("https://x.com", { fetchHtml, residentialProxy: "http://resi" });
+    expect(r).toEqual({ html: "<html><h1>ok</h1></html>", escalated: false, blocked: false });
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+    expect(fetchHtml).toHaveBeenCalledWith("https://x.com", undefined);
+  });
+
+  it("retries through the residential proxy when the direct fetch looks blocked", async () => {
+    const fetchHtml = vi
+      .fn<(u: string, p?: string) => Promise<string>>()
+      .mockResolvedValueOnce("<html>Just a moment...</html>")
+      .mockResolvedValueOnce("<html><body><h1>real content</h1></body></html>");
+    const r = await fetchWithEscalation("https://x.com", { fetchHtml, residentialProxy: "http://resi:1" });
+    expect(r.escalated).toBe(true);
+    expect(r.blocked).toBe(false);
+    expect(r.html).toContain("real content");
+    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://x.com", undefined);
+    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://x.com", "http://resi:1");
+  });
+
+  it("does not escalate when blocked but no residential proxy is configured", async () => {
+    const fetchHtml = vi.fn(async () => "<html>Access Denied</html>");
+    const r = await fetchWithEscalation("https://x.com", { fetchHtml });
+    expect(r).toEqual({ html: "<html>Access Denied</html>", escalated: false, blocked: true });
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports blocked:true when even the residential retry is blocked (IMDb-class), without a third attempt", async () => {
+    const fetchHtml = vi.fn(async () => "<html>Pardon Our Interruption</html>");
+    const r = await fetchWithEscalation("https://imdb.com", { fetchHtml, residentialProxy: "http://resi:1" });
+    expect(r.escalated).toBe(true);
+    expect(r.blocked).toBe(true);
+    expect(fetchHtml).toHaveBeenCalledTimes(2);
+  });
+});
