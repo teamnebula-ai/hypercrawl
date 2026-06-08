@@ -16,7 +16,7 @@ describe("fetchRenderedHtml", () => {
       file,
       `<html><body><div id="x">orig</div><script>document.getElementById('x').textContent='rendered'</script></body></html>`,
     );
-    const html = await fetchRenderedHtml(pathToFileURL(file).href);
+    const html = await fetchRenderedHtml(pathToFileURL(file).href, { solveChallenge: false });
     expect(html).toContain("rendered");
   }, 30000);
 
@@ -28,10 +28,10 @@ describe("fetchRenderedHtml", () => {
       file,
       `<html><body><div id="wd"></div><script>document.getElementById('wd').textContent='wd='+String(navigator.webdriver)</script></body></html>`,
     );
-    const on = await fetchRenderedHtml(pathToFileURL(file).href);
+    const on = await fetchRenderedHtml(pathToFileURL(file).href, { solveChallenge: false });
     expect(on).toContain("wd=undefined");
     // With stealth explicitly off, the headless flag is visible again.
-    const off = await fetchRenderedHtml(pathToFileURL(file).href, { stealth: false });
+    const off = await fetchRenderedHtml(pathToFileURL(file).href, { stealth: false, solveChallenge: false });
     expect(off).toContain("wd=true");
   }, 30000);
 
@@ -54,6 +54,7 @@ describe("fetchRenderedHtml", () => {
     const html = await fetchRenderedHtml("https://example.com", {
       storageState,
       browser,
+      solveChallenge: false,
     });
 
     expect(html).toBe("<html>authed</html>");
@@ -80,6 +81,7 @@ describe("fetchRenderedHtml", () => {
     const html = await fetchRenderedHtml("https://example.com", {
       proxy: "http://resi:p%40ss@gw.residential.io:8080",
       browser,
+      solveChallenge: false,
     });
 
     expect(html).toBe("<html>via-proxy</html>");
@@ -102,7 +104,7 @@ describe("fetchRenderedHtml", () => {
       close: vi.fn().mockResolvedValue(undefined),
     } as unknown as Browser;
 
-    await fetchRenderedHtml("https://example.com", { browser });
+    await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
     const passed = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(passed).not.toHaveProperty("proxy");
   });
@@ -119,7 +121,7 @@ describe("fetchRenderedHtml", () => {
       close: vi.fn().mockResolvedValue(undefined),
     } as unknown as Browser;
 
-    await fetchRenderedHtml("https://example.com", { browser });
+    await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
 
     const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(opts.userAgent).toMatch(/Chrome\/\d/);
