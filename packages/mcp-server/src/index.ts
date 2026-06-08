@@ -1,6 +1,18 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { htmlToMarkdown, runExtractTool, withDrivablePage, type CrawlAction } from "@hypercrawl/core";
+import {
+  htmlToMarkdown,
+  runExtractTool,
+  extractPageData,
+  withDrivablePage,
+  acquireData,
+  toApiTemplateMeta,
+  replayApi as defaultReplayApi,
+  makeLearnApi,
+  openBrowserRecordingSession,
+  type CrawlAction,
+  type CapturedRequest,
+} from "@hypercrawl/core";
 import {
   ALL_TOOL_TYPES,
   createAnthropicAgentModel,
@@ -33,7 +45,26 @@ export interface ServerDeps {
    * are constructed and a chromium page is launched + torn down per call.
    */
   runAgent?: (config: AgentRunConfig) => Promise<AgentResult>;
+  /**
+   * Replay a stored API request for the hypercrawl_data waterfall fast path.
+   * Injectable for tests (a fake avoids any network); defaults to core's replayApi.
+   */
+  replayApi?: typeof defaultReplayApi;
+  /**
+   * Learn a page's data API by opening a recording browser pass. Injectable for
+   * tests (a fake avoids any browser); when omitted, a real recording session
+   * (withDrivablePage + recordApiTraffic) is opened. Only invoked by hypercrawl_data
+   * when called with learn=true.
+   */
+  learnApi?: (url: string, needle: string) => Promise<CapturedRequest | null>;
 }
+
+/**
+ * Default production learnApi: open a real recording session, navigate, let the
+ * network settle, and distill the data API into a replayable request. Mirrors
+ * defaultRunAgent — browser-touching glue constructed only when not injected.
+ */
+const defaultLearnApi = makeLearnApi(() => openBrowserRecordingSession());
 
 export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
 
@@ -78,19 +109,55 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description:
         "Fetch a URL (rendered) and return LLM-ready markdown. For SPA/search portals, " +
-        "pass waitUntil='networkidle' and actions (click/fill/wait) to drive the page before capture.",
+        "pass waitUntil='networkidle' and actions (click/fill/wait) to drive the page before capture. " +
+        "Pass includeData=true to also surface the data BEHIND the page — embedded JSON payloads " +
+        "and detected frameworks — as a structured JSON block (ignored when format='html').",
       inputSchema: {
         url: z.string().url(),
         format: z.enum(["markdown", "html"]).optional(),
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
         actions: z.array(actionSchema).optional(),
+        includeData: z.boolean().optional(),
       },
     },
-    async ({ url, format, waitUntil, actions }) => {
+    async ({ url, format, waitUntil, actions, includeData }) => {
       const html = await deps.fetchHtml(url, { waitUntil, actions: actions as CrawlAction[] | undefined });
-      const out = format === "html" ? html : htmlToMarkdown(html);
       deps.registry.recordRequest(new URL(url).hostname, "ok");
+      if (includeData && format !== "html") {
+        const { markdown, embedded, frameworks, dataHints } = extractPageData(html);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ markdown, embedded, frameworks, dataHints }, null, 2) }],
+        };
+      }
+      const out = format === "html" ? html : htmlToMarkdown(html);
       return { content: [{ type: "text" as const, text: out }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_data",
+    {
+      description:
+        "Acquire the DATA behind a page via the three-tier waterfall: (1) browserless replay of a " +
+        "learned API template, (2) hydration (structured JSON embedded in the rendered HTML), " +
+        "(3) markdown floor. Pass `needle` (a substring you expect in the data) to target the right " +
+        "payload. Returns the structured AcquireResult {source, data?, embedded?, markdown?, learned?} as JSON. " +
+        "Pass learn=true to open a one-time recording browser pass that discovers and persists the " +
+        "page's data API, so every subsequent call short-circuits to browserless replay.",
+      inputSchema: { url: z.string().url(), needle: z.string().optional(), learn: z.boolean().optional() },
+    },
+    async ({ url, needle, learn }) => {
+      const result = await acquireData(url, needle ?? "", {
+        replay: deps.replayApi ?? defaultReplayApi,
+        fetchHtml: (u) => deps.fetchHtml(u),
+        findApiTemplate: (d, p) => {
+          const r = deps.registry.findApiTemplate(d, p);
+          return r ? { request: r.meta.request } : null;
+        },
+        storeApiTemplate: (d, p, req) => deps.registry.upsertApiTemplate(toApiTemplateMeta(d, p, req, () => new Date())),
+        ...(learn ? { learnApi: deps.learnApi ?? defaultLearnApi } : {}),
+      });
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
 

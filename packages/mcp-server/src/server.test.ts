@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { openDb, Registry } from "@hypercrawl/registry";
-import type { Template } from "@hypercrawl/shared";
+import type { ApiMeta, Template } from "@hypercrawl/shared";
 import { createServer } from "./index.js";
 
 async function connectedClient(deps: Parameters<typeof createServer>[0]) {
@@ -32,6 +32,27 @@ describe("createServer", () => {
     const res = await client.callTool({ name: "hypercrawl_crawl", arguments: { url: "https://x.test" } });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toContain("# Doc");
+  });
+
+  it("hypercrawl_crawl with includeData returns embedded data + frameworks", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const html =
+      '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"id":7}}</script>';
+    const client = await connectedClient({ fetchHtml: async () => html, registry: reg, version: "1.0.0" });
+    const res = await client.callTool({
+      name: "hypercrawl_crawl",
+      arguments: { url: "https://x.test", includeData: true },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as {
+      markdown: string;
+      embedded: { source: string; data: unknown }[];
+      frameworks: string[];
+    };
+    expect(parsed.markdown).toContain("# Listing");
+    const next = parsed.embedded.find((r) => r.source === "__NEXT_DATA__");
+    expect(next?.data).toEqual({ props: { id: 7 } });
+    expect(parsed.frameworks).toContain("nextjs");
   });
 
   it("lists all 6 registered tools", async () => {
@@ -125,6 +146,119 @@ describe("createServer", () => {
     expect(res.isError).toBe(true);
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toMatch(/bridge/i);
+  });
+
+  it("hypercrawl_data fast-path replays a stored API template browserlessly", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const now = "2026-05-27T00:00:00.000Z";
+    const meta: ApiMeta = {
+      domain: "api.test",
+      url_pattern: "/items",
+      type: "api",
+      version: 1,
+      generated_at: now,
+      request: { url: "https://api.test/items.json", method: "GET", headers: {} },
+    };
+    reg.upsertApiTemplate(meta);
+    let fetchCalled = false;
+    let replayedUrl: string | undefined;
+    const client = await connectedClient({
+      // fetchHtml must NEVER be invoked on the fast path.
+      fetchHtml: async () => {
+        fetchCalled = true;
+        return "<html></html>";
+      },
+      registry: reg,
+      version: "1.0.0",
+      replayApi: async (req) => {
+        replayedUrl = req.url;
+        return { ok: true, status: 200, data: { items: [1, 2, 3] } };
+      },
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_data",
+      arguments: { url: "https://api.test/items", needle: "items" },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as { source: string; data: { items: number[] } };
+    expect(parsed.source).toBe("api-replay");
+    expect(parsed.data).toEqual({ items: [1, 2, 3] });
+    expect(replayedUrl).toBe("https://api.test/items.json");
+    expect(fetchCalled).toBe(false);
+  });
+
+  it("hypercrawl_data falls through to hydration when no template is stored", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const html =
+      '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"WIDGET"}}</script>';
+    const client = await connectedClient({
+      fetchHtml: async () => html,
+      registry: reg,
+      version: "1.0.0",
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_data",
+      arguments: { url: "https://shop.test/p", needle: "WIDGET" },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as {
+      source: string;
+      embedded: { source: string; data: unknown }[];
+    };
+    expect(parsed.source).toBe("hydration");
+    const next = parsed.embedded.find((r) => r.source === "__NEXT_DATA__");
+    expect(next?.data).toEqual({ props: { sku: "WIDGET" } });
+  });
+
+  it("hypercrawl_data with learn=true persists the learned API for future browserless replay", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const html =
+      '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"WIDGET"}}</script>';
+    let learnArgs: { url: string; needle: string } | undefined;
+    const client = await connectedClient({
+      fetchHtml: async () => html,
+      registry: reg,
+      version: "1.0.0",
+      // Injected learn pass: no real browser; returns the discovered data API.
+      learnApi: async (url, needle) => {
+        learnArgs = { url, needle };
+        return { url: "https://api.shop.test/p.json", method: "GET", headers: {} };
+      },
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_data",
+      arguments: { url: "https://shop.test/p", needle: "WIDGET", learn: true },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as { source: string; learned: boolean };
+    expect(parsed.source).toBe("hydration");
+    expect(parsed.learned).toBe(true);
+    expect(learnArgs).toEqual({ url: "https://shop.test/p", needle: "WIDGET" });
+    // The API template was persisted, keyed by host/path — next call can replay it.
+    const stored = reg.findApiTemplate("shop.test", "/p");
+    expect(stored?.meta.request.url).toBe("https://api.shop.test/p.json");
+  });
+
+  it("hypercrawl_data does NOT learn when learn is omitted (no recording pass)", async () => {
+    const reg = new Registry(openDb(":memory:"));
+    const html =
+      '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"WIDGET"}}</script>';
+    let learnCalled = false;
+    const client = await connectedClient({
+      fetchHtml: async () => html,
+      registry: reg,
+      version: "1.0.0",
+      learnApi: async () => {
+        learnCalled = true;
+        return { url: "https://api.shop.test/p.json", method: "GET", headers: {} };
+      },
+    });
+    await client.callTool({
+      name: "hypercrawl_data",
+      arguments: { url: "https://shop.test/p", needle: "WIDGET" },
+    });
+    expect(learnCalled).toBe(false);
+    expect(reg.findApiTemplate("shop.test", "/p")).toBeNull();
   });
 
   it("registers hypercrawl_agent", async () => {

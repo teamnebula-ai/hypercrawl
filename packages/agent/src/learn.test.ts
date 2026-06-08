@@ -108,7 +108,9 @@ describe("deriveTemplate", () => {
     const t = deriveTemplate(fixtureResult(), "find widgets", now);
     const fill = t.tools.find((td) => td._ghost_meta.type === "fill");
     expect(fill).toBeDefined();
-    const sel = fill!._ghost_meta.selectors;
+    const meta = fill!._ghost_meta;
+    if (!("selectors" in meta)) throw new Error("expected selectors meta for fill tool");
+    const sel = meta.selectors;
     // there must be at least one named selector set with a non-empty primary selector
     const sets = Object.values(sel);
     expect(sets.length).toBeGreaterThan(0);

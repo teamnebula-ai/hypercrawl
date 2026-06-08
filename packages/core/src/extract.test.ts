@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { runExtractTool } from "./extract.js";
+import { runExtractTool, extractPageData } from "./extract.js";
 import type { ToolDef } from "@hypercrawl/shared";
 
 const tool: ToolDef = {
@@ -39,5 +39,30 @@ describe("runExtractTool", () => {
     const result = runExtractTool(tool, "<div>empty</div>");
     expect(result.fields).toEqual({});
     expect(result.misses.sort()).toEqual(["author", "title"]);
+  });
+});
+
+const nextHtml = `<html><body><main><h1>Listing</h1><p>visible body</p></main>
+  <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"id":42}}}</script>
+  </body></html>`;
+
+const staticHtml = `<html><body><main><h1>Plain</h1><p>just text</p></main></body></html>`;
+
+describe("extractPageData", () => {
+  it("returns markdown plus embedded data plus frameworks for a Next.js page", () => {
+    const result = extractPageData(nextHtml);
+    expect(result.markdown).toContain("# Listing");
+    expect(result.markdown).toContain("visible body");
+    const next = result.embedded.find((r) => r.source === "__NEXT_DATA__");
+    expect(next).toBeDefined();
+    expect(next?.data).toEqual({ props: { pageProps: { id: 42 } } });
+    expect(result.frameworks).toContain("nextjs");
+  });
+
+  it("returns markdown with empty embedded and unknown framework for a plain static page", () => {
+    const result = extractPageData(staticHtml);
+    expect(result.markdown).toContain("# Plain");
+    expect(result.embedded).toEqual([]);
+    expect(result.frameworks).toEqual(["unknown"]);
   });
 });

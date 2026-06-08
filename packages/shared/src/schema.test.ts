@@ -35,7 +35,67 @@ describe("ToolDefSchema", () => {
         selectors: { posts: validSet },
       },
     });
+    if (!("selectors" in tool._ghost_meta)) throw new Error("expected selectors meta");
     expect(tool._ghost_meta.selectors["posts"]!.primary.selector).toBe("shreddit-post");
+  });
+});
+
+describe("ToolDefSchema (api + hydration ghost meta)", () => {
+  it("parses an api tool def with a captured request", () => {
+    const tool = ToolDefSchema.parse({
+      name: "reddit_api_posts",
+      description: "Replay the posts API.",
+      inputSchema: { type: "object", properties: {}, required: [] },
+      _ghost_meta: {
+        domain: "www.reddit.com",
+        url_pattern: "www.reddit.com/svc/shreddit/{slug}",
+        type: "api",
+        version: 1,
+        generated_at: "2026-02-23T00:00:00.000Z",
+        request: {
+          url: "https://www.reddit.com/svc/shreddit/r/foo",
+          method: "GET",
+          headers: { Accept: "application/json" },
+        },
+      },
+    });
+    if (!("request" in tool._ghost_meta)) throw new Error("expected api meta");
+    expect(tool._ghost_meta.request.method).toBe("GET");
+  });
+
+  it("parses a hydration tool def with source + path", () => {
+    const tool = ToolDefSchema.parse({
+      name: "reddit_hydration_posts",
+      description: "Lift posts from embedded JSON.",
+      inputSchema: { type: "object", properties: {}, required: [] },
+      _ghost_meta: {
+        domain: "www.reddit.com",
+        url_pattern: "www.reddit.com/r/{slug}/",
+        type: "hydration",
+        version: 1,
+        generated_at: "2026-02-23T00:00:00.000Z",
+        source: "__NEXT_DATA__",
+        path: ["props", "pageProps", "posts"],
+      },
+    });
+    if (!("source" in tool._ghost_meta)) throw new Error("expected hydration meta");
+    expect(tool._ghost_meta.source).toBe("__NEXT_DATA__");
+  });
+
+  it("rejects an api meta missing its request", () => {
+    expect(() =>
+      ToolDefSchema.parse({
+        name: "bad_api",
+        description: "x",
+        inputSchema: {},
+        _ghost_meta: {
+          domain: "d",
+          url_pattern: "p",
+          type: "api",
+          generated_at: "2026-02-23T00:00:00.000Z",
+        },
+      }),
+    ).toThrow();
   });
 });
 

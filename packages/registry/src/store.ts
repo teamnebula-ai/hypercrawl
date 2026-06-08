@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { TemplateSchema, type Template } from "@hypercrawl/shared";
+import { TemplateSchema, type Template, type ApiMeta } from "@hypercrawl/shared";
 import type { DB } from "./db.js";
 
 interface Row {
@@ -60,6 +60,38 @@ export class Registry {
     this.db
       .prepare(`UPDATE entries SET hit_count = hit_count + 1 WHERE domain = ? AND url_pattern = ?`)
       .run(domain, urlPattern);
+  }
+
+  upsertApiTemplate(meta: ApiMeta, opts?: { templateVersion?: string; now?: () => Date }): void {
+    const now = opts?.now ?? (() => new Date());
+    const ts = now().toISOString();
+    const template: Template = {
+      domain: meta.domain,
+      url_pattern: meta.url_pattern,
+      template_version: opts?.templateVersion ?? "1.0.0",
+      version: meta.version,
+      hit_count: 0,
+      created_at: ts,
+      updated_at: ts,
+      tools: [
+        {
+          name: `${meta.domain}_api`,
+          description: `Replay captured API request for ${meta.domain}`,
+          inputSchema: {},
+          _ghost_meta: meta,
+        },
+      ],
+    };
+    this.upsert(template);
+  }
+
+  findApiTemplate(domain: string, urlPattern?: string): { template: Template; meta: ApiMeta } | null {
+    for (const template of this.findByDomain(domain)) {
+      if (urlPattern !== undefined && template.url_pattern !== urlPattern) continue;
+      const tool = template.tools.find((t) => t._ghost_meta.type === "api");
+      if (tool) return { template, meta: tool._ghost_meta as ApiMeta };
+    }
+    return null;
   }
 
   recordRequest(domain: string, status: string): void {
