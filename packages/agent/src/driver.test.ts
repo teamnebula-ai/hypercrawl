@@ -122,6 +122,31 @@ describe("createPlaywrightDriver", () => {
     expect(driver.currentUrl()).toBe(page.url());
   });
 
+  it("solveCaptcha reports 'not configured' when no solver key is set", async () => {
+    const prev = process.env.HYPERCRAWL_CAPTCHA_API_KEY;
+    delete process.env.HYPERCRAWL_CAPTCHA_API_KEY;
+    try {
+      await setContent(`<html><body><div class="g-recaptcha" data-sitekey="x"></div></body></html>`);
+      const r = await driver.solveCaptcha();
+      expect(r.text).toContain("not configured");
+    } finally {
+      if (prev !== undefined) process.env.HYPERCRAWL_CAPTCHA_API_KEY = prev;
+    }
+  });
+
+  it("solveCaptcha reports 'no solvable captcha' on a page without one (key set, no spend)", async () => {
+    const prev = process.env.HYPERCRAWL_CAPTCHA_API_KEY;
+    process.env.HYPERCRAWL_CAPTCHA_API_KEY = "CAP-test-dummy";
+    try {
+      await setContent(`<html><body><h1>no captcha here</h1></body></html>`);
+      const r = await driver.solveCaptcha();
+      expect(r.text).toContain("no solvable captcha");
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_CAPTCHA_API_KEY;
+      else process.env.HYPERCRAWL_CAPTCHA_API_KEY = prev;
+    }
+  });
+
   it("openTab opens a second page, makes it active, and switchTab moves between tabs", async () => {
     // Start a fresh driver bound to the original page.
     await page.setContent(

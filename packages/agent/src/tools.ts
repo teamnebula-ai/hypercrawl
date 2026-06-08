@@ -24,6 +24,7 @@ export const TOOL_TYPES = [
   "switch_tab",
   "read_page",
   "screenshot",
+  "solve_captcha",
   "finish",
 ] as const;
 
@@ -113,6 +114,8 @@ export const readPageParamsSchema = z.object({}).strict();
 
 export const screenshotParamsSchema = z.object({}).strict();
 
+export const solveCaptchaParamsSchema = z.object({}).strict();
+
 export const finishParamsSchema = z.object({
   data: z.unknown(),
   summary: z.string().optional(),
@@ -129,6 +132,7 @@ export const TOOL_VALIDATORS = {
   switch_tab: switchTabParamsSchema,
   read_page: readPageParamsSchema,
   screenshot: screenshotParamsSchema,
+  solve_captcha: solveCaptchaParamsSchema,
   finish: finishParamsSchema,
 } as const satisfies Record<ToolType, z.ZodTypeAny>;
 
@@ -275,6 +279,16 @@ export const BROWSER_TOOL_SPECS: ToolSpec[] = [
   {
     name: "screenshot",
     description: "Capture a PNG screenshot of the current viewport for visual grounding.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "solve_captcha",
+    description:
+      "Solve a visible CAPTCHA on the current page (reCAPTCHA v2/v3, hCaptcha, Cloudflare " +
+      "Turnstile) via the configured solver, injecting the token into the page. Call this " +
+      "ONLY when a captcha is blocking progress. After it succeeds, click the page's submit/" +
+      "continue button (with `click`) to proceed. No-ops if no captcha is present or no " +
+      "solver is configured.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

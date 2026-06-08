@@ -1,5 +1,5 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
-import { applyStealth, type InitScriptTarget } from "./stealth.js";
+import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
 import { parseProxyUrl, resolveProxyUrl } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
@@ -214,6 +214,9 @@ async function withContextPage<T>(
     // Inject anti-bot stealth before any navigation so the page presents like a real
     // desktop browser (default on; opt out via stealth:false / HYPERCRAWL_STEALTH=0).
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+    // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
+    // (required under tsx in production; e.g. the agent's read_page snapshot).
+    await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
     await page.goto(url, goto);
     if (opts.actions?.length) {
@@ -293,6 +296,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   try {
     const context = await browser.newContext(buildContextOptions(opts));
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+    // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
+    // (required under tsx in production; e.g. the agent's read_page snapshot).
+    await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
     const close = async (): Promise<void> => {
       await context.close();

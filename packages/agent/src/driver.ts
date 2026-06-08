@@ -13,7 +13,14 @@
  */
 
 import type { Locator, Page } from "playwright";
-import { htmlToMarkdown } from "@hypercrawl/core";
+import {
+  htmlToMarkdown,
+  waitForChallengeResolved,
+  solverFromEnv,
+  solveCaptchaOnPage,
+  type ChallengePage,
+  type SolvablePage,
+} from "@hypercrawl/core";
 import type {
   ClickParams,
   DriverResult,
@@ -205,6 +212,8 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
   return {
     async navigate(params: NavigateParams): Promise<DriverResult> {
       await page.goto(params.url, { waitUntil: params.waitUntil ?? "domcontentloaded" });
+      // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before the model reads the page.
+      await waitForChallengeResolved(page as unknown as ChallengePage);
       return { text: `navigated to ${page.url()}` };
     },
 
@@ -263,6 +272,7 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
         await newPage.goto(params.url, {
           waitUntil: params.waitUntil ?? "domcontentloaded",
         });
+        await waitForChallengeResolved(newPage as unknown as ChallengePage);
       }
       return { text: `opened tab ${active} (${page.url()})` };
     },
@@ -295,6 +305,20 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
     async screenshot(): Promise<string> {
       const buf = await page.screenshot({ type: "png" });
       return buf.toString("base64");
+    },
+
+    async solveCaptcha(): Promise<DriverResult> {
+      const solver = solverFromEnv();
+      if (!solver) {
+        return { text: "captcha solver not configured (set HYPERCRAWL_CAPTCHA_API_KEY)" };
+      }
+      const res = await solveCaptchaOnPage(page as unknown as SolvablePage, solver);
+      if (!res.solved) {
+        return { text: "no solvable captcha detected on this page" };
+      }
+      return {
+        text: `solved ${res.type} captcha; token injected — click the page's submit/continue button to proceed`,
+      };
     },
 
     currentUrl(): string {

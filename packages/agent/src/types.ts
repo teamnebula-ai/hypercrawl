@@ -211,6 +211,9 @@ export type ReadPageParams = Record<string, never>;
 /** screenshot takes no params (PNG of the current viewport). */
 export type ScreenshotParams = Record<string, never>;
 
+/** solve_captcha takes no params (solves any visible captcha on the current page). */
+export type SolveCaptchaParams = Record<string, never>;
+
 /**
  * finish ends the run. `data` is the model's structured answer (validated vs the
  * optional caller JSON Schema by the loop). `summary` is a short natural-language
@@ -276,6 +279,12 @@ export interface PageDriver {
   readPage(): Promise<PageSnapshot>;
   /** Capture a PNG of the current viewport (base64, no data: prefix). */
   screenshot(): Promise<string>;
+  /**
+   * Solve a visible captcha on the current page (via the env-configured solver) and inject
+   * the token. No-ops when no captcha is present or no solver is configured. The caller then
+   * submits the form (e.g. a click) to proceed.
+   */
+  solveCaptcha(): Promise<DriverResult>;
   /** Current page URL (used by the loop for finalUrl + guard host resolution). */
   currentUrl(): string;
 }
