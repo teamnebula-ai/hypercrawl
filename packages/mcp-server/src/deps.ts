@@ -45,7 +45,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const registry = opts.registry ?? new Registry();
   // P0: a single tenant for the whole process, defaulted at the boundary.
   // TODO P1 — derive tenant from the authed api-key / Firebase context per request.
-  const tenantId = opts.tenantId ?? env.HYPERCRAWL_TENANT_ID ?? "local";
+  const tenantId = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
   const apiKey = env.ANTHROPIC_API_KEY;
 
   // Production fetcher: direct first, then escalate ONCE through the residential proxy

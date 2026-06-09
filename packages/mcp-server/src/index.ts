@@ -206,7 +206,9 @@ export function createServer(deps: ServerDeps): McpServer {
         // storeApiTemplate is fire-and-forget in the waterfall (maybeLearn does
         // not await it); kick off the async upsert without blocking the result.
         storeApiTemplate: (d, p, req) => {
-          void deps.registry.upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()));
+          void deps.registry
+            .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
+            .catch((err) => console.error("hypercrawl_data: upsertApiTemplate failed (non-fatal)", err));
         },
         ...learnDeps,
       });
