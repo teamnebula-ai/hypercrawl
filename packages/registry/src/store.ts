@@ -1,68 +1,137 @@
-import Database from "better-sqlite3";
+/**
+ * Registry — the per-tenant learned extraction/crawl template store, on Postgres.
+ *
+ * Backed by @hypercrawl/db's SERVICE client (BYPASSRLS). Because the service role
+ * bypasses RLS, every query filters `tenant_id` EXPLICITLY — tenant isolation here
+ * is enforced in code, not by policy. (Request-scoped, RLS-constrained access is a
+ * separate concern handled by withTenantContext at the app boundary.)
+ *
+ * Behavior preserved from the prior sqlite store, verbatim except:
+ *   - every method now takes `tenantId` as its FIRST argument, and
+ *   - methods are async (Postgres).
+ * The `data` jsonb column holds the FULL serialized Template (same as the old
+ * `data` TEXT column). `upsert` ON CONFLICT (tenant_id, domain, url_pattern)
+ * updates data/version/updated_at WITHOUT resetting hit_count; `bumpHit`
+ * increments; `listAll` is ordered by hit_count desc; `findApiTemplate` finds the
+ * entry whose tool bears `_ghost_meta.type === 'api'`.
+ */
+
+import { and, eq, sql } from "drizzle-orm";
+import { getDb, registryEntries, requestLog, type Db } from "@hypercrawl/db";
 import { TemplateSchema, type Template, type ApiMeta } from "@hypercrawl/shared";
-import type { DB } from "./db.js";
 
-interface Row {
-  domain: string;
-  url_pattern: string;
-  data: string;
-  hit_count: number;
+/** Re-parse the stored jsonb back into a Template, overlaying the live row metadata. */
+function rowToTemplate(row: {
+  data: unknown;
+  hitCount: number;
   version: number;
-  created_at: string;
-  updated_at: string;
-}
-
-function rowToTemplate(row: Row): Template {
-  const parsed = TemplateSchema.parse(JSON.parse(row.data));
-  return { ...parsed, hit_count: row.hit_count, version: row.version, updated_at: row.updated_at };
+  updatedAt: Date;
+}): Template {
+  const parsed = TemplateSchema.parse(row.data);
+  return {
+    ...parsed,
+    hit_count: row.hitCount,
+    version: row.version,
+    updated_at: row.updatedAt.toISOString(),
+  };
 }
 
 export class Registry {
-  constructor(private db: DB) {}
+  private _db: Db | undefined;
 
-  upsert(t: Template): void {
-    this.db
-      .prepare(
-        `INSERT INTO entries (domain, url_pattern, data, hit_count, version, created_at, updated_at)
-         VALUES (@domain, @url_pattern, @data, @hit_count, @version, @created_at, @updated_at)
-         ON CONFLICT(domain, url_pattern) DO UPDATE SET
-           data = excluded.data, version = excluded.version, updated_at = excluded.updated_at`,
-      )
-      .run({
+  /**
+   * @param db Service-role drizzle client (BYPASSRLS). When omitted, the lazy
+   *   service client (getDb()) is resolved on FIRST METHOD CALL — never at
+   *   construction — so `new Registry()` doesn't require DATABASE_URL until the
+   *   registry is actually queried. Tests inject a client bound to an ephemeral
+   *   Postgres.
+   */
+  constructor(db?: Db) {
+    this._db = db;
+  }
+
+  /** Resolve the backing client lazily (injected client, else service getDb()). */
+  private get db(): Db {
+    if (!this._db) this._db = getDb();
+    return this._db;
+  }
+
+  async upsert(tenantId: string, t: Template): Promise<void> {
+    await this.db
+      .insert(registryEntries)
+      .values({
+        tenantId,
         domain: t.domain,
-        url_pattern: t.url_pattern,
-        data: JSON.stringify(t),
-        hit_count: t.hit_count,
+        urlPattern: t.url_pattern,
+        data: t as unknown,
+        hitCount: t.hit_count,
         version: t.version,
-        created_at: t.created_at,
-        updated_at: t.updated_at,
+        createdAt: new Date(t.created_at),
+        updatedAt: new Date(t.updated_at),
+      })
+      .onConflictDoUpdate({
+        target: [registryEntries.tenantId, registryEntries.domain, registryEntries.urlPattern],
+        // NOTE: hit_count is intentionally NOT updated here — an upsert must not
+        // reset the accumulated hit count (matches the prior sqlite semantics).
+        set: {
+          data: t as unknown,
+          version: t.version,
+          updatedAt: new Date(t.updated_at),
+        },
       });
   }
 
-  get(domain: string, urlPattern: string): Template | null {
-    const row = this.db
-      .prepare(`SELECT * FROM entries WHERE domain = ? AND url_pattern = ?`)
-      .get(domain, urlPattern) as Row | undefined;
+  async get(tenantId: string, domain: string, urlPattern: string): Promise<Template | null> {
+    const rows = await this.db
+      .select()
+      .from(registryEntries)
+      .where(
+        and(
+          eq(registryEntries.tenantId, tenantId),
+          eq(registryEntries.domain, domain),
+          eq(registryEntries.urlPattern, urlPattern),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
     return row ? rowToTemplate(row) : null;
   }
 
-  findByDomain(domain: string): Template[] {
-    const rows = this.db.prepare(`SELECT * FROM entries WHERE domain = ?`).all(domain) as Row[];
+  async findByDomain(tenantId: string, domain: string): Promise<Template[]> {
+    const rows = await this.db
+      .select()
+      .from(registryEntries)
+      .where(and(eq(registryEntries.tenantId, tenantId), eq(registryEntries.domain, domain)));
     return rows.map(rowToTemplate);
   }
 
-  listAll(): Template[] {
-    const rows = this.db.prepare(`SELECT * FROM entries ORDER BY hit_count DESC`).all() as Row[];
+  async listAll(tenantId: string): Promise<Template[]> {
+    const rows = await this.db
+      .select()
+      .from(registryEntries)
+      .where(eq(registryEntries.tenantId, tenantId))
+      .orderBy(sql`${registryEntries.hitCount} DESC`);
     return rows.map(rowToTemplate);
   }
 
-  bumpHit(domain: string, urlPattern: string): void {
-    this.db
-      .prepare(`UPDATE entries SET hit_count = hit_count + 1 WHERE domain = ? AND url_pattern = ?`)
-      .run(domain, urlPattern);
+  async bumpHit(tenantId: string, domain: string, urlPattern: string): Promise<void> {
+    await this.db
+      .update(registryEntries)
+      .set({ hitCount: sql`${registryEntries.hitCount} + 1` })
+      .where(
+        and(
+          eq(registryEntries.tenantId, tenantId),
+          eq(registryEntries.domain, domain),
+          eq(registryEntries.urlPattern, urlPattern),
+        ),
+      );
   }
 
-  upsertApiTemplate(meta: ApiMeta, opts?: { templateVersion?: string; now?: () => Date }): void {
+  async upsertApiTemplate(
+    tenantId: string,
+    meta: ApiMeta,
+    opts?: { templateVersion?: string; now?: () => Date },
+  ): Promise<void> {
     const now = opts?.now ?? (() => new Date());
     const ts = now().toISOString();
     const template: Template = {
@@ -82,11 +151,15 @@ export class Registry {
         },
       ],
     };
-    this.upsert(template);
+    await this.upsert(tenantId, template);
   }
 
-  findApiTemplate(domain: string, urlPattern?: string): { template: Template; meta: ApiMeta } | null {
-    for (const template of this.findByDomain(domain)) {
+  async findApiTemplate(
+    tenantId: string,
+    domain: string,
+    urlPattern?: string,
+  ): Promise<{ template: Template; meta: ApiMeta } | null> {
+    for (const template of await this.findByDomain(tenantId, domain)) {
       if (urlPattern !== undefined && template.url_pattern !== urlPattern) continue;
       const tool = template.tools.find((t) => t._ghost_meta.type === "api");
       if (tool) return { template, meta: tool._ghost_meta as ApiMeta };
@@ -94,30 +167,51 @@ export class Registry {
     return null;
   }
 
-  recordRequest(domain: string, status: string): void {
-    this.db
-      .prepare(`INSERT INTO request_log (timestamp, domain, status) VALUES (?, ?, ?)`)
-      .run(new Date().toISOString(), domain, status);
+  async recordRequest(tenantId: string, domain: string, status: string): Promise<void> {
+    await this.db.insert(requestLog).values({ tenantId, domain, status });
   }
 
-  importLegacy(srcPath: string): number {
-    const src = new Database(srcPath, { readonly: true });
+  /**
+   * Import an old single-tenant sqlite registry's `entries` into this tenant.
+   * better-sqlite3 is a devDependency loaded lazily so the runtime never pulls
+   * in the native module (the live engine no longer touches sqlite).
+   */
+  async importLegacy(srcSqlitePath: string, tenantId = "local"): Promise<number> {
+    const { default: Database } = await import("better-sqlite3");
+    const src = new Database(srcSqlitePath, { readonly: true });
     try {
-      const rows = src.prepare(`SELECT * FROM entries`).all() as Row[];
-      const tx = this.db.transaction((items: Row[]) => {
-        for (const row of items) {
-          this.db
-            .prepare(
-              `INSERT INTO entries (domain, url_pattern, data, hit_count, version, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?)
-               ON CONFLICT(domain, url_pattern) DO UPDATE SET
-                 data = excluded.data, hit_count = excluded.hit_count,
-                 version = excluded.version, updated_at = excluded.updated_at`,
-            )
-            .run(row.domain, row.url_pattern, row.data, row.hit_count, row.version, row.created_at, row.updated_at);
-        }
-      });
-      tx(rows);
+      const rows = src.prepare(`SELECT * FROM entries`).all() as Array<{
+        domain: string;
+        url_pattern: string;
+        data: string;
+        hit_count: number;
+        version: number;
+        created_at: string;
+        updated_at: string;
+      }>;
+      for (const row of rows) {
+        await this.db
+          .insert(registryEntries)
+          .values({
+            tenantId,
+            domain: row.domain,
+            urlPattern: row.url_pattern,
+            data: JSON.parse(row.data),
+            hitCount: row.hit_count,
+            version: row.version,
+            createdAt: new Date(row.created_at),
+            updatedAt: new Date(row.updated_at),
+          })
+          .onConflictDoUpdate({
+            target: [registryEntries.tenantId, registryEntries.domain, registryEntries.urlPattern],
+            set: {
+              data: JSON.parse(row.data),
+              hitCount: row.hit_count,
+              version: row.version,
+              updatedAt: new Date(row.updated_at),
+            },
+          });
+      }
       return rows.length;
     } finally {
       src.close();

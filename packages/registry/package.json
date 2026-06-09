@@ -3,10 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": {
-    "@hypercrawl/shared": "*",
-    "better-sqlite3": "^11.7.0"
+  "exports": {
+    ".": "./src/index.ts",
+    "./test-helpers": "./src/test-helpers.ts"
   },
-  "devDependencies": { "@types/better-sqlite3": "^7.6.12" }
+  "dependencies": {
+    "@hypercrawl/db": "*",
+    "@hypercrawl/shared": "*",
+    "drizzle-orm": "^0.36.0"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^10.13.0",
+    "@types/better-sqlite3": "^7.6.12",
+    "better-sqlite3": "^11.7.0",
+    "pg": "^8.13.0",
+    "testcontainers": "^10.13.0"
+  }
 }
