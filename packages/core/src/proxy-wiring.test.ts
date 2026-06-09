@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { parseProxyUrl, nextEnvProxy, resolveProxyUrl, __resetEnvProxyPool } from "./proxy.js";
+import {
+  parseProxyUrl,
+  nextEnvProxy,
+  resolveProxyUrl,
+  reportEnvProxyResult,
+  __resetEnvProxyPool,
+} from "./proxy.js";
 
 describe("parseProxyUrl", () => {
   it("splits user:pass@host:port into Playwright's proxy shape", () => {
@@ -46,6 +52,43 @@ describe("nextEnvProxy", () => {
   it("returns undefined when no proxy env is configured", () => {
     __resetEnvProxyPool();
     expect(nextEnvProxy({})).toBeUndefined();
+  });
+});
+
+describe("reportEnvProxyResult", () => {
+  it("trips a rotating proxy out of the pool after enough reported failures", () => {
+    __resetEnvProxyPool();
+    const env = { HYPERCRAWL_PROXIES: "http://a:1,http://b:1" };
+    // Build the pool and pin "a" as the first hand-out.
+    expect(nextEnvProxy(env)).toBe("http://a:1");
+    // Three failures (default threshold) trips "a"; rotation then yields only "b".
+    reportEnvProxyResult("http://a:1", false);
+    reportEnvProxyResult("http://a:1", false);
+    reportEnvProxyResult("http://a:1", false);
+    expect([nextEnvProxy(env), nextEnvProxy(env)]).toEqual(["http://b:1", "http://b:1"]);
+  });
+
+  it("a reported success clears a partial failure count (never trips)", () => {
+    __resetEnvProxyPool();
+    const env = { HYPERCRAWL_PROXIES: "http://a:1" };
+    expect(nextEnvProxy(env)).toBe("http://a:1");
+    reportEnvProxyResult("http://a:1", false);
+    reportEnvProxyResult("http://a:1", false);
+    reportEnvProxyResult("http://a:1", true); // reset
+    reportEnvProxyResult("http://a:1", false);
+    reportEnvProxyResult("http://a:1", false);
+    // Only two failures since the reset (< threshold 3): still in rotation.
+    expect(nextEnvProxy(env)).toBe("http://a:1");
+  });
+
+  it("is a no-op when no rotation pool exists (single proxy / no proxy / unknown url)", () => {
+    __resetEnvProxyPool();
+    // No pool built yet — must not throw.
+    expect(() => reportEnvProxyResult("http://x:1", false)).not.toThrow();
+    expect(() => reportEnvProxyResult(undefined, true)).not.toThrow();
+    // A single HYPERCRAWL_PROXY doesn't build a pool either.
+    nextEnvProxy({ HYPERCRAWL_PROXY: "http://single:1" });
+    expect(() => reportEnvProxyResult("http://single:1", false)).not.toThrow();
   });
 });
 
