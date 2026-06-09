@@ -1,0 +1,256 @@
+/**
+ * HyperCrawl Multi-Tenant Schema
+ *
+ * Six tables forming the SaaS data foundation. Row-Level Security (RLS) is
+ * enabled on every table; per-tenant isolation is enforced by policies that
+ * compare `tenant_id` against `current_tenant_id()` — a SQL helper installed
+ * by the RLS bootstrap that reads the `app.current_tenant_id` GUC set inside
+ * withTenantContext().
+ *
+ * Mirrors HyperScale's proven recipe (organizations/api_keys → tenants/
+ * api_keys), renamed for HyperCrawl.
+ *
+ * Column DB names are snake_case (tenant_id, url_pattern, ...) so the RLS
+ * predicate `tenant_id = current_tenant_id()` references real columns.
+ */
+
+import {
+  pgTable,
+  text,
+  timestamp,
+  jsonb,
+  uuid,
+  boolean,
+  integer,
+  index,
+  unique,
+  pgPolicy,
+  customType,
+} from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { hypercrawlApp } from "./_roles";
+
+// =============================================================================
+// CUSTOM TYPES
+// =============================================================================
+
+/** Postgres `bytea` — drizzle-orm has no native bytea helper. */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
+
+// =============================================================================
+// TENANTS
+// =============================================================================
+
+/**
+ * Tenants table. The root of multi-tenancy. `id` IS the tenant id, so the
+ * RLS policy matches on `id` directly.
+ */
+export const tenants = pgTable(
+  "tenants",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    slug: text("slug").notNull().unique(),
+    settings: jsonb("settings").default({}).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("idx_tenants_slug").on(table.slug),
+    pgPolicy("hc_tenants", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`id = current_tenant_id()`,
+      withCheck: sql`id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// USERS
+// =============================================================================
+
+/**
+ * Users table. Global — readable by all app-role queries (needed for FK
+ * joins), never tenant-scoped on read.
+ */
+export const users = pgTable(
+  "users",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull().unique(),
+    name: text("name"),
+    imageUrl: text("image_url"),
+    /** The user's currently-active tenant. Plain text (not a FK). NULL on
+     *  first sign-in until a resolver writes it. */
+    activeTenantId: text("active_tenant_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  () => [
+    pgPolicy("hc_users_read", {
+      as: "permissive",
+      for: "select",
+      to: hypercrawlApp,
+      using: sql`true`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// API KEYS
+// =============================================================================
+
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    keyHash: text("key_hash").notNull().unique(), // sha256 of the raw key
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    permissions: jsonb("permissions").$type<string[]>().default([]),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  () => [
+    pgPolicy("hc_api_keys", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// REGISTRY ENTRIES
+// =============================================================================
+
+/**
+ * Registry entries — the per-tenant learned extraction/crawl registry.
+ * Replaces the sqlite registry (later task).
+ */
+export const registryEntries = pgTable(
+  "registry_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    domain: text("domain").notNull(),
+    urlPattern: text("url_pattern").notNull(),
+    data: jsonb("data").notNull(),
+    hitCount: integer("hit_count").notNull().default(0),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_registry_entries_tenant_domain_pattern").on(
+      table.tenantId,
+      table.domain,
+      table.urlPattern
+    ),
+    index("idx_registry_entries_tenant_domain").on(table.tenantId, table.domain),
+    index("idx_registry_entries_tenant_hits").on(table.tenantId, table.hitCount.desc()),
+    pgPolicy("hc_registry_entries", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// REQUEST LOG
+// =============================================================================
+
+export const requestLog = pgTable(
+  "request_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
+    domain: text("domain").notNull(),
+    status: text("status").notNull(),
+  },
+  (table) => [
+    index("idx_request_log_tenant_ts").on(table.tenantId, table.ts),
+    pgPolicy("hc_request_log", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// SESSIONS
+// =============================================================================
+
+/**
+ * Sessions — encrypted authenticated browser storage state, one per
+ * (tenant, domain). `storage_state_encrypted` is ciphertext (bytea); the
+ * encryption key lives outside the DB (SESSION_ENC_KEY).
+ */
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    domain: text("domain").notNull(),
+    storageStateEncrypted: bytea("storage_state_encrypted").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_sessions_tenant_domain").on(table.tenantId, table.domain),
+    pgPolicy("hc_sessions", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// TYPE EXPORTS
+// =============================================================================
+
+export type TenantRow = typeof tenants.$inferSelect;
+export type NewTenantRow = typeof tenants.$inferInsert;
+export type UserRow = typeof users.$inferSelect;
+export type NewUserRow = typeof users.$inferInsert;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type NewApiKeyRow = typeof apiKeys.$inferInsert;
+export type RegistryEntryRow = typeof registryEntries.$inferSelect;
+export type NewRegistryEntryRow = typeof registryEntries.$inferInsert;
+export type RequestLogRow = typeof requestLog.$inferSelect;
+export type NewRequestLogRow = typeof requestLog.$inferInsert;
+export type SessionRow = typeof sessions.$inferSelect;
+export type NewSessionRow = typeof sessions.$inferInsert;
