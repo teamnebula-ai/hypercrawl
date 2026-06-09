@@ -33,9 +33,36 @@ export interface FetchOpts {
   actions?: CrawlAction[];
 }
 
+/** Host (sans leading www.) for the registry api-template lookup. Mirrors the
+ *  splitUrl() normalization inside core's acquireData so the pre-resolved lookup
+ *  keys match the sync hook's (d, p). Empty string when unparseable. */
+function hostOfApi(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/** Pathname for the registry api-template lookup (matches acquireData). */
+function pathOfApi(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+}
+
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   registry: Registry;
+  /**
+   * Tenant the server operates on. P0: a single tenant for the whole process,
+   * defaulted at the boundary (HYPERCRAWL_TENANT_ID || 'local').
+   * TODO P1 — derive tenant per-request from the authed api-key / Firebase
+   * context instead of a process-wide constant.
+   */
+  tenantId: string;
   version: string;
   generate?: (input: { url: string; html: string }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
@@ -104,7 +131,7 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_status",
     { description: "Report HyperCrawl version and registry tool count.", inputSchema: {} },
     async () => {
-      const count = deps.registry.listAll().length;
+      const count = (await deps.registry.listAll(deps.tenantId)).length;
       return { content: [{ type: "text" as const, text: `HyperCrawl ${deps.version} — ${count} site templates in registry.` }] };
     },
   );
@@ -127,7 +154,7 @@ export function createServer(deps: ServerDeps): McpServer {
     },
     async ({ url, format, waitUntil, actions, includeData }) => {
       const html = await deps.fetchHtml(url, { waitUntil, actions: actions as CrawlAction[] | undefined });
-      deps.registry.recordRequest(new URL(url).hostname, "ok");
+      await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok");
       if (includeData && format !== "html") {
         const { markdown, embedded, frameworks, dataHints } = extractPageData(html);
         return {
@@ -161,14 +188,26 @@ export function createServer(deps: ServerDeps): McpServer {
           ? { fetchHtml: onePass.fetchHtml, learnApi: onePass.learnApi }
           : { learnApi: deps.learnApi! }
         : {};
+      // The registry is async, but acquireData's findApiTemplate is a sync hook
+      // (it lives in the core engine, unchanged). Pre-resolve the per-tenant API
+      // template up front and hand acquireData a memoized sync lookup that returns
+      // it for the matching host/path. Behavior is identical: a hit replays
+      // browserlessly, a miss falls through to the browser tiers.
+      const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
       const result = await acquireData(url, needle ?? "", {
         replay: deps.replayApi ?? defaultReplayApi,
         fetchHtml: (u) => deps.fetchHtml(u),
         findApiTemplate: (d, p) => {
-          const r = deps.registry.findApiTemplate(d, p);
-          return r ? { request: r.meta.request } : null;
+          if (!preApi) return null;
+          if (preApi.meta.domain !== d) return null;
+          if (p !== undefined && preApi.template.url_pattern !== p) return null;
+          return { request: preApi.meta.request };
         },
-        storeApiTemplate: (d, p, req) => deps.registry.upsertApiTemplate(toApiTemplateMeta(d, p, req, () => new Date())),
+        // storeApiTemplate is fire-and-forget in the waterfall (maybeLearn does
+        // not await it); kick off the async upsert without blocking the result.
+        storeApiTemplate: (d, p, req) => {
+          void deps.registry.upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()));
+        },
         ...learnDeps,
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
@@ -182,7 +221,9 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: { domain: z.string().optional() },
     },
     async ({ domain }) => {
-      const templates = domain ? deps.registry.findByDomain(domain) : deps.registry.listAll();
+      const templates = domain
+        ? await deps.registry.findByDomain(deps.tenantId, domain)
+        : await deps.registry.listAll(deps.tenantId);
       const lines = templates.flatMap((t) => t.tools.map((tool) => `${t.domain}  ${tool.name} — ${tool.description}`));
       return { content: [{ type: "text" as const, text: lines.length ? lines.join("\n") : "No tools in registry." }] };
     },
@@ -195,7 +236,7 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: { url: z.string().url(), domain: z.string(), tool: z.string() },
     },
     async ({ url, domain, tool }) => {
-      const templates = deps.registry.findByDomain(domain);
+      const templates = await deps.registry.findByDomain(deps.tenantId, domain);
       const def = templates.flatMap((t) => t.tools).find((t) => t.name === tool);
       if (!def) {
         return { isError: true, content: [{ type: "text" as const, text: `Tool ${tool} not found for ${domain}.` }] };
@@ -226,7 +267,7 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       const html = await deps.fetchHtml(url);
       const template = await deps.generate({ url, html });
-      deps.registry.upsert(template);
+      await deps.registry.upsert(deps.tenantId, template);
       const names = template.tools.map((t) => t.name).join(", ");
       return {
         content: [

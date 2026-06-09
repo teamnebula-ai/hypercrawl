@@ -169,19 +169,21 @@ export function deriveTemplate(result: AgentResult, goal: string, now: () => Dat
 }
 
 /**
- * Derive a Template from a successful run and upsert it into the Registry.
- * Returns the upserted Template. Only the Registry write is impure. On a repeat
- * (same host+goal key) the version is bumped so callers can detect re-learning.
+ * Derive a Template from a successful run and upsert it into the Registry for
+ * `tenantId`. Returns the upserted Template. Only the Registry write is impure.
+ * On a repeat (same host+goal key) the version is bumped so callers can detect
+ * re-learning.
  */
-export function learnFromRun(
+export async function learnFromRun(
   registry: Registry,
+  tenantId: string,
   result: AgentResult,
   goal: string,
   now: () => Date = () => new Date(),
-): Template {
+): Promise<Template> {
   const derived = deriveTemplate(result, goal, now);
 
-  const existing = registry.get(derived.domain, derived.url_pattern);
+  const existing = await registry.get(tenantId, derived.domain, derived.url_pattern);
   const template: Template = existing
     ? {
         ...derived,
@@ -191,6 +193,6 @@ export function learnFromRun(
       }
     : derived;
 
-  registry.upsert(template);
+  await registry.upsert(tenantId, template);
   return template;
 }

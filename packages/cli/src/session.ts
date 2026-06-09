@@ -1,10 +1,10 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { loadConfig } from "@hypercrawl/shared";
+import { getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
+
+export type { StorageState };
 
 export interface StorageStateCookie {
   name: string;
@@ -15,11 +15,6 @@ export interface StorageStateCookie {
   httpOnly: boolean;
   secure: boolean;
   sameSite: "Lax" | "Strict" | "None";
-}
-
-export interface StorageState {
-  cookies: StorageStateCookie[];
-  origins: never[];
 }
 
 function mapSameSite(s: Cookie["sameSite"]): "Lax" | "Strict" | "None" {
@@ -44,13 +39,21 @@ export function cookiesToStorageState(cookies: Cookie[]): StorageState {
   };
 }
 
+/**
+ * Resolve the tenant for CLI session operations. P0: a single tenant for the
+ * whole process, defaulted at the boundary.
+ * TODO P1 — derive tenant from the authed api-key / Firebase context.
+ */
+function tenantOf(env: Env): string {
+  return env.HYPERCRAWL_TENANT_ID || "local";
+}
+
 export interface AuthSaveOpts {
   pullCookies?: (domain: string) => Promise<Cookie[]>;
 }
 
 export interface AuthSaveResult {
   domain: string;
-  path: string;
   cookieCount: number;
 }
 
@@ -76,16 +79,18 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
   }
 }
 
+/**
+ * Capture a logged-in session for `domain`: pull cookies from the Collector
+ * extension (via the WS bridge) and persist them ENCRYPTED in the per-tenant
+ * sessions store. The cookie-pull flow is unchanged; only persistence moved
+ * from a plaintext <dataDir>/sessions/<domain>.json file to the encrypted DB.
+ */
 export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}): Promise<AuthSaveResult> {
-  const cfg = loadConfig(env);
   const pull = opts.pullCookies ?? ((d: string) => pullViaBridge(env, d));
   const cookies = await pull(domain);
   const state = cookiesToStorageState(cookies);
-  const sessionsDir = join(cfg.dataDir, "sessions");
-  await mkdir(sessionsDir, { recursive: true });
-  const path = join(sessionsDir, `${domain}.json`);
-  await writeFile(path, JSON.stringify(state, null, 2), "utf8");
-  return { domain, path, cookieCount: state.cookies.length };
+  await putSession(tenantOf(env), domain, state);
+  return { domain, cookieCount: state.cookies.length };
 }
 
 export interface AuthListEntry {
@@ -95,31 +100,19 @@ export interface AuthListEntry {
 }
 
 /**
- * Load a session saved locally by `auth save` from
- * `<dataDir>/sessions/<domain>.json`. Returns null when no session exists for
- * the domain so callers can fall back to a plain unauthed crawl. The on-disk
- * shape is a Playwright storageState (written by authSave/cookiesToStorageState).
+ * List sessions saved for the current tenant. Each entry decrypts to count its
+ * cookies (an explicit, tenant-scoped listing command). Ordered by domain.
  */
-export function loadLocalSession(env: Env, domain: string): StorageState | null {
-  const cfg = loadConfig(env);
-  const path = join(cfg.dataDir, "sessions", `${domain}.json`);
-  if (!existsSync(path)) return null;
-  return JSON.parse(readFileSync(path, "utf8")) as StorageState;
-}
-
-export function authList(env: Env): AuthListEntry[] {
-  const cfg = loadConfig(env);
-  const sessionsDir = join(cfg.dataDir, "sessions");
-  if (!existsSync(sessionsDir)) return [];
+export async function authList(env: Env): Promise<AuthListEntry[]> {
+  const tenantId = tenantOf(env);
+  const rows = await listSessions(tenantId);
   const entries: AuthListEntry[] = [];
-  for (const file of readdirSync(sessionsDir)) {
-    if (!file.endsWith(".json")) continue;
-    const full = join(sessionsDir, file);
-    const raw = JSON.parse(readFileSync(full, "utf8")) as StorageState;
+  for (const row of rows) {
+    const state = await getSession(tenantId, row.domain);
     entries.push({
-      domain: file.slice(0, -".json".length),
-      cookieCount: Array.isArray(raw.cookies) ? raw.cookies.length : 0,
-      savedAt: statSync(full).mtime.toISOString(),
+      domain: row.domain,
+      cookieCount: state && Array.isArray(state.cookies) ? state.cookies.length : 0,
+      savedAt: row.updatedAt.toISOString(),
     });
   }
   return entries;
