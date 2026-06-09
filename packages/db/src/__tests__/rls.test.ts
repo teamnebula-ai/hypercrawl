@@ -1,0 +1,219 @@
+/**
+ * Cross-tenant isolation test — runs against an EPHEMERAL Postgres (testcontainers).
+ *
+ * Proves the RLS bootstrap actually isolates tenants:
+ *   - tenant A's RLS-scoped queries see only A's rows (B invisible), and vice versa
+ *   - withTenantContext('') fails closed (throws) on empty tenant context
+ *   - the column REVOKEs on sessions.storage_state_encrypted and api_keys.key_hash
+ *     deny the app role even within its own tenant
+ *
+ * How RLS is made to apply: the container's default user is a superuser, which
+ * BYPASSes RLS. Inside a transaction we `SET LOCAL ROLE hypercrawl_app` (a
+ * NOBYPASSRLS, non-owner role) so policies are evaluated, then set the tenant
+ * GUC with set_config(..., is_local => true).
+ *
+ * Setup order: the bootstrap is run BEFORE the migration (so the roles the
+ * migration's CREATE POLICY ... TO hypercrawl_app reference already exist),
+ * then the migration creates the tables, then the bootstrap runs AGAIN so its
+ * IF EXISTS-guarded column REVOKEs fire against the now-present tables. The
+ * bootstrap is idempotent, so the double run is safe.
+ */
+
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Client } from "pg";
+import {
+  PostgreSqlContainer,
+  type StartedPostgreSqlContainer,
+} from "@testcontainers/postgresql";
+
+// --- Docker runtime discovery (best effort) -------------------------------
+// testcontainers needs DOCKER_HOST. On macOS the daemon is often Colima or
+// Docker Desktop, whose sockets aren't at the default /var/run/docker.sock.
+// If DOCKER_HOST is unset, probe a few well-known socket locations. Ryuk's
+// reaper tries to bind-mount the socket, which fails on Colima — disable it.
+if (!process.env.DOCKER_HOST) {
+  const candidates = [
+    join(homedir(), ".colima/default/docker.sock"),
+    join(homedir(), ".docker/run/docker.sock"),
+    "/var/run/docker.sock",
+  ];
+  const found = candidates.find((p) => existsSync(p));
+  if (found) {
+    process.env.DOCKER_HOST = `unix://${found}`;
+    if (found.includes(".colima")) {
+      process.env.TESTCONTAINERS_RYUK_DISABLED ??= "true";
+    }
+  }
+}
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = resolve(__dirname, "..", "..");
+
+let container: StartedPostgreSqlContainer;
+let admin: Client;
+
+/** Find the generated migration SQL (drizzle/0000_*.sql) without hardcoding the slug. */
+function readMigrationSql(): string {
+  const dir = resolve(PKG_ROOT, "drizzle");
+  const file = readdirSync(dir)
+    .filter((f) => /^0000_.*\.sql$/.test(f))
+    .sort()[0];
+  if (!file) throw new Error("No 0000_*.sql migration found in drizzle/");
+  return readFileSync(resolve(dir, file), "utf8");
+}
+
+/** Drizzle emits `--> statement-breakpoint` between statements; split on it. */
+function splitStatements(sql: string): string[] {
+  return sql
+    .split("--> statement-breakpoint")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+beforeAll(async () => {
+  container = await new PostgreSqlContainer("postgres:16").start();
+  const uri = container.getConnectionUri();
+  process.env.DATABASE_URL = uri;
+  process.env.APP_DATABASE_URL = uri;
+
+  admin = new Client({ connectionString: uri });
+  await admin.connect();
+
+  const bootstrap = readFileSync(resolve(PKG_ROOT, "drizzle", "rls_bootstrap.sql"), "utf8");
+
+  // 1. Run the bootstrap once up front so the roles exist — the generated
+  //    migration's CREATE POLICY ... TO "hypercrawl_app" statements reference
+  //    the role and would fail otherwise. The column REVOKEs are guarded by
+  //    IF EXISTS, so they no-op here (tables don't exist yet). Bootstrap is
+  //    fully idempotent, which is exactly why this two-pass approach is safe.
+  await admin.query(bootstrap);
+
+  // 2. Apply the generated migration (tables + RLS-enable + policies).
+  for (const stmt of splitStatements(readMigrationSql())) {
+    await admin.query(stmt);
+  }
+
+  // 3. Re-run the bootstrap so the column REVOKEs now fire against the
+  //    just-created sessions / api_keys tables.
+  await admin.query(bootstrap);
+
+  // 3. Seed two tenants (A, B), each with a registry entry, an api key, a session.
+  //    Done as superuser (BYPASSRLS) so seeding is not blocked by policies.
+  for (const t of ["A", "B"] as const) {
+    await admin.query(`INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $3)`, [
+      t,
+      `Tenant ${t}`,
+      `tenant-${t.toLowerCase()}`,
+    ]);
+    await admin.query(`INSERT INTO users (id, email) VALUES ($1, $2)`, [
+      `user-${t}`,
+      `${t.toLowerCase()}@example.com`,
+    ]);
+    await admin.query(
+      `INSERT INTO registry_entries (tenant_id, domain, url_pattern, data)
+         VALUES ($1, $2, $3, $4)`,
+      [t, `${t.toLowerCase()}.com`, "/*", JSON.stringify({ seeded: t })]
+    );
+    await admin.query(
+      `INSERT INTO api_keys (key_hash, tenant_id, user_id, name)
+         VALUES ($1, $2, $3, $4)`,
+      [`hash-${t}`, t, `user-${t}`, `key-${t}`]
+    );
+    await admin.query(
+      `INSERT INTO sessions (tenant_id, domain, storage_state_encrypted)
+         VALUES ($1, $2, $3)`,
+      [t, `${t.toLowerCase()}.com`, Buffer.from(`ciphertext-${t}`)]
+    );
+  }
+}, 180_000);
+
+afterAll(async () => {
+  if (admin) await admin.end();
+  if (container) await container.stop();
+});
+
+describe("RLS cross-tenant isolation", () => {
+  /**
+   * Run a query as the constrained hypercrawl_app role with a given tenant GUC,
+   * inside a single transaction (so SET LOCAL ROLE / GUC are scoped + reset).
+   */
+  async function asTenant<T>(
+    tenantId: string,
+    runner: (c: Client) => Promise<T>
+  ): Promise<T> {
+    await admin.query("BEGIN");
+    try {
+      await admin.query("SET LOCAL ROLE hypercrawl_app");
+      await admin.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [tenantId]);
+      const result = await runner(admin);
+      await admin.query("COMMIT");
+      return result;
+    } catch (err) {
+      await admin.query("ROLLBACK");
+      throw err;
+    }
+  }
+
+  it("tenant A sees only its own registry rows (B invisible)", async () => {
+    const rows = await asTenant("A", async (c) => {
+      const r = await c.query<{ tenant_id: string; domain: string }>(
+        "SELECT tenant_id, domain FROM registry_entries ORDER BY tenant_id"
+      );
+      return r.rows;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.tenant_id).toBe("A");
+    expect(rows[0]!.domain).toBe("a.com");
+  });
+
+  it("tenant B sees only its own registry rows (A invisible)", async () => {
+    const rows = await asTenant("B", async (c) => {
+      const r = await c.query<{ tenant_id: string; domain: string }>(
+        "SELECT tenant_id, domain FROM registry_entries ORDER BY tenant_id"
+      );
+      return r.rows;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.tenant_id).toBe("B");
+    expect(rows[0]!.domain).toBe("b.com");
+  });
+
+  it("empty tenant context fails closed (withTenantContext throws)", async () => {
+    const { withTenantContext } = await import("../app-client.js");
+    await expect(
+      withTenantContext("", async () => "should-not-run")
+    ).rejects.toThrow();
+  });
+
+  it("REVOKE blocks reading sessions.storage_state_encrypted from app role", async () => {
+    await expect(
+      asTenant("A", async (c) => {
+        await c.query("SELECT storage_state_encrypted FROM sessions");
+      })
+    ).rejects.toThrow(/permission denied/i);
+  });
+
+  it("REVOKE blocks reading api_keys.key_hash from app role", async () => {
+    await expect(
+      asTenant("A", async (c) => {
+        await c.query("SELECT key_hash FROM api_keys");
+      })
+    ).rejects.toThrow(/permission denied/i);
+  });
+
+  it("app role CAN still read non-revoked api_keys columns within its tenant", async () => {
+    const rows = await asTenant("A", async (c) => {
+      const r = await c.query<{ name: string; tenant_id: string }>(
+        "SELECT name, tenant_id FROM api_keys"
+      );
+      return r.rows;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.tenant_id).toBe("A");
+    expect(rows[0]!.name).toBe("key-A");
+  });
+});

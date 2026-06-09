@@ -1,0 +1,175 @@
+-- =============================================================================
+-- HyperCrawl — RLS Bootstrap
+-- =============================================================================
+-- Run ONCE per environment:  npm run db:rls-bootstrap
+-- Idempotent — safe to re-run.
+--
+-- This script sets up everything Drizzle cannot manage directly in its
+-- schema files:
+--
+--   1. Roles     hypercrawl_service (BYPASSRLS) + hypercrawl_app (RLS-bound)
+--   2. Grants    privileges on existing + future tables / sequences
+--   3. Helper    current_tenant_id() reads app.current_tenant_id session var
+--   4. Revokes   column-level: sessions.storage_state_encrypted, api_keys.key_hash
+--
+-- The ENABLE RLS statements and CREATE POLICY statements live in the Drizzle
+-- schema (src/schema.ts) via pgPolicy() and .enableRLS(); they are emitted by
+-- the generated migration (drizzle/0000_*.sql).
+--
+-- WHY the split:
+--   - drizzle-kit owns table DDL and policy DDL.
+--   - This script owns role DDL (roles are cluster-level, not schema-level)
+--     plus the GUC helper and column REVOKEs Drizzle can't express.
+--
+-- ORDER: run the generated migration FIRST (creates the tables), then this
+-- script (the REVOKEs below target columns that must already exist).
+-- =============================================================================
+
+
+-- =============================================================================
+-- 1.  ROLES
+-- =============================================================================
+
+-- Service role — BYPASSRLS, used by background jobs + migrations.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_service') THEN
+    CREATE ROLE hypercrawl_service NOLOGIN BYPASSRLS;
+  END IF;
+END $$;
+
+-- App role — constrained by RLS, used by request-scoped handlers.
+-- NOINHERIT so it never silently picks up privileges of a parent role.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_app') THEN
+    CREATE ROLE hypercrawl_app NOLOGIN NOINHERIT;
+  END IF;
+END $$;
+
+
+-- =============================================================================
+-- 2.  GRANTS
+-- =============================================================================
+
+GRANT USAGE ON SCHEMA public TO hypercrawl_service, hypercrawl_app;
+
+-- Current tables
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON ALL TABLES IN SCHEMA public
+  TO hypercrawl_service, hypercrawl_app;
+
+GRANT USAGE, SELECT
+  ON ALL SEQUENCES IN SCHEMA public
+  TO hypercrawl_service, hypercrawl_app;
+
+-- Future tables (created by later migrations after this script runs)
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES
+  TO hypercrawl_service, hypercrawl_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES
+  TO hypercrawl_service, hypercrawl_app;
+
+
+-- =============================================================================
+-- 3.  TENANT CONTEXT HELPER
+-- =============================================================================
+-- Returns the tenant ID from the current transaction's session config, or NULL
+-- if not set. NULL causes tenant_id = current_tenant_id() to evaluate to NULL
+-- (treated as false in WHERE clauses), so hypercrawl_app sees zero rows when no
+-- tenant context is active. Fail-closed, not fail-open.
+
+CREATE OR REPLACE FUNCTION current_tenant_id()
+  RETURNS text
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = public
+AS $$
+  SELECT NULLIF(current_setting('app.current_tenant_id', true), '')
+$$;
+
+GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_app;
+
+
+-- =============================================================================
+-- 4.  ENCRYPTED-CREDENTIAL COLUMN REVOKES
+-- =============================================================================
+-- RLS policies let hypercrawl_app see rows belonging to the current tenant —
+-- but we don't want the app role to read raw ciphertext or key hashes even
+-- within its own tenant. Decryption / comparison happens in the service layer
+-- (which uses the BYPASSRLS hypercrawl_service role).
+--
+-- IMPORTANT Postgres semantics: a TABLE-level `GRANT SELECT` covers every
+-- column, and a subsequent column-level `REVOKE SELECT (col)` is INEFFECTIVE
+-- while the table-level grant stands. To make a single column unreadable, the
+-- role must hold *column-level* SELECT on the other columns and NOT hold
+-- table-level SELECT. So for each sensitive table we:
+--   1. REVOKE the broad table-level SELECT granted in section 2, then
+--   2. GRANT column-level SELECT on every column EXCEPT the sensitive one.
+-- INSERT/UPDATE/DELETE table grants are left untouched.
+--
+-- fn_grant_select_except() rebuilds the column grant idempotently, so this is
+-- safe to re-run and resilient to columns being added to these tables later.
+
+CREATE OR REPLACE FUNCTION fn_grant_select_except(
+  p_table  text,
+  p_except text
+) RETURNS void
+  LANGUAGE plpgsql
+  SET search_path = public
+AS $$
+DECLARE
+  col_list text;
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = p_table AND column_name = p_except
+  ) THEN
+    RETURN; -- table/column not present yet — nothing to do
+  END IF;
+
+  -- Drop the table-wide SELECT so the column grant becomes authoritative.
+  EXECUTE format('REVOKE SELECT ON %I FROM hypercrawl_app', p_table);
+
+  SELECT string_agg(quote_ident(column_name), ', ')
+    INTO col_list
+    FROM information_schema.columns
+   WHERE table_schema = 'public'
+     AND table_name = p_table
+     AND column_name <> p_except;
+
+  IF col_list IS NOT NULL THEN
+    EXECUTE format('GRANT SELECT (%s) ON %I TO hypercrawl_app', col_list, p_table);
+  END IF;
+END;
+$$;
+
+-- sessions.storage_state_encrypted (AES ciphertext — service role only)
+SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
+
+-- api_keys.key_hash (sha256 of the raw key — service role only)
+SELECT fn_grant_select_except('api_keys', 'key_hash');
+
+
+-- =============================================================================
+-- 5.  SUMMARY
+-- =============================================================================
+DO $$
+DECLARE
+  rls_count int;
+  pol_count int;
+BEGIN
+  SELECT COUNT(*) INTO rls_count
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relrowsecurity = true;
+
+  SELECT COUNT(*) INTO pol_count
+    FROM pg_policies
+   WHERE schemaname = 'public' AND policyname LIKE 'hc_%';
+
+  RAISE NOTICE 'Bootstrap complete. Roles: hypercrawl_service, hypercrawl_app.';
+  RAISE NOTICE '  Tables with RLS enabled: %', rls_count;
+  RAISE NOTICE '  hc_%% policies present:   %', pol_count;
+END $$;
