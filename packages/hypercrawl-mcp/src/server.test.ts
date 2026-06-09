@@ -1,12 +1,25 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { openDb, Registry } from "@hypercrawl/registry";
+import { Registry } from "@hypercrawl/registry";
+import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
 import { createStdioServer, chromiumStatus, VERSION } from "./server.js";
 
-async function connect(env: Record<string, string | undefined>, deps: Record<string, unknown>) {
-  const server = createStdioServer(env, { deps });
+let env: RegistryTestEnv;
+let registry: Registry;
+
+beforeAll(async () => {
+  env = await startRegistryTestDb(["local"]);
+  registry = new Registry(env.db);
+}, 180_000);
+
+afterAll(async () => {
+  await stopRegistryTestDb(env);
+});
+
+async function connect(serverEnv: Record<string, string | undefined>, deps: Record<string, unknown>) {
+  const server = createStdioServer(serverEnv, { deps });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -15,7 +28,6 @@ async function connect(env: Record<string, string | undefined>, deps: Record<str
 
 describe("createStdioServer", () => {
   it("exposes the full HyperCrawl tool surface incl. the agent", async () => {
-    const registry = new Registry(openDb(":memory:"));
     const client = await connect({}, { registry, fetchHtml: async () => "" });
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
@@ -33,7 +45,6 @@ describe("createStdioServer", () => {
   });
 
   it("hypercrawl_status reports the package VERSION", async () => {
-    const registry = new Registry(openDb(":memory:"));
     const client = await connect({}, { registry, fetchHtml: async () => "" });
     const res = await client.callTool({ name: "hypercrawl_status", arguments: {} });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
@@ -41,7 +52,6 @@ describe("createStdioServer", () => {
   });
 
   it("routes the injected runAgent through hypercrawl_agent (no real browser)", async () => {
-    const registry = new Registry(openDb(":memory:"));
     const fakeResult = { data: { ok: true }, transcript: [], finalUrl: "https://x.test", finalMarkdown: "", stoppedReason: "finished", steps: 1, usdSpent: 0 };
     const client = await connect(
       {},

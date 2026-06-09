@@ -1,9 +1,7 @@
-import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { randomBytes } from "node:crypto";
 import type { FetchOptions } from "@hypercrawl/core";
-import { openDb, Registry } from "@hypercrawl/registry";
+import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
 import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd, crawlCmd, agentCmd } from "./commands.js";
 import { authSave } from "./session.js";
 import type {
@@ -14,25 +12,48 @@ import type {
   PageSnapshot,
 } from "@hypercrawl/agent";
 
-const dir = mkdtempSync(join(tmpdir(), "hc-cli-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// Single ephemeral Postgres + a fixed session key for the DB-touching commands.
+// Each DB-touching test uses its own tenant (via HYPERCRAWL_TENANT_ID) so the
+// shared database doesn't bleed rows between cases. Commands resolve the DB
+// through the lazy getDb() singleton, so DATABASE_URL must be set before any run
+// (startRegistryTestDb sets it on process.env).
+let env: RegistryTestEnv;
+
+beforeAll(async () => {
+  env = await startRegistryTestDb([
+    "cli-tools-empty",
+    "cli-gen",
+    "cli-extract",
+    "cli-extract-missing",
+    "cli-crawl-auth",
+    "cli-crawl-noauth",
+    "cli-crawl-www",
+    "cli-crawl-page",
+  ]);
+  process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
+}, 180_000);
+
+afterAll(async () => {
+  await stopRegistryTestDb(env);
+  delete process.env.SESSION_ENC_KEY;
+});
 
 describe("doctor", () => {
   it("reports node + data dir + anthropic key status", async () => {
-    const out = await doctor({ HYPERCRAWL_DATA_DIR: join(dir, "d1"), ANTHROPIC_API_KEY: "sk-x" });
+    const out = await doctor({ HYPERCRAWL_DATA_DIR: "/tmp/hc-doctor-1", ANTHROPIC_API_KEY: "sk-x" });
     expect(out).toContain("Node");
-    expect(out).toContain(join(dir, "d1"));
+    expect(out).toContain("/tmp/hc-doctor-1");
     expect(out).toContain("Anthropic key: present");
   });
   it("flags a missing anthropic key", async () => {
-    const out = await doctor({ HYPERCRAWL_DATA_DIR: join(dir, "d2") });
+    const out = await doctor({ HYPERCRAWL_DATA_DIR: "/tmp/hc-doctor-2" });
     expect(out).toContain("Anthropic key: MISSING");
   });
 });
 
 describe("toolsCmd", () => {
-  it("reports an empty registry on a fresh data dir", () => {
-    const out = toolsCmd({ HYPERCRAWL_DATA_DIR: join(dir, "d3") }, undefined);
+  it("reports an empty registry for a fresh tenant", async () => {
+    const out = await toolsCmd({ HYPERCRAWL_TENANT_ID: "cli-tools-empty" }, undefined);
     expect(out).toContain("No tools");
   });
 });
@@ -52,53 +73,32 @@ const cannedTools = JSON.stringify({
 
 describe("generateCmd", () => {
   it("writes a generated template to the registry (DI llm + fetchHtml)", async () => {
-    const dataDir = join(dir, "gen1");
+    const tenantEnv = { HYPERCRAWL_TENANT_ID: "cli-gen" };
     const out = await generateCmd(
-      { HYPERCRAWL_DATA_DIR: dataDir },
+      tenantEnv,
       "https://x.com/",
       { llm: { complete: async () => cannedTools }, fetchHtml: async () => "<h1>hi</h1>" },
     );
     expect(out).toContain("x_titles");
-    expect(toolsCmd({ HYPERCRAWL_DATA_DIR: dataDir }, undefined)).toContain("x_titles");
+    expect(await toolsCmd(tenantEnv, undefined)).toContain("x_titles");
   });
   it("reports a clear missing-key message when no Anthropic key and no llm injected", async () => {
-    const out = await generateCmd({ HYPERCRAWL_DATA_DIR: join(dir, "gen2") }, "https://x.com/");
+    const out = await generateCmd({ HYPERCRAWL_TENANT_ID: "cli-gen" }, "https://x.com/");
     expect(out).toContain("ANTHROPIC_API_KEY");
   });
 });
 
 describe("extractCmd", () => {
   it("runs an extract tool against fetched HTML (DI fetchHtml)", async () => {
-    const dataDir = join(dir, "ex1");
-    const reg = new Registry(openDb(join(dataDir, "registry.db")));
-    reg.upsert({
-      domain: "x.com",
-      url_pattern: "x.com/",
-      template_version: "1.0.0",
-      version: 1,
-      hit_count: 0,
-      created_at: "2026-05-27T00:00:00.000Z",
-      updated_at: "2026-05-27T00:00:00.000Z",
-      tools: [
-        {
-          name: "x_titles",
-          description: "Extract h1 titles.",
-          inputSchema: { type: "object", properties: {}, required: [] },
-          _ghost_meta: {
-            domain: "x.com",
-            url_pattern: "x.com/",
-            type: "extract",
-            version: 1,
-            generated_at: "2026-05-27T00:00:00.000Z",
-            selectors: {
-              titles: { primary: { method: "by_context", selector: "h1", confidence: 0.9 }, fallbacks: [] },
-            },
-          },
-        },
-      ],
-    });
+    const tenantEnv = { HYPERCRAWL_TENANT_ID: "cli-extract" };
+    // Seed the tool via generate (DI), then extract against it.
+    await generateCmd(
+      tenantEnv,
+      "https://x.com/",
+      { llm: { complete: async () => cannedTools }, fetchHtml: async () => "<h1>hi</h1>" },
+    );
     const out = await extractCmd(
-      { HYPERCRAWL_DATA_DIR: dataDir },
+      tenantEnv,
       "https://x.com/",
       "x.com",
       "x_titles",
@@ -109,7 +109,7 @@ describe("extractCmd", () => {
   });
   it("reports tool-not-found clearly", async () => {
     const out = await extractCmd(
-      { HYPERCRAWL_DATA_DIR: join(dir, "ex2") },
+      { HYPERCRAWL_TENANT_ID: "cli-extract-missing" },
       "https://x.com/",
       "x.com",
       "nope",
@@ -122,7 +122,7 @@ describe("extractCmd", () => {
 describe("cookiesSyncCmd", () => {
   it("returns cookies as JSON via injected pullCookies", async () => {
     const out = await cookiesSyncCmd(
-      { HYPERCRAWL_DATA_DIR: join(dir, "ck1") },
+      {},
       "github.com",
       { pullCookies: async (d) => [{ name: "s", value: "v", domain: d, path: "/" }] },
     );
@@ -132,18 +132,18 @@ describe("cookiesSyncCmd", () => {
 });
 
 describe("crawlCmd", () => {
-  const saveSession = (dataDir: string) =>
-    authSave({ HYPERCRAWL_DATA_DIR: dataDir }, "example.com", {
+  const saveSession = (tenant: string) =>
+    authSave({ HYPERCRAWL_TENANT_ID: tenant }, "example.com", {
       pullCookies: async () => [
         { name: "sid", value: "abc", domain: ".example.com", path: "/", httpOnly: true, secure: true },
       ],
     });
 
-  it("passes a saved local session as storageState to the single-page fetcher", async () => {
-    const dataDir = join(dir, "crawl-auth");
-    await saveSession(dataDir);
+  it("passes a saved session as storageState to the single-page fetcher", async () => {
+    const tenant = "cli-crawl-auth";
+    await saveSession(tenant);
     let seen: FetchOptions | undefined;
-    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://example.com/page", "html", {
+    await crawlCmd({ HYPERCRAWL_TENANT_ID: tenant }, "https://example.com/page", "html", {
       fetchHtml: async (_u, o) => { seen = o; return "<html></html>"; },
     });
     expect(seen?.storageState).toBeDefined();
@@ -151,29 +151,28 @@ describe("crawlCmd", () => {
   });
 
   it("omits storageState when no session is saved for the host", async () => {
-    const dataDir = join(dir, "crawl-noauth");
     let seen: FetchOptions | undefined;
-    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://nope.example.org/", "html", {
+    await crawlCmd({ HYPERCRAWL_TENANT_ID: "cli-crawl-noauth" }, "https://nope.example.org/", "html", {
       fetchHtml: async (_u, o) => { seen = o; return ""; },
     });
     expect(seen?.storageState).toBeUndefined();
   });
 
   it("matches a session saved without www when crawling the www host", async () => {
-    const dataDir = join(dir, "crawl-www");
-    await saveSession(dataDir);
+    const tenant = "cli-crawl-www";
+    await saveSession(tenant);
     let seen: FetchOptions | undefined;
-    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://www.example.com/", "html", {
+    await crawlCmd({ HYPERCRAWL_TENANT_ID: tenant }, "https://www.example.com/", "html", {
       fetchHtml: async (_u, o) => { seen = o; return ""; },
     });
     expect(seen?.storageState).toBeDefined();
   });
 
   it("passes storageState to the paginated fetcher too", async () => {
-    const dataDir = join(dir, "crawl-page");
-    await saveSession(dataDir);
+    const tenant = "cli-crawl-page";
+    await saveSession(tenant);
     let seen: (FetchOptions & { paginate?: { nextSelector: string } }) | undefined;
-    await crawlCmd({ HYPERCRAWL_DATA_DIR: dataDir }, "https://example.com/", "html", {
+    await crawlCmd({ HYPERCRAWL_TENANT_ID: tenant }, "https://example.com/", "html", {
       paginate: { nextSelector: "a.next" },
       fetchPages: async (_u, o) => { seen = o; return ["<p>1</p>"]; },
     });
@@ -225,7 +224,8 @@ describe("agentCmd", () => {
 
   it("builds config from args/env, runs runAgent, and prints JSON AgentResult", async () => {
     const fd = fakeDriver();
-    const out = await agentCmd({ HYPERCRAWL_DATA_DIR: join(dir, "agent1") }, "https://example.com/search", {
+    // tenant 'cli-crawl-noauth' has no session -> agentCmd seeds none.
+    const out = await agentCmd({ HYPERCRAWL_TENANT_ID: "cli-crawl-noauth" }, "https://example.com/search", {
       goal: "find the thing",
       model: fakeModel(finishTurn),
       driver: fd.driver,
@@ -240,10 +240,8 @@ describe("agentCmd", () => {
   it("defaults allowDomains to the start-url host and threads explicit caps into the guard", async () => {
     let seenAllowDomains: string[] | undefined;
     let seenMaxSteps: number | undefined;
-    // A model whose single step is an off-allowlist navigate, then we never see it because finish.
-    // Instead, capture the guard config by using a driver-less probe: run with maxSteps=1 and inspect result.
     const fd = fakeDriver();
-    const out = await agentCmd({ HYPERCRAWL_DATA_DIR: join(dir, "agent2") }, "https://shop.example.com/", {
+    const out = await agentCmd({ HYPERCRAWL_TENANT_ID: "cli-crawl-noauth" }, "https://shop.example.com/", {
       goal: "g",
       maxSteps: 7,
       maxUsd: 2.5,
@@ -263,7 +261,7 @@ describe("agentCmd", () => {
   it("honors explicit --allow-domains and --allow-actions overrides", async () => {
     let seen: { allowDomains: string[]; allowActions: string[] } | undefined;
     const fd = fakeDriver();
-    await agentCmd({ HYPERCRAWL_DATA_DIR: join(dir, "agent3") }, "https://a.com/", {
+    await agentCmd({ HYPERCRAWL_TENANT_ID: "cli-crawl-noauth" }, "https://a.com/", {
       goal: "g",
       allowDomains: ["a.com", "b.com"],
       allowActions: ["navigate", "read_page", "finish"],
