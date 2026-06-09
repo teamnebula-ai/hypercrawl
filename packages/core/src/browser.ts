@@ -1,6 +1,6 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
-import { parseProxyUrl, resolveProxyUrl } from "./proxy.js";
+import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 
@@ -176,12 +176,12 @@ export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: La
 function buildContextOptions(opts: {
   userAgent?: string;
   storageState?: StorageState | unknown;
-  proxy?: string;
+  proxyUrl?: string;
 }): Parameters<Browser["newContext"]>[0] {
-  // Route through a residential/rotating proxy when one is configured (explicit option
-  // or HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env) so requests don't originate from a
+  // Route through a residential/rotating proxy when one is configured (the caller has
+  // already resolved the URL via resolveProxyUrl) so requests don't originate from a
   // flagged datacenter IP. No proxy key is added when none resolves.
-  const proxy = parseProxyUrl(resolveProxyUrl(opts.proxy));
+  const proxy = parseProxyUrl(opts.proxyUrl);
   return {
     userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
     locale: "en-US",
@@ -244,9 +244,17 @@ async function withContextPage<T>(
     timeout: opts.timeoutMs ?? 30000,
   };
 
+  // Resolve the proxy ONCE (rotating the env pool a single step per fetch) so we can
+  // both seed the context with it and report its outcome back to the circuit-breaker.
+  const proxyUrl = resolveProxyUrl(opts.proxy);
+
   // Always run in a context with a realistic UA + headers (defeats naive WAF/bot
   // blocks). storageState is merged in when an authed session is supplied.
-  const contextOpts = buildContextOptions(opts);
+  const contextOpts = buildContextOptions({
+    userAgent: opts.userAgent,
+    storageState: opts.storageState,
+    proxyUrl,
+  });
   const context = await browser.newContext(contextOpts);
   try {
     // Inject anti-bot stealth before any navigation so the page presents like a real
@@ -283,7 +291,18 @@ async function withContextPage<T>(
         }
       }
     }
-    return await capture(page);
+    const result = await capture(page);
+    // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
+    // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
+    // a bad residential exit eventually trips out of rotation; anything else is a success.
+    const blocked = typeof result === "string" && looksBlocked(result);
+    reportEnvProxyResult(proxyUrl, !blocked);
+    return result;
+  } catch (err) {
+    // Navigation/proxy errors (timeout, connection refused/reset) are the strongest
+    // signal a proxy exit is dead — report the failure before propagating.
+    reportEnvProxyResult(proxyUrl, false);
+    throw err;
   } finally {
     await context.close();
   }
@@ -332,7 +351,13 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   const launchArgs = serverBrowserArgs(process.env, opts.launch?.args ?? []);
   const browser = opts.browser ?? (await chromium.launch({ headless: true, ...opts.launch, args: launchArgs }));
   try {
-    const context = await browser.newContext(buildContextOptions(opts));
+    const context = await browser.newContext(
+      buildContextOptions({
+        userAgent: opts.userAgent,
+        storageState: opts.storageState,
+        proxyUrl: resolveProxyUrl(opts.proxy),
+      }),
+    );
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
     // (required under tsx in production; e.g. the agent's read_page snapshot).

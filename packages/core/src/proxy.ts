@@ -112,6 +112,22 @@ export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | und
   return envPool?.next();
 }
 
+/**
+ * Report the outcome of a fetch made through `url` back to the env rotation pool's
+ * circuit-breaker — the same pool {@link nextEnvProxy} rotates over for HYPERCRAWL_PROXIES.
+ * A failure (timeout, connection error, 403/challenge stub) increments the breaker and
+ * trips the proxy once it crosses the threshold so later rotations skip it; a success
+ * clears its accumulated failure count. No-op when there is no rotation pool (a single
+ * HYPERCRAWL_PROXY, an explicit proxy, or none configured) or when `url` is not a pool
+ * member — closing the missing feedback that previously let bad residential exits keep
+ * being handed out.
+ */
+export function reportEnvProxyResult(url: string | undefined, ok: boolean): void {
+  if (!url || !envPool) return;
+  if (ok) envPool.markSuccess(url);
+  else envPool.markFailure(url);
+}
+
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */
 export function resolveProxyUrl(
   explicit: string | undefined,
