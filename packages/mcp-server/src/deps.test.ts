@@ -1,42 +1,42 @@
-import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openDb, Registry } from "@hypercrawl/registry";
+import { describe, it, expect } from "vitest";
+import { Registry } from "@hypercrawl/registry";
 import { buildServerDeps } from "./deps.js";
 
-const dir = mkdtempSync(join(tmpdir(), "hc-deps-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
 describe("buildServerDeps", () => {
-  it("builds the default deps: registry + fetchHtml + version, generate gated on the API key", () => {
-    const deps = buildServerDeps({ HYPERCRAWL_DATA_DIR: join(dir, "d1") }, { version: "1.2.3" });
+  it("builds the default deps: registry + fetchHtml + version + tenant, generate gated on the API key", () => {
+    // No DATABASE_URL needed — the default Registry() binds the db lazily.
+    const deps = buildServerDeps({}, { version: "1.2.3" });
     expect(deps.version).toBe("1.2.3");
     expect(deps.registry).toBeInstanceOf(Registry);
     expect(typeof deps.fetchHtml).toBe("function");
+    // P0: tenant defaults to 'local' at the boundary.
+    expect(deps.tenantId).toBe("local");
     // No ANTHROPIC_API_KEY in this env -> generate omitted.
     expect(deps.generate).toBeUndefined();
   });
 
+  it("defaults tenant from HYPERCRAWL_TENANT_ID when set", () => {
+    const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "acme" }, { version: "1.0.0" });
+    expect(deps.tenantId).toBe("acme");
+  });
+
   it("wires generate when ANTHROPIC_API_KEY is present", () => {
-    const deps = buildServerDeps(
-      { HYPERCRAWL_DATA_DIR: join(dir, "d2"), ANTHROPIC_API_KEY: "sk-test" },
-      { version: "1.0.0" },
-    );
+    const deps = buildServerDeps({ ANTHROPIC_API_KEY: "sk-test" }, { version: "1.0.0" });
     expect(typeof deps.generate).toBe("function");
   });
 
-  it("honors injected overrides (registry / fetchHtml / generate / getCookies / runAgent)", () => {
-    const registry = new Registry(openDb(":memory:"));
+  it("honors injected overrides (registry / tenantId / fetchHtml / generate / getCookies / runAgent)", () => {
+    const registry = new Registry();
     const fetchHtml = async () => "<html></html>";
     const generate = async () => ({}) as never;
     const getCookies = async () => [];
     const runAgent = async () => ({}) as never;
     const deps = buildServerDeps(
       {},
-      { version: "9.9.9", registry, fetchHtml, generate, getCookies, runAgent },
+      { version: "9.9.9", registry, tenantId: "injected", fetchHtml, generate, getCookies, runAgent },
     );
     expect(deps.registry).toBe(registry);
+    expect(deps.tenantId).toBe("injected");
     expect(deps.fetchHtml).toBe(fetchHtml);
     expect(deps.generate).toBe(generate);
     expect(deps.getCookies).toBe(getCookies);
@@ -44,7 +44,7 @@ describe("buildServerDeps", () => {
   });
 
   it("omits optional deps that were not provided", () => {
-    const deps = buildServerDeps({ HYPERCRAWL_DATA_DIR: join(dir, "d3") }, { version: "1.0.0" });
+    const deps = buildServerDeps({}, { version: "1.0.0" });
     expect("getCookies" in deps).toBe(false);
     expect("runAgent" in deps).toBe(false);
   });

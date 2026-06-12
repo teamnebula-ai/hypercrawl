@@ -1,12 +1,40 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { openDb, Registry } from "@hypercrawl/registry";
+import { Registry } from "@hypercrawl/registry";
+import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
 import { createServer } from "./index.js";
 
-async function connectedClient(deps: Parameters<typeof createServer>[0]) {
-  const server = createServer(deps);
+const T = "local";
+let env: RegistryTestEnv;
+let reg: Registry;
+
+beforeAll(async () => {
+  // One ephemeral Postgres for the whole suite; many tenants so row-count
+  // assertions per test are unambiguous (the service Registry filters tenant_id).
+  env = await startRegistryTestDb([
+    "local",
+    "t-generate",
+    "t-data-replay",
+    "t-data-learn",
+    "t-data-nolearn",
+  ]);
+  reg = new Registry(env.db);
+}, 180_000);
+
+afterAll(async () => {
+  await stopRegistryTestDb(env);
+});
+
+/** Build a connected client with the shared Registry + a tenant default. */
+async function connectedClient(
+  deps: Omit<Parameters<typeof createServer>[0], "registry" | "tenantId"> & {
+    registry?: Registry;
+    tenantId?: string;
+  },
+) {
+  const server = createServer({ registry: reg, tenantId: T, ...deps });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -15,18 +43,15 @@ async function connectedClient(deps: Parameters<typeof createServer>[0]) {
 
 describe("createServer", () => {
   it("exposes hypercrawl_status reporting the version", async () => {
-    const reg = new Registry(openDb(":memory:"));
-    const client = await connectedClient({ fetchHtml: async () => "<html></html>", registry: reg, version: "9.9.9" });
+    const client = await connectedClient({ fetchHtml: async () => "<html></html>", version: "9.9.9" });
     const res = await client.callTool({ name: "hypercrawl_status", arguments: {} });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toContain("9.9.9");
   });
 
   it("hypercrawl_crawl returns markdown for the fetched page", async () => {
-    const reg = new Registry(openDb(":memory:"));
     const client = await connectedClient({
       fetchHtml: async () => "<main><h1>Doc</h1><p>body</p></main>",
-      registry: reg,
       version: "1.0.0",
     });
     const res = await client.callTool({ name: "hypercrawl_crawl", arguments: { url: "https://x.test" } });
@@ -35,10 +60,9 @@ describe("createServer", () => {
   });
 
   it("hypercrawl_crawl with includeData returns embedded data + frameworks", async () => {
-    const reg = new Registry(openDb(":memory:"));
     const html =
       '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"id":7}}</script>';
-    const client = await connectedClient({ fetchHtml: async () => html, registry: reg, version: "1.0.0" });
+    const client = await connectedClient({ fetchHtml: async () => html, version: "1.0.0" });
     const res = await client.callTool({
       name: "hypercrawl_crawl",
       arguments: { url: "https://x.test", includeData: true },
@@ -56,8 +80,7 @@ describe("createServer", () => {
   });
 
   it("lists all 6 registered tools", async () => {
-    const reg = new Registry(openDb(":memory:"));
-    const client = await connectedClient({ fetchHtml: async () => "", registry: reg, version: "1.0.0" });
+    const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names).toEqual(
@@ -73,7 +96,7 @@ describe("createServer", () => {
   });
 
   it("hypercrawl_generate runs the injected generator and persists tools to the registry", async () => {
-    const reg = new Registry(openDb(":memory:"));
+    const tenant = "t-generate";
     const now = "2026-05-27T00:00:00.000Z";
     const fakeTemplate: Template = {
       domain: "www.reddit.com",
@@ -103,7 +126,7 @@ describe("createServer", () => {
     };
     const client = await connectedClient({
       fetchHtml: async () => "<main><h3>Post</h3></main>",
-      registry: reg,
+      tenantId: tenant,
       version: "1.0.0",
       generate: async () => fakeTemplate,
     });
@@ -113,14 +136,12 @@ describe("createServer", () => {
     });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toContain("reddit_extract_posts");
-    expect(reg.findByDomain("www.reddit.com")).toHaveLength(1);
+    expect(await reg.findByDomain(tenant, "www.reddit.com")).toHaveLength(1);
   });
 
   it("hypercrawl_cookie_sync returns the cookies pulled via getCookies", async () => {
-    const reg = new Registry(openDb(":memory:"));
     const client = await connectedClient({
       fetchHtml: async () => "",
-      registry: reg,
       version: "1.0.0",
       getCookies: async (domain) => [
         { name: "session", value: "abc", domain, path: "/" },
@@ -136,10 +157,8 @@ describe("createServer", () => {
   });
 
   it("hypercrawl_cookie_sync returns isError when no bridge is configured", async () => {
-    const reg = new Registry(openDb(":memory:"));
     const client = await connectedClient({
       fetchHtml: async () => "",
-      registry: reg,
       version: "1.0.0",
     });
     const res = await client.callTool({ name: "hypercrawl_cookie_sync", arguments: { domain: "github.com" } });
@@ -149,7 +168,7 @@ describe("createServer", () => {
   });
 
   it("hypercrawl_data fast-path replays a stored API template browserlessly", async () => {
-    const reg = new Registry(openDb(":memory:"));
+    const tenant = "t-data-replay";
     const now = "2026-05-27T00:00:00.000Z";
     const meta: ApiMeta = {
       domain: "api.test",
@@ -159,7 +178,7 @@ describe("createServer", () => {
       generated_at: now,
       request: { url: "https://api.test/items.json", method: "GET", headers: {} },
     };
-    reg.upsertApiTemplate(meta);
+    await reg.upsertApiTemplate(tenant, meta);
     let fetchCalled = false;
     let replayedUrl: string | undefined;
     const client = await connectedClient({
@@ -168,7 +187,7 @@ describe("createServer", () => {
         fetchCalled = true;
         return "<html></html>";
       },
-      registry: reg,
+      tenantId: tenant,
       version: "1.0.0",
       replayApi: async (req) => {
         replayedUrl = req.url;
@@ -188,12 +207,10 @@ describe("createServer", () => {
   });
 
   it("hypercrawl_data falls through to hydration when no template is stored", async () => {
-    const reg = new Registry(openDb(":memory:"));
     const html =
       '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"WIDGET"}}</script>';
     const client = await connectedClient({
       fetchHtml: async () => html,
-      registry: reg,
       version: "1.0.0",
     });
     const res = await client.callTool({
@@ -211,13 +228,13 @@ describe("createServer", () => {
   });
 
   it("hypercrawl_data with learn=true persists the learned API for future browserless replay", async () => {
-    const reg = new Registry(openDb(":memory:"));
+    const tenant = "t-data-learn";
     const html =
       '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"WIDGET"}}</script>';
     let learnArgs: { url: string; needle: string } | undefined;
     const client = await connectedClient({
       fetchHtml: async () => html,
-      registry: reg,
+      tenantId: tenant,
       version: "1.0.0",
       // Injected learn pass: no real browser; returns the discovered data API.
       learnApi: async (url, needle) => {
@@ -235,18 +252,21 @@ describe("createServer", () => {
     expect(parsed.learned).toBe(true);
     expect(learnArgs).toEqual({ url: "https://shop.test/p", needle: "WIDGET" });
     // The API template was persisted, keyed by host/path — next call can replay it.
-    const stored = reg.findApiTemplate("shop.test", "/p");
+    // storeApiTemplate is fire-and-forget in the waterfall; give the async upsert
+    // a tick to commit before asserting persistence.
+    await new Promise((r) => setTimeout(r, 50));
+    const stored = await reg.findApiTemplate(tenant, "shop.test", "/p");
     expect(stored?.meta.request.url).toBe("https://api.shop.test/p.json");
   });
 
   it("hypercrawl_data does NOT learn when learn is omitted (no recording pass)", async () => {
-    const reg = new Registry(openDb(":memory:"));
+    const tenant = "t-data-nolearn";
     const html =
       '<main><h1>Listing</h1></main><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"WIDGET"}}</script>';
     let learnCalled = false;
     const client = await connectedClient({
       fetchHtml: async () => html,
-      registry: reg,
+      tenantId: tenant,
       version: "1.0.0",
       learnApi: async () => {
         learnCalled = true;
@@ -258,22 +278,19 @@ describe("createServer", () => {
       arguments: { url: "https://shop.test/p", needle: "WIDGET" },
     });
     expect(learnCalled).toBe(false);
-    expect(reg.findApiTemplate("shop.test", "/p")).toBeNull();
+    expect(await reg.findApiTemplate(tenant, "shop.test", "/p")).toBeNull();
   });
 
   it("registers hypercrawl_agent", async () => {
-    const reg = new Registry(openDb(":memory:"));
-    const client = await connectedClient({ fetchHtml: async () => "", registry: reg, version: "1.0.0" });
+    const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toContain("hypercrawl_agent");
   });
 
   it("hypercrawl_agent runs the injected runAgent and returns its JSON result", async () => {
-    const reg = new Registry(openDb(":memory:"));
     let seenConfig: { goal: string; startUrl: string; guard: { allowDomains: string[]; allowActions: string[]; maxSteps: number; maxUsd: number } } | undefined;
     const client = await connectedClient({
       fetchHtml: async () => "",
-      registry: reg,
       version: "1.0.0",
       runAgent: async (config) => {
         seenConfig = config as typeof seenConfig;

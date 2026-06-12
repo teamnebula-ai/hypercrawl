@@ -36,6 +36,7 @@ export function createStdioServer(env: Env = process.env, opts: BuildOpts = {}):
     buildServerDeps(env, {
       version: VERSION,
       ...(opts.deps?.registry ? { registry: opts.deps.registry } : {}),
+      ...(opts.deps?.tenantId ? { tenantId: opts.deps.tenantId } : {}),
       ...(opts.deps?.fetchHtml ? { fetchHtml: opts.deps.fetchHtml } : {}),
       ...(opts.deps?.generate ? { generate: opts.deps.generate } : {}),
       ...(opts.deps?.runAgent ? { runAgent: opts.deps.runAgent } : {}),

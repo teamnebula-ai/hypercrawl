@@ -83,11 +83,11 @@ async function main(): Promise<void> {
       return;
     }
     case "tools":
-      console.log(toolsCmd(process.env, values.domain ?? arg));
+      console.log(await toolsCmd(process.env, values.domain ?? arg));
       return;
     case "import":
       if (!arg) throw new Error("usage: hypercrawl import <path-to-registry.db>");
-      console.log(importCmd(process.env, arg));
+      console.log(await importCmd(process.env, arg));
       return;
     case "generate":
       if (!arg) throw new Error("usage: hypercrawl generate <url>");
@@ -112,11 +112,11 @@ async function main(): Promise<void> {
         const domain = positionals[2];
         if (!domain) throw new Error("usage: hypercrawl auth save <domain>");
         const result = await authSave(process.env, domain);
-        console.log(`Saved session for ${result.domain}: ${result.cookieCount} cookies -> ${result.path}`);
+        console.log(`Saved session for ${result.domain}: ${result.cookieCount} cookies (encrypted, per-tenant)`);
         return;
       }
       if (sub === "list") {
-        const entries = authList(process.env);
+        const entries = await authList(process.env);
         if (entries.length === 0) {
           console.log("No saved sessions. Run `hypercrawl auth save <domain>`.");
           return;

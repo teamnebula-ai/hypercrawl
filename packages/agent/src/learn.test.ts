@@ -9,11 +9,9 @@
  * fixture transcript + a temp dataDir registry.
  */
 
-import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openDb, Registry } from "@hypercrawl/registry";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { Registry } from "@hypercrawl/registry";
+import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
 import { TemplateSchema } from "@hypercrawl/shared";
 import type { AgentResult, TranscriptStep, ToolCall, GuardDecision } from "./types.js";
 import { deriveTemplate, learnFromRun } from "./learn.js";
@@ -153,15 +151,24 @@ describe("deriveTemplate", () => {
   });
 });
 
-const dir = mkdtempSync(join(tmpdir(), "hc-learn-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// Each test uses its own tenant so findByDomain row counts are unambiguous.
+let env: RegistryTestEnv;
+let reg: Registry;
+
+beforeAll(async () => {
+  env = await startRegistryTestDb(["learn-a", "learn-b"]);
+  reg = new Registry(env.db);
+}, 180_000);
+
+afterAll(async () => {
+  await stopRegistryTestDb(env);
+});
 
 describe("learnFromRun", () => {
-  it("upserts a replayable-shaped Template into the Registry, keyed by host", () => {
-    const reg = new Registry(openDb(join(dir, "learn-a.db")));
-    const t = learnFromRun(reg, fixtureResult(), "find widgets", now);
+  it("upserts a replayable-shaped Template into the Registry, keyed by host", async () => {
+    const t = await learnFromRun(reg, "learn-a", fixtureResult(), "find widgets", now);
 
-    const got = reg.get(t.domain, t.url_pattern);
+    const got = await reg.get("learn-a", t.domain, t.url_pattern);
     expect(got).not.toBeNull();
     expect(got!.domain).toBe("example.com");
     // round-trips through JSON + the frozen TemplateSchema
@@ -175,14 +182,14 @@ describe("learnFromRun", () => {
     ]);
   });
 
-  it("is found via findByDomain and re-upsert bumps the version (idempotent key)", () => {
-    const reg = new Registry(openDb(join(dir, "learn-b.db")));
-    const first = learnFromRun(reg, fixtureResult(), "find widgets", now);
+  it("is found via findByDomain and re-upsert bumps the version (idempotent key)", async () => {
+    const first = await learnFromRun(reg, "learn-b", fixtureResult(), "find widgets", now);
     const later = () => new Date("2026-03-02T12:00:00.000Z");
-    const second = learnFromRun(reg, fixtureResult(), "find widgets", later);
+    const second = await learnFromRun(reg, "learn-b", fixtureResult(), "find widgets", later);
 
-    expect(reg.findByDomain("example.com")).toHaveLength(1);
+    // both learns share the same host+goal key -> one row, version bumped.
+    expect(await reg.findByDomain("learn-b", "example.com")).toHaveLength(1);
     expect(second.version).toBe(first.version + 1);
-    expect(reg.get(second.domain, second.url_pattern)?.version).toBe(second.version);
+    expect((await reg.get("learn-b", second.domain, second.url_pattern))?.version).toBe(second.version);
   });
 });

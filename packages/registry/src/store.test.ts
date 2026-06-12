@@ -1,14 +1,33 @@
-import { describe, it, expect, afterAll } from "vitest";
+/**
+ * Registry store tests — against an EPHEMERAL Postgres (testcontainers).
+ *
+ * Tenant-scoped: every Registry method takes tenantId first. We seed two tenants
+ * (`local`, `other`) so we can also prove cross-tenant isolation at the service
+ * layer (the Registry filters tenant_id explicitly since the service role
+ * bypasses RLS).
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { openDb } from "./db.js";
 import { Registry } from "./store.js";
+import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "./test-helpers.js";
 import { TemplateSchema, type Template, type ApiMeta } from "@hypercrawl/shared";
 
-const dir = mkdtempSync(join(tmpdir(), "hc-store-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const T = "local";
+let env: RegistryTestEnv;
+let reg: Registry;
+
+beforeAll(async () => {
+  env = await startRegistryTestDb([T, "other"]);
+  reg = new Registry(env.db);
+}, 180_000);
+
+afterAll(async () => {
+  await stopRegistryTestDb(env);
+});
 
 function tmpl(domain: string): Template {
   return {
@@ -24,27 +43,53 @@ function tmpl(domain: string): Template {
 }
 
 describe("Registry", () => {
-  it("upserts and gets a template (round-trips through JSON)", () => {
-    const reg = new Registry(openDb(join(dir, "a.db")));
-    reg.upsert(tmpl("www.reddit.com"));
-    const got = reg.get("www.reddit.com", "www.reddit.com/{slug}");
+  it("upserts and gets a template (round-trips through JSON)", async () => {
+    await reg.upsert(T, tmpl("www.reddit.com"));
+    const got = await reg.get(T, "www.reddit.com", "www.reddit.com/{slug}");
     expect(got?.domain).toBe("www.reddit.com");
   });
-  it("findByDomain returns all url_patterns for a domain", () => {
-    const reg = new Registry(openDb(join(dir, "b.db")));
-    reg.upsert(tmpl("x.com"));
+
+  it("findByDomain returns all url_patterns for a domain", async () => {
+    await reg.upsert(T, tmpl("x.com"));
     const second = { ...tmpl("x.com"), url_pattern: "x.com/u/{id}" };
-    reg.upsert(second);
-    expect(reg.findByDomain("x.com")).toHaveLength(2);
+    await reg.upsert(T, second);
+    expect(await reg.findByDomain(T, "x.com")).toHaveLength(2);
   });
-  it("bumpHit increments hit_count", () => {
-    const reg = new Registry(openDb(join(dir, "c.db")));
-    reg.upsert(tmpl("a.com"));
-    reg.bumpHit("a.com", "a.com/{slug}");
-    expect(reg.get("a.com", "a.com/{slug}")?.hit_count).toBe(1);
+
+  it("bumpHit increments hit_count", async () => {
+    await reg.upsert(T, tmpl("a.com"));
+    await reg.bumpHit(T, "a.com", "a.com/{slug}");
+    expect((await reg.get(T, "a.com", "a.com/{slug}"))?.hit_count).toBe(1);
   });
-  it("upsertApiTemplate then findApiTemplate round-trips a request-bearing template", () => {
-    const reg = new Registry(openDb(join(dir, "e.db")));
+
+  it("upsert does NOT reset an accumulated hit_count", async () => {
+    await reg.upsert(T, tmpl("hits.com"));
+    await reg.bumpHit(T, "hits.com", "hits.com/{slug}");
+    await reg.bumpHit(T, "hits.com", "hits.com/{slug}");
+    // re-upsert (e.g. re-generate) the same key — hit_count must survive.
+    await reg.upsert(T, { ...tmpl("hits.com"), version: 2 });
+    const got = await reg.get(T, "hits.com", "hits.com/{slug}");
+    expect(got?.hit_count).toBe(2);
+    expect(got?.version).toBe(2);
+  });
+
+  it("listAll orders by hit_count desc (tenant-scoped)", async () => {
+    await reg.upsert("other", tmpl("isolated.example"));
+    const all = await reg.listAll(T);
+    // none of T's rows should be the 'other' tenant's row
+    expect(all.find((t) => t.domain === "isolated.example")).toBeUndefined();
+    const hits = all.map((t) => t.hit_count);
+    const sorted = [...hits].sort((a, b) => b - a);
+    expect(hits).toEqual(sorted);
+  });
+
+  it("tenant isolation: tenant A cannot see tenant B's entry", async () => {
+    await reg.upsert("other", tmpl("only-other.com"));
+    expect(await reg.get(T, "only-other.com", "only-other.com/{slug}")).toBeNull();
+    expect(await reg.findByDomain(T, "only-other.com")).toHaveLength(0);
+  });
+
+  it("upsertApiTemplate then findApiTemplate round-trips a request-bearing template", async () => {
     const meta: ApiMeta = {
       domain: "api.shop.com",
       url_pattern: "api.shop.com/products",
@@ -57,16 +102,15 @@ describe("Registry", () => {
         headers: { accept: "application/json" },
       },
     };
-    reg.upsertApiTemplate(meta, { now: () => new Date("2026-02-23T00:00:00.000Z") });
-    const found = reg.findApiTemplate("api.shop.com");
+    await reg.upsertApiTemplate(T, meta, { now: () => new Date("2026-02-23T00:00:00.000Z") });
+    const found = await reg.findApiTemplate(T, "api.shop.com");
     expect(found).not.toBeNull();
     expect(found?.meta.type).toBe("api");
     expect(found?.meta.request.url).toBe("https://api.shop.com/products?page=1");
-    // Proves the union schema validates an api-bearing template end-to-end.
     expect(() => TemplateSchema.parse(found?.template)).not.toThrow();
   });
-  it("findApiTemplate returns null when only selector-templates exist", () => {
-    const reg = new Registry(openDb(join(dir, "f.db")));
+
+  it("findApiTemplate returns null when only selector-templates exist", async () => {
     const selectorTmpl: Template = {
       ...tmpl("sel.com"),
       tools: [
@@ -90,24 +134,31 @@ describe("Registry", () => {
         },
       ],
     };
-    reg.upsert(selectorTmpl);
-    expect(reg.findApiTemplate("sel.com")).toBeNull();
+    await reg.upsert(T, selectorTmpl);
+    expect(await reg.findApiTemplate(T, "sel.com")).toBeNull();
   });
-  it("importLegacy copies rows from an old-shape registry.db", () => {
-    const legacyPath = join(dir, "legacy.db");
-    const legacy = new Database(legacyPath);
-    legacy.exec(`CREATE TABLE entries (domain TEXT NOT NULL, url_pattern TEXT NOT NULL,
-      data TEXT NOT NULL, hit_count INTEGER DEFAULT 0, version INTEGER DEFAULT 1,
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (domain, url_pattern));`);
-    legacy.prepare(`INSERT INTO entries VALUES (?,?,?,?,?,?,?)`).run(
-      "old.com", "old.com/{slug}", JSON.stringify(tmpl("old.com")), 5, 1,
-      "2026-02-23T00:00:00.000Z", "2026-02-23T00:00:00.000Z",
-    );
-    legacy.close();
 
-    const reg = new Registry(openDb(join(dir, "d.db")));
-    const n = reg.importLegacy(legacyPath);
-    expect(n).toBe(1);
-    expect(reg.get("old.com", "old.com/{slug}")?.hit_count).toBe(5);
+  it("importLegacy copies rows from an old-shape registry.db into the tenant", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hc-store-legacy-"));
+    try {
+      const legacyPath = join(dir, "legacy.db");
+      const legacy = new Database(legacyPath);
+      const createSql =
+        "CREATE TABLE entries (domain TEXT NOT NULL, url_pattern TEXT NOT NULL, " +
+        "data TEXT NOT NULL, hit_count INTEGER DEFAULT 0, version INTEGER DEFAULT 1, " +
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (domain, url_pattern));";
+      legacy.exec(createSql);
+      legacy.prepare(`INSERT INTO entries VALUES (?,?,?,?,?,?,?)`).run(
+        "old.com", "old.com/{slug}", JSON.stringify(tmpl("old.com")), 5, 1,
+        "2026-02-23T00:00:00.000Z", "2026-02-23T00:00:00.000Z",
+      );
+      legacy.close();
+
+      const n = await reg.importLegacy(legacyPath, T);
+      expect(n).toBe(1);
+      expect((await reg.get(T, "old.com", "old.com/{slug}"))?.hit_count).toBe(5);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

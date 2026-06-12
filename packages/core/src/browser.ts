@@ -321,7 +321,7 @@ export interface DrivablePageOptions {
   launch?: LaunchOptions;
   /** Override the default realistic User-Agent. */
   userAgent?: string;
-  /** Seed the context with an authed session (from loadLocalSession). */
+  /** Seed the context with an authed session (from the encrypted session store). */
   storageState?: StorageState | unknown;
   /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
   stealth?: boolean;

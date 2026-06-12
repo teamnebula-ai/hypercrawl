@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
 import { fetchRenderedHtml, fetchRenderedPages, htmlToMarkdown, runExtractTool, withDrivablePage, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
-import { openDb, Registry } from "@hypercrawl/registry";
+import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
@@ -18,16 +17,24 @@ import {
   type PageDriver,
   type ToolType,
 } from "@hypercrawl/agent";
-import { loadLocalSession } from "./session.js";
-
 type Env = Record<string, string | undefined>;
+
+/**
+ * Resolve the tenant for CLI / self-host operations. P0: a single tenant for
+ * the whole process, defaulted at the boundary.
+ * TODO P1 — derive tenant from the authed api-key / Firebase context.
+ */
+function tenantOf(env: Env): string {
+  return env.HYPERCRAWL_TENANT_ID || "local";
+}
 
 export async function doctor(env: Env = process.env): Promise<string> {
   const cfg = loadConfig(env);
   const lines: string[] = [];
   lines.push(`Node: ${process.version}`);
   lines.push(`Data dir: ${cfg.dataDir}`);
-  lines.push(`Registry DB: ${cfg.dbPath} (${existsSync(cfg.dbPath) ? "exists" : "will be created"})`);
+  lines.push(`Database: ${env.DATABASE_URL ? "DATABASE_URL set" : "DATABASE_URL MISSING (registry/sessions unavailable)"}`);
+  lines.push(`Tenant: ${tenantOf(env)}`);
   lines.push(`Anthropic key: ${cfg.hasAnthropicKey ? "present" : "MISSING"}`);
   lines.push(`WS bridge port: ${cfg.wsPort}`);
   return lines.join("\n");
@@ -49,12 +56,12 @@ export async function crawlCmd(
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const fetchPages = opts.fetchPages ?? fetchRenderedPages;
 
-  // Seed the context with a locally-saved authed session when one exists for the
-  // host (matching the serve path's www-normalization). No session -> plain crawl.
+  // Seed the context with a stored authed session when one exists for the host
+  // (matching the serve path's www-normalization). No session -> plain crawl.
   let storageState;
   try {
     const host = new URL(url).hostname.replace(/^www\./, "");
-    storageState = loadLocalSession(env, host) ?? undefined;
+    storageState = (await getSession(tenantOf(env), host)) ?? undefined;
   } catch {
     storageState = undefined;
   }
@@ -106,7 +113,7 @@ export interface AgentOpts {
  * Builds an AgentRunConfig from args + env (defaults: maxSteps=25, maxUsd=1.0,
  * allowActions=ALL_TOOL_TYPES, allowDomains=[host of start-url] when omitted,
  * timeoutMs=300000, model=claude-sonnet-4-6), seeds storageState via
- * loadLocalSession for the start host, constructs the real model + driver + guard
+ * the stored session (getSession) for the start host, constructs the real model + driver + guard
  * (each injectable for tests), runs runAgent, and serializes the result.
  */
 export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Promise<string> {
@@ -127,7 +134,7 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
     timeoutMs: opts.timeoutMs ?? 300000,
   };
 
-  const storageState = loadLocalSession(env, host) ?? undefined;
+  const storageState = (await getSession(tenantOf(env), host)) ?? undefined;
 
   const config: AgentRunConfig = {
     goal: opts.goal,
@@ -161,19 +168,19 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
   }
 }
 
-export function toolsCmd(env: Env, domain: string | undefined): string {
-  const cfg = loadConfig(env);
-  const reg = new Registry(openDb(cfg.dbPath));
-  const templates = domain ? reg.findByDomain(domain) : reg.listAll();
+export async function toolsCmd(env: Env, domain: string | undefined): Promise<string> {
+  const tenantId = tenantOf(env);
+  const reg = new Registry();
+  const templates = domain ? await reg.findByDomain(tenantId, domain) : await reg.listAll(tenantId);
   const lines = templates.flatMap((t) => t.tools.map((tool) => `${t.domain}\t${tool.name}\t${tool.description}`));
   return lines.length ? lines.join("\n") : "No tools in registry. Run `hypercrawl generate <url>` or `hypercrawl import <registry.db>`.";
 }
 
-export function importCmd(env: Env, srcPath: string): string {
-  const cfg = loadConfig(env);
-  const reg = new Registry(openDb(cfg.dbPath));
-  const n = reg.importLegacy(srcPath);
-  return `Imported ${n} templates from ${srcPath} into ${cfg.dbPath}.`;
+export async function importCmd(env: Env, srcPath: string): Promise<string> {
+  const tenantId = tenantOf(env);
+  const reg = new Registry();
+  const n = await reg.importLegacy(srcPath, tenantId);
+  return `Imported ${n} templates from ${srcPath} into tenant ${tenantId}.`;
 }
 
 export interface GenerateOpts {
@@ -190,8 +197,8 @@ export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const html = await fetchHtml(url);
   const template = await generateTemplate({ url, html }, llm);
-  const reg = new Registry(openDb(cfg.dbPath));
-  reg.upsert(template);
+  const reg = new Registry();
+  await reg.upsert(tenantOf(env), template);
   const names = template.tools.map((t) => t.name).join(", ") || "(none)";
   return `Generated ${template.tools.length} tools for ${template.domain}: ${names}`;
 }
@@ -203,16 +210,16 @@ export async function extractCmd(
   toolName: string,
   fetchHtml: (url: string) => Promise<string> = fetchRenderedHtml,
 ): Promise<string> {
-  const cfg = loadConfig(env);
-  const reg = new Registry(openDb(cfg.dbPath));
-  const templates = reg.findByDomain(domain);
+  const tenantId = tenantOf(env);
+  const reg = new Registry();
+  const templates = await reg.findByDomain(tenantId, domain);
   const def = templates.flatMap((t) => t.tools).find((t) => t.name === toolName);
   if (!def) {
     return `Tool ${toolName} not found for ${domain}. Run \`hypercrawl tools --domain ${domain}\` to list available.`;
   }
   const html = await fetchHtml(url);
   const result = runExtractTool(def, html);
-  reg.bumpHit(domain, def._ghost_meta.url_pattern);
+  await reg.bumpHit(tenantId, domain, def._ghost_meta.url_pattern);
   return JSON.stringify(result, null, 2);
 }
 

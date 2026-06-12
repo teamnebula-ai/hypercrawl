@@ -10,8 +10,7 @@
  * getCookies). runAgent defaults inside createServer when omitted.
  */
 
-import { openDb, Registry } from "@hypercrawl/registry";
-import { loadConfig } from "@hypercrawl/shared";
+import { Registry } from "@hypercrawl/registry";
 import { fetchRenderedHtml, fetchWithEscalation } from "@hypercrawl/core";
 import { createAnthropicClient, generateTemplate } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
@@ -23,8 +22,13 @@ export interface BuildServerDepsOptions {
   version: string;
   /** Override the rendered-HTML fetcher (e.g. a session-seeded one). */
   fetchHtml?: ServerDeps["fetchHtml"];
-  /** Override the registry (e.g. an in-memory one in tests). */
+  /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
   registry?: Registry;
+  /**
+   * Tenant the server operates on. Defaults to HYPERCRAWL_TENANT_ID || 'local'.
+   * P0: process-wide. TODO P1 — derive per-request from the authed context.
+   */
+  tenantId?: string;
   /** Override the tool generator. */
   generate?: ServerDeps["generate"];
   /** Provide a cookie source (the published server omits this; `serve` wires a bridge). */
@@ -35,8 +39,13 @@ export interface BuildServerDepsOptions {
 
 /** Build the base ServerDeps, applying any caller overrides. */
 export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerDeps {
-  const cfg = loadConfig(env);
-  const registry = opts.registry ?? new Registry(openDb(cfg.dbPath));
+  // Registry now lives on Postgres; the default Registry() lazily binds the
+  // service db (DATABASE_URL is only required when the registry is actually
+  // touched, not at construction).
+  const registry = opts.registry ?? new Registry();
+  // P0: a single tenant for the whole process, defaulted at the boundary.
+  // TODO P1 — derive tenant from the authed api-key / Firebase context per request.
+  const tenantId = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
   const apiKey = env.ANTHROPIC_API_KEY;
 
   // Production fetcher: direct first, then escalate ONCE through the residential proxy
@@ -59,6 +68,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   return {
     fetchHtml,
     registry,
+    tenantId,
     version: opts.version,
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
