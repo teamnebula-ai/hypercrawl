@@ -11,7 +11,12 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Registry } from "@hypercrawl/registry";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "@hypercrawl/registry/test-helpers";
 import { TemplateSchema } from "@hypercrawl/shared";
 import type { AgentResult, TranscriptStep, ToolCall, GuardDecision } from "./types.js";
 import { deriveTemplate, learnFromRun } from "./learn.js";
@@ -152,19 +157,24 @@ describe("deriveTemplate", () => {
 });
 
 // Each test uses its own tenant so findByDomain row counts are unambiguous.
+// learnFromRun writes to Postgres (testcontainers); skip where no container
+// runtime is reachable. deriveTemplate above is a pure transform and still runs.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let reg: Registry;
 
-beforeAll(async () => {
-  env = await startRegistryTestDb(["learn-a", "learn-b"]);
-  reg = new Registry(env.db);
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    env = await startRegistryTestDb(["learn-a", "learn-b"]);
+    reg = new Registry(env.db);
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+  });
+}
 
-describe("learnFromRun", () => {
+describe.skipIf(!RUN)("learnFromRun", () => {
   it("upserts a replayable-shaped Template into the Registry, keyed by host", async () => {
     const t = await learnFromRun(reg, "learn-a", fixtureResult(), "find widgets", now);
 

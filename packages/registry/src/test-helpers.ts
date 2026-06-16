@@ -31,20 +31,37 @@ import type { Db } from "@hypercrawl/db";
 // --- Docker runtime discovery (best effort) -------------------------------
 // Mirror rls.test.ts: on macOS the daemon may be Colima; probe well-known
 // socket locations when DOCKER_HOST is unset and disable Ryuk on Colima.
-function ensureDockerHost(): void {
-  if (process.env.DOCKER_HOST) return;
-  const candidates = [
+function dockerSocketCandidates(): string[] {
+  return [
     join(homedir(), ".colima/default/docker.sock"),
     join(homedir(), ".docker/run/docker.sock"),
     "/var/run/docker.sock",
   ];
-  const found = candidates.find((p) => existsSync(p));
+}
+
+function ensureDockerHost(): void {
+  if (process.env.DOCKER_HOST) return;
+  const found = dockerSocketCandidates().find((p) => existsSync(p));
   if (found) {
     process.env.DOCKER_HOST = `unix://${found}`;
     if (found.includes(".colima")) {
       process.env.TESTCONTAINERS_RYUK_DISABLED ??= "true";
     }
   }
+}
+
+/**
+ * True when a Docker daemon is reachable (DOCKER_HOST set, or a well-known
+ * socket exists). The Postgres-backed suites need testcontainers, which needs
+ * a container runtime; environments without one (e.g. the headless autoloop
+ * box) have no Docker and would otherwise hard-fail in beforeAll. Suites guard
+ * on this and `describe.skipIf` themselves so they still run fully on CI/dev
+ * machines (where Docker is present) but skip cleanly where it is absent —
+ * mirroring how the real-browser suites are environment-validated, not deleted.
+ */
+export function hasContainerRuntime(): boolean {
+  if (process.env.DOCKER_HOST) return true;
+  return dockerSocketCandidates().some((p) => existsSync(p));
 }
 
 /**

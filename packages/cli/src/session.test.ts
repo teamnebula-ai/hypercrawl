@@ -1,21 +1,31 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomBytes } from "node:crypto";
 import type { Cookie } from "@hypercrawl/bridge";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "@hypercrawl/registry/test-helpers";
 import { getSession } from "@hypercrawl/registry";
 import { cookiesToStorageState, authSave, authList } from "./session.js";
 
+// authSave/authList hit Postgres (testcontainers); skip where no container
+// runtime is reachable. cookiesToStorageState is pure and still runs.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 
-beforeAll(async () => {
-  env = await startRegistryTestDb(["sess-save", "sess-list", "sess-empty"]);
-  process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    env = await startRegistryTestDb(["sess-save", "sess-list", "sess-empty"]);
+    process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-  delete process.env.SESSION_ENC_KEY;
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+    delete process.env.SESSION_ENC_KEY;
+  });
+}
 
 describe("cookiesToStorageState", () => {
   it("maps a fully-specified cookie", () => {
@@ -88,7 +98,7 @@ describe("cookiesToStorageState", () => {
   });
 });
 
-describe("authSave", () => {
+describe.skipIf(!RUN)("authSave", () => {
   it("captures cookies via injected pullCookies and persists them encrypted per-tenant", async () => {
     const tenant = "sess-save";
     const pullCookies = async (domain: string): Promise<Cookie[]> => {
@@ -111,7 +121,7 @@ describe("authSave", () => {
   });
 });
 
-describe("authList", () => {
+describe.skipIf(!RUN)("authList", () => {
   it("returns an empty array for a tenant with no sessions", async () => {
     const out = await authList({ HYPERCRAWL_TENANT_ID: "sess-empty" });
     expect(out).toEqual([]);

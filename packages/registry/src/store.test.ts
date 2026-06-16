@@ -13,21 +13,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { Registry } from "./store.js";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "./test-helpers.js";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "./test-helpers.js";
 import { TemplateSchema, type Template, type ApiMeta } from "@hypercrawl/shared";
 
 const T = "local";
+// The Postgres-backed suite needs testcontainers (Docker). Skip cleanly where
+// no container runtime is reachable; it runs fully on CI/dev. See hasContainerRuntime.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let reg: Registry;
 
-beforeAll(async () => {
-  env = await startRegistryTestDb([T, "other"]);
-  reg = new Registry(env.db);
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    env = await startRegistryTestDb([T, "other"]);
+    reg = new Registry(env.db);
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+  });
+}
 
 function tmpl(domain: string): Template {
   return {
@@ -42,7 +52,7 @@ function tmpl(domain: string): Template {
   };
 }
 
-describe("Registry", () => {
+describe.skipIf(!RUN)("Registry", () => {
   it("upserts and gets a template (round-trips through JSON)", async () => {
     await reg.upsert(T, tmpl("www.reddit.com"));
     const got = await reg.get(T, "www.reddit.com", "www.reddit.com/{slug}");

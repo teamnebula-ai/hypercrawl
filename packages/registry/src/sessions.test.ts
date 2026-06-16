@@ -8,11 +8,19 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomBytes } from "node:crypto";
 import { SessionStore, type StorageState } from "./sessions.js";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "./test-helpers.js";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "./test-helpers.js";
 
 const KEY_A = randomBytes(32).toString("hex");
 const KEY_B = randomBytes(32).toString("hex");
 
+// The Postgres-backed suite needs testcontainers (Docker). Skip cleanly where
+// no container runtime is reachable; it runs fully on CI/dev. See hasContainerRuntime.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let store: SessionStore;
 
@@ -23,17 +31,19 @@ function state(tag: string): StorageState {
   };
 }
 
-beforeAll(async () => {
-  env = await startRegistryTestDb(["local", "other"]);
-  store = new SessionStore(env.db);
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    env = await startRegistryTestDb(["local", "other"]);
+    store = new SessionStore(env.db);
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-  delete process.env.SESSION_ENC_KEY;
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+    delete process.env.SESSION_ENC_KEY;
+  });
+}
 
-describe("SessionStore (encrypted, per-tenant)", () => {
+describe.skipIf(!RUN)("SessionStore (encrypted, per-tenant)", () => {
   it("round-trips: encrypt → put → get → decrypt", async () => {
     process.env.SESSION_ENC_KEY = KEY_A;
     await store.putSession("local", "example.com", state("example"));
