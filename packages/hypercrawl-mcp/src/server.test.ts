@@ -3,20 +3,30 @@ import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Registry } from "@hypercrawl/registry";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "@hypercrawl/registry/test-helpers";
 import { createStdioServer, chromiumStatus, VERSION } from "./server.js";
 
+// createStdioServer is exercised against a real registry (Postgres/testcontainers);
+// skip where no container runtime is reachable. VERSION/chromiumStatus are pure.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let registry: Registry;
 
-beforeAll(async () => {
-  env = await startRegistryTestDb(["local"]);
-  registry = new Registry(env.db);
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    env = await startRegistryTestDb(["local"]);
+    registry = new Registry(env.db);
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+  });
+}
 
 async function connect(serverEnv: Record<string, string | undefined>, deps: Record<string, unknown>) {
   const server = createStdioServer(serverEnv, { deps });
@@ -26,7 +36,7 @@ async function connect(serverEnv: Record<string, string | undefined>, deps: Reco
   return client;
 }
 
-describe("createStdioServer", () => {
+describe.skipIf(!RUN)("createStdioServer", () => {
   it("exposes the full HyperCrawl tool surface incl. the agent", async () => {
     const client = await connect({}, { registry, fetchHtml: async () => "" });
     const { tools } = await client.listTools();

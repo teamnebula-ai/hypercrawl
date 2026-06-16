@@ -1,7 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomBytes } from "node:crypto";
 import type { FetchOptions } from "@hypercrawl/core";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "@hypercrawl/registry/test-helpers";
 import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd, crawlCmd, agentCmd } from "./commands.js";
 import { authSave } from "./session.js";
 import type {
@@ -17,26 +22,32 @@ import type {
 // shared database doesn't bleed rows between cases. Commands resolve the DB
 // through the lazy getDb() singleton, so DATABASE_URL must be set before any run
 // (startRegistryTestDb sets it on process.env).
+// The DB-touching command suites need testcontainers (Docker). Skip them where
+// no container runtime is reachable; the pure suites (doctor, cookiesSyncCmd,
+// buildServeOptions) still run. See hasContainerRuntime.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 
-beforeAll(async () => {
-  env = await startRegistryTestDb([
-    "cli-tools-empty",
-    "cli-gen",
-    "cli-extract",
-    "cli-extract-missing",
-    "cli-crawl-auth",
-    "cli-crawl-noauth",
-    "cli-crawl-www",
-    "cli-crawl-page",
-  ]);
-  process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    env = await startRegistryTestDb([
+      "cli-tools-empty",
+      "cli-gen",
+      "cli-extract",
+      "cli-extract-missing",
+      "cli-crawl-auth",
+      "cli-crawl-noauth",
+      "cli-crawl-www",
+      "cli-crawl-page",
+    ]);
+    process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-  delete process.env.SESSION_ENC_KEY;
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+    delete process.env.SESSION_ENC_KEY;
+  });
+}
 
 describe("doctor", () => {
   it("reports node + data dir + anthropic key status", async () => {
@@ -51,7 +62,7 @@ describe("doctor", () => {
   });
 });
 
-describe("toolsCmd", () => {
+describe.skipIf(!RUN)("toolsCmd", () => {
   it("reports an empty registry for a fresh tenant", async () => {
     const out = await toolsCmd({ HYPERCRAWL_TENANT_ID: "cli-tools-empty" }, undefined);
     expect(out).toContain("No tools");
@@ -71,7 +82,7 @@ const cannedTools = JSON.stringify({
   }],
 });
 
-describe("generateCmd", () => {
+describe.skipIf(!RUN)("generateCmd", () => {
   it("writes a generated template to the registry (DI llm + fetchHtml)", async () => {
     const tenantEnv = { HYPERCRAWL_TENANT_ID: "cli-gen" };
     const out = await generateCmd(
@@ -88,7 +99,7 @@ describe("generateCmd", () => {
   });
 });
 
-describe("extractCmd", () => {
+describe.skipIf(!RUN)("extractCmd", () => {
   it("runs an extract tool against fetched HTML (DI fetchHtml)", async () => {
     const tenantEnv = { HYPERCRAWL_TENANT_ID: "cli-extract" };
     // Seed the tool via generate (DI), then extract against it.
@@ -131,7 +142,7 @@ describe("cookiesSyncCmd", () => {
   });
 });
 
-describe("crawlCmd", () => {
+describe.skipIf(!RUN)("crawlCmd", () => {
   const saveSession = (tenant: string) =>
     authSave({ HYPERCRAWL_TENANT_ID: tenant }, "example.com", {
       pullCookies: async () => [
@@ -181,7 +192,7 @@ describe("crawlCmd", () => {
   });
 });
 
-describe("agentCmd", () => {
+describe.skipIf(!RUN)("agentCmd", () => {
   // A scripted model that immediately finishes with structured data.
   function fakeModel(turn: AssistantTurn): AgentModel {
     let called = false;

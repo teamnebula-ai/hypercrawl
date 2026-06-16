@@ -2,30 +2,40 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Registry } from "@hypercrawl/registry";
-import { startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "@hypercrawl/registry/test-helpers";
+import {
+  startRegistryTestDb,
+  stopRegistryTestDb,
+  hasContainerRuntime,
+  type RegistryTestEnv,
+} from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
 import { createServer } from "./index.js";
 
 const T = "local";
+// The suite drives the server against a real registry (Postgres/testcontainers);
+// skip cleanly where no container runtime is reachable. See hasContainerRuntime.
+const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let reg: Registry;
 
-beforeAll(async () => {
-  // One ephemeral Postgres for the whole suite; many tenants so row-count
-  // assertions per test are unambiguous (the service Registry filters tenant_id).
-  env = await startRegistryTestDb([
-    "local",
-    "t-generate",
-    "t-data-replay",
-    "t-data-learn",
-    "t-data-nolearn",
-  ]);
-  reg = new Registry(env.db);
-}, 180_000);
+if (RUN) {
+  beforeAll(async () => {
+    // One ephemeral Postgres for the whole suite; many tenants so row-count
+    // assertions per test are unambiguous (the service Registry filters tenant_id).
+    env = await startRegistryTestDb([
+      "local",
+      "t-generate",
+      "t-data-replay",
+      "t-data-learn",
+      "t-data-nolearn",
+    ]);
+    reg = new Registry(env.db);
+  }, 180_000);
 
-afterAll(async () => {
-  await stopRegistryTestDb(env);
-});
+  afterAll(async () => {
+    await stopRegistryTestDb(env);
+  });
+}
 
 /** Build a connected client with the shared Registry + a tenant default. */
 async function connectedClient(
@@ -41,7 +51,7 @@ async function connectedClient(
   return client;
 }
 
-describe("createServer", () => {
+describe.skipIf(!RUN)("createServer", () => {
   it("exposes hypercrawl_status reporting the version", async () => {
     const client = await connectedClient({ fetchHtml: async () => "<html></html>", version: "9.9.9" });
     const res = await client.callTool({ name: "hypercrawl_status", arguments: {} });
