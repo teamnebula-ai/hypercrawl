@@ -10,7 +10,28 @@ export interface EmbeddedDataRecord {
   data: unknown;
 }
 
-export function extractEmbeddedData(html: string): EmbeddedDataRecord[] {
+export interface ExtractEmbeddedOptions {
+  // When true, RSC chunks are also reassembled and parsed into structured rows
+  // and surfaced as an extra `rsc-decoded` record (the raw `rsc` record is kept).
+  decodeRsc?: boolean;
+}
+
+// One decoded row of a React Server Components (Flight) stream.
+export interface RscRow {
+  // The row id (hex string as it appears in the stream, e.g. "1", "a").
+  id: string;
+  // Single-letter Flight type tag when present (e.g. "I" module, "H" hint,
+  // "T" text, "E" error). Absent for plain JSON model rows.
+  tag?: string;
+  // Parsed JSON value, the decoded text for a `T` row, or the raw payload
+  // string when the row is not parseable as JSON (e.g. a `$L9` reference).
+  value: unknown;
+}
+
+export function extractEmbeddedData(
+  html: string,
+  options: ExtractEmbeddedOptions = {},
+): EmbeddedDataRecord[] {
   const $ = cheerio.load(html);
   const records: EmbeddedDataRecord[] = [];
 
@@ -43,6 +64,9 @@ export function extractEmbeddedData(html: string): EmbeddedDataRecord[] {
 
   if (rscChunks.length > 0) {
     records.push({ source: "rsc", data: rscChunks });
+    if (options.decodeRsc) {
+      records.push({ source: "rsc-decoded", data: decodeRscChunks(rscChunks) });
+    }
   }
 
   // 7. Generic <script type="application/json"> not already captured as __NEXT_DATA__.
@@ -144,4 +168,54 @@ function collectRscChunks(body: string, out: string[]): void {
       // Malformed push — skip.
     }
   }
+}
+
+// Reassemble the raw RSC chunks (each from one self.__next_f.push) into the full
+// Flight stream and parse it into structured rows. The chunks are concatenated
+// FIRST because a single row's payload can be split mid-string across pushes;
+// rows are then separated by real newline characters (newlines inside JSON
+// strings are escaped as "\n", so splitting on the literal newline is safe).
+//
+// Each row has the form `<id>:<payload>`. The payload is either a plain JSON
+// model, or carries a single-letter Flight type tag (I module, H hint, T text,
+// E error, …) before the JSON. `T` rows are length-prefixed text (`T<hexlen>,<text>`).
+export function decodeRscChunks(chunks: string[]): RscRow[] {
+  const stream = chunks.join("");
+  const rows: RscRow[] = [];
+
+  for (const line of stream.split("\n")) {
+    if (!line) continue;
+    const colon = line.indexOf(":");
+    if (colon === -1) continue;
+
+    const id = line.slice(0, colon);
+    let payload = line.slice(colon + 1);
+    let tag: string | undefined;
+
+    // A leading uppercase ASCII letter is a Flight type tag, never a JSON opener
+    // (JSON values begin with { [ " digit - or lowercase true/false/null).
+    const first = payload[0];
+    if (first !== undefined && first >= "A" && first <= "Z") {
+      tag = first;
+      payload = payload.slice(1);
+    }
+
+    // `T` rows are length-prefixed text: the hex byte length, a comma, then the
+    // literal text — not JSON. Surface the text itself.
+    if (tag === "T") {
+      const comma = payload.indexOf(",");
+      rows.push({ id, tag, value: comma === -1 ? payload : payload.slice(comma + 1) });
+      continue;
+    }
+
+    try {
+      rows.push({ id, tag, value: JSON.parse(payload) });
+    } catch {
+      // References ($L9, $Sreact.suspense, …) and partial tails aren't JSON —
+      // keep the raw payload string so nothing is lost.
+      rows.push({ id, tag, value: payload });
+    }
+  }
+
+  return rows;
 }
