@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
+import {
+  extractEmbeddedData,
+  decodeRscChunks,
+  type EmbeddedDataRecord,
+  type RscRow,
+} from "./hydration.js";
 
 function find(records: EmbeddedDataRecord[], source: string): EmbeddedDataRecord | undefined {
   return records.find((r) => r.source === source);
@@ -136,6 +141,81 @@ describe("extractEmbeddedData", () => {
       "</body></html>";
     expect(() => extractEmbeddedData(html)).not.toThrow();
     expect(extractEmbeddedData(html)).toEqual([]);
+  });
+
+  it("decodeRscChunks returns [] for no chunks", () => {
+    expect(decodeRscChunks([])).toEqual([]);
+  });
+
+  it("decodeRscChunks parses each row's id and JSON value", () => {
+    const rows = decodeRscChunks(['1:["$","div",null,{}]\n', '2:{"name":"Bob"}\n']);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.id).toBe("1");
+    expect(rows[0]!.value).toEqual(["$", "div", null, {}]);
+    expect(rows[1]!.id).toBe("2");
+    expect(rows[1]!.value).toEqual({ name: "Bob" });
+  });
+
+  it("decodeRscChunks reassembles a row split across two chunks before parsing", () => {
+    // A single RSC row whose JSON payload is split mid-string across two pushes.
+    const rows = decodeRscChunks(['3:{"na', 'me":"Split","n":7}\n']);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.value).toEqual({ name: "Split", n: 7 });
+  });
+
+  it("decodeRscChunks captures a single-letter type tag (module import 'I')", () => {
+    const rows = decodeRscChunks(['a:I[12345,["./chunk.js"],"default"]\n']);
+    expect(rows[0]!.id).toBe("a");
+    expect(rows[0]!.tag).toBe("I");
+    expect(rows[0]!.value).toEqual([12345, ["./chunk.js"], "default"]);
+  });
+
+  it("decodeRscChunks decodes a length-prefixed text (T) row to its text", () => {
+    const rows = decodeRscChunks(["4:Tb,hello world\n"]);
+    expect(rows[0]!.id).toBe("4");
+    expect(rows[0]!.tag).toBe("T");
+    expect(rows[0]!.value).toBe("hello world");
+  });
+
+  it("decodeRscChunks falls back to the raw payload string when JSON parse fails", () => {
+    const rows = decodeRscChunks(["5:$L9\n", '6:{"ok":true}\n']);
+    expect(rows[0]!.id).toBe("5");
+    expect(rows[0]!.value).toBe("$L9");
+    expect(rows[1]!.value).toEqual({ ok: true });
+  });
+
+  it("decodeRscChunks ignores blank lines and rows with no colon", () => {
+    const rows = decodeRscChunks(["\n", "garbage-no-colon\n", '7:{"a":1}\n', "\n"]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.value).toEqual({ a: 1 });
+  });
+
+  it("extractEmbeddedData with { decodeRsc:true } adds a decoded rsc record", () => {
+    const html =
+      "<html><body>" +
+      "<script>self.__next_f=self.__next_f||[]</script>" +
+      '<script>self.__next_f.push([1,"1:{\\"page\\":\\"home\\"}\\n"])</script>' +
+      '<script>self.__next_f.push([1,"2:[\\"$\\",\\"main\\",null,{}]\\n"])</script>' +
+      "</body></html>";
+    const records = extractEmbeddedData(html, { decodeRsc: true });
+    const decoded = records.find((r) => r.source === "rsc-decoded");
+    expect(decoded).toBeDefined();
+    const rows = decoded!.data as RscRow[];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.value).toEqual({ page: "home" });
+    expect(rows[1]!.value).toEqual(["$", "main", null, {}]);
+    // The raw chunk record is still present (additive, non-breaking).
+    expect(records.find((r) => r.source === "rsc")).toBeDefined();
+  });
+
+  it("extractEmbeddedData without the flag does not add a decoded rsc record", () => {
+    const html =
+      "<html><body>" +
+      '<script>self.__next_f.push([1,"1:{\\"page\\":\\"home\\"}\\n"])</script>' +
+      "</body></html>";
+    const records = extractEmbeddedData(html);
+    expect(records.find((r) => r.source === "rsc-decoded")).toBeUndefined();
+    expect(records.find((r) => r.source === "rsc")).toBeDefined();
   });
 
   it("recovers multiple distinct sources from one realistic page", () => {
