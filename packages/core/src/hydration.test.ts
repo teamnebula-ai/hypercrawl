@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   extractEmbeddedData,
   decodeRscChunks,
+  normalizeApolloState,
   type EmbeddedDataRecord,
   type RscRow,
 } from "./hydration.js";
@@ -218,6 +219,35 @@ describe("extractEmbeddedData", () => {
     expect(records.find((r) => r.source === "rsc")).toBeDefined();
   });
 
+  it("with { normalizeApollo:true } adds a normalized record and keeps the raw one", () => {
+    const html =
+      "<html><body><script>" +
+      "window.__APOLLO_STATE__ = " +
+      JSON.stringify({
+        ROOT_QUERY: { __typename: "Query", product: { __ref: "Product:1" } },
+        "Product:1": { __typename: "Product", id: "1", name: "Widget" },
+      }) +
+      ";</script></body></html>";
+    const records = extractEmbeddedData(html, { normalizeApollo: true });
+    const normalized = records.find((r) => r.source === "__APOLLO_STATE__-normalized");
+    expect(normalized).toBeDefined();
+    const data = normalized!.data as { product: { name: string; id: string } };
+    expect(data.product.name).toBe("Widget");
+    expect(data.product.id).toBe("1");
+    // The raw flat cache record is still present (additive, non-breaking).
+    expect(records.find((r) => r.source === "__APOLLO_STATE__")).toBeDefined();
+  });
+
+  it("without the normalizeApollo flag does not add a normalized record", () => {
+    const html =
+      "<html><body><script>" +
+      'window.__APOLLO_STATE__ = {"ROOT_QUERY":{"x":{"__ref":"X:1"}},"X:1":{"y":1}};' +
+      "</script></body></html>";
+    const records = extractEmbeddedData(html);
+    expect(records.find((r) => r.source === "__APOLLO_STATE__-normalized")).toBeUndefined();
+    expect(records.find((r) => r.source === "__APOLLO_STATE__")).toBeDefined();
+  });
+
   it("recovers multiple distinct sources from one realistic page", () => {
     const html =
       "<html><head>" +
@@ -229,5 +259,91 @@ describe("extractEmbeddedData", () => {
     const records = extractEmbeddedData(html);
     const sources = records.map((r) => r.source).sort();
     expect(sources).toEqual(["__APOLLO_STATE__", "__NEXT_DATA__", "json-ld"]);
+  });
+});
+
+describe("normalizeApolloState", () => {
+  it("resolves a __ref pointer into the referenced entity from ROOT_QUERY", () => {
+    const state = {
+      ROOT_QUERY: { __typename: "Query", user: { __ref: "User:7" } },
+      "User:7": { __typename: "User", id: "7", name: "Ada" },
+    };
+    const out = normalizeApolloState(state) as { user: { id: string; name: string } };
+    expect(out.user.id).toBe("7");
+    expect(out.user.name).toBe("Ada");
+  });
+
+  it("resolves an array of __ref pointers", () => {
+    const state = {
+      ROOT_QUERY: {
+        products: [{ __ref: "Product:1" }, { __ref: "Product:2" }],
+      },
+      "Product:1": { id: "1", name: "Widget" },
+      "Product:2": { id: "2", name: "Gadget" },
+    };
+    const out = normalizeApolloState(state) as { products: { id: string; name: string }[] };
+    expect(out.products.map((p) => p.name)).toEqual(["Widget", "Gadget"]);
+  });
+
+  it("resolves nested refs and a shared (diamond) ref fully in both branches", () => {
+    const state = {
+      ROOT_QUERY: {
+        a: { __ref: "Product:1" },
+        b: { __ref: "Product:2" },
+      },
+      "Product:1": { id: "1", vendor: { __ref: "Vendor:9" } },
+      "Product:2": { id: "2", vendor: { __ref: "Vendor:9" } },
+      "Vendor:9": { id: "9", name: "Acme" },
+    };
+    const out = normalizeApolloState(state) as {
+      a: { vendor: { name: string } };
+      b: { vendor: { name: string } };
+    };
+    // Shared, non-cyclic ref must resolve fully in BOTH branches.
+    expect(out.a.vendor.name).toBe("Acme");
+    expect(out.b.vendor.name).toBe("Acme");
+  });
+
+  it("breaks a true cycle by leaving the back-edge as an unresolved __ref", () => {
+    const state = {
+      ROOT_QUERY: { me: { __ref: "User:A" } },
+      "User:A": { id: "A", friend: { __ref: "User:B" } },
+      "User:B": { id: "B", friend: { __ref: "User:A" } },
+    };
+    // Must terminate (no infinite recursion) and keep output JSON-safe.
+    const out = normalizeApolloState(state) as {
+      me: { id: string; friend: { id: string; friend: unknown } };
+    };
+    expect(out.me.id).toBe("A");
+    expect(out.me.friend.id).toBe("B");
+    // The back-edge A->B->A is cut, leaving the raw pointer (no cycle in output).
+    expect(out.me.friend.friend).toEqual({ __ref: "User:A" });
+    expect(() => JSON.stringify(out)).not.toThrow();
+  });
+
+  it("leaves a dangling __ref (missing entity) untouched", () => {
+    const state = { ROOT_QUERY: { ghost: { __ref: "Missing:1" } } };
+    const out = normalizeApolloState(state) as { ghost: unknown };
+    expect(out.ghost).toEqual({ __ref: "Missing:1" });
+  });
+
+  it("denormalizes every entity when there is no ROOT_QUERY", () => {
+    const state = {
+      "Product:1": { id: "1", vendor: { __ref: "Vendor:9" } },
+      "Vendor:9": { id: "9", name: "Acme" },
+    };
+    const out = normalizeApolloState(state) as Record<string, { vendor?: { name: string } }>;
+    expect(out["Product:1"]!.vendor!.name).toBe("Acme");
+  });
+
+  it("does not treat an object with extra keys alongside __ref as a pointer", () => {
+    // A genuine entity field that happens to carry a __ref-like key plus data
+    // must be passed through, not resolved (Apollo refs are solely { __ref }).
+    const state = {
+      ROOT_QUERY: { weird: { __ref: "X:1", extra: true } },
+      "X:1": { id: "1" },
+    };
+    const out = normalizeApolloState(state) as { weird: { __ref: string; extra: boolean } };
+    expect(out.weird).toEqual({ __ref: "X:1", extra: true });
   });
 });

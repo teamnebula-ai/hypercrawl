@@ -14,6 +14,10 @@ export interface ExtractEmbeddedOptions {
   // When true, RSC chunks are also reassembled and parsed into structured rows
   // and surfaced as an extra `rsc-decoded` record (the raw `rsc` record is kept).
   decodeRsc?: boolean;
+  // When true, a captured `__APOLLO_STATE__` flat cache is also denormalized by
+  // resolving its `{ __ref }` pointers, surfaced as an extra
+  // `__APOLLO_STATE__-normalized` record (the raw flat record is kept).
+  normalizeApollo?: boolean;
 }
 
 // One decoded row of a React Server Components (Flight) stream.
@@ -66,6 +70,17 @@ export function extractEmbeddedData(
     records.push({ source: "rsc", data: rscChunks });
     if (options.decodeRsc) {
       records.push({ source: "rsc-decoded", data: decodeRscChunks(rscChunks) });
+    }
+  }
+
+  // Denormalize the Apollo flat cache on request (additive, raw record kept).
+  if (options.normalizeApollo) {
+    const apollo = records.find((r) => r.source === "__APOLLO_STATE__");
+    if (apollo && apollo.data !== null && typeof apollo.data === "object") {
+      records.push({
+        source: "__APOLLO_STATE__-normalized",
+        data: normalizeApolloState(apollo.data as Record<string, unknown>),
+      });
     }
   }
 
@@ -218,4 +233,63 @@ export function decodeRscChunks(chunks: string[]): RscRow[] {
   }
 
   return rows;
+}
+
+// Apollo's InMemoryCache ships a NORMALIZED store: a flat map keyed by
+// `Typename:id`, where one entity references another with a `{ __ref: "Typename:id" }`
+// pointer. This denormalizes it back into nested objects by resolving those
+// pointers, so a consumer reads the data the way it was queried instead of having
+// to chase keys manually.
+//
+// Resolution starts from `ROOT_QUERY` when present (the query result the page was
+// rendered from), otherwise every entity is denormalized in place. Three edge
+// cases are handled explicitly:
+//   - dangling refs (target key absent) are left as the raw `{ __ref }` pointer;
+//   - true cycles (a ref already on the current resolution path) are cut, leaving
+//     the back-edge as a raw `{ __ref }` so the output stays a finite, JSON-safe
+//     tree — a shared/diamond ref reached via two DIFFERENT paths still resolves
+//     fully on both (the path guard is per-branch, not global);
+//   - an object carrying `__ref` ALONGSIDE other keys is NOT a pointer (Apollo
+//     refs are solely `{ __ref }`) and is passed through untouched.
+const APOLLO_REF_KEY = "__ref";
+
+export function normalizeApolloState(state: Record<string, unknown>): unknown {
+  const cache = state;
+
+  const refTarget = (value: unknown): string | null => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    const obj = value as Record<string, unknown>;
+    const ref = obj[APOLLO_REF_KEY];
+    // A reference is exactly `{ __ref: "<key>" }` — sole key, string value.
+    if (typeof ref === "string" && Object.keys(obj).length === 1) return ref;
+    return null;
+  };
+
+  const resolve = (value: unknown, path: ReadonlySet<string>): unknown => {
+    if (Array.isArray(value)) return value.map((v) => resolve(v, path));
+
+    const ref = refTarget(value);
+    if (ref !== null) {
+      if (!(ref in cache)) return value; // dangling — keep the raw pointer
+      if (path.has(ref)) return { [APOLLO_REF_KEY]: ref }; // cycle — cut the back-edge
+      return resolve(cache[ref], new Set(path).add(ref));
+    }
+
+    if (value !== null && typeof value === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = resolve(v, path);
+      }
+      return out;
+    }
+
+    return value;
+  };
+
+  const root = cache.ROOT_QUERY;
+  if (root !== undefined) return resolve(root, new Set());
+
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(cache)) out[k] = resolve(v, new Set());
+  return out;
 }
