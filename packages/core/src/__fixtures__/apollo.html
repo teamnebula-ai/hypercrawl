@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Widget Pro — Gadget Shop</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": "Widget Pro",
+        "review": {
+          "@type": "Review",
+          "reviewRating": { "@type": "Rating", "ratingValue": "5" }
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root">
+      <h1>Widget Pro</h1>
+    </div>
+    <!-- Apollo InMemoryCache: a flat, NORMALIZED store keyed by Typename:id,
+         with entities linked by { "__ref": "Typename:id" } pointers. -->
+    <script>
+      window.__APOLLO_STATE__ = {
+        "ROOT_QUERY": {
+          "__typename": "Query",
+          "product({\"sku\":\"WP-1\"})": { "__ref": "Product:WP-1" },
+          "featured": [{ "__ref": "Product:WP-1" }, { "__ref": "Product:WP-2" }]
+        },
+        "Product:WP-1": {
+          "__typename": "Product",
+          "id": "WP-1",
+          "name": "Widget Pro",
+          "price": 4900,
+          "vendor": { "__ref": "Vendor:acme" }
+        },
+        "Product:WP-2": {
+          "__typename": "Product",
+          "id": "WP-2",
+          "name": "Widget Lite",
+          "price": 1900,
+          "vendor": { "__ref": "Vendor:acme" }
+        },
+        "Vendor:acme": { "__typename": "Vendor", "id": "acme", "name": "Acme Corp" }
+      };
+    </script>
+    <script src="/static/js/main.chunk.js"></script>
+  </body>
+</html>
