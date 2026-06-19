@@ -220,6 +220,10 @@ export async function extractCmd(
   const html = await fetchHtml(url);
   const result = runExtractTool(def, html);
   await reg.bumpHit(tenantId, domain, def._ghost_meta.url_pattern);
+  // Self-repair: persist heal-recovered selectors so the template heals on use.
+  for (const [field, h] of Object.entries(result.healed)) {
+    await reg.promoteHealedSelector(tenantId, domain, def._ghost_meta.url_pattern, field, h);
+  }
   return JSON.stringify(result, null, 2);
 }
 
