@@ -99,6 +99,58 @@ describe("extractEmbeddedData", () => {
     expect(find(extractEmbeddedData(html), "__NUXT__")).toBeUndefined();
   });
 
+  it("recovers a double-quoted JSON.parse(\"...\") assignment (XSS-safe SSR form)", () => {
+    const html =
+      "<html><body><script>" +
+      'window.__APOLLO_STATE__ = JSON.parse("{\\"ROOT_QUERY\\":{\\"user\\":{\\"id\\":\\"u1\\"}}}");' +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__APOLLO_STATE__");
+    expect(rec).toBeDefined();
+    const data = rec!.data as { ROOT_QUERY: { user: { id: string } } };
+    expect(data.ROOT_QUERY.user.id).toBe("u1");
+  });
+
+  it("recovers a single-quoted JSON.parse('...') assignment", () => {
+    const html =
+      "<html><body><script>" +
+      "window.__NUXT__ = JSON.parse('{\"data\":[{\"slug\":\"hello\"}],\"n\":3}');" +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__NUXT__");
+    expect(rec).toBeDefined();
+    const data = rec!.data as { data: { slug: string }[]; n: number };
+    expect(data.data[0]!.slug).toBe("hello");
+    expect(data.n).toBe(3);
+  });
+
+  it("decodes \\uXXXX escapes inside a JSON.parse(\"...\") argument", () => {
+    const html =
+      "<html><body><script>" +
+      'window.__APOLLO_STATE__ = JSON.parse("{\\"name\\":\\"caf\\u00e9\\"}");' +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__APOLLO_STATE__");
+    expect(rec).toBeDefined();
+    expect((rec!.data as { name: string }).name).toBe("café");
+  });
+
+  it("normalizes an Apollo cache recovered via the JSON.parse form", () => {
+    const html =
+      "<html><body><script>" +
+      'window.__APOLLO_STATE__ = JSON.parse("{\\"ROOT_QUERY\\":{\\"u\\":{\\"__ref\\":\\"U:1\\"}},\\"U:1\\":{\\"id\\":\\"1\\",\\"name\\":\\"Ann\\"}}");' +
+      "</script></body></html>";
+    const records = extractEmbeddedData(html, { normalizeApollo: true });
+    const normalized = records.find((r) => r.source === "__APOLLO_STATE__-normalized");
+    expect(normalized).toBeDefined();
+    expect((normalized!.data as { u: { name: string } }).u.name).toBe("Ann");
+  });
+
+  it("skips a JSON.parse call whose argument is not a string literal", () => {
+    const html =
+      "<html><body><script>" +
+      "window.__APOLLO_STATE__ = JSON.parse(someVariable);" +
+      "</script></body></html>";
+    expect(find(extractEmbeddedData(html), "__APOLLO_STATE__")).toBeUndefined();
+  });
+
   it("collects RSC chunks from self.__next_f.push calls", () => {
     const html =
       "<html><body>" +

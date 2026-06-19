@@ -121,9 +121,76 @@ function tryAssignment(
   i++;
   while (i < body.length && /\s/.test(body[i] ?? "")) i++;
 
-  const literal = sliceBalanced(body, i);
+  // Two shapes: a bare object/array literal (`window.__X__ = {...}`) or the
+  // XSS-safe `window.__X__ = JSON.parse("...")` form that React/Next and many SSR
+  // frameworks emit. The latter ships the payload as a JS string literal whose
+  // decoded text is the JSON — recover that and parse it like any other blob.
+  const literal = sliceBalanced(body, i) ?? decodeJsonParseArg(body, i);
   if (literal === null) return;
   pushParsed(records, source, literal);
+}
+
+// From position `start`, recognise a `JSON.parse("<json>")` call and return the
+// DECODED string argument (the JSON text), or null when `start` isn't such a call
+// or its argument isn't a single string literal (e.g. `JSON.parse(someVar)`).
+// Handles single- OR double-quoted literals and the standard JS string escapes,
+// so the result is the raw JSON the page passed to JSON.parse.
+function decodeJsonParseArg(body: string, start: number): string | null {
+  const prefix = "JSON.parse(";
+  if (body.slice(start, start + prefix.length) !== prefix) return null;
+  let i = start + prefix.length;
+  while (i < body.length && /\s/.test(body[i] ?? "")) i++;
+
+  const quote = body[i];
+  if (quote !== '"' && quote !== "'") return null;
+  i++; // step over the opening quote
+
+  let out = "";
+  for (; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === quote) return out; // closing quote — decoded text complete
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    // Escape sequence: decode the standard set, then advance past it.
+    const next = body[i + 1];
+    if (next === undefined) return null; // trailing backslash — malformed
+    switch (next) {
+      case "n": out += "\n"; i++; break;
+      case "t": out += "\t"; i++; break;
+      case "r": out += "\r"; i++; break;
+      case "b": out += "\b"; i++; break;
+      case "f": out += "\f"; i++; break;
+      case "v": out += "\v"; i++; break;
+      case "0": out += "\0"; i++; break;
+      case "u": {
+        const hex = body.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 5;
+        } else {
+          out += next; // malformed \u — keep the literal char
+          i++;
+        }
+        break;
+      }
+      case "x": {
+        const hex = body.slice(i + 2, i + 4);
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 3;
+        } else {
+          out += next; // malformed \x — keep the literal char
+          i++;
+        }
+        break;
+      }
+      // \" \' \\ \/ and anything else → the escaped char itself.
+      default: out += next; i++; break;
+    }
+  }
+  return null; // unterminated string literal
 }
 
 // From position `start`, return the balanced {...} / [...] literal, brace-matched
