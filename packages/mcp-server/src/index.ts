@@ -245,6 +245,14 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       const html = await deps.fetchHtml(url);
       const result = runExtractTool(def, html);
+      // Self-repair: persist any heal-recovered selectors back into the template
+      // so the repair survives across requests. Non-fatal — a write failure must
+      // not break the extract response.
+      for (const [field, h] of Object.entries(result.healed)) {
+        deps.registry
+          .promoteHealedSelector(deps.tenantId, domain, def._ghost_meta.url_pattern, field, h)
+          .catch((err) => console.error("hypercrawl_extract: promoteHealedSelector failed (non-fatal)", err));
+      }
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );

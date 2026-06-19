@@ -18,7 +18,8 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { getDb, registryEntries, requestLog, type Db } from "@hypercrawl/db";
-import { TemplateSchema, type Template, type ApiMeta } from "@hypercrawl/shared";
+import { TemplateSchema, type Template, type ApiMeta, type Selector } from "@hypercrawl/shared";
+import { classifyHealedSelector, promoteSelectorInTemplate } from "./promote.js";
 
 /** Re-parse the stored jsonb back into a Template, overlaying the live row metadata. */
 function rowToTemplate(row: {
@@ -165,6 +166,44 @@ export class Registry {
       if (tool) return { template, meta: tool._ghost_meta as ApiMeta };
     }
     return null;
+  }
+
+  /**
+   * Self-repair a stored template after the heal cascade recovered a broken
+   * field. Loads the template, appends the recovered selector to the field's
+   * fallbacks (bumping the version), and persists it via `upsert` — which
+   * preserves the accumulated hit_count. The recovered selector's `method` is
+   * classified from its shape (id/data hooks → by_data, else by_context).
+   *
+   * Returns true when a repair was written, false when nothing changed (no such
+   * template/field, or the selector was already known) — so callers can fire it
+   * after every extract without worrying about redundant writes.
+   */
+  async promoteHealedSelector(
+    tenantId: string,
+    domain: string,
+    urlPattern: string,
+    field: string,
+    healed: { selector: string; confidence: number },
+    opts?: { now?: () => Date },
+  ): Promise<boolean> {
+    const template = await this.get(tenantId, domain, urlPattern);
+    if (!template) return false;
+    const now = opts?.now ?? (() => new Date());
+    const selector: Selector = {
+      method: classifyHealedSelector(healed.selector),
+      selector: healed.selector,
+      confidence: healed.confidence,
+    };
+    const { template: next, changed } = promoteSelectorInTemplate(
+      template,
+      field,
+      selector,
+      now().toISOString(),
+    );
+    if (!changed) return false;
+    await this.upsert(tenantId, next);
+    return true;
   }
 
   async recordRequest(tenantId: string, domain: string, status: string): Promise<void> {

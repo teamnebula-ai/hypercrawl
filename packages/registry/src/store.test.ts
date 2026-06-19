@@ -148,6 +148,74 @@ describe.skipIf(!RUN)("Registry", () => {
     expect(await reg.findApiTemplate(T, "sel.com")).toBeNull();
   });
 
+  it("promoteHealedSelector appends a fallback, bumps version, and keeps hit_count", async () => {
+    const t: Template = {
+      ...tmpl("heal.com"),
+      tools: [
+        {
+          name: "heal.com_extract",
+          description: "Extract",
+          inputSchema: {},
+          _ghost_meta: {
+            domain: "heal.com",
+            url_pattern: "heal.com/{slug}",
+            type: "extract",
+            version: 1,
+            generated_at: "2026-02-23T00:00:00.000Z",
+            selectors: {
+              title: {
+                primary: { method: "by_data", selector: ".old", confidence: 0.9 },
+                fallbacks: [],
+              },
+            },
+          },
+        },
+      ],
+    };
+    await reg.upsert(T, t);
+    await reg.bumpHit(T, "heal.com", "heal.com/{slug}");
+
+    const wrote = await reg.promoteHealedSelector(
+      T,
+      "heal.com",
+      "heal.com/{slug}",
+      "title",
+      { selector: "#new-title", confidence: 0.6 },
+    );
+    expect(wrote).toBe(true);
+
+    const got = await reg.get(T, "heal.com", "heal.com/{slug}");
+    expect(got?.version).toBe(2);
+    expect(got?.hit_count).toBe(1); // upsert must not reset the accumulated hit
+    const meta = got!.tools[0]!._ghost_meta as { selectors: Record<string, { fallbacks: { selector: string; method: string }[] }> };
+    const fb = meta.selectors.title!.fallbacks;
+    expect(fb).toHaveLength(1);
+    expect(fb[0]!.selector).toBe("#new-title");
+    expect(fb[0]!.method).toBe("by_data"); // #id hook classified as by_data
+
+    // Idempotent: promoting the same selector again writes nothing.
+    const again = await reg.promoteHealedSelector(
+      T,
+      "heal.com",
+      "heal.com/{slug}",
+      "title",
+      { selector: "#new-title", confidence: 0.6 },
+    );
+    expect(again).toBe(false);
+    expect((await reg.get(T, "heal.com", "heal.com/{slug}"))?.version).toBe(2);
+  });
+
+  it("promoteHealedSelector returns false when the template is unknown", async () => {
+    const wrote = await reg.promoteHealedSelector(
+      T,
+      "nope.com",
+      "nope.com/{slug}",
+      "title",
+      { selector: "#x", confidence: 0.5 },
+    );
+    expect(wrote).toBe(false);
+  });
+
   it("importLegacy copies rows from an old-shape registry.db into the tenant", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hc-store-legacy-"));
     try {

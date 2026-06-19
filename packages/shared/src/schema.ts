@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const SelectorMethodSchema = z.enum(["by_data", "by_context"]);
+export type SelectorMethod = z.infer<typeof SelectorMethodSchema>;
 
 export const SelectorSchema = z.object({
   method: SelectorMethodSchema,
