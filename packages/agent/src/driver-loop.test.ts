@@ -98,8 +98,22 @@ function fakeDriverPage(opts: {
       if (!wantsTarget) return null;
       return (opts.resolvable ?? true) ? handle : null;
     },
-    mouseClick: async (x, y) => {
-      mouse.push(`click:${x},${y}`);
+    // The DOM driver only ever calls mouseClick with two args (left button); record
+    // exactly as before so existing assertions (`click:140,120`) are unchanged. The
+    // optional button param is accepted to satisfy the (Batch 3) DriverPage signature.
+    mouseClick: async (x, y, button) => {
+      mouse.push(button && button !== "left" ? `click:${x},${y}:${button}` : `click:${x},${y}`);
+    },
+    // Batch 3 motion primitives — present so the fake satisfies the DriverPage
+    // interface and any future vision-loop test over this fake can record them.
+    mouseMove: async (x, y) => {
+      mouse.push(`move:${x},${y}`);
+    },
+    mouseDoubleClick: async (x, y) => {
+      mouse.push(`dblclick:${x},${y}`);
+    },
+    mouseDrag: async (from, to) => {
+      mouse.push(`drag:${from.x},${from.y}->${to.x},${to.y}`);
     },
     mouseWheel: async (dx, dy) => {
       mouse.push(`wheel:${dx},${dy}`);

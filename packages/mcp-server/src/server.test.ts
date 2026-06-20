@@ -337,4 +337,106 @@ describe.skipIf(!RUN)("createServer", () => {
     expect(seenConfig?.guard.maxSteps).toBe(9);
     expect(seenConfig?.guard.maxUsd).toBe(0.5);
   });
+
+  it("hypercrawl_agent with driver:'vision' runs the injected runVisionLoop, NOT runAgent", async () => {
+    // The vision path (Batch 3) routes to runVisionLoop with a VisionLoopConfig and must
+    // NOT touch the DOM runAgent. We inject BOTH seams and assert only the vision one fired.
+    let visionConfig:
+      | { goal: string; url: string; maxSteps: number; maxUsd: number; backend?: string; headless?: boolean }
+      | undefined;
+    let domRan = false;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      version: "1.0.0",
+      runAgent: async () => {
+        domRan = true;
+        return {
+          data: {}, transcript: [], finalUrl: "", finalMarkdown: "",
+          stoppedReason: "finished" as const, steps: 0, usdSpent: 0,
+        };
+      },
+      runVisionLoop: async (config) => {
+        visionConfig = config as typeof visionConfig;
+        return {
+          stoppedReason: "end_turn" as const,
+          steps: 3,
+          usdSpent: 0.02,
+          finalUrl: "https://example.com/app",
+          finalText: "did the visual thing",
+          transcript: [],
+        };
+      },
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_agent",
+      arguments: {
+        url: "https://example.com/app",
+        goal: "click the canvas button",
+        driver: "vision",
+        maxSteps: 7,
+        maxUsd: 0.3,
+        backend: "puppeteer",
+        headless: false,
+      },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as { stoppedReason: string; finalText: string; steps: number };
+    // The vision loop's result shape is returned verbatim (stoppedReason/finalText/steps).
+    expect(parsed.stoppedReason).toBe("end_turn");
+    expect(parsed.finalText).toBe("did the visual thing");
+    expect(parsed.steps).toBe(3);
+    // The DOM agent must NOT have run.
+    expect(domRan).toBe(false);
+    // arg->VisionLoopConfig wiring: goal, url, explicit caps, threaded backend/headless.
+    expect(visionConfig?.goal).toBe("click the canvas button");
+    expect(visionConfig?.url).toBe("https://example.com/app");
+    expect(visionConfig?.maxSteps).toBe(7);
+    expect(visionConfig?.maxUsd).toBe(0.3);
+    expect(visionConfig?.backend).toBe("puppeteer");
+    expect(visionConfig?.headless).toBe(false);
+  });
+
+  it("hypercrawl_agent defaults to the DOM driver when driver is omitted (vision seam untouched)", async () => {
+    // Omitting `driver` must keep the DEFAULT DOM behavior byte-for-byte: runAgent fires,
+    // runVisionLoop never does. This guards the spec's "default unchanged" invariant.
+    let domRan = false;
+    let visionRan = false;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      version: "1.0.0",
+      runAgent: async () => {
+        domRan = true;
+        return {
+          data: { ok: true }, transcript: [], finalUrl: "https://x.test/", finalMarkdown: "",
+          stoppedReason: "finished" as const, steps: 1, usdSpent: 0.01,
+        };
+      },
+      runVisionLoop: async () => {
+        visionRan = true;
+        return {
+          stoppedReason: "end_turn" as const, steps: 0, usdSpent: 0,
+          finalUrl: "", finalText: "", transcript: [],
+        };
+      },
+    });
+    await client.callTool({
+      name: "hypercrawl_agent",
+      arguments: { url: "https://x.test/go", goal: "do it" },
+    });
+    expect(domRan).toBe(true);
+    expect(visionRan).toBe(false);
+  });
+
+  it("hypercrawl_agent advertises the driver enum (dom|vision) in its input schema", async () => {
+    const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
+    const { tools } = await client.listTools();
+    const agent = tools.find((t) => t.name === "hypercrawl_agent");
+    expect(agent).toBeTruthy();
+    // The driver property exists and enumerates exactly dom|vision.
+    const driverProp = (agent!.inputSchema as {
+      properties?: Record<string, { enum?: string[] }>;
+    }).properties?.driver;
+    expect(driverProp).toBeTruthy();
+    expect(driverProp!.enum).toEqual(expect.arrayContaining(["dom", "vision"]));
+  });
 });
