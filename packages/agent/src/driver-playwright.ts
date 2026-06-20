@@ -21,7 +21,7 @@
  */
 
 import type { Locator, Page } from "playwright";
-import type { DriverHandle, DriverPage } from "@hypercrawl/core";
+import type { DriverHandle, DriverPage, MouseButton } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
 
 /** Wrap a resolved Playwright Locator as a backend-neutral DriverHandle. */
@@ -85,8 +85,33 @@ export function createPlaywrightDriverPage(page: Page): DriverPage {
       // No targeting fields -> the loop uses the x/y mouse fallback.
       return null;
     },
-    mouseClick(x: number, y: number): Promise<void> {
-      return page.mouse.click(x, y);
+    mouseClick(x: number, y: number, button: MouseButton = "left"): Promise<void> {
+      // Default "left" path issues the bare two-arg click — byte-for-byte the call the
+      // DOM driver always made — so the Playwright path stays unchanged. Only a non-left
+      // button (from the vision dispatcher's right/middle click) passes the { button }
+      // option, since Playwright's default button is already "left".
+      return button === "left"
+        ? page.mouse.click(x, y)
+        : page.mouse.click(x, y, { button });
+    },
+    mouseMove(x: number, y: number): Promise<void> {
+      return page.mouse.move(x, y);
+    },
+    mouseDoubleClick(x: number, y: number): Promise<void> {
+      // clickCount: 2 issues a native double-click (matching the Computer-Use action).
+      return page.mouse.click(x, y, { clickCount: 2 });
+    },
+    async mouseDrag(
+      from: { x: number; y: number },
+      to: { x: number; y: number },
+    ): Promise<void> {
+      // Press at the origin, move to the target along a real path, then release — so
+      // the page's dragstart/dragover/drop (and pointer) handlers fire as for a human
+      // drag, rather than a teleport. Left button only (the Computer-Use drag action).
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y);
+      await page.mouse.up();
     },
     mouseWheel(dx: number, dy: number): Promise<void> {
       return page.mouse.wheel(dx, dy);

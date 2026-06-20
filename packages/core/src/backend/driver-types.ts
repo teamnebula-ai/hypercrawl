@@ -45,10 +45,29 @@ export interface DriverHandle {
 }
 
 /**
+ * Mouse button selector for click primitives. Maps directly onto Playwright's
+ * `mouse.click({ button })` and Puppeteer's `page.mouse.click(x, y, { button })`,
+ * which both accept exactly `"left" | "right" | "middle"`. Defaulted to `"left"`
+ * by every consumer so the additive `button` option never changes existing call
+ * sites (the DOM driver calls `mouseClick(x, y)` with no button at all).
+ */
+export type MouseButton = "left" | "right" | "middle";
+
+/**
  * A live page normalized to the surface the agent driver needs. Satisfied by both
  * backends via their adapters in `@hypercrawl/agent`. The methods map 1:1 onto today's
  * Playwright-specific calls in `driver.ts` so the extracted (backend-neutral) loop logic
  * behaves identically on the Playwright path.
+ *
+ * BATCH 3 (vision driver) ADDITIVE EXTENSION — `mouseMove`, `mouseDoubleClick`,
+ * `mouseDrag`, and the optional `button` arg on `mouseClick` were added for the
+ * Computer-Use (vision) action dispatcher (`vision-driver.ts`). They are purely
+ * additive: every existing consumer of `DriverPage` (the DOM driver in `driver.ts`)
+ * keeps calling the original methods with their original signatures, and the new
+ * `button` parameter is optional with a `"left"` default, so the DOM driver's
+ * `mouseClick(x, y)` calls compile and behave exactly as before. The dispatcher
+ * never resolves refs/selectors — it only drives raw mouse/keyboard coordinates —
+ * so no `DriverHandle` changes are needed here.
  */
 export interface DriverPage {
   /** Current URL of the active page (sync, like Playwright's `page.url()`). */
@@ -75,8 +94,38 @@ export interface DriverPage {
     p: { ref?: string; selector?: string; role?: string; text?: string },
     refs: Map<string, { selector: string }>,
   ): Promise<DriverHandle | null>;
-  /** Raw mouse click at viewport coordinates (the x/y fallback). */
-  mouseClick(x: number, y: number): Promise<void>;
+  /**
+   * Raw mouse click at viewport coordinates (the x/y fallback).
+   *
+   * `button` (Batch 3, additive + OPTIONAL) selects which mouse button to click;
+   * it defaults to `"left"` in both adapters, so the DOM driver's existing
+   * `mouseClick(x, y)` calls are byte-for-byte unchanged. The vision dispatcher
+   * passes `"right"` / `"middle"` for the `right_click` / `middle_click` Computer-Use
+   * actions, and `"left"` (implicitly) for `left_click`.
+   */
+  mouseClick(x: number, y: number, button?: MouseButton): Promise<void>;
+  /**
+   * Move the mouse cursor to viewport coordinates WITHOUT clicking (Batch 3).
+   * Backs the Computer-Use `mouse_move` action and lets the model hover/position
+   * the cursor before a separate click or drag. Playwright `mouse.move`,
+   * Puppeteer `mouse.move`.
+   */
+  mouseMove(x: number, y: number): Promise<void>;
+  /**
+   * Double-click at viewport coordinates (Batch 3). Backs the Computer-Use
+   * `double_click` action. Playwright `mouse.click(x, y, { clickCount: 2 })`,
+   * Puppeteer `mouse.click(x, y, { clickCount: 2 })`. Left button only (matching
+   * the Computer-Use action, which has no button option on double_click).
+   */
+  mouseDoubleClick(x: number, y: number): Promise<void>;
+  /**
+   * Press the (left) mouse button at `from`, move to `to`, and release — a press-
+   * drag-release gesture (Batch 3). Backs the Computer-Use `left_click_drag` action
+   * (which carries `start_coordinate` + `coordinate`). Implemented as
+   * down(from) -> move(to) -> up on both backends so the drag follows a real cursor
+   * path the page's drag handlers observe, rather than a teleport.
+   */
+  mouseDrag(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void>;
   /** Scroll by a wheel delta (the agent's scroll action). */
   mouseWheel(dx: number, dy: number): Promise<void>;
   /** Type into the focused element via the keyboard (x/y fallback typing). */

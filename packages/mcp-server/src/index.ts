@@ -23,9 +23,12 @@ import {
   createPuppeteerDriver,
   isToolType,
   runAgent as runAgentReal,
+  runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
   type ToolType,
+  type VisionLoopConfig,
+  type VisionLoopResult,
 } from "@hypercrawl/agent";
 import type { Page as PuppeteerPage } from "puppeteer";
 import type { Registry } from "@hypercrawl/registry";
@@ -84,6 +87,16 @@ export interface ServerDeps {
    * are constructed and a chromium page is launched + torn down per call.
    */
   runAgent?: (config: AgentRunConfig) => Promise<AgentResult>;
+  /**
+   * Run the Computer-Use (vision) loop — the `driver: "vision"` path of the agent
+   * tool (Batch 3). Injectable for tests (a fake transport + injected page avoids any
+   * network/browser); when omitted, `runVisionLoop` opens its own headful page and
+   * calls Anthropic with the computer-use beta. Kept a SEPARATE seam from `runAgent`
+   * because the two loops have different config/result shapes (the vision loop owns its
+   * own page lifecycle + step/cost guards; there is no shared driver/model/guard triple
+   * to inject).
+   */
+  runVisionLoop?: (config: VisionLoopConfig) => Promise<VisionLoopResult>;
   /**
    * Replay a stored API request for the hypercrawl_data waterfall fast path.
    * Injectable for tests (a fake avoids any network); defaults to core's replayApi.
@@ -422,12 +435,20 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description:
         "Autonomous browse-AND-act agent: given a goal + start URL, an LLM drives a live " +
-        "browser (read_page/click/type/navigate) under an allowlist + budget guard until it " +
-        "finishes. Returns the structured result (data, finalUrl, finalMarkdown, transcript, " +
-        "stoppedReason). Pass `schema` to constrain the final `data` (one corrective retry).",
+        "browser under an allowlist + budget guard until it finishes. Returns the structured " +
+        "result (data/finalUrl/finalMarkdown/transcript/stoppedReason for the DOM driver, " +
+        "stoppedReason/finalUrl/finalText/transcript for the vision driver). Two driving " +
+        "modalities, selected with `driver`: \"dom\" (DEFAULT) uses DOM snapshots + " +
+        "read_page/click/type/navigate tools — fast, structured, schema-constrainable; " +
+        "\"vision\" uses Anthropic Computer Use (screenshot -> click-at-x/y/type/key/scroll) " +
+        "for targets where DOM snapshots fail (canvas UIs, heavy obfuscation, visual-only " +
+        "controls). `schema` and `allowActions` apply to the DOM driver only.",
       inputSchema: {
         url: z.string().url(),
         goal: z.string().min(1),
+        // Driving modality. "dom" (default) = the Batch 2 DOM agent; "vision" = the
+        // Batch 3 Computer-Use loop. Omitted => "dom", so existing callers are unchanged.
+        driver: z.enum(["dom", "vision"]).optional(),
         schema: z.record(z.unknown()).optional(),
         allowDomains: z.array(z.string()).optional(),
         allowActions: z.array(z.string()).optional(),
@@ -439,13 +460,42 @@ export function createServer(deps: ServerDeps): McpServer {
         headless: z.boolean().optional(),
       },
     },
-    async ({ url, goal, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
+    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
       let host: string;
       try {
         host = new URL(url).hostname.replace(/^www\./, "");
       } catch {
         return { isError: true, content: [{ type: "text" as const, text: `Invalid url: ${url}` }] };
       }
+
+      // --- Vision driver path (Batch 3): the Computer-Use loop. -----------------------
+      // The vision loop owns its own page lifecycle + step/cost guards and has no
+      // allowDomains/allowActions/schema surface (it drives raw mouse/keyboard, not a
+      // tool allowlist), so those DOM-only fields are intentionally NOT threaded here.
+      // backend/headless still apply (they open the page); headless defaults to FALSE in
+      // the loop itself (headful is the vision norm) when omitted.
+      if (driver === "vision") {
+        const visionConfig: VisionLoopConfig = {
+          goal,
+          url,
+          // The vision loop's guards are mandatory; default conservatively (a vision step
+          // is a screenshot + a model call). These mirror the DOM agent's defaults so the
+          // tool's budget story is consistent across drivers.
+          maxSteps: maxSteps ?? 25,
+          maxUsd: maxUsd ?? 1.0,
+          ...(backend !== undefined ? { backend } : {}),
+          ...(headless !== undefined ? { headless } : {}),
+          apiKey: process.env.ANTHROPIC_API_KEY,
+        };
+        // Injected runVisionLoop (tests) takes only config; the real path opens its own
+        // headful page and calls Anthropic with the computer-use beta.
+        const visionResult = deps.runVisionLoop
+          ? await deps.runVisionLoop(visionConfig)
+          : await runVisionLoopReal(visionConfig);
+        return { content: [{ type: "text" as const, text: JSON.stringify(visionResult, null, 2) }] };
+      }
+
+      // --- DOM driver path (default, Batch 2): the read_page/click/type/navigate agent. -
       let actions: ToolType[];
       if (allowActions && allowActions.length > 0) {
         const bad = allowActions.filter((a) => !isToolType(a));

@@ -13,6 +13,8 @@ export * from "./model.js";
 export * from "./driver.js";
 export * from "./driver-playwright.js";
 export * from "./driver-puppeteer.js";
+export * from "./vision-driver.js";
+export * from "./vision-loop.js";
 export * from "./loop.js";
 export * from "./learn.js";
 export * from "./artifacts.js";

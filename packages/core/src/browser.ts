@@ -417,6 +417,16 @@ export interface DrivablePageOptions {
    * injected-`browser` escape hatch always stays on the Playwright path regardless of this.
    */
   backend?: BackendId;
+  /**
+   * Override the page viewport size (Batch 3, additive + OPTIONAL). Defaults to the
+   * shared realistic 1366x900 fingerprint when omitted, so every existing caller is
+   * byte-for-byte unchanged. The Computer-Use (vision) loop pins this to the computer
+   * tool's `display_width_px` x `display_height_px` so the model's `[x, y]` coordinates
+   * map 1:1 onto page pixels with no scaling math. Honored on the backend (`openDrivable`)
+   * path; the injected-`browser` escape hatch keeps the fixed fingerprint (tests pass a
+   * fake browser and assert on it, and the vision loop never injects a browser).
+   */
+  viewport?: { width: number; height: number };
 }
 
 /** A live, caller-owned drivable page plus a teardown handle. */
@@ -486,7 +496,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
     headless: opts.headless ?? true,
     ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
     ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
-    viewport: { width: 1366, height: 900 },
+    // Default to the shared 1366x900 fingerprint; the vision loop overrides this to the
+    // computer tool's display size for 1:1 coordinate fidelity (Batch 3, additive).
+    viewport: opts.viewport ?? { width: 1366, height: 900 },
     extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
     locale: "en-US",
     ...(proxyUrl !== undefined ? { proxyUrl } : {}),
