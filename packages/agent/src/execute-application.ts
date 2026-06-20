@@ -27,7 +27,7 @@
  * with fakes and NO browser/network — exactly how the gate test exercises the invariant.
  */
 
-import type { StorageState, BackendId } from "@hypercrawl/core";
+import type { StorageState, BackendId, DriverPage } from "@hypercrawl/core";
 import { buildFieldMap, type CreatorProfile, type FieldFill } from "./field-map.js";
 import type { PageDriver, PageSnapshot, ElementRef, AgentResult } from "./types.js";
 
@@ -370,8 +370,18 @@ export interface ExecuteApplicationRuntime {
    * Open the target page on the selected engine and return a live `PageDriver` (Batch 2/3
    * driver over the chosen backend) plus a `close()` that tears down the page/browser. Must
    * navigate to `config.url` before returning (the driver is then positioned on the form).
+   *
+   * Optionally return `detectFormAction` — a best-effort detector for the form's `action` URL,
+   * built where the opener still has access to the backend-neutral `DriverPage` (which exposes
+   * `evaluate`, unlike the action-only `PageDriver`). When provided it is wired into the deps so
+   * the submission plan can surface the form action; when omitted the plan's `submitTarget.action`
+   * is simply absent (the spec marks it best-effort, and the submit primitive never uses it).
    */
-  open(config: ExecuteApplicationConfig): Promise<{ driver: PageDriver; close: () => Promise<void> }>;
+  open(config: ExecuteApplicationConfig): Promise<{
+    driver: PageDriver;
+    close: () => Promise<void>;
+    detectFormAction?: () => Promise<string | undefined>;
+  }>;
   /**
    * Build the long-tail agent runner over the open driver, given the config (so it can pick
    * the DOM vs vision loop and honor maxSteps/maxUsd). Optional — when omitted, only the
@@ -385,17 +395,29 @@ export interface ExecuteApplicationRuntime {
 }
 
 /**
- * Detect a form's `action` URL on the current page via a string-bodied evaluate (runtime-
- * agnostic — works on both Playwright and Puppeteer DriverPages). Returns the first `<form>`'s
- * resolved action, or undefined when there's no form/action. Best-effort: any failure → undefined.
+ * Detect a form's `action` URL on the current page via a string-bodied evaluate over a
+ * backend-neutral `DriverPage` (works identically on Playwright and Puppeteer adapters, both of
+ * which implement `DriverPage.evaluate`). Returns the FIRST `<form>`'s resolved `action` URL
+ * (the browser resolves it to an absolute URL on the property), or undefined when there's no
+ * form or no action. Best-effort: any failure → undefined (the action is a nice-to-have in the
+ * preview; it never gates or drives the actual submit).
+ *
+ * Exported so the production runtime (and the smoke test) can wire it onto the open `DriverPage`
+ * and pass the resulting closure through `runtime.open(...).detectFormAction`.
  */
-async function detectFormActionVia(driver: PageDriver): Promise<string | undefined> {
-  // The PageDriver doesn't expose evaluate directly (it's the backend-neutral action surface),
-  // so action detection is done by the runtime's driver where it has page access. Here, on the
-  // generic PageDriver, we conservatively return undefined; the real runtime overrides
-  // detectFormAction with a page-level evaluate (see executeApplication's deps wiring).
-  void driver;
-  return undefined;
+export async function detectFormActionViaPage(page: DriverPage): Promise<string | undefined> {
+  try {
+    // `form.action` reflects to the resolved absolute URL when an action attribute is present.
+    // A form with no action attribute reflects the document URL in some engines, so guard on the
+    // attribute's presence and return undefined otherwise (don't surface a misleading action).
+    const action = await page.evaluate<string | null>(
+      "(() => { const f = document.querySelector('form'); " +
+        "if (!f || !f.hasAttribute('action')) return null; return f.action || null; })()",
+    );
+    return action ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -482,7 +504,10 @@ export function driverDeps(
     readPage: () => driver.readPage(),
     applyFills: (fills) => applyFillsVia(driver, fills),
     ...(opts.agentFill ? { agentFill: opts.agentFill } : {}),
-    detectFormAction: opts.detectFormAction ?? (() => detectFormActionVia(driver)),
+    // When the opener supplied a page-level form-action detector, use it; otherwise the action is
+    // simply unknown (best-effort per spec — the `PageDriver` action surface has no `evaluate`,
+    // so the orchestrator cannot detect it on its own). Returning undefined is honest, not dead.
+    detectFormAction: opts.detectFormAction ?? (async () => undefined),
     screenshot: () => driver.screenshot(),
     submit: (target) => submitVia(driver, target),
   };
@@ -502,11 +527,12 @@ export async function executeApplication(
   config: ExecuteApplicationConfig,
   runtime: ExecuteApplicationRuntime,
 ): Promise<ExecuteApplicationResult> {
-  const { driver, close } = await runtime.open(config);
+  const { driver, close, detectFormAction } = await runtime.open(config);
   try {
     const agentFill = runtime.buildAgentFill?.(config, driver);
     const deps = driverDeps(driver, {
       ...(agentFill ? { agentFill } : {}),
+      ...(detectFormAction ? { detectFormAction } : {}),
     });
     return await runExecuteApplication(config, deps);
   } finally {

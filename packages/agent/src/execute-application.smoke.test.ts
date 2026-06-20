@@ -32,6 +32,7 @@ import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
 import type { Page as PuppeteerPage } from "puppeteer";
 import {
   executeApplication,
+  detectFormActionViaPage,
   type ExecuteApplicationConfig,
   type ExecuteApplicationRuntime,
 } from "./execute-application.js";
@@ -117,6 +118,7 @@ function realRuntime(): ExecuteApplicationRuntime {
     async open(config: ExecuteApplicationConfig): Promise<{
       driver: PageDriver;
       close: () => Promise<void>;
+      detectFormAction?: () => Promise<string | undefined>;
     }> {
       const drivable: DrivablePage = await withDrivablePage({
         backend: "puppeteer",
@@ -124,8 +126,15 @@ function realRuntime(): ExecuteApplicationRuntime {
       });
       const rawPage = drivable.page as unknown as PuppeteerPage;
       await rawPage.goto(config.url, { waitUntil: "domcontentloaded" });
-      const driver = createDriver(createPuppeteerDriverPage(rawPage));
-      return { driver, close: () => drivable.close() };
+      const driverPage = createPuppeteerDriverPage(rawPage);
+      const driver = createDriver(driverPage);
+      // Wire the real form-action detector over the same DriverPage, mirroring the production
+      // MCP path, so the dry-run plan's submitTarget.action reflects the fixture's action="/submit".
+      return {
+        driver,
+        close: () => drivable.close(),
+        detectFormAction: () => detectFormActionViaPage(driverPage),
+      };
     },
   };
 }
@@ -146,6 +155,8 @@ describe.skipIf(!INSTALLED)("executeApplication real smoke (LOCAL fixture + LOCA
       expect(out.plan.filledFields.map((f) => f.profileKey).sort()).toEqual(["email", "fullName"]);
       // A submit control was detected (so a confirm run could proceed) — but NOT clicked.
       expect(out.plan.submitTarget.control?.name).toContain("Submit Application");
+      // The form's action URL was detected via the wired page-level detector (best-effort).
+      expect(out.plan.submitTarget.action ?? "").toMatch(/\/submit$/);
       expect(out.screenshot.length).toBeGreaterThan(0);
 
       // ‼️ THE INVARIANT: the local handler received nothing — no submit fired in dry-run.

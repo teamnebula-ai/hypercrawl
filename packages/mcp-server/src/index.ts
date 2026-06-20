@@ -24,6 +24,7 @@ import {
   createPlaywrightDriverPage,
   createPuppeteerDriver,
   createPuppeteerDriverPage,
+  detectFormActionViaPage,
   executeApplication as executeApplicationReal,
   isToolType,
   runAgent as runAgentReal,
@@ -228,7 +229,11 @@ async function defaultExecuteApplication(
   const runtime: ExecuteApplicationRuntime = {
     async open(
       cfg: ExecuteApplicationConfig,
-    ): Promise<{ driver: PageDriver; close: () => Promise<void> }> {
+    ): Promise<{
+      driver: PageDriver;
+      close: () => Promise<void>;
+      detectFormAction?: () => Promise<string | undefined>;
+    }> {
       // Open the page on the selected engine through the same core seam the agent path uses,
       // honoring the caller's authed session + headless choice. withDrivablePage returns a
       // Playwright Page on the default path and a Puppeteer page (through the same field) on
@@ -239,21 +244,27 @@ async function defaultExecuteApplication(
         ...(cfg.backend !== undefined ? { backend: cfg.backend } : {}),
         ...(cfg.headless !== undefined ? { headless: cfg.headless } : {}),
       });
-      // Navigate to the form before returning (the orchestrator expects the driver positioned
-      // on the page). Use the raw page's goto so we don't depend on a driver navigate's defaults.
+      // Build the backend-neutral DriverPage ONCE (it exposes `evaluate`, which the action-only
+      // PageDriver does not), so we can both drive the page AND supply a real form-action detector
+      // for the submission plan. Navigate before returning (the orchestrator expects the driver
+      // positioned on the page); use the raw page's goto so we don't depend on a navigate default.
       if (backend === "puppeteer") {
         const raw = drivable.page as unknown as PuppeteerPage;
         await raw.goto(cfg.url, { waitUntil: "domcontentloaded" });
+        const driverPage = createPuppeteerDriverPage(raw);
         return {
-          driver: createDriver(createPuppeteerDriverPage(raw)),
+          driver: createDriver(driverPage),
           close: () => drivable.close(),
+          detectFormAction: () => detectFormActionViaPage(driverPage),
         };
       }
       const raw = drivable.page as unknown as PlaywrightPage;
       await raw.goto(cfg.url, { waitUntil: "domcontentloaded" });
+      const driverPage = createPlaywrightDriverPage(raw);
       return {
-        driver: createDriver(createPlaywrightDriverPage(raw)),
+        driver: createDriver(driverPage),
         close: () => drivable.close(),
+        detectFormAction: () => detectFormActionViaPage(driverPage),
       };
     },
   };
