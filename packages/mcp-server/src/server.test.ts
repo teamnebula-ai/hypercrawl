@@ -439,4 +439,219 @@ describe.skipIf(!RUN)("createServer", () => {
     expect(driverProp).toBeTruthy();
     expect(driverProp!.enum).toEqual(expect.arrayContaining(["dom", "vision"]));
   });
+
+  // ---------------------------------------------------------------------------
+  // hypercrawl_apply (Batch 4 consumer). These assert the CONSUMER surface + the
+  // safety contract being exposed correctly — the load-bearing gate itself is
+  // unit-tested over the orchestrator core in @hypercrawl/agent's
+  // execute-application.test.ts. Here we prove: the tool is registered, it forwards
+  // confirm VERBATIM through the injected seam (never defaulting it true), it returns
+  // the orchestrator's result verbatim, and its description/schema advertise the
+  // no-submit-without-confirm contract.
+  // ---------------------------------------------------------------------------
+
+  it("registers hypercrawl_apply", async () => {
+    const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toContain("hypercrawl_apply");
+  });
+
+  it("hypercrawl_apply (no confirm) forwards a DRY-RUN config and returns the preview verbatim", async () => {
+    // The MCP layer must NOT inject confirm. When the caller omits it, the orchestrator's
+    // dry-run default applies — so the forwarded config carries confirm undefined (never true),
+    // and the injected seam (standing in for the real orchestrator) returns a dry-run preview.
+    let seenConfig:
+      | { url: string; profile: { fields: Record<string, string> }; confirm?: boolean; backend?: string }
+      | undefined;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      version: "1.0.0",
+      executeApplication: async (config) => {
+        seenConfig = config as typeof seenConfig;
+        return {
+          mode: "dry-run" as const,
+          plan: {
+            url: config.url,
+            filledFields: [
+              { selector: "#name", value: "Ada Lovelace", profileKey: "fullName", fieldName: "Full Name" },
+            ],
+            unmatchedProfileKeys: [],
+            submitTarget: { control: { ref: "e3", name: "Submit Application" } },
+            screenshot: "FILLEDSHOT",
+          },
+          screenshot: "FILLEDSHOT",
+        };
+      },
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_apply",
+      arguments: {
+        url: "https://fixture.test/apply",
+        profile: { fields: { fullName: "Ada Lovelace", email: "ada@x.com" } },
+      },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as { mode: string; plan: { filledFields: unknown[] } };
+    expect(parsed.mode).toBe("dry-run");
+    expect(parsed.plan.filledFields).toHaveLength(1);
+    // ‼️ The MCP layer never defaults confirm to true: an omitted confirm stays undefined.
+    expect(seenConfig?.confirm).toBeUndefined();
+    expect(seenConfig?.url).toBe("https://fixture.test/apply");
+    expect(seenConfig?.profile.fields).toEqual({ fullName: "Ada Lovelace", email: "ada@x.com" });
+  });
+
+  it("hypercrawl_apply forwards confirm:true verbatim and returns the submission result", async () => {
+    // confirm:true is the ONLY path that lets the orchestrator submit. The MCP layer threads it
+    // through unchanged; here the injected seam observes confirm===true and returns a submitted
+    // outcome, which the tool relays verbatim.
+    let seenConfirm: boolean | undefined;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      version: "1.0.0",
+      executeApplication: async (config) => {
+        seenConfirm = config.confirm;
+        return {
+          mode: "submitted" as const,
+          plan: {
+            url: config.url,
+            filledFields: [],
+            unmatchedProfileKeys: [],
+            submitTarget: { control: { ref: "e3", name: "Submit Application" } },
+            screenshot: "FILLEDSHOT",
+          },
+          result: {
+            finalUrl: "https://fixture.test/thanks",
+            finalMarkdown: "# Thanks for applying",
+            screenshot: "RESULTSHOT",
+          },
+        };
+      },
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_apply",
+      arguments: {
+        url: "https://fixture.test/apply",
+        profile: { fields: { fullName: "Ada Lovelace" } },
+        confirm: true,
+        backend: "puppeteer",
+        headless: false,
+        driver: "dom",
+        maxSteps: 5,
+        maxUsd: 0.25,
+      },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    const parsed = JSON.parse(text) as { mode: string; result: { finalMarkdown: string } };
+    expect(parsed.mode).toBe("submitted");
+    expect(parsed.result.finalMarkdown).toContain("Thanks for applying");
+    // The gate input was forwarded verbatim.
+    expect(seenConfirm).toBe(true);
+  });
+
+  it("hypercrawl_apply threads engine selection + context + profile.answers into the config", async () => {
+    let seen:
+      | {
+          backend?: string;
+          headless?: boolean;
+          driver?: string;
+          context?: string;
+          maxSteps?: number;
+          maxUsd?: number;
+          profile: { fields: Record<string, string>; answers?: { question: string; answer: string }[] };
+        }
+      | undefined;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      version: "1.0.0",
+      executeApplication: async (config) => {
+        seen = config as typeof seen;
+        return {
+          mode: "dry-run" as const,
+          plan: {
+            url: config.url, filledFields: [], unmatchedProfileKeys: [],
+            submitTarget: {}, screenshot: "S",
+          },
+          screenshot: "S",
+        };
+      },
+    });
+    await client.callTool({
+      name: "hypercrawl_apply",
+      arguments: {
+        url: "https://fixture.test/apply",
+        profile: {
+          fields: { fullName: "Ada" },
+          answers: [{ question: "Why?", answer: "Because." }],
+        },
+        context: "Be concise.",
+        backend: "puppeteer",
+        headless: false,
+        driver: "vision",
+        maxSteps: 8,
+        maxUsd: 0.4,
+      },
+    });
+    expect(seen?.backend).toBe("puppeteer");
+    expect(seen?.headless).toBe(false);
+    expect(seen?.driver).toBe("vision");
+    expect(seen?.context).toBe("Be concise.");
+    expect(seen?.maxSteps).toBe(8);
+    expect(seen?.maxUsd).toBe(0.4);
+    expect(seen?.profile.answers).toEqual([{ question: "Why?", answer: "Because." }]);
+  });
+
+  it("hypercrawl_apply rejects an invalid url without invoking the orchestrator", async () => {
+    let ran = false;
+    const client = await connectedClient({
+      fetchHtml: async () => "",
+      version: "1.0.0",
+      executeApplication: async () => {
+        ran = true;
+        return {
+          mode: "dry-run" as const,
+          plan: { url: "", filledFields: [], unmatchedProfileKeys: [], submitTarget: {}, screenshot: "" },
+          screenshot: "",
+        };
+      },
+    });
+    // The MCP SDK's zod layer rejects a non-URL string before our handler runs; either way the
+    // orchestrator must never fire on a bad url.
+    await client
+      .callTool({
+        name: "hypercrawl_apply",
+        arguments: { url: "not-a-url", profile: { fields: {} } },
+      })
+      .catch(() => undefined);
+    expect(ran).toBe(false);
+  });
+
+  it("hypercrawl_apply's description plainly states it does NOT submit unless confirm:true", async () => {
+    const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
+    const { tools } = await client.listTools();
+    const apply = tools.find((t) => t.name === "hypercrawl_apply");
+    expect(apply).toBeTruthy();
+    const desc = (apply!.description ?? "").toLowerCase();
+    // The safety contract must be explicit in the surfaced description.
+    expect(desc).toContain("confirm");
+    expect(desc).toMatch(/does not submit|not submit/);
+    expect(desc).toContain("dry-run");
+  });
+
+  it("hypercrawl_apply advertises confirm + the profile shape in its input schema", async () => {
+    const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
+    const { tools } = await client.listTools();
+    const apply = tools.find((t) => t.name === "hypercrawl_apply");
+    expect(apply).toBeTruthy();
+    const props = (apply!.inputSchema as {
+      properties?: Record<string, unknown>;
+    }).properties;
+    expect(props).toBeTruthy();
+    // The gate input is advertised.
+    expect(props!.confirm).toBeTruthy();
+    // The profile object is advertised.
+    expect(props!.profile).toBeTruthy();
+    // The driver enum is advertised (dom|vision), like the agent tool.
+    const driverProp = props!.driver as { enum?: string[] } | undefined;
+    expect(driverProp?.enum).toEqual(expect.arrayContaining(["dom", "vision"]));
+  });
 });
