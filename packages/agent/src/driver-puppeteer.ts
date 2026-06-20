@@ -24,7 +24,7 @@
  */
 
 import type { ElementHandle, KeyInput, Page } from "puppeteer";
-import type { DriverHandle, DriverPage } from "@hypercrawl/core";
+import type { DriverHandle, DriverPage, MouseButton } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
 
 /**
@@ -224,8 +224,33 @@ export function createPuppeteerDriverPage(page: Page): DriverPage {
       // No resolvable target (or only x/y) -> the loop uses the mouse fallback.
       return null;
     },
-    mouseClick(x: number, y: number): Promise<void> {
-      return page.mouse.click(x, y);
+    mouseClick(x: number, y: number, button: MouseButton = "left"): Promise<void> {
+      // Default "left" path issues the bare two-arg click — byte-for-byte the call the
+      // DOM driver always made — so the Puppeteer path stays unchanged. Only a non-left
+      // button (vision right/middle click) passes the { button } option; Puppeteer's
+      // default button is already "left".
+      return button === "left"
+        ? page.mouse.click(x, y)
+        : page.mouse.click(x, y, { button });
+    },
+    mouseMove(x: number, y: number): Promise<void> {
+      return page.mouse.move(x, y);
+    },
+    mouseDoubleClick(x: number, y: number): Promise<void> {
+      // clickCount: 2 issues a native double-click (matching the Computer-Use action).
+      return page.mouse.click(x, y, { clickCount: 2 });
+    },
+    async mouseDrag(
+      from: { x: number; y: number },
+      to: { x: number; y: number },
+    ): Promise<void> {
+      // Press at the origin, move to the target, release. Puppeteer's mouse is
+      // position-stateful: move(from) sets the cursor, down() presses at that point,
+      // move(to) drags, up() releases — so drag/pointer handlers see a real path.
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y);
+      await page.mouse.up();
     },
     mouseWheel(dx: number, dy: number): Promise<void> {
       // Puppeteer's wheel takes a delta object; map dx/dy onto it.
