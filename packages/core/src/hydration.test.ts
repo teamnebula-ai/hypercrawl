@@ -99,6 +99,51 @@ describe("extractEmbeddedData", () => {
     expect(find(extractEmbeddedData(html), "__NUXT__")).toBeUndefined();
   });
 
+  it("finds the real assignment when an earlier reference shadows the LHS (guard)", () => {
+    // A feature-detection guard mentions the variable BEFORE it is assigned. The
+    // first occurrence is `if (window.__NUXT__)` — not an assignment — so a parser
+    // that only inspects the first match would give up and miss the real payload.
+    const html =
+      "<html><body><script>" +
+      "if (window.__NUXT__) { throw new Error('double init'); }\n" +
+      'window.__NUXT__ = {"data":[{"slug":"hello"}],"state":{"count":3}};' +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__NUXT__");
+    expect(rec).toBeDefined();
+    const data = rec!.data as { data: { slug: string }[]; state: { count: number } };
+    expect(data.data[0]!.slug).toBe("hello");
+    expect(data.state.count).toBe(3);
+  });
+
+  it("finds the real assignment when the LHS first appears inside a string literal", () => {
+    // Minified bundles often carry the variable name as a plain string before the
+    // actual assignment. The first `indexOf` hit lands inside that string literal.
+    const html =
+      "<html><body><script>" +
+      'var key = "window.__APOLLO_STATE__";' +
+      'window.__APOLLO_STATE__ = {"ROOT_QUERY":{"user":{"id":"u1"}}};' +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__APOLLO_STATE__");
+    expect(rec).toBeDefined();
+    const data = rec!.data as { ROOT_QUERY: { user: { id: string } } };
+    expect(data.ROOT_QUERY.user.id).toBe("u1");
+  });
+
+  it("recovers the real assignment after an earlier non-literal (IIFE) reference", () => {
+    // First occurrence is assigned an IIFE (not statically parseable); the SAME
+    // script later re-assigns a plain literal. The literal must still be recovered.
+    const html =
+      "<html><body><script>" +
+      "window.__NUXT__=(function(a){return a}(1));\n" +
+      'window.__NUXT__ = {"data":[{"slug":"world"}],"state":{"count":7}};' +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__NUXT__");
+    expect(rec).toBeDefined();
+    const data = rec!.data as { data: { slug: string }[]; state: { count: number } };
+    expect(data.data[0]!.slug).toBe("world");
+    expect(data.state.count).toBe(7);
+  });
+
   it("recovers a double-quoted JSON.parse(\"...\") assignment (XSS-safe SSR form)", () => {
     const html =
       "<html><body><script>" +
@@ -228,6 +273,29 @@ describe("extractEmbeddedData", () => {
     expect(rows[0]!.id).toBe("4");
     expect(rows[0]!.tag).toBe("T");
     expect(rows[0]!.value).toBe("hello world");
+  });
+
+  it("decodeRscChunks reads a T row's text by its byte length, not by newlines", () => {
+    // "line1\nline2" is 11 bytes (hex b). The newline is INSIDE the length-counted
+    // text — exactly why the T row is length-prefixed. A naive newline split would
+    // truncate it to "line1" and drop the rest; honoring the byte length recovers it.
+    const rows = decodeRscChunks(["8:Tb,line1\nline2\n", '9:{"after":true}\n']);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.id).toBe("8");
+    expect(rows[0]!.tag).toBe("T");
+    expect(rows[0]!.value).toBe("line1\nline2");
+    // The row that follows the multi-line text still parses correctly.
+    expect(rows[1]!.id).toBe("9");
+    expect(rows[1]!.value).toEqual({ after: true });
+  });
+
+  it("decodeRscChunks counts a T row's length in UTF-8 bytes, not UTF-16 units", () => {
+    // "é\n€" is é(2 bytes) + \n(1) + €(3) = 6 bytes (hex 6), but only 3 JS chars.
+    const rows = decodeRscChunks(["a:T6,é\n€\n", "b:1\n"]);
+    expect(rows[0]!.tag).toBe("T");
+    expect(rows[0]!.value).toBe("é\n€");
+    expect(rows[1]!.id).toBe("b");
+    expect(rows[1]!.value).toBe(1);
   });
 
   it("decodeRscChunks falls back to the raw payload string when JSON parse fails", () => {

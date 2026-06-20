@@ -105,29 +105,37 @@ function pushParsed(records: EmbeddedDataRecord[], source: string, raw: string):
 }
 
 // Find `<lhs> = <object-or-array> ;` and parse the balanced literal after the "=".
+// The LHS may appear before its real assignment — inside a string literal, a
+// comment, or a non-assignment reference like `if (window.__NUXT__)` — so we scan
+// EVERY occurrence and use the first one that is actually `<lhs> = <literal>`
+// instead of giving up on the first match (which silently dropped the payload).
 function tryAssignment(
   records: EmbeddedDataRecord[],
   body: string,
   lhs: string,
   source: string,
 ): void {
-  const idx = body.indexOf(lhs);
-  if (idx === -1) return;
+  for (let from = 0; ; ) {
+    const idx = body.indexOf(lhs, from);
+    if (idx === -1) return;
+    from = idx + lhs.length;
 
-  // Step over the "=" (allowing whitespace) following the LHS.
-  let i = idx + lhs.length;
-  while (i < body.length && /\s/.test(body[i] ?? "")) i++;
-  if (body[i] !== "=") return;
-  i++;
-  while (i < body.length && /\s/.test(body[i] ?? "")) i++;
+    // Step over the "=" (allowing whitespace) following the LHS.
+    let i = idx + lhs.length;
+    while (i < body.length && /\s/.test(body[i] ?? "")) i++;
+    if (body[i] !== "=") continue; // not an assignment here — try the next match
+    i++;
+    while (i < body.length && /\s/.test(body[i] ?? "")) i++;
 
-  // Two shapes: a bare object/array literal (`window.__X__ = {...}`) or the
-  // XSS-safe `window.__X__ = JSON.parse("...")` form that React/Next and many SSR
-  // frameworks emit. The latter ships the payload as a JS string literal whose
-  // decoded text is the JSON — recover that and parse it like any other blob.
-  const literal = sliceBalanced(body, i) ?? decodeJsonParseArg(body, i);
-  if (literal === null) return;
-  pushParsed(records, source, literal);
+    // Two shapes: a bare object/array literal (`window.__X__ = {...}`) or the
+    // XSS-safe `window.__X__ = JSON.parse("...")` form that React/Next and many SSR
+    // frameworks emit. The latter ships the payload as a JS string literal whose
+    // decoded text is the JSON — recover that and parse it like any other blob.
+    const literal = sliceBalanced(body, i) ?? decodeJsonParseArg(body, i);
+    if (literal === null) continue; // non-literal RHS (e.g. IIFE) — try the next match
+    pushParsed(records, source, literal);
+    return;
+  }
 }
 
 // From position `start`, recognise a `JSON.parse("<json>")` call and return the
@@ -254,42 +262,78 @@ function collectRscChunks(body: string, out: string[]): void {
 
 // Reassemble the raw RSC chunks (each from one self.__next_f.push) into the full
 // Flight stream and parse it into structured rows. The chunks are concatenated
-// FIRST because a single row's payload can be split mid-string across pushes;
-// rows are then separated by real newline characters (newlines inside JSON
-// strings are escaped as "\n", so splitting on the literal newline is safe).
+// FIRST because a single row's payload can be split mid-string across pushes.
 //
 // Each row has the form `<id>:<payload>`. The payload is either a plain JSON
 // model, or carries a single-letter Flight type tag (I module, H hint, T text,
-// E error, …) before the JSON. `T` rows are length-prefixed text (`T<hexlen>,<text>`).
+// E error, …) before the JSON. Most rows are newline-terminated (newlines inside
+// JSON strings are escaped as "\n", so a literal newline always ends the row).
+//
+// `T` rows are the exception: they are LENGTH-PREFIXED text (`T<hexlen>,<text>`)
+// precisely because the text can itself contain literal newlines. We therefore
+// parse the stream sequentially — newline-terminating ordinary rows, but reading
+// a T row's text by its declared UTF-8 byte length — instead of blindly splitting
+// the whole stream on "\n" (which truncates any multi-line T payload).
 export function decodeRscChunks(chunks: string[]): RscRow[] {
   const stream = chunks.join("");
   const rows: RscRow[] = [];
+  const end = stream.length;
+  let pos = 0;
 
-  for (const line of stream.split("\n")) {
-    if (!line) continue;
-    const colon = line.indexOf(":");
-    if (colon === -1) continue;
+  while (pos < end) {
+    // Skip blank lines between rows.
+    if (stream[pos] === "\n") {
+      pos++;
+      continue;
+    }
 
-    const id = line.slice(0, colon);
-    let payload = line.slice(colon + 1);
+    const colon = stream.indexOf(":", pos);
+    if (colon === -1) break; // no further complete row header
+
+    // A newline before the colon means this line has no colon at all (garbage) —
+    // drop it and resume at the next line, mirroring the old per-line skip.
+    const lineEnd = stream.indexOf("\n", pos);
+    if (lineEnd !== -1 && lineEnd < colon) {
+      pos = lineEnd + 1;
+      continue;
+    }
+
+    const id = stream.slice(pos, colon);
+    let i = colon + 1;
     let tag: string | undefined;
 
     // A leading uppercase ASCII letter is a Flight type tag, never a JSON opener
     // (JSON values begin with { [ " digit - or lowercase true/false/null).
-    const first = payload[0];
+    const first = stream[i];
     if (first !== undefined && first >= "A" && first <= "Z") {
       tag = first;
-      payload = payload.slice(1);
+      i++;
     }
 
-    // `T` rows are length-prefixed text: the hex byte length, a comma, then the
-    // literal text — not JSON. Surface the text itself.
+    // `T` rows are length-prefixed text: `<hexlen>,<text>`, where <hexlen> is the
+    // UTF-8 byte length of the text that follows the comma. Read exactly that many
+    // bytes so a newline inside the text no longer ends the row prematurely.
     if (tag === "T") {
-      const comma = payload.indexOf(",");
-      rows.push({ id, tag, value: comma === -1 ? payload : payload.slice(comma + 1) });
+      const comma = stream.indexOf(",", i);
+      const byteLen = comma === -1 ? NaN : parseInt(stream.slice(i, comma), 16);
+      if (comma === -1 || Number.isNaN(byteLen)) {
+        // Malformed length — fall back to newline-terminated text.
+        const textEnd = lineEnd === -1 ? end : lineEnd;
+        rows.push({ id, tag, value: stream.slice(comma === -1 ? i : comma + 1, textEnd) });
+        pos = textEnd + 1;
+        continue;
+      }
+      const textStart = comma + 1;
+      const textEnd = advanceByBytes(stream, textStart, byteLen);
+      rows.push({ id, tag, value: stream.slice(textStart, textEnd) });
+      pos = textEnd;
+      if (stream[pos] === "\n") pos++; // step over the row's trailing newline
       continue;
     }
 
+    // Ordinary row: payload runs to the next literal newline (or end of stream).
+    const payloadEnd = lineEnd === -1 ? end : lineEnd;
+    const payload = stream.slice(i, payloadEnd);
     try {
       rows.push({ id, tag, value: JSON.parse(payload) });
     } catch {
@@ -297,9 +341,25 @@ export function decodeRscChunks(chunks: string[]): RscRow[] {
       // keep the raw payload string so nothing is lost.
       rows.push({ id, tag, value: payload });
     }
+    pos = payloadEnd + 1;
   }
 
   return rows;
+}
+
+// Advance from `start` over exactly `byteLen` UTF-8 bytes of `s`, returning the
+// resulting string index. Flight length prefixes count bytes, but JS strings are
+// indexed in UTF-16 units, so a multi-byte codepoint advances the index by less
+// than its byte cost. Stops at the string end if `byteLen` overruns.
+function advanceByBytes(s: string, start: number, byteLen: number): number {
+  let bytes = 0;
+  let i = start;
+  while (i < s.length && bytes < byteLen) {
+    const code = s.codePointAt(i) as number;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+    i += code > 0xffff ? 2 : 1; // astral codepoints occupy two UTF-16 units
+  }
+  return i;
 }
 
 // Apollo's InMemoryCache ships a NORMALIZED store: a flat map keyed by
