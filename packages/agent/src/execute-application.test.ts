@@ -14,6 +14,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   runExecuteApplication,
   detectSubmitControl,
+  detectFormActionViaPage,
   buildAgentInstruction,
   type ExecuteApplicationConfig,
   type ExecuteApplicationDeps,
@@ -21,6 +22,7 @@ import {
   type SubmissionResult,
 } from "./execute-application.js";
 import type { CreatorProfile } from "./field-map.js";
+import type { DriverPage } from "@hypercrawl/core";
 import type { ElementRef, PageSnapshot, AgentResult } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -220,5 +222,31 @@ describe("buildAgentInstruction (pure)", () => {
     expect(text).toContain("Full Name");
     expect(text).toContain("Why?");
     expect(text.toLowerCase()).toContain("must not");
+  });
+});
+
+describe("detectFormActionViaPage (over a fake DriverPage.evaluate)", () => {
+  // A minimal fake DriverPage: only `evaluate` is exercised by the detector. The fake's
+  // `evaluate` returns whatever the test scripted, simulating the in-page form lookup.
+  function fakePage(evaluateResult: unknown, throws = false): DriverPage {
+    const evaluate = (async () => {
+      if (throws) throw new Error("evaluate blew up");
+      return evaluateResult;
+    }) as DriverPage["evaluate"];
+    // Only `evaluate` is reached; the rest are unused here, so a thin cast keeps the fake small.
+    return { evaluate } as unknown as DriverPage;
+  }
+
+  it("returns the resolved action URL when a form with an action exists", async () => {
+    const action = await detectFormActionViaPage(fakePage("https://fixture.test/submit"));
+    expect(action).toBe("https://fixture.test/submit");
+  });
+
+  it("returns undefined when there is no form / no action attribute (evaluate → null)", async () => {
+    expect(await detectFormActionViaPage(fakePage(null))).toBeUndefined();
+  });
+
+  it("returns undefined (never throws) when the in-page evaluate fails", async () => {
+    expect(await detectFormActionViaPage(fakePage(undefined, true))).toBeUndefined();
   });
 });
