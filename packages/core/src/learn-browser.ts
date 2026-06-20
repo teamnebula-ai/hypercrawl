@@ -17,6 +17,8 @@
 import { withDrivablePage, gotoWithFallback, type DrivablePageOptions, type NavigablePage } from "./browser.js";
 import { recordApiTraffic, type CapturedResponse, type NetworkRecorder, type ResponseEmitter } from "./network.js";
 import { learnApiFromCaptured } from "./waterfall.js";
+import { resolveBackend } from "./backend/registry.js";
+import { openPuppeteerRecordingSession } from "./learn-puppeteer.js";
 import type { CapturedRequest } from "./api-replay.js";
 
 /** A live recording session: the response recorder plus drive/teardown handles. */
@@ -86,6 +88,25 @@ export async function openBrowserRecordingSession(opts: DrivablePageOptions = {}
     content: () => drivable.page.content(),
     close: drivable.close,
   };
+}
+
+/**
+ * Open a recording session on the backend the job asked for. Mirrors the backend
+ * selection of `withDrivablePage`/`fetchRenderedHtml`: an explicit `opts.backend` wins,
+ * else `HYPERCRAWL_BACKEND` env, else the default "playwright" — so an omitted backend
+ * yields the unchanged Playwright recording path (`openBrowserRecordingSession`). The
+ * "puppeteer" branch routes to `openPuppeteerRecordingSession`, which opens a stealth
+ * Puppeteer recording page via the same backend seam.
+ *
+ * This is the seam the data tools' learn tier wires through (Batch 1 wired its capture
+ * tier the same way): `makeLearnApi`/`makeSinglePassLearn` take an injected
+ * `OpenRecordingSession`, so handing them `() => openRecordingSession(opts)` makes the
+ * learn pass honor the requested backend without changing their orchestration.
+ */
+export function openRecordingSession(opts: DrivablePageOptions = {}): Promise<RecordingHandle> {
+  return resolveBackend(opts.backend) === "puppeteer"
+    ? openPuppeteerRecordingSession(opts)
+    : openBrowserRecordingSession(opts);
 }
 
 /** A fetchHtml/learnApi pair that share ONE recording browser pass. */

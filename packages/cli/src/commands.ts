@@ -1,4 +1,5 @@
-import { fetchRenderedHtml, fetchRenderedPages, htmlToMarkdown, runExtractTool, withDrivablePage, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
+import { existsSync } from "node:fs";
+import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
@@ -8,6 +9,7 @@ import {
   createAnthropicAgentModel,
   createGuard,
   createPlaywrightDriver,
+  createPuppeteerDriver,
   runAgent,
   type AgentModel,
   type AgentResult,
@@ -17,6 +19,7 @@ import {
   type PageDriver,
   type ToolType,
 } from "@hypercrawl/agent";
+import type { Page as PuppeteerPage } from "puppeteer";
 type Env = Record<string, string | undefined>;
 
 /**
@@ -28,6 +31,22 @@ function tenantOf(env: Env): string {
   return env.HYPERCRAWL_TENANT_ID || "local";
 }
 
+/**
+ * Install state of one browser engine, mirroring hypercrawl-mcp's chromiumStatus
+ * pattern: resolve the engine's executablePath via its backend, then existsSync the
+ * binary. Puppeteer's executablePath() may throw or return "" when its Chromium is
+ * not fetched; getBackend(...) maps that to null and we report it as not installed.
+ */
+function engineStatus(engine: BackendId): { installed: boolean; path: string } {
+  let path = "";
+  try {
+    path = getBackend(engine).executablePath() ?? "";
+  } catch {
+    path = "";
+  }
+  return { installed: path ? existsSync(path) : false, path };
+}
+
 export async function doctor(env: Env = process.env): Promise<string> {
   const cfg = loadConfig(env);
   const lines: string[] = [];
@@ -37,6 +56,15 @@ export async function doctor(env: Env = process.env): Promise<string> {
   lines.push(`Tenant: ${tenantOf(env)}`);
   lines.push(`Anthropic key: ${cfg.hasAnthropicKey ? "present" : "MISSING"}`);
   lines.push(`WS bridge port: ${cfg.wsPort}`);
+  // Both browser engines (playwright default, puppeteer opt-in). Report each
+  // engine's install state + executablePath so a missing Chromium is diagnosed
+  // here rather than as a cryptic launch failure mid-job.
+  for (const engine of ["playwright", "puppeteer"] as const) {
+    const s = engineStatus(engine);
+    lines.push(
+      `Engine ${engine}: ${s.installed ? "installed" : "NOT installed"}${s.path ? ` (${s.path})` : ""}`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -98,6 +126,13 @@ export interface AgentOpts {
   timeoutMs?: number;
   /** Anthropic model id. Default claude-sonnet-4-6. */
   model?: string | AgentModel;
+  /**
+   * Browser runtime for the live page: "playwright" (default) or "puppeteer" (the
+   * stealth backend). Omitted => playwright (unchanged). Ignored when `driver` is injected.
+   */
+  backend?: BackendId;
+  /** Run a real (non-headless) window. Default true (headless). Ignored when `driver` is injected. */
+  headless?: boolean;
   /** Injectable real/fake PageDriver (tests inject a fake; prod launches Playwright). */
   driver?: PageDriver;
   /**
@@ -158,9 +193,19 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
     return JSON.stringify(result, null, 2);
   }
 
-  const drivable = await withDrivablePage({ storageState });
+  const backend = opts.backend ?? "playwright";
+  const drivable = await withDrivablePage({
+    storageState,
+    ...(opts.backend !== undefined ? { backend: opts.backend } : {}),
+    ...(opts.headless !== undefined ? { headless: opts.headless } : {}),
+  });
   try {
-    const driver = createPlaywrightDriver(drivable.page);
+    // Pick the adapter matching the opened page (Playwright Page on the default path;
+    // Puppeteer page through the same field on the puppeteer path — see core's DrivablePage).
+    const driver =
+      backend === "puppeteer"
+        ? createPuppeteerDriver(drivable.page as unknown as PuppeteerPage)
+        : createPlaywrightDriver(drivable.page);
     const result: AgentResult = await runAgent(config, { model, driver, guard });
     return JSON.stringify(result, null, 2);
   } finally {

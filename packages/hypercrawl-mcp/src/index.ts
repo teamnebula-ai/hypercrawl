@@ -7,15 +7,31 @@
  */
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { createStdioServer, chromiumStatus, VERSION } from "./server.js";
+import { createStdioServer, enginesStatus, VERSION } from "./server.js";
+
+/** One-line install fix per engine, surfaced when its Chromium is missing. */
+const ENGINE_FIX: Record<string, string> = {
+  playwright: "npx playwright install chromium",
+  puppeteer: "npx puppeteer browsers install chrome",
+};
 
 async function main(): Promise<void> {
-  // Browser-driven tools (agent, crawl, generate, extract) require Chromium.
-  // Warn — but still start — so non-browser tools work and the user gets a fix.
-  if (!chromiumStatus().installed) {
+  // Browser-driven tools (agent, crawl, generate, extract) require a Chromium for
+  // the engine they run on. The default engine is Playwright; Puppeteer is opt-in
+  // (backend: "puppeteer"). Warn — but still start — so non-browser tools work and
+  // the user gets the one-line fix for whichever engine isn't installed.
+  const engines = enginesStatus();
+  for (const e of engines) {
+    if (e.installed) continue;
+    // Playwright is the default path — phrase its warning as the original did so the
+    // common case reads identically; Puppeteer's is the opt-in escalation engine.
+    const which = e.engine === "playwright" ? "Chromium (Playwright)" : "Chromium (Puppeteer, opt-in backend)";
     console.error(
-      "hypercrawl-mcp: Chromium is not installed — browser tools (agent, crawl, …) will fail.\n" +
-        "  Fix once with:  npx playwright install chromium",
+      `hypercrawl-mcp: ${which} is not installed — ` +
+        (e.engine === "playwright"
+          ? "browser tools (agent, crawl, …) will fail.\n"
+          : 'jobs requesting backend: "puppeteer" will fail.\n') +
+        `  Fix once with:  ${ENGINE_FIX[e.engine]}`,
     );
   }
   if (!process.env.ANTHROPIC_API_KEY) {

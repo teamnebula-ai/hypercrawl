@@ -11,6 +11,7 @@
 import { existsSync } from "node:fs";
 import { chromium } from "playwright";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { getBackend, type BackendId } from "@hypercrawl/core";
 import { buildServerDeps, createServer, type ServerDeps } from "@hypercrawl/mcp-server";
 
 /** Published package version (kept in sync with package.json; a test guards drift). */
@@ -45,9 +46,11 @@ export function createStdioServer(env: Env = process.env, opts: BuildOpts = {}):
 }
 
 /**
- * Whether Playwright's Chromium is actually installed. The browser-driven tools
- * (agent, crawl, generate, extract) need it; the bin warns when it is missing so
- * the user gets the one-line fix instead of a cryptic launch failure.
+ * Whether Playwright's Chromium is actually installed. The default (playwright)
+ * browser-driven tools (agent, crawl, generate, extract) need it; the bin warns
+ * when it is missing so the user gets the one-line fix instead of a cryptic launch
+ * failure. Kept as-is (Playwright-only) for backward compatibility; `enginesStatus`
+ * reports both engines.
  */
 export function chromiumStatus(): { installed: boolean; path: string } {
   let path = "";
@@ -57,4 +60,31 @@ export function chromiumStatus(): { installed: boolean; path: string } {
     path = "";
   }
   return { installed: path ? existsSync(path) : false, path };
+}
+
+/** Per-engine install report (executablePath + whether the binary is on disk). */
+export interface EngineStatus {
+  engine: BackendId;
+  installed: boolean;
+  path: string;
+}
+
+/**
+ * Install state of BOTH browser engines, reusing the chromiumStatus pattern
+ * (resolve the engine's executablePath, then existsSync the binary). The
+ * Puppeteer backend is opt-in (`backend: "puppeteer"` / HYPERCRAWL_BACKEND), so
+ * doctor/status surface its install state too — Puppeteer's executablePath() may
+ * throw or return "" when its Chromium isn't fetched, which getBackend(...) maps
+ * to null and we report as not installed with the one-line fix shown by the bin.
+ */
+export function enginesStatus(): EngineStatus[] {
+  return (["playwright", "puppeteer"] as const).map((engine) => {
+    let path = "";
+    try {
+      path = getBackend(engine).executablePath() ?? "";
+    } catch {
+      path = "";
+    }
+    return { engine, installed: path ? existsSync(path) : false, path };
+  });
 }

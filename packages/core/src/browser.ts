@@ -3,6 +3,8 @@ import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js
 import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
+import { resolveBackend, getBackend } from "./backend/registry.js";
+import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
 
 /**
  * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
@@ -32,8 +34,9 @@ export interface StorageState {
 
 // Chromium's default headless User-Agent contains "HeadlessChrome", which common
 // WAFs/bot filters reject outright (e.g. Cal eProcure returns HTTP 403). Present
-// a realistic desktop-Chrome UA by default so ordinary public pages load.
-const DEFAULT_USER_AGENT =
+// a realistic desktop-Chrome UA by default so ordinary public pages load. Exported so
+// the backend layer (Puppeteer included) presents the identical default fingerprint.
+export const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
@@ -101,9 +104,19 @@ export interface FetchOptions {
   solveCaptcha?: boolean;
   /**
    * Inject a pre-constructed Browser (e.g. a fake in tests). When omitted, a real
-   * chromium browser is launched and closed automatically.
+   * chromium browser is launched and closed automatically. The injected browser is
+   * always used on the Playwright path as-is (it bypasses backend selection), so
+   * existing tests keep working unchanged.
    */
   browser?: Browser;
+  /**
+   * Which browser runtime to run this capture on: "playwright" (default) or "puppeteer"
+   * (puppeteer-extra-plugin-stealth escalation). Resolves via resolveBackend:
+   * explicit option -> HYPERCRAWL_BACKEND env -> "playwright".
+   */
+  backend?: BackendId;
+  /** Run a real (non-headless) window. Default true (headless). */
+  headless?: boolean;
 }
 
 /** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
@@ -173,7 +186,7 @@ export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: La
  * same fingerprint. The public StorageState type is structural; the cast to
  * Playwright's strict options happens only here at the boundary.
  */
-function buildContextOptions(opts: {
+export function buildContextOptions(opts: {
   userAgent?: string;
   storageState?: StorageState | unknown;
   proxyUrl?: string;
@@ -230,14 +243,78 @@ export async function gotoWithFallback(
   }
 }
 
-// Open a realistic context, navigate, run any interactive actions, then hand the
-// live page to `capture`. Centralizes UA/session/action setup so single-page and
-// paginated fetches share one code path.
+/**
+ * Build the backend-neutral OpenPageSpec from FetchOptions + an already-resolved proxy
+ * URL. Mirrors buildContextOptions' fingerprint defaults (UA/viewport/Accept-Language/
+ * locale) so the spec a backend realizes is identical to the Playwright context options.
+ */
+function buildOpenSpec(opts: FetchOptions, proxyUrl: string | undefined): OpenPageSpec {
+  return {
+    headless: opts.headless ?? true,
+    ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
+    ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
+    viewport: { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    locale: "en-US",
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    ...(opts.storageState !== undefined ? { storageState: opts.storageState } : {}),
+    ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
+  };
+}
+
+/**
+ * The shared capture pipeline, run over a live page (Playwright or Puppeteer) that
+ * satisfies the engine's structural surfaces: run any interactive actions, let an
+ * in-browser JS challenge self-solve, optionally solve a paid captcha, then hand the
+ * page to `capture`. Backend-agnostic — it never touches a Playwright-specific API.
+ * Proxy feedback is reported by the callers (which own the resolved proxyUrl).
+ */
+async function runCapturePipeline<T>(
+  page: EnginePage,
+  opts: FetchOptions,
+  capture: (page: EnginePage) => Promise<T>,
+): Promise<T> {
+  if (opts.actions?.length) {
+    await runActions(page, opts.actions);
+  }
+  // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before capturing.
+  await waitForChallengeResolved(page, {
+    enabled: opts.solveChallenge,
+    ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
+  });
+  // Opt-in PAID captcha solving: only when explicitly requested AND a solver key is set.
+  // solveCaptchaOnPage no-ops when no captcha is present, so a non-captcha page costs nothing.
+  if (opts.solveCaptcha) {
+    const solver = solverFromEnv();
+    if (solver) {
+      try {
+        const res = await solveCaptchaOnPage(page as unknown as SolvablePage, solver);
+        if (res.solved) {
+          await (page as unknown as SolvablePage).evaluate(buildAdvanceExpression());
+          await waitForChallengeResolved(page, {
+            ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
+          });
+        }
+      } catch {
+        // best-effort — fall through and capture whatever we have
+      }
+    }
+  }
+  return capture(page);
+}
+
+/**
+ * The injected-Playwright-browser capture path (the test escape hatch). Opens a
+ * realistic Playwright context inside the supplied browser (same UA/session/proxy as
+ * today), runs the shared capture pipeline, reports proxy feedback, and closes the
+ * context. Kept byte-for-byte equivalent to the prior inline path so existing tests
+ * that pass `opts.browser` continue to assert `browser.newContext(...)` exactly.
+ */
 async function withContextPage<T>(
   browser: Browser,
   url: string,
   opts: FetchOptions,
-  capture: (page: Page) => Promise<T>,
+  capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
@@ -248,8 +325,6 @@ async function withContextPage<T>(
   // both seed the context with it and report its outcome back to the circuit-breaker.
   const proxyUrl = resolveProxyUrl(opts.proxy);
 
-  // Always run in a context with a realistic UA + headers (defeats naive WAF/bot
-  // blocks). storageState is merged in when an authed session is supplied.
   const contextOpts = buildContextOptions({
     userAgent: opts.userAgent,
     storageState: opts.storageState,
@@ -257,41 +332,11 @@ async function withContextPage<T>(
   });
   const context = await browser.newContext(contextOpts);
   try {
-    // Inject anti-bot stealth before any navigation so the page presents like a real
-    // desktop browser (default on; opt out via stealth:false / HYPERCRAWL_STEALTH=0).
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
-    // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
-    // (required under tsx in production; e.g. the agent's read_page snapshot).
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
     await gotoWithFallback(page as unknown as NavigablePage, url, goto);
-    if (opts.actions?.length) {
-      await runActions(page as unknown as ActionablePage, opts.actions);
-    }
-    // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before capturing.
-    await waitForChallengeResolved(page as unknown as ChallengePage, {
-      enabled: opts.solveChallenge,
-      ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
-    });
-    // Opt-in PAID captcha solving: only when explicitly requested AND a solver key is set.
-    // solveCaptchaOnPage no-ops when no captcha is present, so a non-captcha page costs nothing.
-    if (opts.solveCaptcha) {
-      const solver = solverFromEnv();
-      if (solver) {
-        try {
-          const res = await solveCaptchaOnPage(page as unknown as SolvablePage, solver);
-          if (res.solved) {
-            await (page as unknown as SolvablePage).evaluate(buildAdvanceExpression());
-            await waitForChallengeResolved(page as unknown as ChallengePage, {
-              ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
-            });
-          }
-        } catch {
-          // best-effort — fall through and capture whatever we have
-        }
-      }
-    }
-    const result = await capture(page);
+    const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
     // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
     // a bad residential exit eventually trips out of rotation; anything else is a success.
@@ -308,9 +353,45 @@ async function withContextPage<T>(
   }
 }
 
+/**
+ * The backendized capture path: resolve the backend (option -> env -> playwright), open
+ * a realistic page through it, navigate, run the shared capture pipeline, report proxy
+ * feedback, and close. This is where a job actually runs on Puppeteer when requested;
+ * the default (playwright) resolution makes it behaviorally identical to today.
+ */
+async function withBackendPage<T>(
+  url: string,
+  opts: FetchOptions,
+  capture: (page: EnginePage) => Promise<T>,
+): Promise<T> {
+  const goto = {
+    waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
+    timeout: opts.timeoutMs ?? 30000,
+  };
+  const proxyUrl = resolveProxyUrl(opts.proxy);
+  const backend = getBackend(resolveBackend(opts.backend));
+  const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
+  try {
+    await gotoWithFallback(page, url, goto);
+    const result = await runCapturePipeline(page, opts, capture);
+    const blocked = typeof result === "string" && looksBlocked(result);
+    reportEnvProxyResult(proxyUrl, !blocked);
+    return result;
+  } catch (err) {
+    reportEnvProxyResult(proxyUrl, false);
+    throw err;
+  } finally {
+    await close();
+  }
+}
+
 export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
-  const run = (browser: Browser) => withContextPage(browser, url, opts, (page) => page.content());
-  return opts.browser ? run(opts.browser) : withBrowser(run, opts.launch);
+  // Injected-browser escape hatch stays on the Playwright path; otherwise route through
+  // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
+  if (opts.browser) {
+    return withContextPage(opts.browser, url, opts, (page) => page.content());
+  }
+  return withBackendPage(url, opts, (page) => page.content());
 }
 
 /** Options for {@link withDrivablePage}. */
@@ -328,6 +409,14 @@ export interface DrivablePageOptions {
   /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
    *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
   proxy?: string;
+  /** Run a real (non-headless) window. Default true (headless). */
+  headless?: boolean;
+  /**
+   * Which browser runtime to drive on: "playwright" (default) or "puppeteer". Resolves via
+   * resolveBackend (explicit option -> HYPERCRAWL_BACKEND env -> "playwright"). The
+   * injected-`browser` escape hatch always stays on the Playwright path regardless of this.
+   */
+  backend?: BackendId;
 }
 
 /** A live, caller-owned drivable page plus a teardown handle. */
@@ -343,14 +432,29 @@ export interface DrivablePage {
  * storageState as the fetch helpers) and a page inside it, and hand them back to
  * the caller WITHOUT auto-closing. The agent's PageDriver drives this live page;
  * the caller MUST call `close()` to release the context (and the browser, if one
- * was launched here). Inject `browser` to reuse an existing one (it is left open
- * by `close()`); omit it to launch+own a chromium that `close()` also tears down.
+ * was launched here).
+ *
+ * Two paths:
+ *  - Injected `browser` (the test/reuse escape hatch): the inline Playwright path,
+ *    byte-for-byte as before — open a context in the supplied browser, apply stealth +
+ *    the eval shim, and return its page. The supplied browser is left OPEN by `close()`
+ *    (only the context is torn down). This preserves existing `withDrivablePage` tests.
+ *  - No `browser`: route through the resolved backend's `openDrivable` (default
+ *    "playwright" -> behaviorally identical to the old launch+context path; "puppeteer"
+ *    when a job asks for it). The backend launches+owns the browser, so its `close()`
+ *    tears down both the context/page and the browser.
+ *
+ * Either way the returned `page` is a Playwright `Page` on the playwright path. The
+ * puppeteer path returns a Puppeteer page through the same `DrivablePage.page` field
+ * (the agent adapter, wired in the next task, wraps it); existing playwright callers are
+ * unaffected.
  */
 export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
-  const ownsBrowser = !opts.browser;
-  const launchArgs = serverBrowserArgs(process.env, opts.launch?.args ?? []);
-  const browser = opts.browser ?? (await chromium.launch({ headless: true, ...opts.launch, args: launchArgs }));
-  try {
+  // Injected-browser escape hatch: stays on the inline Playwright path so tests that pass
+  // `opts.browser` and assert `browser.newContext(...)` keep working, and a reused browser
+  // is never closed out from under its owner.
+  if (opts.browser) {
+    const browser = opts.browser;
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: opts.userAgent,
@@ -358,20 +462,44 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
         proxyUrl: resolveProxyUrl(opts.proxy),
       }),
     );
-    await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
-    // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
-    // (required under tsx in production; e.g. the agent's read_page snapshot).
-    await applyEvalShim(context as unknown as InitScriptTarget);
-    const page = await context.newPage();
-    const close = async (): Promise<void> => {
+    try {
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
+      // (required under tsx in production; e.g. the agent's read_page snapshot).
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      const page = await context.newPage();
+      const close = async (): Promise<void> => {
+        // Only the context is torn down; the injected browser is the caller's to close.
+        await context.close();
+      };
+      return { page, close };
+    } catch (err) {
       await context.close();
-      if (ownsBrowser) await browser.close();
-    };
-    return { page, close };
-  } catch (err) {
-    if (ownsBrowser) await browser.close();
-    throw err;
+      throw err;
+    }
   }
+
+  // No injected browser: route through the resolved backend's drivable opener. The backend
+  // owns the browser it launches, so its `close()` tears down the page/context AND browser.
+  const proxyUrl = resolveProxyUrl(opts.proxy);
+  const spec: OpenPageSpec = {
+    headless: opts.headless ?? true,
+    ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
+    ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
+    viewport: { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    locale: "en-US",
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    // DrivablePageOptions.storageState is structural (StorageState | unknown); the cast to
+    // the spec's StorageState happens here at the boundary, same pattern as buildContextOptions.
+    ...(opts.storageState !== undefined ? { storageState: opts.storageState as StorageState } : {}),
+    ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
+  };
+  const backend = getBackend(resolveBackend(opts.backend));
+  const { rawPage, close } = await backend.openDrivable(spec);
+  // The playwright path returns a Playwright Page; cast at the seam so DrivablePage.page
+  // keeps its `Page` type for today's consumers (mcp-server/cli createPlaywrightDriver).
+  return { page: rawPage as Page, close };
 }
 
 /** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */
@@ -407,25 +535,76 @@ export async function collectPages(
   return pages;
 }
 
+/**
+ * Playwright's locator surface, used for the rich pagination control checks (visible +
+ * not-disabled). Declared minimally so the pagination factory can feature-detect it on
+ * the live page (Playwright's Page has `.locator`; Puppeteer's does not).
+ */
+interface LocatorCapablePage {
+  locator(selector: string): {
+    first(): {
+      count(): Promise<number>;
+      isVisible(): Promise<boolean>;
+      isDisabled(): Promise<boolean>;
+      click(): Promise<void>;
+    };
+  };
+}
+
+function hasLocator(page: unknown): page is LocatorCapablePage {
+  return typeof (page as { locator?: unknown }).locator === "function";
+}
+
+/**
+ * Build the pagination capture callback. On a Playwright page (which exposes `.locator`)
+ * it uses the rich visible/not-disabled control checks unchanged. On a backend page that
+ * lacks `.locator` (Puppeteer), it falls back to the structural ActionablePage surface:
+ * detect the control with a short waitForSelector, click it, and settle. Both produce one
+ * HTML string per page via collectPages.
+ */
+function paginateCapture(
+  page: EnginePage,
+  paginate: PaginateOptions,
+): Promise<string[]> {
+  const { nextSelector, maxPages = 10, waitMs = 3000 } = paginate;
+  if (hasLocator(page)) {
+    const next = () => page.locator(nextSelector).first();
+    const hasNext = async (): Promise<boolean> => {
+      if ((await next().count()) === 0) return false;
+      if (!(await next().isVisible().catch(() => false))) return false;
+      return !(await next().isDisabled().catch(() => false));
+    };
+    const advance = async (): Promise<void> => {
+      await next().click();
+      await page.waitForTimeout(waitMs);
+    };
+    return collectPages(() => page.content(), hasNext, advance, maxPages);
+  }
+  // Backend (Puppeteer) fallback over the structural ActionablePage surface: existence is
+  // probed via a short waitForSelector; visible/disabled refinements aren't available
+  // without locators, so a present control is treated as a usable "next".
+  const hasNext = async (): Promise<boolean> =>
+    page
+      .waitForSelector(nextSelector, { timeout: 1500 })
+      .then(() => true)
+      .catch(() => false);
+  const advance = async (): Promise<void> => {
+    await page.click(nextSelector);
+    await page.waitForTimeout(waitMs);
+  };
+  return collectPages(() => page.content(), hasNext, advance, maxPages);
+}
+
 /** Like fetchRenderedHtml but walks a paginator, returning one HTML string per page. */
 export async function fetchRenderedPages(
   url: string,
   opts: FetchOptions & { paginate: PaginateOptions },
 ): Promise<string[]> {
-  const { nextSelector, maxPages = 10, waitMs = 3000 } = opts.paginate;
-  const run = (browser: Browser) =>
-    withContextPage(browser, url, opts, async (page) => {
-      const next = () => page.locator(nextSelector).first();
-      const hasNext = async (): Promise<boolean> => {
-        if ((await next().count()) === 0) return false;
-        if (!(await next().isVisible().catch(() => false))) return false;
-        return !(await next().isDisabled().catch(() => false));
-      };
-      const advance = async (): Promise<void> => {
-        await next().click();
-        await page.waitForTimeout(waitMs);
-      };
-      return collectPages(() => page.content(), hasNext, advance, maxPages);
-    });
-  return opts.browser ? run(opts.browser) : withBrowser(run, opts.launch);
+  const capture = (page: EnginePage) => paginateCapture(page, opts.paginate);
+  // Injected-browser escape hatch stays on the Playwright path; otherwise route through
+  // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
+  if (opts.browser) {
+    return withContextPage(opts.browser, url, opts, capture);
+  }
+  return withBackendPage(url, opts, capture);
 }
