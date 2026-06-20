@@ -230,6 +230,29 @@ describe("extractEmbeddedData", () => {
     expect(rows[0]!.value).toBe("hello world");
   });
 
+  it("decodeRscChunks reads a T row's text by its byte length, not by newlines", () => {
+    // "line1\nline2" is 11 bytes (hex b). The newline is INSIDE the length-counted
+    // text — exactly why the T row is length-prefixed. A naive newline split would
+    // truncate it to "line1" and drop the rest; honoring the byte length recovers it.
+    const rows = decodeRscChunks(["8:Tb,line1\nline2\n", '9:{"after":true}\n']);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.id).toBe("8");
+    expect(rows[0]!.tag).toBe("T");
+    expect(rows[0]!.value).toBe("line1\nline2");
+    // The row that follows the multi-line text still parses correctly.
+    expect(rows[1]!.id).toBe("9");
+    expect(rows[1]!.value).toEqual({ after: true });
+  });
+
+  it("decodeRscChunks counts a T row's length in UTF-8 bytes, not UTF-16 units", () => {
+    // "é\n€" is é(2 bytes) + \n(1) + €(3) = 6 bytes (hex 6), but only 3 JS chars.
+    const rows = decodeRscChunks(["a:T6,é\n€\n", "b:1\n"]);
+    expect(rows[0]!.tag).toBe("T");
+    expect(rows[0]!.value).toBe("é\n€");
+    expect(rows[1]!.id).toBe("b");
+    expect(rows[1]!.value).toBe(1);
+  });
+
   it("decodeRscChunks falls back to the raw payload string when JSON parse fails", () => {
     const rows = decodeRscChunks(["5:$L9\n", '6:{"ok":true}\n']);
     expect(rows[0]!.id).toBe("5");
