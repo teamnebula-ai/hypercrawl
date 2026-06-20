@@ -9,8 +9,9 @@ import {
   toApiTemplateMeta,
   replayApi as defaultReplayApi,
   makeSinglePassLearn,
-  openBrowserRecordingSession,
+  openRecordingSession,
   type BackendId,
+  type DrivablePageOptions,
   type CrawlAction,
   type CapturedRequest,
 } from "@hypercrawl/core";
@@ -19,12 +20,14 @@ import {
   createAnthropicAgentModel,
   createGuard,
   createPlaywrightDriver,
+  createPuppeteerDriver,
   isToolType,
   runAgent as runAgentReal,
   type AgentRunConfig,
   type AgentResult,
   type ToolType,
 } from "@hypercrawl/agent";
+import type { Page as PuppeteerPage } from "puppeteer";
 import type { Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -102,23 +105,62 @@ export interface ServerDeps {
  * the one HTML pass instead of double-launching a second browser. A fresh pair is
  * built per request so its capture cache never leaks across calls. Mirrors
  * defaultRunAgent — browser-touching glue constructed only when not injected.
+ *
+ * The recording session opens on the requested backend (Batch 2 backendizes the
+ * learn tier the same way Batch 1 backendized capture): `openRecordingSession`
+ * resolves "playwright" (default) or "puppeteer" from the threaded opts, so a
+ * `backend: "puppeteer"` data job records its data API on the stealth backend.
+ * Omitted backend/headless => unchanged default (playwright, headless).
  */
-function defaultSinglePassLearn(): ReturnType<typeof makeSinglePassLearn> {
-  return makeSinglePassLearn(() => openBrowserRecordingSession());
+function defaultSinglePassLearn(
+  opts: Pick<DrivablePageOptions, "backend" | "headless"> = {},
+): ReturnType<typeof makeSinglePassLearn> {
+  return makeSinglePassLearn(() =>
+    openRecordingSession({
+      ...(opts.backend !== undefined ? { backend: opts.backend } : {}),
+      ...(opts.headless !== undefined ? { headless: opts.headless } : {}),
+    }),
+  );
 }
 
 export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
 
+/** Per-run browser-runtime selection for the default agent path (parity with capture). */
+interface RunAgentBackendOpts {
+  /** "playwright" (default) or "puppeteer" (puppeteer-extra-plugin-stealth escalation). */
+  backend?: BackendId;
+  /** Run a real (non-headless) window. Default true (headless). */
+  headless?: boolean;
+}
+
 /**
- * Default production runAgent: construct the real Anthropic model + Playwright
- * driver + guard, launch a session-less chromium page, drive it, then tear down.
+ * Default production runAgent: construct the real Anthropic model + a driver on the
+ * requested backend + guard, launch a session-less page on that backend, drive it, then
+ * tear down. Backend defaults to playwright (so omitted == today's behavior); puppeteer
+ * opens the stealth page and wraps it with the Puppeteer driver adapter. The injected
+ * test seam (`deps.runAgent`) keeps the plain `(config) => result` signature — backend
+ * only matters on this real path, which actually opens a browser.
  */
-async function defaultRunAgent(config: AgentRunConfig): Promise<AgentResult> {
+async function defaultRunAgent(
+  config: AgentRunConfig,
+  backendOpts: RunAgentBackendOpts = {},
+): Promise<AgentResult> {
   const model = createAnthropicAgentModel({ apiKey: process.env.ANTHROPIC_API_KEY });
   const guard = createGuard(config.guard);
-  const drivable = await withDrivablePage({ storageState: config.storageState });
+  const backend = backendOpts.backend ?? "playwright";
+  const drivable = await withDrivablePage({
+    storageState: config.storageState,
+    ...(backendOpts.backend !== undefined ? { backend: backendOpts.backend } : {}),
+    ...(backendOpts.headless !== undefined ? { headless: backendOpts.headless } : {}),
+  });
   try {
-    const driver = createPlaywrightDriver(drivable.page);
+    // withDrivablePage returns the live page (Playwright Page on the default path;
+    // Puppeteer page through the same field on the puppeteer path — see core's
+    // DrivablePage doc). Pick the matching adapter so the shared loop drives either.
+    const driver =
+      backend === "puppeteer"
+        ? createPuppeteerDriver(drivable.page as unknown as PuppeteerPage)
+        : createPlaywrightDriver(drivable.page);
     return await runAgentReal(config, { model, driver, guard });
   } finally {
     await drivable.close();
@@ -210,17 +252,24 @@ export function createServer(deps: ServerDeps): McpServer {
     },
     async ({ url, needle, learn, backend, headless }) => {
       // Per-job capture options threaded into the browser tiers of the waterfall
-      // (hydration / markdown). Omitted => unchanged default. The learn recording
-      // session opens its own browser (Batch 2 backendizes that path), so these
-      // only steer the non-learn fetchHtml capture.
+      // (hydration / markdown). Omitted => unchanged default. The same backend/headless
+      // now also steer the learn recording session (Batch 2 backendizes that path), so a
+      // puppeteer data job records its data API on the stealth backend too.
       const captureOpts: FetchOpts = {
         ...(backend ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
       };
       // For learn=true: an injected learnApi (tests) keeps the explicit two-call
       // contract; otherwise build a one-pass pair so the single HTML render also
-      // captures the data API — no second browser launch.
-      const onePass = learn && !deps.learnApi ? defaultSinglePassLearn() : null;
+      // captures the data API — no second browser launch. The recording session opens
+      // on the requested backend (parity with the non-learn capture above).
+      const onePass =
+        learn && !deps.learnApi
+          ? defaultSinglePassLearn({
+              ...(backend ? { backend } : {}),
+              ...(headless !== undefined ? { headless } : {}),
+            })
+          : null;
       const learnDeps = learn
         ? onePass
           ? { fetchHtml: onePass.fetchHtml, learnApi: onePass.learnApi }
@@ -384,9 +433,13 @@ export function createServer(deps: ServerDeps): McpServer {
         allowActions: z.array(z.string()).optional(),
         maxSteps: z.number().optional(),
         maxUsd: z.number().optional(),
+        // Per-job browser runtime: "puppeteer" runs the agent on the stealth backend.
+        // Omitted => playwright (unchanged default). headless:false opens a real window.
+        backend: z.enum(["playwright", "puppeteer"]).optional(),
+        headless: z.boolean().optional(),
       },
     },
-    async ({ url, goal, schema, allowDomains, allowActions, maxSteps, maxUsd }) => {
+    async ({ url, goal, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
       let host: string;
       try {
         host = new URL(url).hostname.replace(/^www\./, "");
@@ -415,8 +468,14 @@ export function createServer(deps: ServerDeps): McpServer {
         },
         ...(schema ? { schema } : {}),
       };
-      const run = deps.runAgent ?? defaultRunAgent;
-      const result = await run(config);
+      // Injected runAgent (tests) takes only config; the real default path also honors the
+      // per-job backend/headless selection (it actually opens a browser).
+      const result = deps.runAgent
+        ? await deps.runAgent(config)
+        : await defaultRunAgent(config, {
+            ...(backend !== undefined ? { backend } : {}),
+            ...(headless !== undefined ? { headless } : {}),
+          });
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );

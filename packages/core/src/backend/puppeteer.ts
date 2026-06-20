@@ -21,6 +21,7 @@ import type { Browser, Page, CookieParam, Viewport } from "puppeteer";
 import { serverBrowserArgs, DEFAULT_USER_AGENT, type StorageState } from "../browser.js";
 import { parseProxyUrl } from "../proxy.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
+import type { OpenedDrivablePage } from "./driver-types.js";
 
 // `puppeteer-extra` is a plugin host that wraps the base `puppeteer` module. The stealth
 // plugin is registered ONCE at module load for the default (stealth-on) path; when a job
@@ -98,6 +99,50 @@ export class PuppeteerBackend implements BrowserBackend {
   readonly id = "puppeteer" as const;
 
   async open(spec: OpenPageSpec): Promise<OpenedPage> {
+    const { browser, page } = await this.launchAndPreparePage(spec);
+    const enginePage = page as unknown as EnginePage;
+    return {
+      page: enginePage,
+      close: async (): Promise<void> => {
+        // Puppeteer has no separate "context" to close on the default browser; closing
+        // the browser tears down the page too (open() launched the browser).
+        await browser.close();
+      },
+    };
+  }
+
+  /**
+   * Open a realistic stealth Puppeteer page for the drive/agent + learn paths and hand it
+   * back WITHOUT navigating or auto-closing (the caller drives + owns its lifecycle). Reuses
+   * the SAME context setup as `open` (Batch 1: stealth launcher, proxy + authenticate, UA/
+   * viewport/headers/locale fingerprint, the __name eval shim, and authed-session seeding)
+   * via `launchAndPreparePage`, so a puppeteer agent/learn page looks identical to a
+   * puppeteer capture page on the wire. Returns the concrete Puppeteer `Page` for the agent
+   * adapter to wrap (see `OpenedDrivablePage` for the core/agent split rationale).
+   */
+  async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
+    const { browser, page } = await this.launchAndPreparePage(spec);
+    const enginePage = page as unknown as EnginePage;
+    return {
+      page: enginePage,
+      rawPage: page,
+      close: async (): Promise<void> => {
+        await browser.close();
+      },
+    };
+  }
+
+  /**
+   * The shared Puppeteer launch + page-preparation sequence used by BOTH `open` (capture)
+   * and `openDrivable` (drive/agent + learn). It launches the stealth (or bare, when
+   * `stealth:false`) Puppeteer runtime with the resolved proxy/server args, then prepares a
+   * page with the proxy auth, realistic fingerprint, eval shim, and authed session — exactly
+   * the Batch 1 `open` setup, factored out so the drivable path is byte-for-byte the same
+   * context as a capture page (the only difference between the two callers is who navigates
+   * and when the browser closes). On any failure after launch the browser is torn down
+   * before propagating so it never leaks.
+   */
+  private async launchAndPreparePage(spec: OpenPageSpec): Promise<{ browser: Browser; page: Page }> {
     const headless = spec.headless ?? true;
     const stealth = spec.stealth ?? true;
 
@@ -150,15 +195,7 @@ export class PuppeteerBackend implements BrowserBackend {
       // Authed session: seed cookies + localStorage from the encrypted store's storageState.
       await this.seedSession(page, spec.storageState);
 
-      const enginePage = page as unknown as EnginePage;
-      return {
-        page: enginePage,
-        close: async (): Promise<void> => {
-          // Puppeteer has no separate "context" to close on the default browser; closing
-          // the browser tears down the page too (open() launched the browser).
-          await browser.close();
-        },
-      };
+      return { browser, page };
     } catch (err) {
       // Avoid leaking the browser if setup fails before we hand back close().
       await browser.close();
