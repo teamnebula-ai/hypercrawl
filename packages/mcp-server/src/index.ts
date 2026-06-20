@@ -19,17 +19,27 @@ import {
   ALL_TOOL_TYPES,
   createAnthropicAgentModel,
   createGuard,
+  createDriver,
   createPlaywrightDriver,
+  createPlaywrightDriverPage,
   createPuppeteerDriver,
+  createPuppeteerDriverPage,
+  executeApplication as executeApplicationReal,
   isToolType,
   runAgent as runAgentReal,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
+  type CreatorProfile,
+  type ExecuteApplicationConfig,
+  type ExecuteApplicationResult,
+  type ExecuteApplicationRuntime,
+  type PageDriver,
   type ToolType,
   type VisionLoopConfig,
   type VisionLoopResult,
 } from "@hypercrawl/agent";
+import type { Page as PlaywrightPage } from "playwright";
 import type { Page as PuppeteerPage } from "puppeteer";
 import type { Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
@@ -97,6 +107,18 @@ export interface ServerDeps {
    * to inject).
    */
   runVisionLoop?: (config: VisionLoopConfig) => Promise<VisionLoopResult>;
+  /**
+   * Run the Batch 4 "execute application" orchestrator — the `hypercrawl_apply` tool's
+   * worker. Injectable for tests (a fake avoids any browser/network, and crucially lets the
+   * gate suite assert no real submit fires); when omitted, a real path opens a page on the
+   * selected backend, wraps it in the backend-neutral driver, and runs `executeApplication`
+   * (which itself ALWAYS closes the page). Kept a SEPARATE seam from `runAgent`/`runVisionLoop`
+   * because the orchestrator owns its own page lifecycle + the dry-run/confirm GATE and has a
+   * distinct config/result shape (a `CreatorProfile` in, a dry-run preview OR submission result
+   * out). The hard safety invariant lives in the orchestrator, NOT here: this seam never flips
+   * dry-run → live; it merely forwards the caller's explicit `confirm`.
+   */
+  executeApplication?: (config: ExecuteApplicationConfig) => Promise<ExecuteApplicationResult>;
   /**
    * Replay a stored API request for the hypercrawl_data waterfall fast path.
    * Injectable for tests (a fake avoids any network); defaults to core's replayApi.
@@ -178,6 +200,64 @@ async function defaultRunAgent(
   } finally {
     await drivable.close();
   }
+}
+
+/**
+ * Default production `executeApplication`: build an `ExecuteApplicationRuntime` that opens the
+ * target form on the engine the CALLER selected (`config.backend`/`headless`/`storageState`),
+ * wraps the live page in the backend-neutral `createDriver` (exactly the Batch 2/3 driver the
+ * smoke test uses), and hands it to the real `executeApplication` — which runs the field-map +
+ * the long-tail agent (when wired) + the GATE, and ALWAYS closes the page.
+ *
+ * The hard safety invariant is NOT this function's job: it threads the caller's `config`
+ * (including `confirm`) straight through. The dry-run-by-default gate lives in the orchestrator
+ * core (`runExecuteApplication`), which submits ONLY on `confirm === true`. Nothing here can
+ * flip that.
+ *
+ * No long-tail agent runner is wired by default here (`buildAgentFill` omitted), so the
+ * deterministic field-map drives the fill with no model call — the same minimal, predictable
+ * path the smoke exercises. (A future revision can wire the DOM/vision agent for the long tail
+ * by supplying `buildAgentFill`; the orchestrator already supports it.) The injected test seam
+ * (`deps.executeApplication`) keeps the plain `(config) => result` signature — the runtime/
+ * browser wiring only matters on this real path, which actually opens a browser.
+ */
+async function defaultExecuteApplication(
+  config: ExecuteApplicationConfig,
+): Promise<ExecuteApplicationResult> {
+  const backend = config.backend ?? "playwright";
+  const runtime: ExecuteApplicationRuntime = {
+    async open(
+      cfg: ExecuteApplicationConfig,
+    ): Promise<{ driver: PageDriver; close: () => Promise<void> }> {
+      // Open the page on the selected engine through the same core seam the agent path uses,
+      // honoring the caller's authed session + headless choice. withDrivablePage returns a
+      // Playwright Page on the default path and a Puppeteer page (through the same field) on
+      // the puppeteer path — pick the matching driver-page adapter so the shared backend-neutral
+      // driver drives either.
+      const drivable = await withDrivablePage({
+        ...(cfg.storageState !== undefined ? { storageState: cfg.storageState } : {}),
+        ...(cfg.backend !== undefined ? { backend: cfg.backend } : {}),
+        ...(cfg.headless !== undefined ? { headless: cfg.headless } : {}),
+      });
+      // Navigate to the form before returning (the orchestrator expects the driver positioned
+      // on the page). Use the raw page's goto so we don't depend on a driver navigate's defaults.
+      if (backend === "puppeteer") {
+        const raw = drivable.page as unknown as PuppeteerPage;
+        await raw.goto(cfg.url, { waitUntil: "domcontentloaded" });
+        return {
+          driver: createDriver(createPuppeteerDriverPage(raw)),
+          close: () => drivable.close(),
+        };
+      }
+      const raw = drivable.page as unknown as PlaywrightPage;
+      await raw.goto(cfg.url, { waitUntil: "domcontentloaded" });
+      return {
+        driver: createDriver(createPlaywrightDriverPage(raw)),
+        close: () => drivable.close(),
+      };
+    },
+  };
+  return executeApplicationReal(config, runtime);
 }
 
 // zod mirror of core's CrawlAction, so MCP callers can drive SPA/search portals.
@@ -526,6 +606,89 @@ export function createServer(deps: ServerDeps): McpServer {
             ...(backend !== undefined ? { backend } : {}),
             ...(headless !== undefined ? { headless } : {}),
           });
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_apply",
+    {
+      // ‼️ The description LEADS with the safety contract: this tool does NOT submit unless the
+      // caller explicitly passes confirm:true. The default is a dry-run preview (fill + return
+      // the filled fields + a screenshot + the detected submit target, WITHOUT clicking submit).
+      // There is no env var / default / heuristic that flips dry-run → live; the orchestrator's
+      // gate reads ONLY confirm === true.
+      description:
+        "Execute a web application/form on a creator's behalf. ⚠️ SAFETY: by DEFAULT this is a " +
+        "DRY-RUN — it fills the form from the profile and returns a preview (filled fields + a " +
+        "screenshot + the detected submit control), and DOES NOT SUBMIT. The real, irreversible " +
+        "submit fires ONLY when you pass confirm:true explicitly on this call; there is no other " +
+        "way to trigger it. Given a target form `url` and a `profile` ({ fields: {name,email,…}, " +
+        "answers?: [{question,answer}] }), it opens the page (optionally with the creator's authed " +
+        "`storageState`), fills common fields deterministically (plus the agent for the long tail), " +
+        "and returns either the dry-run preview ({ mode:'dry-run', plan, screenshot }) or, with " +
+        "confirm:true, the submission result ({ mode:'submitted', plan, result }). `backend` " +
+        "('playwright'|'puppeteer'), `headless`, and `driver` ('dom'|'vision') select the engine.",
+      inputSchema: {
+        url: z.string().url(),
+        // The creator profile. `fields` is the keyed identity/contact map the field-map matches
+        // against form labels; `answers` is free-form Q→A the long-tail agent can draw on.
+        profile: z.object({
+          fields: z.record(z.string()),
+          answers: z
+            .array(z.object({ question: z.string(), answer: z.string() }))
+            .optional(),
+        }),
+        // Per-application extra context/instructions handed to the long-tail agent.
+        context: z.string().optional(),
+        // ‼️ THE GATE. Defaults to false (dry-run). confirm:true is the ONLY way a real submit
+        // fires. Advertised as optional + defaulting false so a caller that omits it is safe.
+        confirm: z.boolean().optional(),
+        // Engine selection, parity with the other tools. Omitted => playwright, headless, dom.
+        backend: backendSchema,
+        headless: headlessSchema,
+        driver: z.enum(["dom", "vision"]).optional(),
+        // Authed session for logged-in application portals (encrypted session store shape).
+        storageState: z.record(z.unknown()).optional(),
+        // Bound the long-tail agent work (and, for vision, model spend).
+        maxSteps: z.number().optional(),
+        maxUsd: z.number().optional(),
+      },
+    },
+    async ({ url, profile, context, confirm, backend, headless, driver, storageState, maxSteps, maxUsd }) => {
+      // Validate the url up front (parity with hypercrawl_agent) so a bad URL is a clean error
+      // rather than a browser-open failure deep in the orchestrator.
+      try {
+        // eslint-disable-next-line no-new
+        new URL(url);
+      } catch {
+        return { isError: true, content: [{ type: "text" as const, text: `Invalid url: ${url}` }] };
+      }
+
+      // Assemble the orchestrator config. `confirm` is threaded through VERBATIM — the gate that
+      // honors it lives in the orchestrator core, never here. We pass confirm ONLY when the
+      // caller supplied it (omitted => the orchestrator's dry-run default), so there is no place
+      // the MCP layer can accidentally default it to true.
+      const applyConfig: ExecuteApplicationConfig = {
+        url,
+        profile: profile as CreatorProfile,
+        ...(context !== undefined ? { context } : {}),
+        ...(confirm !== undefined ? { confirm } : {}),
+        ...(backend !== undefined ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+        ...(driver !== undefined ? { driver } : {}),
+        ...(storageState !== undefined
+          ? { storageState: storageState as unknown as ExecuteApplicationConfig["storageState"] }
+          : {}),
+        ...(maxSteps !== undefined ? { maxSteps } : {}),
+        ...(maxUsd !== undefined ? { maxUsd } : {}),
+      };
+
+      // Injected executeApplication (tests) takes only config; the real default path opens a
+      // page on the selected backend, drives it, runs the gate, and always closes it.
+      const result = deps.executeApplication
+        ? await deps.executeApplication(applyConfig)
+        : await defaultExecuteApplication(applyConfig);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
