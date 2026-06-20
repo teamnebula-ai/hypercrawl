@@ -105,29 +105,37 @@ function pushParsed(records: EmbeddedDataRecord[], source: string, raw: string):
 }
 
 // Find `<lhs> = <object-or-array> ;` and parse the balanced literal after the "=".
+// The LHS may appear before its real assignment — inside a string literal, a
+// comment, or a non-assignment reference like `if (window.__NUXT__)` — so we scan
+// EVERY occurrence and use the first one that is actually `<lhs> = <literal>`
+// instead of giving up on the first match (which silently dropped the payload).
 function tryAssignment(
   records: EmbeddedDataRecord[],
   body: string,
   lhs: string,
   source: string,
 ): void {
-  const idx = body.indexOf(lhs);
-  if (idx === -1) return;
+  for (let from = 0; ; ) {
+    const idx = body.indexOf(lhs, from);
+    if (idx === -1) return;
+    from = idx + lhs.length;
 
-  // Step over the "=" (allowing whitespace) following the LHS.
-  let i = idx + lhs.length;
-  while (i < body.length && /\s/.test(body[i] ?? "")) i++;
-  if (body[i] !== "=") return;
-  i++;
-  while (i < body.length && /\s/.test(body[i] ?? "")) i++;
+    // Step over the "=" (allowing whitespace) following the LHS.
+    let i = idx + lhs.length;
+    while (i < body.length && /\s/.test(body[i] ?? "")) i++;
+    if (body[i] !== "=") continue; // not an assignment here — try the next match
+    i++;
+    while (i < body.length && /\s/.test(body[i] ?? "")) i++;
 
-  // Two shapes: a bare object/array literal (`window.__X__ = {...}`) or the
-  // XSS-safe `window.__X__ = JSON.parse("...")` form that React/Next and many SSR
-  // frameworks emit. The latter ships the payload as a JS string literal whose
-  // decoded text is the JSON — recover that and parse it like any other blob.
-  const literal = sliceBalanced(body, i) ?? decodeJsonParseArg(body, i);
-  if (literal === null) return;
-  pushParsed(records, source, literal);
+    // Two shapes: a bare object/array literal (`window.__X__ = {...}`) or the
+    // XSS-safe `window.__X__ = JSON.parse("...")` form that React/Next and many SSR
+    // frameworks emit. The latter ships the payload as a JS string literal whose
+    // decoded text is the JSON — recover that and parse it like any other blob.
+    const literal = sliceBalanced(body, i) ?? decodeJsonParseArg(body, i);
+    if (literal === null) continue; // non-literal RHS (e.g. IIFE) — try the next match
+    pushParsed(records, source, literal);
+    return;
+  }
 }
 
 // From position `start`, recognise a `JSON.parse("<json>")` call and return the
