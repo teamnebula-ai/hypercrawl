@@ -409,10 +409,14 @@ export interface DrivablePageOptions {
   /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
    *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
   proxy?: string;
-  /** Run a real (non-headless) window. Default true (headless). The drivable/agent path
-   *  stays on Playwright in Batch 1 (backend routing lands in Batch 2 with DriverPage);
-   *  this is the only backend-flavored option it gains now. */
+  /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /**
+   * Which browser runtime to drive on: "playwright" (default) or "puppeteer". Resolves via
+   * resolveBackend (explicit option -> HYPERCRAWL_BACKEND env -> "playwright"). The
+   * injected-`browser` escape hatch always stays on the Playwright path regardless of this.
+   */
+  backend?: BackendId;
 }
 
 /** A live, caller-owned drivable page plus a teardown handle. */
@@ -428,16 +432,29 @@ export interface DrivablePage {
  * storageState as the fetch helpers) and a page inside it, and hand them back to
  * the caller WITHOUT auto-closing. The agent's PageDriver drives this live page;
  * the caller MUST call `close()` to release the context (and the browser, if one
- * was launched here). Inject `browser` to reuse an existing one (it is left open
- * by `close()`); omit it to launch+own a chromium that `close()` also tears down.
+ * was launched here).
+ *
+ * Two paths:
+ *  - Injected `browser` (the test/reuse escape hatch): the inline Playwright path,
+ *    byte-for-byte as before — open a context in the supplied browser, apply stealth +
+ *    the eval shim, and return its page. The supplied browser is left OPEN by `close()`
+ *    (only the context is torn down). This preserves existing `withDrivablePage` tests.
+ *  - No `browser`: route through the resolved backend's `openDrivable` (default
+ *    "playwright" -> behaviorally identical to the old launch+context path; "puppeteer"
+ *    when a job asks for it). The backend launches+owns the browser, so its `close()`
+ *    tears down both the context/page and the browser.
+ *
+ * Either way the returned `page` is a Playwright `Page` on the playwright path. The
+ * puppeteer path returns a Puppeteer page through the same `DrivablePage.page` field
+ * (the agent adapter, wired in the next task, wraps it); existing playwright callers are
+ * unaffected.
  */
 export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
-  const ownsBrowser = !opts.browser;
-  const launchArgs = serverBrowserArgs(process.env, opts.launch?.args ?? []);
-  const browser =
-    opts.browser ??
-    (await chromium.launch({ headless: opts.headless ?? true, ...opts.launch, args: launchArgs }));
-  try {
+  // Injected-browser escape hatch: stays on the inline Playwright path so tests that pass
+  // `opts.browser` and assert `browser.newContext(...)` keep working, and a reused browser
+  // is never closed out from under its owner.
+  if (opts.browser) {
+    const browser = opts.browser;
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: opts.userAgent,
@@ -445,20 +462,44 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
         proxyUrl: resolveProxyUrl(opts.proxy),
       }),
     );
-    await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
-    // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
-    // (required under tsx in production; e.g. the agent's read_page snapshot).
-    await applyEvalShim(context as unknown as InitScriptTarget);
-    const page = await context.newPage();
-    const close = async (): Promise<void> => {
+    try {
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
+      // (required under tsx in production; e.g. the agent's read_page snapshot).
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      const page = await context.newPage();
+      const close = async (): Promise<void> => {
+        // Only the context is torn down; the injected browser is the caller's to close.
+        await context.close();
+      };
+      return { page, close };
+    } catch (err) {
       await context.close();
-      if (ownsBrowser) await browser.close();
-    };
-    return { page, close };
-  } catch (err) {
-    if (ownsBrowser) await browser.close();
-    throw err;
+      throw err;
+    }
   }
+
+  // No injected browser: route through the resolved backend's drivable opener. The backend
+  // owns the browser it launches, so its `close()` tears down the page/context AND browser.
+  const proxyUrl = resolveProxyUrl(opts.proxy);
+  const spec: OpenPageSpec = {
+    headless: opts.headless ?? true,
+    ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
+    ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
+    viewport: { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    locale: "en-US",
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    // DrivablePageOptions.storageState is structural (StorageState | unknown); the cast to
+    // the spec's StorageState happens here at the boundary, same pattern as buildContextOptions.
+    ...(opts.storageState !== undefined ? { storageState: opts.storageState as StorageState } : {}),
+    ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
+  };
+  const backend = getBackend(resolveBackend(opts.backend));
+  const { rawPage, close } = await backend.openDrivable(spec);
+  // The playwright path returns a Playwright Page; cast at the seam so DrivablePage.page
+  // keeps its `Page` type for today's consumers (mcp-server/cli createPlaywrightDriver).
+  return { page: rawPage as Page, close };
 }
 
 /** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */

@@ -16,6 +16,7 @@
 
 import type { ActionablePage, NavigablePage, ChallengePage, StorageState } from "../browser.js";
 import type { ResponseEmitter } from "../network.js";
+import type { OpenedDrivablePage } from "./driver-types.js";
 
 /** Which browser runtime a job runs on. */
 export type BackendId = "playwright" | "puppeteer";
@@ -72,6 +73,15 @@ export interface OpenedPage {
 export interface BrowserBackend {
   readonly id: BackendId;
   open(spec: OpenPageSpec): Promise<OpenedPage>;
+  /**
+   * Open a realistic page for the DRIVE/agent + learn-recording paths. Unlike `open`
+   * (capture: open -> navigate -> capture -> close, all owned by the helper), this hands
+   * the live page back to the CALLER, who drives it and owns its lifecycle via `close()`.
+   * Same realistic context setup as `open` (UA/viewport/headers/locale/proxy/sessions/
+   * stealth/headless); the difference is only who navigates and when it closes. Returns the
+   * concrete page (see `OpenedDrivablePage` for the core/agent split rationale).
+   */
+  openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage>;
   /** Path to this backend's browser binary, or null when it's not installed. */
   executablePath(): string | null;
 }

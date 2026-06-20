@@ -7,6 +7,7 @@ import type {
   OpenPageSpec,
   OpenedPage,
 } from "./types.js";
+import type { OpenedDrivablePage } from "./driver-types.js";
 
 /**
  * The BrowserBackend contract is what lets the shared capture pipeline run over EITHER
@@ -67,6 +68,19 @@ class FakeBackend implements BrowserBackend {
       },
     };
   }
+  // The drive/agent + learn opener: records the spec and hands back the same structural
+  // EnginePage plus `rawPage` (the same object) and a working close(), mirroring open().
+  async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
+    this.lastSpec = spec;
+    const page = fakeEnginePage("<html>drivable</html>");
+    return {
+      page,
+      rawPage: page,
+      close: async (): Promise<void> => {
+        this.closed = true;
+      },
+    };
+  }
   executablePath(): string | null {
     return this.installedPath;
   }
@@ -79,9 +93,12 @@ class FakeBackend implements BrowserBackend {
  */
 function assertBackendSurface(backend: BrowserBackend, expectedId: BackendId): void {
   expect(backend.id).toBe(expectedId);
-  // open is the one-arg page-opener; executablePath is the zero-arg install probe.
+  // open is the one-arg page-opener; openDrivable is the one-arg drive/agent opener;
+  // executablePath is the zero-arg install probe.
   expect(typeof backend.open).toBe("function");
   expect(backend.open.length).toBe(1);
+  expect(typeof backend.openDrivable).toBe("function");
+  expect(backend.openDrivable.length).toBe(1);
   expect(typeof backend.executablePath).toBe("function");
   expect(backend.executablePath.length).toBe(0);
   // executablePath returns string-or-null (never throws, never undefined) on a real instance.
@@ -126,5 +143,26 @@ describe("BrowserBackend contract — open()/close() round-trip (fake variant)",
   it("executablePath() reflects install state (null when the binary is absent)", () => {
     expect(new FakeBackend("puppeteer", "/x/chrome").executablePath()).toBe("/x/chrome");
     expect(new FakeBackend("puppeteer", null).executablePath()).toBeNull();
+  });
+});
+
+describe("BrowserBackend contract — openDrivable()/close() round-trip (fake variant)", () => {
+  it("openDrivable(spec) records the spec and returns page + rawPage + working close()", async () => {
+    const backend = new FakeBackend("playwright", null);
+    const spec: OpenPageSpec = { headless: false, stealth: true, userAgent: "UA/1" };
+    const { page, rawPage, close } = await backend.openDrivable(spec);
+
+    // The backend received the exact spec the caller built (the neutral seam in/out).
+    expect(backend.lastSpec).toBe(spec);
+
+    // The drivable page is the engine's structural surface (so the structural pipeline can
+    // use it directly) and `rawPage` is the same underlying object the agent adapter wraps.
+    expect(await page.content()).toBe("<html>drivable</html>");
+    expect(rawPage).toBe(page);
+
+    // close() is the teardown handle the CALLER owns (drive path doesn't auto-close).
+    expect(backend.closed).toBe(false);
+    await close();
+    expect(backend.closed).toBe(true);
   });
 });

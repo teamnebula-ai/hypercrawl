@@ -1,18 +1,29 @@
 /**
  * @hypercrawl/agent — driver.ts.
  *
- * PageDriver implementation over a live Playwright Page.
+ * PageDriver implementation over a backend-neutral `DriverPage` (see
+ * `@hypercrawl/core/backend/driver-types`). `createDriver(driverPage)` holds the ENTIRE
+ * loop logic — the parts that are identical on every backend:
  *  - read_page builds a compact snapshot of interactive elements assigning stable
- *    refs (role + accessible name + ref id "eN").
- *  - click/type resolve by ref->locator (role/text/selector) first, x/y mouse
- *    fallback second.
- *  - screenshot returns a base64 PNG (no data: prefix) for an image block.
+ *    refs (role + accessible name + ref id "eN"), computed in-page via
+ *    `driverPage.evaluate` (one round trip).
+ *  - click/type resolve by ref->element (role/text/selector) first via
+ *    `driverPage.resolve`, x/y mouse fallback second.
+ *  - scroll/key/tabs/screenshot/navigate(+challenge wait)/captcha all go through the
+ *    `DriverPage` surface — NO Playwright-specific call lives here anymore.
  *
- * The page is opened (with a realistic context + optional authed storageState) by
- * the core primitive `withDrivablePage`; this driver only drives it.
+ * The two backends are adapted to `DriverPage` by package-owned adapters
+ * (`createPlaywrightDriverPage` / `createPuppeteerDriverPage`); the loop is unaware of
+ * which one it's driving. `createPlaywrightDriver(page)` stays as a thin back-compat
+ * wrapper (`createDriver(createPlaywrightDriverPage(page))`) so today's Playwright callers
+ * (mcp-server / cli) and the existing driver test are byte-for-byte unchanged.
+ *
+ * The page is opened (with a realistic context + optional authed storageState) by the
+ * core primitive `withDrivablePage` on the selected backend; this driver only drives it.
  */
 
-import type { Locator, Page } from "playwright";
+import type { Page } from "playwright";
+import type { Page as PuppeteerPage } from "puppeteer";
 import {
   htmlToMarkdown,
   waitForChallengeResolved,
@@ -20,7 +31,10 @@ import {
   solveCaptchaOnPage,
   type ChallengePage,
   type SolvablePage,
+  type DriverPage,
 } from "@hypercrawl/core";
+import { createPlaywrightDriverPage } from "./driver-playwright.js";
+import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
 import type {
   ClickParams,
   DriverResult,
@@ -35,7 +49,7 @@ import type {
   TypeParams,
 } from "./types.js";
 
-/** Internal record kept for each ref so we can resolve it back to a live locator. */
+/** Internal record kept for each ref so we can resolve it back to a live element. */
 interface RefEntry {
   ref: ElementRef;
   /** Stable unique CSS selector for resolution. */
@@ -60,14 +74,44 @@ const INTERACTIVE_SELECTOR = [
   "[contenteditable=true]",
 ].join(",");
 
-export function createPlaywrightDriver(initialPage: Page): PageDriver {
-  // Tabs tracked in open order; `page` always points at the active tab. The
-  // BrowserContext (derived from the initial page) is the seam for opening new
-  // tabs, so the driver can drive many pages while exposing one active surface.
-  const tabs: Page[] = [initialPage];
+/**
+ * Adapt a `DriverPage` to the `ChallengePage` surface `waitForChallengeResolved` reads.
+ * `DriverPage` exposes `content()` but intentionally NOT `waitForTimeout` (it's not part
+ * of the frozen driving contract), so the poll-interval sleep is a plain timer here —
+ * behaviorally identical to the old `page.waitForTimeout`, and backend-neutral.
+ */
+function challengePageFor(driverPage: DriverPage): ChallengePage {
+  return {
+    content: () => driverPage.content(),
+    waitForTimeout: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  };
+}
+
+/**
+ * Adapt a `DriverPage` to the `SolvablePage` surface `solveCaptchaOnPage` reads
+ * (`content`/`url`/string-`evaluate`). `DriverPage.evaluate` accepts a string expression,
+ * so this is a direct pass-through with no behavior change.
+ */
+function solvablePageFor(driverPage: DriverPage): SolvablePage {
+  return {
+    content: () => driverPage.content(),
+    url: () => driverPage.url(),
+    evaluate: (expression: string) => driverPage.evaluate<unknown>(expression),
+  };
+}
+
+/**
+ * The backend-neutral driver: every browser action runs through the `DriverPage` surface,
+ * so the SAME loop drives Playwright or Puppeteer. Tab tracking, the read_page ref
+ * snapshot, resolve->x/y fallback, challenge wait, and captcha all live here.
+ */
+export function createDriver(initialPage: DriverPage): PageDriver {
+  // Tabs tracked in open order; `page` always points at the active tab. `newTab()` on the
+  // DriverPage opens another page on the same browser/context (the backend's seam), so the
+  // driver can drive many pages while exposing one active surface.
+  const tabs: DriverPage[] = [initialPage];
   let active = 0;
-  let page: Page = initialPage;
-  const context = initialPage.context();
+  let page: DriverPage = initialPage;
 
   // Keep `tabs` in sync if a tab is closed out from under us (e.g. window.close()).
   function syncClosed(): void {
@@ -91,7 +135,9 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
     // has no "dom" lib, so we annotate browser-only globals/params as `any` here to
     // keep tsc green without leaking DOM types into the Node build.
     /* eslint-disable @typescript-eslint/no-explicit-any */
-    const raw = await page.evaluate((sel: string) => {
+    const raw = await page.evaluate<
+      Array<{ role: string; name: string; selector: string; x: number; y: number }>
+    >((sel: unknown) => {
       const doc: any = (globalThis as any).document;
       function roleOf(el: any): string {
         const explicit = el.getAttribute("role");
@@ -146,7 +192,7 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
         return "";
       }
       const out: Array<{ role: string; name: string; selector: string; x: number; y: number }> = [];
-      const nodes = Array.from(doc.querySelectorAll(sel)) as any[];
+      const nodes = Array.from(doc.querySelectorAll(sel as string)) as any[];
       let i = 0;
       for (const el of nodes) {
         // Mark each node with a stable data attribute so we can build a unique selector.
@@ -185,65 +231,50 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
   }
 
   /**
-   * Resolve targeting params to a live Locator, preferring ref -> selector ->
-   * role+text. Returns null when only coordinates were supplied (x/y fallback).
+   * Build the selector-only refs map `DriverPage.resolve` consumes (it only needs the
+   * stable selector per ref, not the full ElementRef the loop keeps for the snapshot).
    */
-  function resolveLocator(p: {
-    ref?: string;
-    selector?: string;
-    role?: string;
-    text?: string;
-  }): Locator | null {
-    if (p.ref) {
-      const entry = refs.get(p.ref);
-      if (entry) return page.locator(entry.selector).first();
-    }
-    if (p.selector) return page.locator(p.selector).first();
-    if (p.role && p.text) {
-      // role is an aria role string; getByRole with an accessible name.
-      return page
-        .getByRole(p.role as Parameters<Page["getByRole"]>[0], { name: p.text })
-        .first();
-    }
-    if (p.text) return page.getByText(p.text).first();
-    return null;
+  function selectorRefs(): Map<string, { selector: string }> {
+    const out = new Map<string, { selector: string }>();
+    for (const [k, v] of refs) out.set(k, { selector: v.selector });
+    return out;
   }
 
   return {
     async navigate(params: NavigateParams): Promise<DriverResult> {
       await page.goto(params.url, { waitUntil: params.waitUntil ?? "domcontentloaded" });
       // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before the model reads the page.
-      await waitForChallengeResolved(page as unknown as ChallengePage);
+      await waitForChallengeResolved(challengePageFor(page));
       return { text: `navigated to ${page.url()}` };
     },
 
     async click(params: ClickParams): Promise<DriverResult> {
-      const loc = resolveLocator(params);
-      if (loc) {
-        await loc.click();
+      const handle = await page.resolve(params, selectorRefs());
+      if (handle) {
+        await handle.click();
         return { text: "clicked" };
       }
       if (params.x !== undefined && params.y !== undefined) {
-        await page.mouse.click(params.x, params.y);
+        await page.mouseClick(params.x, params.y);
         return { text: `clicked at (${params.x}, ${params.y})` };
       }
       throw new Error("click: no resolvable target (need ref/selector/role+text or x/y)");
     },
 
     async type(params: TypeParams): Promise<DriverResult> {
-      const loc = resolveLocator(params);
+      const handle = await page.resolve(params, selectorRefs());
       const clear = params.clear ?? true;
-      if (loc) {
-        if (clear) await loc.fill(params.text);
-        else await loc.type(params.text);
-        if (params.submit) await loc.press("Enter");
+      if (handle) {
+        if (clear) await handle.fill(params.text);
+        else await handle.type(params.text);
+        if (params.submit) await handle.pressEnter();
         return { text: "typed" };
       }
       if (params.x !== undefined && params.y !== undefined) {
-        await page.mouse.click(params.x, params.y);
-        if (clear) await page.keyboard.press("Control+A");
-        await page.keyboard.type(params.text);
-        if (params.submit) await page.keyboard.press("Enter");
+        await page.mouseClick(params.x, params.y);
+        if (clear) await page.keyboardPress("Control+A");
+        await page.keyboardType(params.text);
+        if (params.submit) await page.keyboardPress("Enter");
         return { text: "typed" };
       }
       throw new Error("type: no resolvable target (need ref/selector/role+text or x/y)");
@@ -252,17 +283,17 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
     async scroll(params: ScrollParams): Promise<DriverResult> {
       const amount = params.amount ?? 600;
       const dy = params.direction === "up" ? -amount : amount;
-      await page.mouse.wheel(0, dy);
+      await page.mouseWheel(0, dy);
       return { text: `scrolled ${params.direction} ${Math.abs(dy)}px` };
     },
 
     async key(params: KeyParams): Promise<DriverResult> {
-      await page.keyboard.press(params.key);
+      await page.keyboardPress(params.key);
       return { text: `pressed ${params.key}` };
     },
 
     async openTab(params: OpenTabParams): Promise<DriverResult> {
-      const newPage = await context.newPage();
+      const newPage = await page.newTab();
       tabs.push(newPage);
       active = tabs.length - 1;
       page = newPage;
@@ -272,7 +303,7 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
         await newPage.goto(params.url, {
           waitUntil: params.waitUntil ?? "domcontentloaded",
         });
-        await waitForChallengeResolved(newPage as unknown as ChallengePage);
+        await waitForChallengeResolved(challengePageFor(newPage));
       }
       return { text: `opened tab ${active} (${page.url()})` };
     },
@@ -303,7 +334,7 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
     },
 
     async screenshot(): Promise<string> {
-      const buf = await page.screenshot({ type: "png" });
+      const buf = await page.screenshotPng();
       return buf.toString("base64");
     },
 
@@ -312,7 +343,7 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
       if (!solver) {
         return { text: "captcha solver not configured (set HYPERCRAWL_CAPTCHA_API_KEY)" };
       }
-      const res = await solveCaptchaOnPage(page as unknown as SolvablePage, solver);
+      const res = await solveCaptchaOnPage(solvablePageFor(page), solver);
       if (!res.solved) {
         return { text: "no solvable captcha detected on this page" };
       }
@@ -325,4 +356,24 @@ export function createPlaywrightDriver(initialPage: Page): PageDriver {
       return page.url();
     },
   };
+}
+
+/**
+ * Back-compat factory: build a driver from a live Playwright `Page`. Thin wrapper that
+ * adapts the page to `DriverPage` and hands it to the shared `createDriver`. Keeps the
+ * exact public signature today's callers (mcp-server / cli) and the driver test compile
+ * against; behavior is unchanged because `createPlaywrightDriverPage` is a 1:1 mapping.
+ */
+export function createPlaywrightDriver(initialPage: Page): PageDriver {
+  return createDriver(createPlaywrightDriverPage(initialPage));
+}
+
+/**
+ * Build a driver from a live Puppeteer `Page` (the stealth-backend path). Symmetric with
+ * `createPlaywrightDriver`: adapts the Puppeteer page to `DriverPage` and hands it to the
+ * shared `createDriver`. Used when a job asks for `backend: "puppeteer"` on the agent — the
+ * core `withDrivablePage` opens the page on the Puppeteer backend, and this wraps it.
+ */
+export function createPuppeteerDriver(initialPage: PuppeteerPage): PageDriver {
+  return createDriver(createPuppeteerDriverPage(initialPage));
 }

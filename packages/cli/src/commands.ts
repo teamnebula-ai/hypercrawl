@@ -9,6 +9,7 @@ import {
   createAnthropicAgentModel,
   createGuard,
   createPlaywrightDriver,
+  createPuppeteerDriver,
   runAgent,
   type AgentModel,
   type AgentResult,
@@ -18,6 +19,7 @@ import {
   type PageDriver,
   type ToolType,
 } from "@hypercrawl/agent";
+import type { Page as PuppeteerPage } from "puppeteer";
 type Env = Record<string, string | undefined>;
 
 /**
@@ -124,6 +126,13 @@ export interface AgentOpts {
   timeoutMs?: number;
   /** Anthropic model id. Default claude-sonnet-4-6. */
   model?: string | AgentModel;
+  /**
+   * Browser runtime for the live page: "playwright" (default) or "puppeteer" (the
+   * stealth backend). Omitted => playwright (unchanged). Ignored when `driver` is injected.
+   */
+  backend?: BackendId;
+  /** Run a real (non-headless) window. Default true (headless). Ignored when `driver` is injected. */
+  headless?: boolean;
   /** Injectable real/fake PageDriver (tests inject a fake; prod launches Playwright). */
   driver?: PageDriver;
   /**
@@ -184,9 +193,19 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
     return JSON.stringify(result, null, 2);
   }
 
-  const drivable = await withDrivablePage({ storageState });
+  const backend = opts.backend ?? "playwright";
+  const drivable = await withDrivablePage({
+    storageState,
+    ...(opts.backend !== undefined ? { backend: opts.backend } : {}),
+    ...(opts.headless !== undefined ? { headless: opts.headless } : {}),
+  });
   try {
-    const driver = createPlaywrightDriver(drivable.page);
+    // Pick the adapter matching the opened page (Playwright Page on the default path;
+    // Puppeteer page through the same field on the puppeteer path — see core's DrivablePage).
+    const driver =
+      backend === "puppeteer"
+        ? createPuppeteerDriver(drivable.page as unknown as PuppeteerPage)
+        : createPlaywrightDriver(drivable.page);
     const result: AgentResult = await runAgent(config, { model, driver, guard });
     return JSON.stringify(result, null, 2);
   } finally {

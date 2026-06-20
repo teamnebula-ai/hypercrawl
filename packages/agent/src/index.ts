@@ -11,6 +11,8 @@ export * from "./tools.js";
 export * from "./guard.js";
 export * from "./model.js";
 export * from "./driver.js";
+export * from "./driver-playwright.js";
+export * from "./driver-puppeteer.js";
 export * from "./loop.js";
 export * from "./learn.js";
 export * from "./artifacts.js";

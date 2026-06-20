@@ -20,6 +20,7 @@ import {
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "../stealth.js";
 import type { ResponseEmitter } from "../network.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
+import type { OpenedDrivablePage } from "./driver-types.js";
 
 export class PlaywrightBackend implements BrowserBackend {
   readonly id = "playwright" as const;
@@ -62,6 +63,49 @@ export class PlaywrightBackend implements BrowserBackend {
     } catch (err) {
       // A failure after launch but before we hand back close() would otherwise leak
       // the browser — tear it down before propagating.
+      await browser.close();
+      throw err;
+    }
+  }
+
+  /**
+   * Open a realistic Playwright context + page for the drive/agent + learn paths and hand
+   * it back WITHOUT navigating or auto-closing (the caller drives + owns its lifecycle).
+   * This is exactly today's `withDrivablePage` context setup (newContext +
+   * buildContextOptions + applyStealth + applyEvalShim + newPage), now behind the backend
+   * so `withDrivablePage` can route through `openDrivable` and a puppeteer job can use the
+   * Puppeteer backend's equivalent. The injected-browser escape hatch is handled by
+   * `withDrivablePage` itself (Playwright-only), not here.
+   */
+  async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
+    const headless = spec.headless ?? true;
+    const args = serverBrowserArgs(process.env, spec.launchArgs ?? []);
+    const browser = await chromium.launch({ headless, args });
+    try {
+      const context = await browser.newContext(
+        buildContextOptions({
+          userAgent: spec.userAgent,
+          storageState: spec.storageState,
+          proxyUrl: spec.proxyUrl,
+        }),
+      );
+      await applyStealth(context as unknown as InitScriptTarget, spec.stealth);
+      // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
+      // (the agent's read_page snapshot needs this under tsx).
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      const page = await context.newPage();
+      const enginePage = page as unknown as EnginePage;
+      return {
+        page: enginePage,
+        // The concrete Playwright Page, surfaced raw for `withDrivablePage` and the agent
+        // adapter (the same object as `page`, just runtime-typed at the seam).
+        rawPage: page,
+        close: async (): Promise<void> => {
+          await context.close();
+          await browser.close();
+        },
+      };
+    } catch (err) {
       await browser.close();
       throw err;
     }
