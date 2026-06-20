@@ -1,4 +1,5 @@
-import { fetchRenderedHtml, fetchRenderedPages, htmlToMarkdown, runExtractTool, withDrivablePage, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
+import { existsSync } from "node:fs";
+import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
@@ -28,6 +29,22 @@ function tenantOf(env: Env): string {
   return env.HYPERCRAWL_TENANT_ID || "local";
 }
 
+/**
+ * Install state of one browser engine, mirroring hypercrawl-mcp's chromiumStatus
+ * pattern: resolve the engine's executablePath via its backend, then existsSync the
+ * binary. Puppeteer's executablePath() may throw or return "" when its Chromium is
+ * not fetched; getBackend(...) maps that to null and we report it as not installed.
+ */
+function engineStatus(engine: BackendId): { installed: boolean; path: string } {
+  let path = "";
+  try {
+    path = getBackend(engine).executablePath() ?? "";
+  } catch {
+    path = "";
+  }
+  return { installed: path ? existsSync(path) : false, path };
+}
+
 export async function doctor(env: Env = process.env): Promise<string> {
   const cfg = loadConfig(env);
   const lines: string[] = [];
@@ -37,6 +54,15 @@ export async function doctor(env: Env = process.env): Promise<string> {
   lines.push(`Tenant: ${tenantOf(env)}`);
   lines.push(`Anthropic key: ${cfg.hasAnthropicKey ? "present" : "MISSING"}`);
   lines.push(`WS bridge port: ${cfg.wsPort}`);
+  // Both browser engines (playwright default, puppeteer opt-in). Report each
+  // engine's install state + executablePath so a missing Chromium is diagnosed
+  // here rather than as a cryptic launch failure mid-job.
+  for (const engine of ["playwright", "puppeteer"] as const) {
+    const s = engineStatus(engine);
+    lines.push(
+      `Engine ${engine}: ${s.installed ? "installed" : "NOT installed"}${s.path ? ` (${s.path})` : ""}`,
+    );
+  }
   return lines.join("\n");
 }
 

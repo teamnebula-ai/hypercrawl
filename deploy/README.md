@@ -24,6 +24,15 @@ Expose HyperCrawl to openclaw by pointing an MCP client at `http://<tailscale-ip
 ## Cookies on neb-server
 For server-side authenticated scraping, install Chrome + the Collector extension on the server, log in to target accounts (LinkedIn first), and keep that browser running. Same load-unpacked steps as the local dev flow — see `../packages/extension/README.md`. The bridge port `9867` is loopback by default; agent cookie-pull calls come in via `hypercrawl_cookie_sync` over HTTP MCP and are forwarded to the local bridge.
 
+## Headful on the server (xvfb / virtual display)
+Most jobs run headless and need nothing extra. A job that requests a real (non-headless) window — `headless: false` on the `crawl` / `data` / `extract` tools, or `backend: "puppeteer"` with `headless: false` — needs an X display, which a headless server doesn't have. Give it a virtual one with Xvfb:
+
+       sudo apt-get install -y xvfb xauth
+       # run the service under a virtual display so headful Chromium has somewhere to draw:
+       #   ExecStart=/usr/bin/xvfb-run -a <existing serve command>
+
+Wrap the unit's `ExecStart` in `xvfb-run -a` (allocates display `:99`), or export `DISPLAY` from a long-lived `Xvfb :99 -screen 0 1366x900x24` before launch. The GCP deploy path already does this — its system unit runs `xvfb-run -a ... serve` (see `deploy/gcp/vm-startup.sh`), so headful + `backend: "puppeteer"` work there out of the box. When running rootless/containerized, also set `HYPERCRAWL_BROWSER_NOSANDBOX=1` so Chromium launches with `--no-sandbox --disable-dev-shm-usage`.
+
 ## Update
        cd ~/hypercrawl && git pull && systemctl --user restart hypercrawl.service
 

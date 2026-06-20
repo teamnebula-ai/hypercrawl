@@ -10,6 +10,7 @@ import {
   replayApi as defaultReplayApi,
   makeSinglePassLearn,
   openBrowserRecordingSession,
+  type BackendId,
   type CrawlAction,
   type CapturedRequest,
 } from "@hypercrawl/core";
@@ -31,6 +32,14 @@ import type { Cookie } from "@hypercrawl/bridge";
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
   actions?: CrawlAction[];
+  /**
+   * Which browser runtime the capture runs on: "playwright" (default) or "puppeteer"
+   * (puppeteer-extra-plugin-stealth escalation). Threaded straight into core's
+   * FetchOptions.backend; omitted => unchanged default behavior (playwright).
+   */
+  backend?: BackendId;
+  /** Run a real (non-headless) window. Default true (headless). */
+  headless?: boolean;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -124,6 +133,14 @@ const actionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("waitForTimeout"), ms: z.number() }),
 ]);
 
+// Per-job browser-runtime selection, shared by the crawl/data/extract input schemas.
+// Both are optional; omitting them resolves to the unchanged default (playwright,
+// headless). `backend: "puppeteer"` opts a job into the puppeteer-extra-plugin-stealth
+// escalation; `headless: false` opens a real (non-headless) window. The agent tool is
+// intentionally NOT extended here (Batch 2).
+const backendSchema = z.enum(["playwright", "puppeteer"]).optional();
+const headlessSchema = z.boolean().optional();
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
 
@@ -150,10 +167,17 @@ export function createServer(deps: ServerDeps): McpServer {
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
         actions: z.array(actionSchema).optional(),
         includeData: z.boolean().optional(),
+        backend: backendSchema,
+        headless: headlessSchema,
       },
     },
-    async ({ url, format, waitUntil, actions, includeData }) => {
-      const html = await deps.fetchHtml(url, { waitUntil, actions: actions as CrawlAction[] | undefined });
+    async ({ url, format, waitUntil, actions, includeData, backend, headless }) => {
+      const html = await deps.fetchHtml(url, {
+        waitUntil,
+        actions: actions as CrawlAction[] | undefined,
+        ...(backend ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+      });
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok");
       if (includeData && format !== "html") {
         const { markdown, embedded, frameworks, dataHints } = extractPageData(html);
@@ -176,9 +200,23 @@ export function createServer(deps: ServerDeps): McpServer {
         "payload. Returns the structured AcquireResult {source, data?, embedded?, markdown?, learned?} as JSON. " +
         "Pass learn=true to open a one-time recording browser pass that discovers and persists the " +
         "page's data API, so every subsequent call short-circuits to browserless replay.",
-      inputSchema: { url: z.string().url(), needle: z.string().optional(), learn: z.boolean().optional() },
+      inputSchema: {
+        url: z.string().url(),
+        needle: z.string().optional(),
+        learn: z.boolean().optional(),
+        backend: backendSchema,
+        headless: headlessSchema,
+      },
     },
-    async ({ url, needle, learn }) => {
+    async ({ url, needle, learn, backend, headless }) => {
+      // Per-job capture options threaded into the browser tiers of the waterfall
+      // (hydration / markdown). Omitted => unchanged default. The learn recording
+      // session opens its own browser (Batch 2 backendizes that path), so these
+      // only steer the non-learn fetchHtml capture.
+      const captureOpts: FetchOpts = {
+        ...(backend ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+      };
       // For learn=true: an injected learnApi (tests) keeps the explicit two-call
       // contract; otherwise build a one-pass pair so the single HTML render also
       // captures the data API — no second browser launch.
@@ -196,7 +234,7 @@ export function createServer(deps: ServerDeps): McpServer {
       const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
       const result = await acquireData(url, needle ?? "", {
         replay: deps.replayApi ?? defaultReplayApi,
-        fetchHtml: (u) => deps.fetchHtml(u),
+        fetchHtml: (u) => deps.fetchHtml(u, captureOpts),
         findApiTemplate: (d, p) => {
           if (!preApi) return null;
           if (preApi.meta.domain !== d) return null;
@@ -235,15 +273,24 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_extract",
     {
       description: "Run a generated extract tool against a URL and return matched fields.",
-      inputSchema: { url: z.string().url(), domain: z.string(), tool: z.string() },
+      inputSchema: {
+        url: z.string().url(),
+        domain: z.string(),
+        tool: z.string(),
+        backend: backendSchema,
+        headless: headlessSchema,
+      },
     },
-    async ({ url, domain, tool }) => {
+    async ({ url, domain, tool, backend, headless }) => {
       const templates = await deps.registry.findByDomain(deps.tenantId, domain);
       const def = templates.flatMap((t) => t.tools).find((t) => t.name === tool);
       if (!def) {
         return { isError: true, content: [{ type: "text" as const, text: `Tool ${tool} not found for ${domain}.` }] };
       }
-      const html = await deps.fetchHtml(url);
+      const html = await deps.fetchHtml(url, {
+        ...(backend ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+      });
       const result = runExtractTool(def, html);
       // Self-repair: persist any heal-recovered selectors back into the template
       // so the repair survives across requests. Non-fatal — a write failure must

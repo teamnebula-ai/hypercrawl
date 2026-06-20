@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml, extractPageData } from "@hypercrawl/core";
+import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
 import { buildServerDeps, createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
@@ -193,7 +193,10 @@ async function main(): Promise<void> {
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
       const fetchHtml = async (
         u: string,
-        fopts?: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; actions?: CrawlAction[] },
+        // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
+        // backend/headless selectors) so the GCP serve path threads per-job backend +
+        // headful straight into fetchRenderedHtml instead of silently dropping them.
+        fopts?: FetchOptions,
       ): Promise<string> => {
         if (!gcpProject) return fetchRenderedHtml(u, fopts);
         let domain: string;

@@ -1,0 +1,208 @@
+/**
+ * PuppeteerBackend — the stealth/anti-bot escalation backend.
+ *
+ * Uses `puppeteer-extra` + `puppeteer-extra-plugin-stealth` (the de-facto evasion
+ * stack) for launch + page, and brings the Puppeteer runtime to parity with the
+ * Playwright path on the dimensions Batch 1 covers: proxy (launch `--proxy-server`
+ * + `page.authenticate` for user:pass), authed sessions (`StorageState.cookies` →
+ * `page.setCookie`; `StorageState.origins` → per-origin localStorage seeding via
+ * `evaluateOnNewDocument`), a realistic UA/viewport/headers/locale fingerprint, the
+ * esbuild `__name` eval shim, and the headless flag.
+ *
+ * Crucially, the shared engine pipeline (challenge wait, actions, captcha, content,
+ * proxy feedback) is NOT re-implemented here — it runs unchanged over the returned
+ * page, because Puppeteer's `Page` already satisfies the engine's structural surfaces
+ * (`ActionablePage`/`NavigablePage`/`ChallengePage`/`ResponseEmitter`).
+ */
+
+import puppeteerExtra from "puppeteer-extra";
+import StealthPlugin from "puppeteer-extra-plugin-stealth";
+import type { Browser, Page, CookieParam, Viewport } from "puppeteer";
+import { serverBrowserArgs, DEFAULT_USER_AGENT, type StorageState } from "../browser.js";
+import { parseProxyUrl } from "../proxy.js";
+import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
+
+// `puppeteer-extra` is a plugin host that wraps the base `puppeteer` module. The stealth
+// plugin is registered ONCE at module load for the default (stealth-on) path; when a job
+// asks for stealth:false we launch the bare `puppeteer` module instead so the plugin's
+// evasions are not applied. `use()` is idempotent per plugin name, so a single register
+// is correct and avoids double-application.
+const stealthPuppeteer = puppeteerExtra.use(StealthPlugin());
+// The plain runtime (no stealth plugin) for the stealth:false path. Imported lazily so we
+// only pull it in when a job opts out of stealth.
+type PuppeteerModule = typeof import("puppeteer");
+
+/**
+ * A localStorage origin entry from a Playwright-shaped storageState. Declared locally
+ * (StorageState.origins is `unknown[]`) so the seeding code is type-checked.
+ */
+interface OriginEntry {
+  origin: string;
+  localStorage: Array<{ name: string; value: string }>;
+}
+
+/** Normalize one stored cookie into Puppeteer's CookieParam shape (defensive + lossless). */
+function toCookieParam(raw: unknown): CookieParam | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.name !== "string" || typeof c.value !== "string") return null;
+  const out: CookieParam = { name: c.name, value: c.value };
+  if (typeof c.domain === "string") out.domain = c.domain;
+  if (typeof c.path === "string") out.path = c.path;
+  if (typeof c.secure === "boolean") out.secure = c.secure;
+  if (typeof c.httpOnly === "boolean") out.httpOnly = c.httpOnly;
+  // Playwright uses -1 as the session-cookie sentinel for `expires`; Puppeteer treats an
+  // absent `expires` as a session cookie, so we drop the sentinel rather than forward it.
+  if (typeof c.expires === "number" && c.expires >= 0) out.expires = c.expires;
+  // sameSite casing: Playwright/Puppeteer both use "Strict"|"Lax"|"None" but stored data
+  // may arrive lowercase from other sources — normalize to Puppeteer's CookieSameSite.
+  const ss = normalizeSameSite(c.sameSite);
+  if (ss) out.sameSite = ss;
+  return out;
+}
+
+/** Map any-cased sameSite to Puppeteer's "Strict"|"Lax"|"None" (undefined when unknown). */
+function normalizeSameSite(value: unknown): "Strict" | "Lax" | "None" | undefined {
+  if (typeof value !== "string") return undefined;
+  switch (value.toLowerCase()) {
+    case "strict":
+      return "Strict";
+    case "lax":
+      return "Lax";
+    case "none":
+      return "None";
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Build the per-origin init script that seeds localStorage BEFORE site scripts run.
+ * Kept as a STRING expression (not a TS function passed to evaluate) for the same
+ * bundler-proofing reason as the eval shim: esbuild/tsx rewrite named functions with
+ * `__name` refs that don't exist in the browser. The script guards on `location.origin`
+ * so each origin's entries are written only on the matching origin.
+ */
+function buildLocalStorageInitScript(entry: OriginEntry): string {
+  const payload = JSON.stringify({ origin: entry.origin, items: entry.localStorage });
+  return (
+    `(function(arg){try{` +
+    `if(location.origin!==arg.origin)return;` +
+    `for(var i=0;i<arg.items.length;i++){` +
+    `try{localStorage.setItem(arg.items[i].name,arg.items[i].value);}catch(e){}` +
+    `}}catch(e){}})(${payload})`
+  );
+}
+
+export class PuppeteerBackend implements BrowserBackend {
+  readonly id = "puppeteer" as const;
+
+  async open(spec: OpenPageSpec): Promise<OpenedPage> {
+    const headless = spec.headless ?? true;
+    const stealth = spec.stealth ?? true;
+
+    // Proxy: Puppeteer takes the proxy server as a launch arg (--proxy-server=host:port,
+    // scheme+host+port only); credentials go through page.authenticate, not the arg. We
+    // reuse parseProxyUrl so the host:port + userinfo split matches the Playwright path.
+    const parsedProxy = parseProxyUrl(spec.proxyUrl);
+    const proxyArgs = parsedProxy ? [`--proxy-server=${parsedProxy.server}`] : [];
+
+    // serverBrowserArgs appends --no-sandbox/--disable-dev-shm-usage on the headless
+    // server (HYPERCRAWL_BROWSER_NOSANDBOX), merged with caller launchArgs + the proxy arg.
+    const args = serverBrowserArgs(process.env, [...(spec.launchArgs ?? []), ...proxyArgs]);
+
+    // stealth-on uses puppeteer-extra (plugin registered at module load); stealth-off uses
+    // the bare puppeteer module so the plugin's evasions are not applied.
+    const launcher = stealth ? stealthPuppeteer : ((await import("puppeteer")).default as PuppeteerModule["default"]);
+    const browser = (await launcher.launch({ headless, args })) as Browser;
+
+    try {
+      const page = await browser.newPage();
+
+      // Authenticate to the proxy when the URL carried user:pass (must precede navigation).
+      if (parsedProxy?.username) {
+        await page.authenticate({
+          username: parsedProxy.username,
+          password: parsedProxy.password ?? "",
+        });
+      }
+
+      // Realistic fingerprint: UA, viewport, locale (via Accept-Language), extra headers.
+      await page.setUserAgent(spec.userAgent ?? DEFAULT_USER_AGENT);
+      const viewport: Viewport = spec.viewport ?? { width: 1366, height: 900 };
+      await page.setViewport(viewport);
+      const headers = { ...(spec.extraHTTPHeaders ?? {}) };
+      // Match the Playwright path's default Accept-Language unless the caller overrides it.
+      if (headers["Accept-Language"] === undefined) {
+        const locale = spec.locale ?? "en-US";
+        headers["Accept-Language"] = `${locale},en;q=0.9`;
+      }
+      if (Object.keys(headers).length > 0) {
+        await page.setExtraHTTPHeaders(headers);
+      }
+
+      // esbuild __name identity shim, injected before any navigation so future in-page
+      // `evaluate` with named functions works (parity with the Playwright applyEvalShim).
+      await page.evaluateOnNewDocument(
+        "globalThis.__name=globalThis.__name||function(f){return f};",
+      );
+
+      // Authed session: seed cookies + localStorage from the encrypted store's storageState.
+      await this.seedSession(page, spec.storageState);
+
+      const enginePage = page as unknown as EnginePage;
+      return {
+        page: enginePage,
+        close: async (): Promise<void> => {
+          // Puppeteer has no separate "context" to close on the default browser; closing
+          // the browser tears down the page too (open() launched the browser).
+          await browser.close();
+        },
+      };
+    } catch (err) {
+      // Avoid leaking the browser if setup fails before we hand back close().
+      await browser.close();
+      throw err;
+    }
+  }
+
+  /** Map a Playwright-shaped StorageState onto a Puppeteer page (cookies + localStorage). */
+  private async seedSession(page: Page, storageState?: StorageState): Promise<void> {
+    if (!storageState) return;
+
+    // Cookies → page.setCookie(...cookies). Normalize each entry (sameSite/expires) and
+    // drop any that don't carry the required name/value.
+    const cookies = Array.isArray(storageState.cookies)
+      ? storageState.cookies.map(toCookieParam).filter((c): c is CookieParam => c !== null)
+      : [];
+    if (cookies.length > 0) {
+      await page.setCookie(...cookies);
+    }
+
+    // localStorage origins → a per-origin init script that writes the entries on the
+    // matching origin before site scripts run (parity with Playwright's storageState).
+    const origins = Array.isArray(storageState.origins) ? storageState.origins : [];
+    for (const raw of origins) {
+      if (!raw || typeof raw !== "object") continue;
+      const o = raw as Record<string, unknown>;
+      if (typeof o.origin !== "string" || !Array.isArray(o.localStorage)) continue;
+      const items = o.localStorage
+        .map((e) => (e && typeof e === "object" ? (e as Record<string, unknown>) : null))
+        .filter((e): e is Record<string, unknown> => e !== null)
+        .filter((e) => typeof e.name === "string" && typeof e.value === "string")
+        .map((e) => ({ name: e.name as string, value: e.value as string }));
+      if (items.length === 0) continue;
+      await page.evaluateOnNewDocument(buildLocalStorageInitScript({ origin: o.origin, localStorage: items }));
+    }
+  }
+
+  /** Puppeteer's bundled Chromium path, or null when it can't be resolved/installed. */
+  executablePath(): string | null {
+    try {
+      const p = stealthPuppeteer.executablePath();
+      return p || null;
+    } catch {
+      return null;
+    }
+  }
+}

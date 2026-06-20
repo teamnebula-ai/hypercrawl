@@ -1,0 +1,124 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { existsSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+// Import from ../browser.js FIRST: it anchors the module graph (browser -> registry ->
+// puppeteer -> browser is a cycle; loading browser.js first lets puppeteer.ts finish its class
+// declaration before registry.ts instantiates the singletons, the same order index.ts and every
+// other test use). Importing ./puppeteer.js before ../browser.js trips the cycle's TDZ.
+import { DEFAULT_USER_AGENT, gotoWithFallback } from "../browser.js";
+import { PuppeteerBackend } from "./puppeteer.js";
+
+/**
+ * GATED integration smoke — launches a REAL Puppeteer Chromium (headless AND headful) against
+ * a local HTML fixture and asserts the Batch-1 parity guarantees end-to-end through the real
+ * BrowserBackend seam (no mocks here — this file deliberately does NOT vi.mock puppeteer, so it
+ * sees the real modules). Skipped automatically when Puppeteer's Chromium isn't installed, so CI
+ * without the browser binary stays green; on a dev box with `puppeteer browsers install chrome`
+ * done, it actually drives a window.
+ *
+ * The fixture is served over a real loopback HTTP server (127.0.0.1) rather than file:// so a
+ * domain-scoped cookie (the exact shape a Playwright storageState carries — name/value/domain/
+ * path) actually attaches and is readable via document.cookie. file:// pages reject host cookies,
+ * and the backend's StorageState->setCookie normalizer maps `domain` (not a `url` field), so a
+ * real http origin is what exercises the seeding path faithfully.
+ *
+ * Asserted (per the design's "Integration smoke (gated)"):
+ *   - stealth is active: the headless `navigator.webdriver` tell is neutralized.
+ *     (puppeteer-extra-plugin-stealth masks it: bare Puppeteer reports `true`; the plugin
+ *     reports `false`/`undefined`. We assert it's NOT the `true` headless tell.)
+ *   - the realistic desktop-Chrome UA is presented (not HeadlessChrome).
+ *   - cookie seeding lands (a seeded domain cookie is readable as document.cookie).
+ *   - page.content() returns the fixture HTML.
+ */
+
+// Detect a real, installed Puppeteer Chromium without launching: resolve the executable path and
+// confirm the binary file exists. Wrapped so a resolution throw counts as "not installed".
+function puppeteerInstalled(): boolean {
+  try {
+    const p = new PuppeteerBackend().executablePath();
+    return !!p && existsSync(p);
+  } catch {
+    return false;
+  }
+}
+
+const INSTALLED = puppeteerInstalled();
+
+// A self-describing fixture that prints navigator.webdriver, the UA, and document.cookie into the
+// DOM so a single page.content() read after load lets us assert all four guarantees at once.
+const FIXTURE_HTML = `<!doctype html><html><body>
+  <div id="marker">FIXTURE_OK</div>
+  <div id="wd"></div>
+  <div id="ua"></div>
+  <div id="cookie"></div>
+  <script>
+    document.getElementById('wd').textContent = 'wd=' + String(navigator.webdriver);
+    document.getElementById('ua').textContent = 'ua=' + navigator.userAgent;
+    document.getElementById('cookie').textContent = 'cookie=' + document.cookie;
+  </script>
+</body></html>`;
+
+let server: Server;
+let origin = "";
+
+beforeAll(async () => {
+  if (!INSTALLED) return;
+  server = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(FIXTURE_HTML);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  origin = `http://127.0.0.1:${port}`;
+});
+
+afterAll(async () => {
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+describe.skipIf(!INSTALLED)("PuppeteerBackend real smoke (headless + headful)", () => {
+  for (const headless of [true, false] as const) {
+    it(
+      `launches ${headless ? "headless" : "headful"}, stealth active, realistic UA, cookie seeded, content captured`,
+      async () => {
+        const url = `${origin}/`;
+        const backend = new PuppeteerBackend();
+        const { page, close } = await backend.open({
+          headless,
+          // Seed via the Playwright-storageState cookie shape (name/value/domain/path) so the
+          // backend's toCookieParam normalizer maps it onto page.setCookie and it attaches to the
+          // 127.0.0.1 origin — readable back as document.cookie on the fixture.
+          storageState: {
+            cookies: [
+              { name: "smoke_sid", value: "seeded123", domain: "127.0.0.1", path: "/" },
+            ],
+            origins: [],
+          },
+        });
+        try {
+          await gotoWithFallback(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
+          const html = await page.content();
+
+          // (4) page.content() returns the fixture HTML.
+          expect(html).toContain("FIXTURE_OK");
+
+          // (1) Stealth active: the headless webdriver tell is neutralized. Bare Puppeteer would
+          // render "wd=true"; the stealth plugin masks it to false/undefined. Assert NOT the tell.
+          expect(html).toContain("wd=");
+          expect(html).not.toContain("wd=true");
+
+          // (2) Realistic desktop-Chrome UA, not HeadlessChrome.
+          expect(html).toContain(`ua=${DEFAULT_USER_AGENT}`);
+          expect(html).not.toMatch(/ua=[^<]*Headless/i);
+
+          // (3) Cookie seeding landed (readable from document.cookie on the fixture).
+          expect(html).toContain("smoke_sid=seeded123");
+        } finally {
+          await close();
+        }
+      },
+      60000,
+    );
+  }
+});
