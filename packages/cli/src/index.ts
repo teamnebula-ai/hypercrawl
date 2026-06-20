@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml } from "@hypercrawl/core";
+import { fetchRenderedHtml, extractPageData } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
 import { buildServerDeps, createServer } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
@@ -257,7 +257,68 @@ async function main(): Promise<void> {
           { verify: firebaseVerifier(gcpProject ?? ""), disabled: authDisabled },
           mcpHandler,
         );
+        // Optional shared-secret for the REST shim (the plain-HTTP `/crawl` route
+        // below, used by non-MCP clients like the cliqk apply driver). When set,
+        // require `Authorization: Bearer <token>`; when unset, the loopback/local
+        // dev case is open (same spirit as HYPERCRAWL_AUTH_DISABLED).
+        const restToken = process.env.HYPERCRAWL_REST_TOKEN ?? "";
         const httpServer = http.createServer((req, res) => {
+          // Lightweight health probe (readiness for the apply driver / ops).
+          if (req.method === "GET" && (req.url === "/health" || req.url === "/healthz")) {
+            res.statusCode = 200;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({ ok: true }));
+            return;
+          }
+          // REST crawl shim: `POST /crawl { url, waitUntil?, actions?, format? }`
+          // -> `{ html, markdown }`. Mirrors the hypercrawl_crawl MCP tool but over
+          // plain REST so the cliqk brand-deal apply driver can drive a page
+          // (fill/click) and read it back without speaking MCP JSON-RPC.
+          if (req.method === "POST" && (req.url === "/crawl" || (req.url ?? "").startsWith("/crawl?"))) {
+            let crawlBody = "";
+            req.on("data", (chunk) => { crawlBody += chunk; });
+            req.on("end", async () => {
+              try {
+                if (restToken) {
+                  const auth = (req.headers["authorization"] as string | undefined) ?? "";
+                  if (auth !== `Bearer ${restToken}`) {
+                    res.statusCode = 401;
+                    res.setHeader("content-type", "application/json");
+                    res.end(JSON.stringify({ error: "unauthorized" }));
+                    return;
+                  }
+                }
+                const input = (crawlBody ? JSON.parse(crawlBody) : {}) as {
+                  url?: string;
+                  waitUntil?: "load" | "domcontentloaded" | "networkidle";
+                  actions?: CrawlAction[];
+                  format?: "html" | "markdown";
+                };
+                if (!input.url) {
+                  res.statusCode = 400;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "url is required" }));
+                  return;
+                }
+                const html = await fetchHtml(input.url, {
+                  ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+                  ...(input.actions ? { actions: input.actions } : {}),
+                });
+                const { markdown } = extractPageData(html);
+                res.statusCode = 200;
+                res.setHeader("content-type", "application/json");
+                res.end(JSON.stringify({ html, markdown }));
+              } catch (err) {
+                if (!res.headersSent) {
+                  res.statusCode = 500;
+                  res.setHeader("content-type", "application/json");
+                }
+                const message = err instanceof Error ? err.message : String(err);
+                try { res.end(JSON.stringify({ error: message })); } catch { /* already ended */ }
+              }
+            });
+            return;
+          }
           let body = "";
           req.on("data", (chunk) => { body += chunk; });
           req.on("end", async () => {
@@ -278,7 +339,9 @@ async function main(): Promise<void> {
           });
         });
         httpServer.listen(serveOpts.httpPort, serveOpts.httpHost, () => {
-          console.error(`hypercrawl HTTP MCP listening on http://${serveOpts.httpHost}:${serveOpts.httpPort}/mcp`);
+          const origin = `http://${serveOpts.httpHost}:${serveOpts.httpPort}`;
+          console.error(`hypercrawl HTTP MCP listening on ${origin}/mcp`);
+          console.error(`hypercrawl REST crawl shim on POST ${origin}/crawl (health: GET ${origin}/health)`);
         });
         return;
       }
