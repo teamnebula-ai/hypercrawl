@@ -9,7 +9,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
-import { createServer } from "./index.js";
+import { createServer, buildApplyConfig } from "./index.js";
 
 const T = "local";
 // The suite drives the server against a real registry (Postgres/testcontainers);
@@ -653,5 +653,53 @@ describe.skipIf(!RUN)("createServer", () => {
     // The driver enum is advertised (dom|vision), like the agent tool.
     const driverProp = props!.driver as { enum?: string[] } | undefined;
     expect(driverProp?.enum).toEqual(expect.arrayContaining(["dom", "vision"]));
+  });
+});
+
+// buildApplyConfig — the shared confirm-threading helper used by BOTH the hypercrawl_apply
+// MCP tool and the REST `POST /apply` route (Batch 5). Pure; no registry/container needed.
+// This is the load-bearing safety unit at the config-build layer: no caller surface may default
+// `confirm` to true, and an omitted confirm must stay omitted (=> the orchestrator's dry-run).
+describe("buildApplyConfig — shared apply config (verbatim confirm threading)", () => {
+  const profile = { fields: { fullName: "A", email: "a@b.co" } };
+
+  it("omits confirm entirely when the caller did not supply it (dry-run default preserved)", () => {
+    const cfg = buildApplyConfig({ url: "https://x.test/apply", profile });
+    expect(cfg.url).toBe("https://x.test/apply");
+    expect(cfg.profile).toBe(profile);
+    expect("confirm" in cfg).toBe(false); // never injected → orchestrator defaults to dry-run
+  });
+
+  it("forwards confirm:false verbatim (still dry-run, never true)", () => {
+    const cfg = buildApplyConfig({ url: "https://x.test/apply", profile, confirm: false });
+    expect(cfg.confirm).toBe(false);
+  });
+
+  it("forwards confirm:true verbatim (the ONLY way a real submit can be requested)", () => {
+    const cfg = buildApplyConfig({ url: "https://x.test/apply", profile, confirm: true });
+    expect(cfg.confirm).toBe(true);
+  });
+
+  it("threads engine/context/budget options only when present", () => {
+    const cfg = buildApplyConfig({
+      url: "https://x.test/apply",
+      profile,
+      context: "be concise",
+      backend: "puppeteer",
+      headless: false,
+      driver: "vision",
+      maxSteps: 12,
+      maxUsd: 0.5,
+    });
+    expect(cfg).toMatchObject({
+      context: "be concise",
+      backend: "puppeteer",
+      headless: false,
+      driver: "vision",
+      maxSteps: 12,
+      maxUsd: 0.5,
+    });
+    // omitted optionals are absent, not undefined-valued
+    expect("storageState" in cfg).toBe(false);
   });
 });

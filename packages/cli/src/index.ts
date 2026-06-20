@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig } from "@hypercrawl/mcp-server";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
@@ -322,6 +322,58 @@ async function main(): Promise<void> {
             });
             return;
           }
+          // REST apply route: `POST /apply { url, profile, confirm?, context?, backend?, headless?,
+          // driver?, storageState?, maxSteps?, maxUsd? }` -> the dry-run PREVIEW (default) or the
+          // submission result. Mirrors the hypercrawl_apply MCP tool over plain REST so the cliqk
+          // creator-outbound apply driver can execute an application without speaking MCP JSON-RPC.
+          // SAFETY: `confirm` is threaded VERBATIM via buildApplyConfig — a real submit fires ONLY
+          // on confirm:true; omitted => dry-run. The gate lives in the orchestrator core, not here.
+          if (req.method === "POST" && (req.url === "/apply" || (req.url ?? "").startsWith("/apply?"))) {
+            let applyBody = "";
+            req.on("data", (chunk) => { applyBody += chunk; });
+            req.on("end", async () => {
+              try {
+                if (restToken) {
+                  const auth = (req.headers["authorization"] as string | undefined) ?? "";
+                  if (auth !== `Bearer ${restToken}`) {
+                    res.statusCode = 401;
+                    res.setHeader("content-type", "application/json");
+                    res.end(JSON.stringify({ error: "unauthorized" }));
+                    return;
+                  }
+                }
+                const input = (applyBody ? JSON.parse(applyBody) : {}) as Partial<
+                  Parameters<typeof buildApplyConfig>[0]
+                >;
+                if (!input.url || typeof input.url !== "string") {
+                  res.statusCode = 400;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "url is required" }));
+                  return;
+                }
+                if (!input.profile || typeof input.profile !== "object") {
+                  res.statusCode = 400;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "profile is required (CreatorProfile { fields, answers? })" }));
+                  return;
+                }
+                const result = await defaultExecuteApplication(
+                  buildApplyConfig(input as Parameters<typeof buildApplyConfig>[0]),
+                );
+                res.statusCode = 200;
+                res.setHeader("content-type", "application/json");
+                res.end(JSON.stringify(result));
+              } catch (err) {
+                if (!res.headersSent) {
+                  res.statusCode = 500;
+                  res.setHeader("content-type", "application/json");
+                }
+                const message = err instanceof Error ? err.message : String(err);
+                try { res.end(JSON.stringify({ error: message })); } catch { /* already ended */ }
+              }
+            });
+            return;
+          }
           let body = "";
           req.on("data", (chunk) => { body += chunk; });
           req.on("end", async () => {
@@ -345,6 +397,7 @@ async function main(): Promise<void> {
           const origin = `http://${serveOpts.httpHost}:${serveOpts.httpPort}`;
           console.error(`hypercrawl HTTP MCP listening on ${origin}/mcp`);
           console.error(`hypercrawl REST crawl shim on POST ${origin}/crawl (health: GET ${origin}/health)`);
+          console.error(`hypercrawl REST apply route on POST ${origin}/apply (dry-run unless confirm:true)`);
         });
         return;
       }

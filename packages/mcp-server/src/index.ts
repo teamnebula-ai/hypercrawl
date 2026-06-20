@@ -222,7 +222,7 @@ async function defaultRunAgent(
  * (`deps.executeApplication`) keeps the plain `(config) => result` signature — the runtime/
  * browser wiring only matters on this real path, which actually opens a browser.
  */
-async function defaultExecuteApplication(
+export async function defaultExecuteApplication(
   config: ExecuteApplicationConfig,
 ): Promise<ExecuteApplicationResult> {
   const backend = config.backend ?? "playwright";
@@ -269,6 +269,45 @@ async function defaultExecuteApplication(
     },
   };
   return executeApplicationReal(config, runtime);
+}
+
+/** Raw apply input shared by the `hypercrawl_apply` MCP tool and the REST `POST /apply` route. */
+export interface ApplyInput {
+  url: string;
+  profile: CreatorProfile;
+  context?: ExecuteApplicationConfig["context"];
+  confirm?: ExecuteApplicationConfig["confirm"];
+  backend?: ExecuteApplicationConfig["backend"];
+  headless?: ExecuteApplicationConfig["headless"];
+  driver?: ExecuteApplicationConfig["driver"];
+  storageState?: unknown;
+  maxSteps?: ExecuteApplicationConfig["maxSteps"];
+  maxUsd?: ExecuteApplicationConfig["maxUsd"];
+}
+
+/**
+ * Build the orchestrator config from raw apply input, threading `confirm` VERBATIM.
+ * Shared by the `hypercrawl_apply` MCP tool and the REST `POST /apply` route so the
+ * confirm-gate plumbing lives in EXACTLY ONE place: `confirm` is forwarded ONLY when the
+ * caller supplied it (omitted => the orchestrator's dry-run default). No caller surface can
+ * default it to true — the gate itself lives in the orchestrator core (`runExecuteApplication`),
+ * which submits ONLY on `confirm === true`.
+ */
+export function buildApplyConfig(input: ApplyInput): ExecuteApplicationConfig {
+  return {
+    url: input.url,
+    profile: input.profile,
+    ...(input.context !== undefined ? { context: input.context } : {}),
+    ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+    ...(input.backend !== undefined ? { backend: input.backend } : {}),
+    ...(input.headless !== undefined ? { headless: input.headless } : {}),
+    ...(input.driver !== undefined ? { driver: input.driver } : {}),
+    ...(input.storageState !== undefined
+      ? { storageState: input.storageState as ExecuteApplicationConfig["storageState"] }
+      : {}),
+    ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
+    ...(input.maxUsd !== undefined ? { maxUsd: input.maxUsd } : {}),
+  };
 }
 
 // zod mirror of core's CrawlAction, so MCP callers can drive SPA/search portals.
@@ -680,20 +719,18 @@ export function createServer(deps: ServerDeps): McpServer {
       // honors it lives in the orchestrator core, never here. We pass confirm ONLY when the
       // caller supplied it (omitted => the orchestrator's dry-run default), so there is no place
       // the MCP layer can accidentally default it to true.
-      const applyConfig: ExecuteApplicationConfig = {
+      const applyConfig: ExecuteApplicationConfig = buildApplyConfig({
         url,
         profile: profile as CreatorProfile,
-        ...(context !== undefined ? { context } : {}),
-        ...(confirm !== undefined ? { confirm } : {}),
-        ...(backend !== undefined ? { backend } : {}),
-        ...(headless !== undefined ? { headless } : {}),
-        ...(driver !== undefined ? { driver } : {}),
-        ...(storageState !== undefined
-          ? { storageState: storageState as unknown as ExecuteApplicationConfig["storageState"] }
-          : {}),
-        ...(maxSteps !== undefined ? { maxSteps } : {}),
-        ...(maxUsd !== undefined ? { maxUsd } : {}),
-      };
+        context,
+        confirm,
+        backend,
+        headless,
+        driver,
+        storageState,
+        maxSteps,
+        maxUsd,
+      });
 
       // Injected executeApplication (tests) takes only config; the real default path opens a
       // page on the selected backend, drives it, runs the gate, and always closes it.
