@@ -45,6 +45,13 @@ function puppeteerInstalled(): boolean {
 
 const INSTALLED = puppeteerInstalled();
 
+// Headful Chromium needs a real display server. On Linux that means an X server (or xvfb) — i.e.
+// DISPLAY must be set; without it Puppeteer throws "Missing X server to start the headful browser".
+// macOS/Windows have native windowing and don't need DISPLAY. So the headful iteration is gated on
+// display availability the same way the suite is gated on INSTALLED: a headless-CI box (no DISPLAY)
+// skips it instead of failing on an environment it can't satisfy. The headless case always runs.
+const HEADFUL_OK = process.platform !== "linux" || !!process.env.DISPLAY;
+
 // A self-describing fixture that prints navigator.webdriver, the UA, and document.cookie into the
 // DOM so a single page.content() read after load lets us assert all four guarantees at once.
 const FIXTURE_HTML = `<!doctype html><html><body>
@@ -79,7 +86,9 @@ afterAll(async () => {
 
 describe.skipIf(!INSTALLED)("PuppeteerBackend real smoke (headless + headful)", () => {
   for (const headless of [true, false] as const) {
-    it(
+    // Headful needs a display server; skip that single case (not the whole suite) when none exists.
+    const runner = headless ? it : it.skipIf(!HEADFUL_OK);
+    runner(
       `launches ${headless ? "headless" : "headful"}, stealth active, realistic UA, cookie seeded, content captured`,
       async () => {
         const url = `${origin}/`;
