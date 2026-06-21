@@ -12,7 +12,23 @@ export function htmlToMarkdown(html: string): string {
   $("form").each((_, el) => {
     $(el).replaceWith($(el).contents());
   });
-  const body = $("main").html() ?? $("article").html() ?? $("body").html() ?? $.root().html() ?? "";
+  const body =
+    collectTopLevel($, "main") ?? collectTopLevel($, "article") ?? $("body").html() ?? $.root().html() ?? "";
   const td = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
   return td.turndown(body).trim();
+}
+
+/**
+ * Serialize EVERY top-level element matching `selector`, joined as one HTML string.
+ * cheerio's `$(sel).html()` only returns the FIRST match's inner HTML, so a listing
+ * page that repeats `<article>` (or, rarely, `<main>`) with no single wrapper would
+ * lose all but the first region. We keep only outermost matches — an element nested
+ * inside another match is already contained in that parent's serialization, so
+ * including it again would duplicate content. Returns null when nothing matches.
+ */
+function collectTopLevel($: cheerio.CheerioAPI, selector: string): string | null {
+  const els = $(selector).toArray();
+  if (els.length === 0) return null;
+  const top = els.filter((el) => !els.some((other) => other !== el && cheerio.contains(other, el)));
+  return top.map((el) => $.html(el)).join("\n");
 }
