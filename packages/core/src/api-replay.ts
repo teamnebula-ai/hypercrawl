@@ -44,11 +44,24 @@ export async function replayApi(
     };
     if (req.body !== undefined) init.body = req.body;
 
-    const res = await fetchImpl(req.url, init);
-    const data: unknown = await res.json();
-    return { ok: res.ok, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: null };
+    let res: Response;
+    try {
+      res = await fetchImpl(req.url, init);
+    } catch {
+      // No HTTP response at all (network down, DNS failure, abort/timeout). status 0
+      // marks "never reached the server", distinct from an HTTP error response below.
+      return { ok: false, status: 0, data: null };
+    }
+
+    // We have a real response — preserve its status even when the body isn't JSON
+    // (e.g. a 403/HTML block page), so a block-aware caller can distinguish an HTTP
+    // error from a network failure.
+    try {
+      const data: unknown = await res.json();
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      return { ok: res.ok, status: res.status, data: null };
+    }
   } finally {
     clearTimeout(timer);
   }
