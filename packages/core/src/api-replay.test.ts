@@ -50,7 +50,7 @@ describe("replayApi", () => {
     expect(sentCookie).toBe("session=stale-from-capture");
   });
 
-  it("returns ok:false,status:0 when fetch throws", async () => {
+  it("returns ok:false,status:0 only when fetch throws (no HTTP response)", async () => {
     const fetchImpl = (async () => {
       throw new Error("network down");
     }) as unknown as typeof fetch;
@@ -59,12 +59,33 @@ describe("replayApi", () => {
     expect(result).toEqual({ ok: false, status: 0, data: null });
   });
 
-  it("returns ok:false,status:0 when the body is not valid JSON", async () => {
+  it("preserves the real HTTP status when a 2xx body is not valid JSON", async () => {
     const fetchImpl = (async () =>
       new Response("<html>not json</html>", { status: 200 })) as unknown as typeof fetch;
 
     const result = await replayApi(req, { fetchImpl });
-    expect(result).toEqual({ ok: false, status: 0, data: null });
+    // The server answered fine (200); the body just wasn't JSON, so data is null but
+    // the status is preserved rather than collapsed to the network-down sentinel (0).
+    expect(result).toEqual({ ok: true, status: 200, data: null });
+  });
+
+  it("preserves a 403 status for an HTML block page so it is distinct from a network failure", async () => {
+    const blockPage = (async () =>
+      new Response("<html><body>Access Denied</body></html>", {
+        status: 403,
+      })) as unknown as typeof fetch;
+    const networkDown = (async () => {
+      throw new Error("ECONNRESET");
+    }) as unknown as typeof fetch;
+
+    const blocked = await replayApi(req, { fetchImpl: blockPage });
+    const down = await replayApi(req, { fetchImpl: networkDown });
+
+    // A block page (403 + HTML) and a network failure both yield no data, but only the
+    // former carries a real status — block-aware escalation can tell them apart.
+    expect(blocked).toEqual({ ok: false, status: 403, data: null });
+    expect(down).toEqual({ ok: false, status: 0, data: null });
+    expect(blocked.status).not.toBe(down.status);
   });
 
   it("reflects a non-ok status from the response", async () => {
