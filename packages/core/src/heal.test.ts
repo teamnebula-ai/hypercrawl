@@ -156,4 +156,41 @@ describe("healSelector", () => {
     });
     expect(r).toBeNull();
   });
+
+  it("does not crash on Tailwind-style class tokens with ':' or '/'", () => {
+    // A recovered element whose only classes are Tailwind utilities. Building a
+    // class selector verbatim (`button.md:flex...`) makes cheerio throw
+    // "Unknown pseudo-class :flex", which previously propagated out of heal and
+    // crashed the whole cascade. The unselectable tokens must be dropped, never
+    // baked into the returned selector (resolveSelector would throw on them too).
+    const $ = cheerio.load(
+      `<form><button class="md:flex w-1/2 hover:bg-blue">Save changes</button></form>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "button.submit" },
+      textHint: "Save changes",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    // The selector must be valid — usable by resolveSelector without throwing.
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).text()).toContain("Save changes");
+    // No raw Tailwind ':' / unescaped '/' leaked into the stored selector.
+    expect(r!.selector).not.toMatch(/[:/]/);
+  });
+
+  it("keeps only the CSS-safe class tokens when building a class selector", () => {
+    // Mixed classes: a semantic hook ('price') plus Tailwind noise. The safe
+    // token is usable and unique, so it should be preferred over the bare tag.
+    const $ = cheerio.load(
+      `<main><span class="text-2xl md:block price">$19.99</span><span class="text-2xl md:block">other</span></main>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "span.cost" },
+      textHint: "$19.99",
+    });
+    expect(r).not.toBeNull();
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).text()).toContain("$19.99");
+  });
 });

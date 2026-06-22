@@ -172,6 +172,13 @@ function attr(el: Element, name: string): string | undefined {
   return v && v.length ? v : undefined;
 }
 
+// A class token safe to drop into a bare `.token` selector: a CSS identifier
+// (letter/underscore/hyphen start, then word chars/hyphens) with no `:` or `/`
+// that css-select would mis-parse. Excludes Tailwind utilities like `md:flex`.
+function isSafeClassToken(token: string): boolean {
+  return /^-?[A-Za-z_][A-Za-z0-9_-]*$/.test(token);
+}
+
 // Build a stable selector for a recovered element. Mirrors Ghost's f() helper:
 // prefer #id, then data-* hooks, then aria-label, then a unique class selector,
 // else the bare tag.
@@ -185,7 +192,12 @@ function buildSelector($: CheerioAPI, el: Element): string {
   if (dataId) return `${tag}[data-id="${dataId}"]`;
   const aria = attr(el, "aria-label");
   if (aria) return `${tag}[aria-label="${aria}"]`;
-  const cls = (attr(el, "class") ?? "").trim().split(/\s+/).filter(Boolean);
+  // Only class tokens that are bare CSS identifiers are usable in a `.class`
+  // selector. Tailwind-style utilities (`md:flex`, `w-1/2`, `hover:bg-blue`)
+  // carry `:` / `/`, which css-select reads as a pseudo-class / combinator and
+  // THROWS on (`Unknown pseudo-class :flex`) — crashing the heal cascade here and
+  // the stored selector later in resolveSelector. Drop them; never bake one in.
+  const cls = (attr(el, "class") ?? "").trim().split(/\s+/).filter(isSafeClassToken);
   if (cls.length) {
     const sel = `${tag}.${cls.join(".")}`;
     if ($(sel).length === 1) return sel;
