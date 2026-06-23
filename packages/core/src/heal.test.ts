@@ -9,6 +9,7 @@ import {
   scoreCandidate,
   healSelector,
 } from "./heal.js";
+import { resolveSelector } from "./selector.js";
 
 describe("djb2", () => {
   it("returns a stable known 8-hex digest", () => {
@@ -213,6 +214,37 @@ describe("healSelector", () => {
     expect(() => $(r!.selector)).not.toThrow();
     expect($(r!.selector).text()).toContain("Buy now");
     expect($(r!.selector).attr("data-testid")).toBe('buy-"deluxe"');
+  });
+
+  it("does not crash building a class selector for a namespaced/colon tag", () => {
+    // The recovered element is a custom/namespaced element whose tag name itself
+    // contains a ':' (e.g. `<my:widget>`), carrying only a class hook. With a
+    // class-only primary selector the base tag is '*', so this element is a
+    // candidate, and the fingerprint route selects it (highest score). buildSelector
+    // then forms `my:widget.card`, which cheerio reads as `my` + pseudo-class
+    // `:widget` and THROWS "Unknown pseudo-class :widget" at the `$(sel).length`
+    // uniqueness check — propagating out and crashing the whole heal cascade. The
+    // build must survive (fall back to the bare tag) rather than blow up.
+    const $ = cheerio.load(
+      `<section><my:widget class="card">Featured deal</my:widget></section>`,
+    );
+    const target = $("section").children().get(0) as Element;
+    const fp = fingerprintString(computeFingerprint($, target));
+    let r: ReturnType<typeof healSelector>;
+    expect(() => {
+      r = healSelector($, { primary: { selector: ".card" }, fingerprint: fp });
+    }).not.toThrow();
+    expect(r!).not.toBeNull();
+    expect(r!.strategy).toBe("by_fingerprint");
+    // The healed selector is now replay-safe: resolveSelector consumes it
+    // without throwing (it just doesn't match the pathological tag), so a
+    // promoted-then-replayed colon-tag selector can't crash the extract path.
+    expect(() =>
+      resolveSelector($, {
+        primary: { method: "by_context", selector: r!.selector, confidence: r!.confidence },
+        fallbacks: [],
+      }),
+    ).not.toThrow();
   });
 
   it("keeps only the CSS-safe class tokens when building a class selector", () => {
