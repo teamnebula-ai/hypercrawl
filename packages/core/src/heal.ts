@@ -172,6 +172,16 @@ function attr(el: Element, name: string): string | undefined {
   return v && v.length ? v : undefined;
 }
 
+// Escape a value for embedding inside a double-quoted CSS attribute selector
+// (`[attr="<value>"]`). A raw `"` (or `\`) in the value terminates the quoted
+// string early — cheerio/css-select then throws "Attribute selector didn't
+// terminate", which would crash the heal cascade here AND resolveSelector at
+// replay (neither has a try/catch) if such a selector were promoted into a
+// template. Backslash first, then the quote, per CSS string-escaping rules.
+function escapeAttrValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
 // A class token safe to drop into a bare `.token` selector: a CSS identifier
 // (letter/underscore/hyphen start, then word chars/hyphens) with no `:` or `/`
 // that css-select would mis-parse. Excludes Tailwind utilities like `md:flex`.
@@ -187,11 +197,11 @@ function buildSelector($: CheerioAPI, el: Element): string {
   const id = attr(el, "id");
   if (id) return `#${id}`;
   const testid = attr(el, "data-testid");
-  if (testid) return `${tag}[data-testid="${testid}"]`;
+  if (testid) return `${tag}[data-testid="${escapeAttrValue(testid)}"]`;
   const dataId = attr(el, "data-id");
-  if (dataId) return `${tag}[data-id="${dataId}"]`;
+  if (dataId) return `${tag}[data-id="${escapeAttrValue(dataId)}"]`;
   const aria = attr(el, "aria-label");
-  if (aria) return `${tag}[aria-label="${aria}"]`;
+  if (aria) return `${tag}[aria-label="${escapeAttrValue(aria)}"]`;
   // Only class tokens that are bare CSS identifiers are usable in a `.class`
   // selector. Tailwind-style utilities (`md:flex`, `w-1/2`, `hover:bg-blue`)
   // carry `:` / `/`, which css-select reads as a pseudo-class / combinator and

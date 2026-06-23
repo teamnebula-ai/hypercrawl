@@ -179,6 +179,42 @@ describe("healSelector", () => {
     expect(r!.selector).not.toMatch(/[:/]/);
   });
 
+  it("escapes a double quote in an aria-label so the healed selector is valid", () => {
+    // The recovered element's aria-label contains a `"`. Interpolating it raw
+    // into `[aria-label="..."]` terminates the attribute string early, so cheerio
+    // throws "Attribute selector didn't terminate" — which would crash
+    // resolveSelector at replay (no try/catch there) if such a selector were ever
+    // promoted into a template. The value must be escaped so the selector is
+    // well-formed and still matches the element.
+    const $ = cheerio.load(
+      `<nav><a aria-label='Search "all" products'>find</a></nav>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "a.search" },
+      ariaHint: "search",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("aria_fuzzy");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).attr("aria-label")).toBe('Search "all" products');
+  });
+
+  it("escapes a double quote in a data-testid value", () => {
+    // Same hazard on the data-testid hook (preferred over a class selector).
+    const $ = cheerio.load(
+      `<div><button data-testid='buy-"deluxe"'>Buy now</button></div>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "button.buy" },
+      textHint: "Buy now",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).text()).toContain("Buy now");
+    expect($(r!.selector).attr("data-testid")).toBe('buy-"deluxe"');
+  });
+
   it("keeps only the CSS-safe class tokens when building a class selector", () => {
     // Mixed classes: a semantic hook ('price') plus Tailwind noise. The safe
     // token is usable and unique, so it should be preferred over the bare tag.
