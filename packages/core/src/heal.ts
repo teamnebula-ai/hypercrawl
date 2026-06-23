@@ -172,6 +172,18 @@ function attr(el: Element, name: string): string | undefined {
   return v && v.length ? v : undefined;
 }
 
+// Count matches for a candidate selector, treating a malformed selector (which
+// cheerio/css-select THROWS on) as zero. Mirrors selector.ts's resolve-side
+// guard so buildSelector never crashes the heal cascade on a tag/value shape we
+// failed to anticipate.
+function uniqueMatchCount($: CheerioAPI, selector: string): number {
+  try {
+    return $(selector).length;
+  } catch {
+    return 0;
+  }
+}
+
 // Escape a value for embedding inside a double-quoted CSS attribute selector
 // (`[attr="<value>"]`). A raw `"` (or `\`) in the value terminates the quoted
 // string early — cheerio/css-select then throws "Attribute selector didn't
@@ -210,7 +222,12 @@ function buildSelector($: CheerioAPI, el: Element): string {
   const cls = (attr(el, "class") ?? "").trim().split(/\s+/).filter(isSafeClassToken);
   if (cls.length) {
     const sel = `${tag}.${cls.join(".")}`;
-    if ($(sel).length === 1) return sel;
+    // The class tokens are CSS-safe, but `tag` is the element's raw tag name —
+    // a custom/namespaced element (`<my:widget>`) yields `my:widget.card`, which
+    // css-select reads as a pseudo-class and THROWS at the uniqueness check,
+    // crashing the cascade. Treat a throw as "not a usable selector" and fall
+    // through to the bare tag rather than propagating.
+    if (uniqueMatchCount($, sel) === 1) return sel;
   }
   return tag;
 }
