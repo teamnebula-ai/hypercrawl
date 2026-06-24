@@ -194,6 +194,57 @@ function escapeAttrValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
+// Serialize a string as a CSS identifier, per the CSSOM `CSS.escape` algorithm
+// (https://drafts.csswg.org/cssom/#serialize-an-identifier). buildSelector drops
+// the element's raw id (`#${id}`) and raw tag name (`${tag}[...]`, `${tag}.cls`,
+// bare `${tag}`) straight into selectors — but those identifiers can carry CSS
+// metacharacters that css-select mis-parses or THROWS on: a JSF/PrimeFaces id like
+// `form:results:0:link` (`:results` read as a pseudo-class), an auto-generated
+// numeric id like `42` (a CSS ident can't start with a digit), or a namespaced
+// custom-element tag like `my:widget`. Escaping makes every emitted identifier a
+// valid CSS ident, so the healed selector both survives the cascade AND actually
+// resolves at replay (in cheerio AND a real browser — the output matches the
+// browser's native `CSS.escape`). For ordinary identifiers (`div`, `amt`,
+// `product-card`) it is a no-op.
+function cssEscapeIdent(value: string): string {
+  let out = "";
+  const len = value.length;
+  const firstCode = value.charCodeAt(0);
+  for (let i = 0; i < len; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x0000) {
+      out += "�"; // NULL → U+FFFD REPLACEMENT CHARACTER
+      continue;
+    }
+    if (
+      (c >= 0x0001 && c <= 0x001f) ||
+      c === 0x007f ||
+      (i === 0 && c >= 0x0030 && c <= 0x0039) || // leading digit
+      (i === 1 && c >= 0x0030 && c <= 0x0039 && firstCode === 0x002d) // digit after a leading '-'
+    ) {
+      out += "\\" + c.toString(16) + " "; // hex escape, space-terminated
+      continue;
+    }
+    if (i === 0 && c === 0x002d && len === 1) {
+      out += "\\" + value.charAt(i); // a lone '-'
+      continue;
+    }
+    if (
+      c >= 0x0080 ||
+      c === 0x002d || // -
+      c === 0x005f || // _
+      (c >= 0x0030 && c <= 0x0039) || // 0-9
+      (c >= 0x0041 && c <= 0x005a) || // A-Z
+      (c >= 0x0061 && c <= 0x007a) // a-z
+    ) {
+      out += value.charAt(i);
+      continue;
+    }
+    out += "\\" + value.charAt(i); // any other char → backslash-escape
+  }
+  return out;
+}
+
 // A class token safe to drop into a bare `.token` selector: a CSS identifier
 // (letter/underscore/hyphen start, then word chars/hyphens) with no `:` or `/`
 // that css-select would mis-parse. Excludes Tailwind utilities like `md:flex`.
@@ -206,14 +257,18 @@ function isSafeClassToken(token: string): boolean {
 // else the bare tag.
 function buildSelector($: CheerioAPI, el: Element): string {
   const tag = tagOf(el);
+  // The tag name is dropped into every type-selector position below; a namespaced
+  // custom element (`<my:widget>`) would otherwise emit `my:widget...`, which
+  // css-select reads as a pseudo-class and throws on. Escape it once up front.
+  const escTag = cssEscapeIdent(tag);
   const id = attr(el, "id");
-  if (id) return `#${id}`;
+  if (id) return `#${cssEscapeIdent(id)}`;
   const testid = attr(el, "data-testid");
-  if (testid) return `${tag}[data-testid="${escapeAttrValue(testid)}"]`;
+  if (testid) return `${escTag}[data-testid="${escapeAttrValue(testid)}"]`;
   const dataId = attr(el, "data-id");
-  if (dataId) return `${tag}[data-id="${escapeAttrValue(dataId)}"]`;
+  if (dataId) return `${escTag}[data-id="${escapeAttrValue(dataId)}"]`;
   const aria = attr(el, "aria-label");
-  if (aria) return `${tag}[aria-label="${escapeAttrValue(aria)}"]`;
+  if (aria) return `${escTag}[aria-label="${escapeAttrValue(aria)}"]`;
   // Only class tokens that are bare CSS identifiers are usable in a `.class`
   // selector. Tailwind-style utilities (`md:flex`, `w-1/2`, `hover:bg-blue`)
   // carry `:` / `/`, which css-select reads as a pseudo-class / combinator and
@@ -221,15 +276,10 @@ function buildSelector($: CheerioAPI, el: Element): string {
   // the stored selector later in resolveSelector. Drop them; never bake one in.
   const cls = (attr(el, "class") ?? "").trim().split(/\s+/).filter(isSafeClassToken);
   if (cls.length) {
-    const sel = `${tag}.${cls.join(".")}`;
-    // The class tokens are CSS-safe, but `tag` is the element's raw tag name —
-    // a custom/namespaced element (`<my:widget>`) yields `my:widget.card`, which
-    // css-select reads as a pseudo-class and THROWS at the uniqueness check,
-    // crashing the cascade. Treat a throw as "not a usable selector" and fall
-    // through to the bare tag rather than propagating.
+    const sel = `${escTag}.${cls.join(".")}`;
     if (uniqueMatchCount($, sel) === 1) return sel;
   }
-  return tag;
+  return escTag;
 }
 
 export function healSelector($: CheerioAPI, input: HealInput): HealResult | null {
