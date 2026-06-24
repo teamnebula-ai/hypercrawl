@@ -9,6 +9,7 @@ import {
   scoreCandidate,
   healSelector,
 } from "./heal.js";
+import { resolveSelector } from "./selector.js";
 
 describe("djb2", () => {
   it("returns a stable known 8-hex digest", () => {
@@ -155,5 +156,168 @@ describe("healSelector", () => {
       ariaHint: "also missing",
     });
     expect(r).toBeNull();
+  });
+
+  it("does not crash on Tailwind-style class tokens with ':' or '/'", () => {
+    // A recovered element whose only classes are Tailwind utilities. Building a
+    // class selector verbatim (`button.md:flex...`) makes cheerio throw
+    // "Unknown pseudo-class :flex", which previously propagated out of heal and
+    // crashed the whole cascade. The unselectable tokens must be dropped, never
+    // baked into the returned selector (resolveSelector would throw on them too).
+    const $ = cheerio.load(
+      `<form><button class="md:flex w-1/2 hover:bg-blue">Save changes</button></form>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "button.submit" },
+      textHint: "Save changes",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    // The selector must be valid — usable by resolveSelector without throwing.
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).text()).toContain("Save changes");
+    // No raw Tailwind ':' / unescaped '/' leaked into the stored selector.
+    expect(r!.selector).not.toMatch(/[:/]/);
+  });
+
+  it("escapes a double quote in an aria-label so the healed selector is valid", () => {
+    // The recovered element's aria-label contains a `"`. Interpolating it raw
+    // into `[aria-label="..."]` terminates the attribute string early, so cheerio
+    // throws "Attribute selector didn't terminate" — which would crash
+    // resolveSelector at replay (no try/catch there) if such a selector were ever
+    // promoted into a template. The value must be escaped so the selector is
+    // well-formed and still matches the element.
+    const $ = cheerio.load(
+      `<nav><a aria-label='Search "all" products'>find</a></nav>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "a.search" },
+      ariaHint: "search",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("aria_fuzzy");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).attr("aria-label")).toBe('Search "all" products');
+  });
+
+  it("escapes a double quote in a data-testid value", () => {
+    // Same hazard on the data-testid hook (preferred over a class selector).
+    const $ = cheerio.load(
+      `<div><button data-testid='buy-"deluxe"'>Buy now</button></div>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "button.buy" },
+      textHint: "Buy now",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).text()).toContain("Buy now");
+    expect($(r!.selector).attr("data-testid")).toBe('buy-"deluxe"');
+  });
+
+  it("does not crash building a class selector for a namespaced/colon tag", () => {
+    // The recovered element is a custom/namespaced element whose tag name itself
+    // contains a ':' (e.g. `<my:widget>`), carrying only a class hook. With a
+    // class-only primary selector the base tag is '*', so this element is a
+    // candidate, and the fingerprint route selects it (highest score). buildSelector
+    // then forms `my:widget.card`, which cheerio reads as `my` + pseudo-class
+    // `:widget` and THROWS "Unknown pseudo-class :widget" at the `$(sel).length`
+    // uniqueness check — propagating out and crashing the whole heal cascade. The
+    // build must survive (fall back to the bare tag) rather than blow up.
+    const $ = cheerio.load(
+      `<section><my:widget class="card">Featured deal</my:widget></section>`,
+    );
+    const target = $("section").children().get(0) as Element;
+    const fp = fingerprintString(computeFingerprint($, target));
+    let r: ReturnType<typeof healSelector>;
+    expect(() => {
+      r = healSelector($, { primary: { selector: ".card" }, fingerprint: fp });
+    }).not.toThrow();
+    expect(r!).not.toBeNull();
+    expect(r!.strategy).toBe("by_fingerprint");
+    // The healed selector is now replay-safe: resolveSelector consumes it
+    // without throwing, so a promoted-then-replayed colon-tag selector can't
+    // crash the extract path. (It now also actually matches — see the
+    // "escapes a namespaced/colon tag" test below.)
+    expect(() =>
+      resolveSelector($, {
+        primary: { method: "by_context", selector: r!.selector, confidence: r!.confidence },
+        fallbacks: [],
+      }),
+    ).not.toThrow();
+  });
+
+  it("escapes a colon in an id (JSF/PrimeFaces) so the healed selector matches at replay", () => {
+    // JSF/PrimeFaces portals (OregonBuys, Cal eProcure — real crawl targets) emit
+    // element ids with ':' as the naming-container separator, e.g.
+    // `id="form:results:0:link"`. buildSelector's #id branch is the FIRST and
+    // highest-priority branch and returned `#${id}` raw — so `#form:results:0:link`,
+    // which css-select reads as the pseudo-class `:results` and THROWS on. The id
+    // branch isn't uniqueness-checked, so the malformed selector is returned and
+    // promoted; resolveSelector then throws at replay → the heal silently never
+    // matches. The id must be CSS-escaped so the selector is valid AND resolves.
+    const $ = cheerio.load(
+      `<form><a id="form:results:0:link" class="x">View detail</a></form>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "a.detail" },
+      textHint: "View detail",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    expect(r!.selector).toBe("#form\\:results\\:0\\:link");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).length).toBe(1);
+    expect($(r!.selector).text()).toContain("View detail");
+  });
+
+  it("escapes a leading-digit id so the healed selector is valid CSS", () => {
+    // Auto-generated numeric ids (`id="42"`) are invalid as a bare `#42` selector
+    // (a CSS identifier can't start with a digit). The escaper must emit the
+    // hex-escape form (`#\34 2`) so the selector parses and matches.
+    const $ = cheerio.load(`<ul><li id="42">item</li></ul>`);
+    const r = healSelector($, {
+      primary: { selector: "li.row" },
+      textHint: "item",
+    });
+    expect(r).not.toBeNull();
+    expect(r!.selector).toBe("#\\34 2");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).length).toBe(1);
+    expect($(r!.selector).text()).toContain("item");
+  });
+
+  it("escapes a namespaced/colon tag so the healed class selector matches at replay", () => {
+    // Companion to the no-crash colon-tag test above: with the tag name CSS-escaped
+    // (`my\:widget.card`) the class selector is not just crash-safe but actually
+    // resolves back to the element, so a promoted heal genuinely recovers it.
+    const $ = cheerio.load(
+      `<section><my:widget class="card">Featured deal</my:widget></section>`,
+    );
+    const target = $("section").children().get(0) as Element;
+    const fp = fingerprintString(computeFingerprint($, target));
+    const r = healSelector($, { primary: { selector: ".card" }, fingerprint: fp });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("by_fingerprint");
+    expect(r!.selector).toBe("my\\:widget.card");
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).length).toBe(1);
+    expect($(r!.selector).text()).toContain("Featured deal");
+  });
+
+  it("keeps only the CSS-safe class tokens when building a class selector", () => {
+    // Mixed classes: a semantic hook ('price') plus Tailwind noise. The safe
+    // token is usable and unique, so it should be preferred over the bare tag.
+    const $ = cheerio.load(
+      `<main><span class="text-2xl md:block price">$19.99</span><span class="text-2xl md:block">other</span></main>`,
+    );
+    const r = healSelector($, {
+      primary: { selector: "span.cost" },
+      textHint: "$19.99",
+    });
+    expect(r).not.toBeNull();
+    expect(() => $(r!.selector)).not.toThrow();
+    expect($(r!.selector).text()).toContain("$19.99");
   });
 });
