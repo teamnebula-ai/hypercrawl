@@ -45,9 +45,17 @@ export function detectCaptcha(html: string): CaptchaChallenge | null {
     return sitekey ? { type: "hcaptcha", sitekey } : { type: "hcaptcha" };
   }
 
-  // reCAPTCHA v3 (invisible, score-based) — identified by the render= param.
-  const v3 = /recaptcha\/api\.js\?render=([\w-]+)/.exec(html);
-  if (v3) return { type: "recaptcha-v3", sitekey: v3[1] };
+  // reCAPTCHA v3 (invisible, score-based) — identified by the api.js `render=`
+  // param carrying the site key. The param may appear anywhere in the query
+  // string, not just first (e.g. `?hl=en&render=<key>`). Crucially, `explicit`
+  // and `onload` are reCAPTCHA *v2* explicit-render sentinels, NOT site keys —
+  // a v2 page loading `api.js?render=explicit` must fall through to the v2 branch
+  // (which reads the real key off the g-recaptcha widget) rather than be reported
+  // as v3 with a bogus `"explicit"` sitekey.
+  const v3 = /recaptcha\/api\.js\?(?:[^"'<>\s]*&)?render=([\w-]+)/.exec(html);
+  if (v3 && v3[1] !== "explicit" && v3[1] !== "onload") {
+    return { type: "recaptcha-v3", sitekey: v3[1] };
+  }
 
   // reCAPTCHA v2
   idx = html.search(/class=["'][^"']*g-recaptcha/);

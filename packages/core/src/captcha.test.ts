@@ -18,6 +18,24 @@ describe("detectCaptcha", () => {
     expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v3", sitekey: "6Lc_v3KEY_bbb" });
   });
 
+  it("detects reCAPTCHA v3 when render= is not the first query param", () => {
+    const html = `<script src="https://www.google.com/recaptcha/api.js?hl=en&render=6Lc_v3KEY_ccc"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v3", sitekey: "6Lc_v3KEY_ccc" });
+  });
+
+  it("treats render=explicit as v2 (the explicit-render sentinel, NOT a v3 sitekey)", () => {
+    // reCAPTCHA v2 explicit rendering loads api.js?render=explicit; the value is a
+    // sentinel, not a site key. The real key lives on the g-recaptcha widget.
+    const html = `<form><div class="g-recaptcha" data-sitekey="6Lc_real_v2_key"></div></form><script src="https://www.google.com/recaptcha/api.js?render=explicit&onload=cb"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v2", sitekey: "6Lc_real_v2_key" });
+  });
+
+  it("treats render=onload as v2 (also a sentinel, not a v3 sitekey)", () => {
+    const html = `<script src="https://www.google.com/recaptcha/api.js?onload=cb&render=onload"></script>`;
+    // No g-recaptcha widget in the static HTML, but it is still reCAPTCHA v2, not v3.
+    expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v2" });
+  });
+
   it("detects hCaptcha + sitekey", () => {
     const html = `<div class="h-captcha" data-sitekey="hc-KEY-ccc"></div><script src="https://js.hcaptcha.com/1/api.js"></script>`;
     expect(detectCaptcha(html)).toEqual({ type: "hcaptcha", sitekey: "hc-KEY-ccc" });
