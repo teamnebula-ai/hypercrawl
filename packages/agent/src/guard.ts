@@ -16,17 +16,34 @@ function deny(reason: string): GuardDecision {
 }
 
 /**
- * Extract the hostname from a navigate tool call's input. Returns null when the
- * input is malformed or the URL is unparseable (caller default-denies).
+ * Tools whose input carries a target URL that triggers a navigation, so the
+ * domain allowlist must apply. `open_tab` loads its optional `url` immediately
+ * (driver.openTab → page.goto), so gating only `navigate` left a trivial bypass:
+ * open the off-list page in a new tab instead of navigating the current one.
  */
-function navigateHost(input: unknown): string | null {
-  if (typeof input !== "object" || input === null) return null;
+const NAVIGATING_TOOLS = new Set<string>(["navigate", "open_tab"]);
+
+interface TargetUrl {
+  /** Whether a `url` field is present at all (absent ⇒ e.g. a blank open_tab). */
+  present: boolean;
+  /** Parsed hostname, or null when the present url is malformed/unparseable. */
+  host: string | null;
+}
+
+/**
+ * Inspect a tool call's `url` input. Distinguishes "no url field" (open_tab may
+ * legitimately open a blank tab) from "url present but unparseable" (default-deny)
+ * — navigateHost previously collapsed both to null.
+ */
+function targetUrl(input: unknown): TargetUrl {
+  if (typeof input !== "object" || input === null) return { present: false, host: null };
   const url = (input as { url?: unknown }).url;
-  if (typeof url !== "string") return null;
+  if (url === undefined) return { present: false, host: null };
+  if (typeof url !== "string") return { present: true, host: null };
   try {
-    return new URL(url).hostname;
+    return { present: true, host: new URL(url).hostname };
   } catch {
-    return null;
+    return { present: true, host: null };
   }
 }
 
@@ -64,13 +81,19 @@ export function check(
     return deny(`action "${toolCall.name}" is not on the allowlist`);
   }
 
-  // Domain allowlist — only meaningful for navigate (the only tool that changes host).
-  if (toolCall.name === "navigate") {
-    const host = navigateHost(toolCall.input);
-    if (host === null) {
-      return deny("navigate target URL is missing or unparseable");
-    }
-    if (!config.allowDomains.includes(host)) {
+  // Domain allowlist — applies to every tool that can navigate to a host
+  // (navigate AND open_tab; see NAVIGATING_TOOLS).
+  if (NAVIGATING_TOOLS.has(toolCall.name)) {
+    const { present, host } = targetUrl(toolCall.input);
+    if (!present) {
+      // navigate must carry a url; open_tab without one opens a blank tab and
+      // performs no navigation (any later navigate is gated when it happens).
+      if (toolCall.name === "navigate") {
+        return deny("navigate target URL is missing or unparseable");
+      }
+    } else if (host === null) {
+      return deny(`${toolCall.name} target URL is missing or unparseable`);
+    } else if (!config.allowDomains.includes(host)) {
       return deny(`domain "${host}" is not on the allowlist`);
     }
   }

@@ -31,6 +31,10 @@ function navCall(url: string): ToolCall {
   return { id: "t1", name: "navigate", input: { url } };
 }
 
+function openTabCall(input: unknown): ToolCall {
+  return { id: "t3", name: "open_tab", input };
+}
+
 function readCall(): ToolCall {
   return { id: "t2", name: "read_page", input: {} };
 }
@@ -96,6 +100,47 @@ describe("guard — allowDomains", () => {
         config,
       ).allow,
     ).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// allowDomains — open_tab ALSO navigates (driver.openTab loads its optional
+// `url` immediately), so it must honor the same allowlist as navigate; gating
+// only navigate left a trivial bypass: open the off-list page in a new tab.
+// ---------------------------------------------------------------------------
+
+describe("guard — allowDomains (open_tab)", () => {
+  const config = makeConfig({
+    allowActions: ["navigate", "open_tab", "read_page", "finish"],
+  });
+
+  it("allows open_tab to an allowlisted host", () => {
+    const decision = check(
+      openTabCall({ url: "https://example.com/two" }),
+      makeState(),
+      config,
+    );
+    expect(decision.allow).toBe(true);
+  });
+
+  it("denies open_tab to an off-allowlist host (closes the navigate-only bypass)", () => {
+    const decision = check(
+      openTabCall({ url: "https://evil.com/exfil" }),
+      makeState(),
+      config,
+    );
+    expect(decision.allow).toBe(false);
+    if (!decision.allow) expect(decision.reason).toMatch(/evil\.com|domain|allow/i);
+  });
+
+  it("allows open_tab with no url (a blank tab performs no navigation)", () => {
+    expect(check(openTabCall({}), makeState(), config).allow).toBe(true);
+    expect(check(openTabCall({ waitUntil: "load" }), makeState(), config).allow).toBe(true);
+  });
+
+  it("denies open_tab when the url is present but unparseable (default-deny)", () => {
+    expect(check(openTabCall({ url: "not a url" }), makeState(), config).allow).toBe(false);
+    expect(check(openTabCall({ url: 42 }), makeState(), config).allow).toBe(false);
   });
 });
 
