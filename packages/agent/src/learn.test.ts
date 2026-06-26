@@ -120,6 +120,60 @@ describe("deriveTemplate", () => {
     expect(sets[0]!.primary.selector.length).toBeGreaterThan(0);
   });
 
+  it("never bakes a role-only type's typed VALUE into a name= locator (it's the value, not the field name)", () => {
+    // The common "type the search term into the textbox" shape: the model targets
+    // by role only (no ref/selector). `text` is the value being ENTERED, not the
+    // textbox's accessible name, so the learned selector must be a plain `role=`
+    // locator — `role=textbox[name="widgets"]` would look for a textbox literally
+    // NAMED "widgets" and never replay.
+    const r: AgentResult = {
+      data: { ok: true },
+      stoppedReason: "finished",
+      finalUrl: "https://example.com/search?q=widgets",
+      finalMarkdown: "ok",
+      steps: 2,
+      usdSpent: 0.001,
+      transcript: [
+        step(1, [{ call: tc("navigate", { url: "https://example.com" }), text: "navigated" }]),
+        step(2, [{ call: tc("type", { text: "widgets", role: "textbox", submit: true }) }]),
+      ],
+    };
+    const t = deriveTemplate(r, "find widgets", now);
+    const fill = t.tools.find((td) => td._ghost_meta.type === "fill")!;
+    const meta = fill._ghost_meta;
+    if (!("selectors" in meta)) throw new Error("expected selectors meta for fill tool");
+    const set = Object.values(meta.selectors)[0]!;
+    expect(set.primary.selector).toBe("role=textbox");
+    // the typed value must not leak into ANY learned selector for this field
+    const all = [set.primary, ...set.fallbacks].map((s) => s.selector);
+    expect(all.some((s) => s.includes("widgets"))).toBe(false);
+  });
+
+  it("keeps the typed value out of fill FALLBACKS too (ref primary, plain role fallback)", () => {
+    // The fixture's type carries selector + ref + role + text. The explicit CSS
+    // selector wins as primary, but the role/text fallback must still be a plain
+    // `role=textbox` — not `role=textbox[name="widgets"]`.
+    const t = deriveTemplate(fixtureResult(), "find widgets", now);
+    const fill = t.tools.find((td) => td._ghost_meta.type === "fill")!;
+    const meta = fill._ghost_meta;
+    if (!("selectors" in meta)) throw new Error("expected selectors meta for fill tool");
+    const set = Object.values(meta.selectors)[0]!;
+    const all = [set.primary, ...set.fallbacks].map((s) => s.selector);
+    expect(all).toContain("role=textbox");
+    expect(all.some((s) => s.includes('name="widgets"'))).toBe(false);
+  });
+
+  it("still uses role+text as a name locator for CLICK (where text IS a locator)", () => {
+    // Click is unaffected: for a click, role+text is a legitimate accessible-name
+    // locator and must be preserved.
+    const t = deriveTemplate(fixtureResult(), "find widgets", now);
+    const click = t.tools.find((td) => td._ghost_meta.type === "click")!;
+    const meta = click._ghost_meta;
+    if (!("selectors" in meta)) throw new Error("expected selectors meta for click tool");
+    const all = Object.values(meta.selectors).flatMap((s) => [s.primary, ...s.fallbacks].map((x) => x.selector));
+    expect(all).toContain('role=link[name="First result"]');
+  });
+
   it("drops the finish call (not a replayable browser action)", () => {
     const t = deriveTemplate(fixtureResult(), "find widgets", now);
     // 5 raw calls (navigate/read_page/type/click/finish) -> 4 replayable tools
