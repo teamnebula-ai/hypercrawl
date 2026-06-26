@@ -64,6 +64,29 @@ const hasTarget = (v: {
       (typeof v.x === "number" && typeof v.y === "number"),
   );
 
+/**
+ * `type`-specific refinement. For `type`, `text` is the VALUE being typed, NOT a
+ * way to locate the field — so it must NOT count as a target (unlike `click`,
+ * where `text` is a legitimate getByText / role+text locator). Without this, a
+ * text-only `type` would pass validation yet carry no real locator, and the
+ * driver's resolve cascade (ref -> selector -> role+text -> text) would fall
+ * through to getByText(value), hunting for an element whose visible text equals
+ * what we meant to type. Mirrors the value-as-locator guard in learn.ts.
+ */
+const hasTypeTarget = (v: {
+  ref?: string;
+  selector?: string;
+  role?: string;
+  x?: number;
+  y?: number;
+}): boolean =>
+  Boolean(
+    v.ref ||
+      v.selector ||
+      v.role ||
+      (typeof v.x === "number" && typeof v.y === "number"),
+  );
+
 export const clickParamsSchema = z
   .object({
     ref: z.string().optional(),
@@ -88,7 +111,7 @@ export const typeParamsSchema = z
     x: z.number().optional(),
     y: z.number().optional(),
   })
-  .refine(hasTarget, {
+  .refine(hasTypeTarget, {
     message: "type requires a target: ref, selector, role, or x+y",
   });
 
