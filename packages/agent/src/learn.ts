@@ -70,7 +70,14 @@ function selectorSetFor(name: ToolType, input: Record<string, unknown>): Selecto
   const ref = typeof input.ref === "string" ? input.ref : undefined;
   const selector = typeof input.selector === "string" ? input.selector : undefined;
   const role = typeof input.role === "string" ? input.role : undefined;
-  const text = typeof input.text === "string" ? input.text : undefined;
+  // For `type`/fill, the `text` param is the VALUE to enter, not a locator — so it
+  // must never become part of a learned selector, neither as a bare `text=` locator
+  // nor as the accessible-NAME of a `role=...[name="..."]` locator (a textbox is not
+  // named after whatever you typed into it; that selector can never replay). We only
+  // treat `text` as a locator for text-targeting calls (click). For type we fall
+  // back to ref/selector/role. Dropping it here at the source means no poisoned
+  // candidate is ever built — not even as a fallback.
+  const text = name === "type" ? undefined : typeof input.text === "string" ? input.text : undefined;
 
   const candidates: Array<{ method: "by_data" | "by_context"; selector: string; confidence: number }> = [];
   if (selector) candidates.push({ method: "by_data", selector, confidence: 0.9 });
@@ -82,16 +89,9 @@ function selectorSetFor(name: ToolType, input: Record<string, unknown>): Selecto
   } else if (text) {
     candidates.push({ method: "by_context", selector: `text=${text}`, confidence: 0.4 });
   }
-  // type's `text` param is the value to enter, not a locator — only treat it as a
-  // locator when the call genuinely uses text targeting (click). For type/fill we
-  // rely on ref/selector/role.
-  const usable =
-    name === "type"
-      ? candidates.filter((c) => !c.selector.startsWith("text="))
-      : candidates;
-  const primary = usable[0];
+  const primary = candidates[0];
   if (!primary) return null;
-  return { primary, fallbacks: usable.slice(1) };
+  return { primary, fallbacks: candidates.slice(1) };
 }
 
 /**
