@@ -306,6 +306,40 @@ describe("healSelector", () => {
     expect($(r!.selector).text()).toContain("Featured deal");
   });
 
+  it("text_match returns the innermost element, not an enclosing ancestor", () => {
+    // The stored selector was id-based (`#gone`), so baseTagOf yields '*' and EVERY
+    // element is a candidate — including the document root and structural wrappers,
+    // which come BEFORE the real target in document order. $(html).text() contains
+    // the hint, so a naive first-match-wins would heal to buildSelector(<html>) =
+    // "html" (no id/class/data hook), a useless whole-document selector that "matches"
+    // by aggregating all text. The cascade must return the SPECIFIC element bearing
+    // the text instead.
+    const $ = cheerio.load(
+      `<body><header>Top</header><main><article><h2 id="buy">Buy now</h2><p>x</p></article></main></body>`,
+    );
+    const r = healSelector($, { primary: { selector: "#gone" }, textHint: "Buy now" });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    // Innermost match is the <h2>, recovered by its id — NOT "html"/"body".
+    expect(r!.selector).toBe("#buy");
+    expect($(r!.selector).length).toBe(1);
+    expect($(r!.selector).text().trim()).toBe("Buy now");
+  });
+
+  it("aria_fuzzy returns the innermost labelled element, not an enclosing one", () => {
+    // Same '*'-baseTag hazard for aria-label: a wrapper carrying a matching label
+    // appears before the real control in document order. The cascade must pick the
+    // innermost (most specific) match, not the outer container.
+    const $ = cheerio.load(
+      `<div aria-label="user menu region"><nav><a id="um" aria-label="Open user menu">m</a></nav></div>`,
+    );
+    const r = healSelector($, { primary: { selector: "#gone" }, ariaHint: "user menu" });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("aria_fuzzy");
+    expect(r!.selector).toBe("#um");
+    expect($(r!.selector).attr("aria-label")).toBe("Open user menu");
+  });
+
   it("keeps only the CSS-safe class tokens when building a class selector", () => {
     // Mixed classes: a semantic hook ('price') plus Tailwind noise. The safe
     // token is usable and unique, so it should be preferred over the bare tag.
