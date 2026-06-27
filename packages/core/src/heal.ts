@@ -172,6 +172,40 @@ function attr(el: Element, name: string): string | undefined {
   return v && v.length ? v : undefined;
 }
 
+// True when `el` is a descendant of `ancestor` (walking up the parent chain).
+function isDescendantOf(el: Element, ancestor: Element): boolean {
+  let cur = parentElement(el);
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = parentElement(cur);
+  }
+  return false;
+}
+
+// Among the candidates satisfying `pred`, return the MOST SPECIFIC match: the one
+// that contains no other matching candidate (the innermost). text_match/aria_fuzzy
+// scan candidates in document order, but when the stored selector has no leading
+// tag (`#id`, `[data-x]`, `[ref=...]` — including everything learn.ts emits)
+// baseTagOf yields '*', so candidates are `$("*")` — every element, with each
+// ancestor BEFORE its descendants. A bare first-match-wins would then return an
+// enclosing wrapper: for text_match that is `<html>` (its aggregated text contains
+// every hint), healing to a useless whole-document `"html"` selector. Picking the
+// innermost match returns the element that actually bears the text/label. Among
+// matches in separate subtrees the first in document order still wins (the original
+// tie-break), so single-match cases (a specific base tag like `button`) are
+// unchanged.
+function mostSpecificMatch(
+  candidates: Element[],
+  pred: (el: Element) => boolean,
+): Element | undefined {
+  const matches = candidates.filter(pred);
+  if (matches.length <= 1) return matches[0];
+  return (
+    matches.find((el) => !matches.some((other) => other !== el && isDescendantOf(other, el))) ??
+    matches[0]
+  );
+}
+
 // Count matches for a candidate selector, treating a malformed selector (which
 // cheerio/css-select THROWS on) as zero. Mirrors selector.ts's resolve-side
 // guard so buildSelector never crashes the heal cascade on a tag/value shape we
@@ -313,21 +347,18 @@ export function healSelector($: CheerioAPI, input: HealInput): HealResult | null
   // b) text_match
   if (input.textHint) {
     const hint = input.textHint.toLowerCase();
-    for (const el of candidates) {
-      if ($(el).text().toLowerCase().includes(hint)) {
-        return { strategy: "text_match", selector: buildSelector($, el), confidence: 0.8 };
-      }
+    const el = mostSpecificMatch(candidates, (e) => $(e).text().toLowerCase().includes(hint));
+    if (el) {
+      return { strategy: "text_match", selector: buildSelector($, el), confidence: 0.8 };
     }
   }
 
   // c) aria_fuzzy
   if (input.ariaHint) {
     const hint = input.ariaHint.toLowerCase();
-    for (const el of candidates) {
-      const aria = (attr(el, "aria-label") ?? "").toLowerCase();
-      if (aria.includes(hint)) {
-        return { strategy: "aria_fuzzy", selector: buildSelector($, el), confidence: 0.85 };
-      }
+    const el = mostSpecificMatch(candidates, (e) => (attr(e, "aria-label") ?? "").toLowerCase().includes(hint));
+    if (el) {
+      return { strategy: "aria_fuzzy", selector: buildSelector($, el), confidence: 0.85 };
     }
   }
 
