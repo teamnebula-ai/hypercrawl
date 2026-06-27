@@ -315,7 +315,7 @@ export async function runAgent(
     const resultBlocks: UserContentBlock[] = [];
     let finishOutcome: FinishOutcome | null = null;
 
-    for (const toolCall of turn.toolCalls) {
+    for (const [callIndex, toolCall] of turn.toolCalls.entries()) {
       const state: GuardState = {
         steps,
         usdSpent,
@@ -370,6 +370,27 @@ export async function runAgent(
                   isError: true,
                 }),
               );
+              // Any tool calls the model batched AFTER this finish are abandoned
+              // (we are re-prompting for a corrected finish, not continuing the
+              // turn), but every tool_use block still needs a matching tool_result
+              // — otherwise the next model.step sends an assistant turn with an
+              // unanswered tool_use, which the provider API rejects, aborting the
+              // run instead of letting the corrective retry happen. Answer the
+              // trailing calls with a skip notice rather than executing them.
+              for (let j = callIndex + 1; j < turn.toolCalls.length; j++) {
+                const skipped = turn.toolCalls[j]!;
+                step.results.push({
+                  toolCall: skipped,
+                  guard: { allow: true },
+                  error: "skipped: pending corrected finish",
+                });
+                resultBlocks.push(
+                  toolResultBlock(skipped.id, {
+                    text: "skipped: correct the finish data above and call finish again",
+                    isError: true,
+                  }),
+                );
+              }
               // Do NOT finish; fall through to feed the error back to the model.
               finishOutcome = null;
               break;

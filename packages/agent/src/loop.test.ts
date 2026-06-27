@@ -204,6 +204,34 @@ function baseConfig(
 // fixed-clock now() so guard wall-clock is deterministic
 const fixedNow = () => 1_000_000;
 
+/**
+ * Assert the Anthropic message invariant: every `tool_use` block an assistant
+ * message emits must be answered by a `tool_result` (same id) in the immediately
+ * following user message. A violation is exactly what makes the next model.step
+ * request invalid.
+ */
+function assertEveryToolUseAnswered(messages: AgentMessage[]): void {
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.role !== "assistant") continue;
+    const toolUseIds = m.content
+      .filter((b): b is { type: "tool_use"; toolCall: ToolCall } => b.type === "tool_use")
+      .map((b) => b.toolCall.id);
+    if (toolUseIds.length === 0) continue;
+    const next = messages[i + 1];
+    expect(next, `assistant tool_use at index ${i} must be followed by a message`).toBeDefined();
+    expect(next!.role).toBe("user");
+    const answered = new Set(
+      next!.content
+        .filter((b): b is { type: "tool_result"; toolCallId: string } => b.type === "tool_result")
+        .map((b) => b.toolCallId),
+    );
+    for (const id of toolUseIds) {
+      expect(answered.has(id), `tool_use ${id} must have a matching tool_result`).toBe(true);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -298,6 +326,44 @@ describe("runAgent", () => {
     expect(result.stoppedReason).toBe("finished");
     expect(result.data).toEqual({ answer: "7" });
     expect(model.stepCount).toBe(2);
+  });
+
+  it("answers every tool_use when a corrective finish retry abandons trailing tool calls", async () => {
+    // The model batches a `finish` (bad schema) BEFORE another tool call in the
+    // same turn. The first finish fails schema → the loop re-prompts for a
+    // corrected finish. The trailing click is abandoned (finish ends the run),
+    // but its tool_use STILL needs a matching tool_result: the real Anthropic API
+    // rejects an assistant turn whose tool_use blocks aren't all answered, which
+    // would abort the run instead of letting the corrective retry happen.
+    const model = new FakeModel([
+      turn([
+        call("finish", { data: 123 }), // bad: schema wants an object with `answer`
+        call("click", { selector: "#go" }), // batched after finish — must still be answered
+      ]),
+      turn([call("finish", { data: { answer: "ok" } })]), // corrected
+    ]);
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const config = baseConfig({
+      schema: {
+        type: "object",
+        required: ["answer"],
+        properties: { answer: { type: "string" } },
+      },
+    });
+
+    const result = await runAgent(config, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ answer: "ok" });
+    expect(model.stepCount).toBe(2);
+    // The trailing click was abandoned, not executed — finish takes precedence.
+    expect(driver.calls.some((c) => c.method === "click")).toBe(false);
+
+    // INVARIANT: in the messages handed to the corrective step, EVERY tool_use
+    // from turn 1 (both finish AND the trailing click) must have a tool_result.
+    const correctiveMessages = model.seen[1]!;
+    assertEveryToolUseAnswered(correctiveMessages);
   });
 
   it("stops with partial result and max_steps when the step cap trips", async () => {
