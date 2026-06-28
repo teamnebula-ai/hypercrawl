@@ -4,7 +4,14 @@ export interface ProxyPoolOptions {
   now?: () => number;
 }
 
-interface State { failures: number; trippedAt: number | null; }
+interface State {
+  failures: number;
+  trippedAt: number | null;
+  // True while a previously-tripped proxy is serving its first post-cooldown
+  // request: it is on probation, so a single failure re-trips it immediately
+  // (half-open) instead of granting it the full failure budget again.
+  halfOpen: boolean;
+}
 
 export class ProxyPool {
   private state = new Map<string, State>();
@@ -17,7 +24,7 @@ export class ProxyPool {
     this.threshold = opts.failureThreshold ?? 3;
     this.resetMs = opts.resetMs ?? 60_000;
     this.now = opts.now ?? Date.now;
-    for (const u of urls) this.state.set(u, { failures: 0, trippedAt: null });
+    for (const u of urls) this.state.set(u, { failures: 0, trippedAt: null, halfOpen: false });
   }
 
   next(): string | undefined {
@@ -27,7 +34,11 @@ export class ProxyPool {
       const url = this.urls[(this.idx + i) % n]!;
       const s = this.state.get(url)!;
       if (s.trippedAt !== null && this.now() - s.trippedAt < this.resetMs) continue;
-      if (s.trippedAt !== null) { s.trippedAt = null; s.failures = 0; }
+      // Cooldown elapsed: hand the proxy out again, but as a half-open probe —
+      // it stays on probation (markFailure re-trips it on the FIRST failure)
+      // until a markSuccess closes the breaker. A naive reset here would give a
+      // chronically-dead proxy the full failure budget again every cooldown.
+      if (s.trippedAt !== null) { s.trippedAt = null; s.failures = 0; s.halfOpen = true; }
       this.idx = (this.idx + i + 1) % n;
       return url;
     }
@@ -37,6 +48,14 @@ export class ProxyPool {
   markFailure(url: string): void {
     const s = this.state.get(url);
     if (!s) return;
+    // Half-open probe failed: re-trip immediately rather than restarting the
+    // whole threshold countdown for a proxy we already know is bad.
+    if (s.halfOpen) {
+      s.halfOpen = false;
+      s.failures = this.threshold;
+      s.trippedAt = this.now();
+      return;
+    }
     s.failures += 1;
     if (s.failures >= this.threshold && s.trippedAt === null) s.trippedAt = this.now();
   }
@@ -46,6 +65,7 @@ export class ProxyPool {
     if (!s) return;
     s.failures = 0;
     s.trippedAt = null;
+    s.halfOpen = false;
   }
 }
 
