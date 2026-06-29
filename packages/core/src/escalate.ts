@@ -32,6 +32,7 @@ const BLOCK_MARKERS = [
   "are you a human",
   "enable js and cookies",
   "enable javascript to continue",
+  "authwall", // LinkedIn / generic auth wall (high-signal, profile-specialist domain)
 ];
 
 /**
@@ -71,28 +72,84 @@ export interface EscalateDeps {
   residentialProxy?: string;
   /** Environment lookup (injectable for tests). */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Tier-2 general managed unblocker. Returns HTML, or null when unavailable (no
+   * provider/key configured, or the request failed). Tried after the residential
+   * retry, before giving up. Omit to disable the tier.
+   */
+  unblockerFetch?: (url: string) => Promise<string | null>;
+  /**
+   * Tier-3 per-domain specialist (e.g. LinkedIn -> Apify). Returns HTML, or null
+   * when no specialist handles this domain or it's unavailable. When it returns
+   * HTML it SHORT-CIRCUITS the browser entirely (those domains wall every direct
+   * crawl). Omit to disable the tier.
+   */
+  specialistFetch?: (url: string) => Promise<string | null>;
 }
+
+/** Which tier produced the returned html. */
+export type EscalateVia = "direct" | "residential" | "unblocker" | "specialist";
 
 export interface EscalateResult {
   html: string;
-  /** Whether the residential retry was used. */
+  /** Whether any escalation beyond the direct fetch was used. */
   escalated: boolean;
   /** Whether the final result still looks blocked. */
   blocked: boolean;
+  /** Which tier produced `html` (for logging/observability). */
+  via?: EscalateVia;
 }
 
 /**
- * Fetch a URL with block-triggered residential escalation: direct first; if the result
- * looks blocked AND a residential proxy is configured, retry ONCE through it. Never makes
- * a third attempt (a residential retry that is still blocked is reported as blocked:true).
+ * Fetch a URL with tiered, block-triggered escalation:
+ *
+ *   Tier 3 (specialist) — if a per-domain specialist handles this URL, use it
+ *     directly and skip the browser (those domains wall every self-hosted crawl).
+ *   Tier 1 (direct)      — datacenter-IP fetch; the common, free, fast case.
+ *   Tier 1.5 (residential) — on a block, retry ONCE through a residential proxy
+ *     (defeats IP-reputation blocks).
+ *   Tier 2 (unblocker)   — still blocked: try the general managed unblocker
+ *     (defeats TLS/behavioral/JS-challenge fortresses).
+ *
+ * Each tier returns as soon as it yields unblocked HTML. When all configured tiers
+ * are exhausted the best (still-blocked) attempt is returned with blocked:true.
  */
 export async function fetchWithEscalation(url: string, deps: EscalateDeps): Promise<EscalateResult> {
+  // Tier 3: specialist short-circuit (LinkedIn etc.) — no point trying the browser.
+  if (deps.specialistFetch) {
+    const viaSpecialist = await deps.specialistFetch(url).catch(() => null);
+    if (viaSpecialist) {
+      return { html: viaSpecialist, escalated: true, blocked: false, via: "specialist" };
+    }
+  }
+
+  // Tier 1: direct.
   const direct = await deps.fetchHtml(url, undefined);
-  if (!looksBlocked(direct)) return { html: direct, escalated: false, blocked: false };
+  if (!looksBlocked(direct)) return { html: direct, escalated: false, blocked: false, via: "direct" };
 
+  // Tier 1.5: residential proxy retry.
   const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
-  if (!proxy) return { html: direct, escalated: false, blocked: true };
+  let best = direct;
+  let escalated = false;
+  let via: EscalateVia = "direct";
+  if (proxy) {
+    escalated = true;
+    via = "residential";
+    const viaResidential = await deps.fetchHtml(url, proxy);
+    if (!looksBlocked(viaResidential)) {
+      return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
+    }
+    best = viaResidential;
+  }
 
-  const viaResidential = await deps.fetchHtml(url, proxy);
-  return { html: viaResidential, escalated: true, blocked: looksBlocked(viaResidential) };
+  // Tier 2: general managed unblocker.
+  if (deps.unblockerFetch) {
+    const viaUnblocker = await deps.unblockerFetch(url).catch(() => null);
+    if (viaUnblocker && !looksBlocked(viaUnblocker)) {
+      return { html: viaUnblocker, escalated: true, blocked: false, via: "unblocker" };
+    }
+  }
+
+  // Exhausted every configured tier — return the best (still-blocked) attempt.
+  return { html: best, escalated, blocked: true, via };
 }
