@@ -99,6 +99,13 @@ const ALIAS_GROUPS: string[][] = [
 ];
 
 /**
+ * Every alias token across all groups, flattened. Used to detect when a field is denoted MORE
+ * SPECIFICALLY by some concept than by the (possibly generic) candidate a given profile key
+ * matched it with — see `strongestAliasMatchLen`.
+ */
+const ALL_ALIAS_TOKENS: string[] = ALIAS_GROUPS.flat();
+
+/**
  * Normalize a label/key for comparison: lowercase, replace every run of non-alphanumeric
  * characters with a single space, and trim. So `fullName`, `Full Name`, `full-name`,
  * `FULL_NAME`, and `full   name` all become `"full name"`. camelCase is split on the
@@ -146,6 +153,29 @@ function fieldNameMatches(fieldName: string, candidate: string): boolean {
   return padded.includes(` ${candidate} `);
 }
 
+/** Length of the LONGEST `candidates` token that matches `fieldName` (0 when none match). */
+function bestMatchLen(fieldName: string, candidates: string[]): number {
+  let best = 0;
+  for (const c of candidates) {
+    if (c.length > best && fieldNameMatches(fieldName, c)) best = c.length;
+  }
+  return best;
+}
+
+/**
+ * Length of the longest KNOWN alias token (any group) that matches `fieldName`. A profile key
+ * may only claim a field when its own best matching candidate is at least this long — otherwise
+ * a different concept denotes the field more specifically, so a shorter generic alias matching it
+ * is a cross-concept FALSE POSITIVE. This is what stops location's generic `address` alias from
+ * hijacking an "Email Address" field (whose strongest alias is email's `email address`), or
+ * `name` from claiming a "Company Name" field (owned by company's `company`). A wrong fill is
+ * worse than an unfilled field, so the shadowed key is left to match elsewhere (or stay unmatched
+ * and surface in the dry-run preview).
+ */
+function strongestAliasMatchLen(fieldName: string): number {
+  return bestMatchLen(fieldName, ALL_ALIAS_TOKENS);
+}
+
 /**
  * A field is a fillable text target iff its role is `textbox` or `combobox` (our snapshot's
  * role for `<input type=text|email|tel|url|...>`, `<textarea>`, `<select>`, and explicit
@@ -191,10 +221,18 @@ export function buildFieldMap(snapshot: ElementRef[], profile: CreatorProfile): 
     if (rawValue === undefined || rawValue === null || rawValue === "") continue;
     const candidates = expandAliases(normalizeLabel(key));
 
-    // First unclaimed field (DOM order) whose name matches any alias candidate of this key.
-    const target = fields.find(
-      (f) => !f.claimed && candidates.some((c) => fieldNameMatches(f.normName, c)),
-    );
+    // First unclaimed field (DOM order) this key matches — but ONLY when no other concept
+    // denotes that field more specifically. Requiring this key's best matching candidate to be
+    // at least as long as the strongest known alias matching the field stops a short generic
+    // alias from hijacking a compound field that means something else (location's `address` vs
+    // an "Email Address" field; `name` vs a "Company Name" field), which would type the wrong
+    // value into it.
+    const target = fields.find((f) => {
+      if (f.claimed) return false;
+      const keyMatchLen = bestMatchLen(f.normName, candidates);
+      if (keyMatchLen === 0) return false;
+      return strongestAliasMatchLen(f.normName) <= keyMatchLen;
+    });
     if (!target) continue; // no match → key left unfilled (surfaced in preview by the caller)
 
     target.claimed = true;
