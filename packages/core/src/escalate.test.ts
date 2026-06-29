@@ -35,7 +35,7 @@ describe("fetchWithEscalation", () => {
   it("returns the direct fetch when it is not blocked (no proxy used)", async () => {
     const fetchHtml = vi.fn(async (_u: string, _p?: string) => "<html><h1>ok</h1></html>");
     const r = await fetchWithEscalation("https://x.com", { fetchHtml, residentialProxy: "http://resi" });
-    expect(r).toEqual({ html: "<html><h1>ok</h1></html>", escalated: false, blocked: false });
+    expect(r).toEqual({ html: "<html><h1>ok</h1></html>", escalated: false, blocked: false, via: "direct" });
     expect(fetchHtml).toHaveBeenCalledTimes(1);
     expect(fetchHtml).toHaveBeenCalledWith("https://x.com", undefined);
   });
@@ -56,7 +56,7 @@ describe("fetchWithEscalation", () => {
   it("does not escalate when blocked but no residential proxy is configured", async () => {
     const fetchHtml = vi.fn(async () => "<html>Access Denied</html>");
     const r = await fetchWithEscalation("https://x.com", { fetchHtml });
-    expect(r).toEqual({ html: "<html>Access Denied</html>", escalated: false, blocked: true });
+    expect(r).toEqual({ html: "<html>Access Denied</html>", escalated: false, blocked: true, via: "direct" });
     expect(fetchHtml).toHaveBeenCalledTimes(1);
   });
 
@@ -66,5 +66,51 @@ describe("fetchWithEscalation", () => {
     expect(r.escalated).toBe(true);
     expect(r.blocked).toBe(true);
     expect(fetchHtml).toHaveBeenCalledTimes(2);
+  });
+
+  it("short-circuits the browser when a specialist handles the domain (LinkedIn-class)", async () => {
+    const fetchHtml = vi.fn(async () => "<html>should never be called</html>");
+    const specialistFetch = vi.fn(async (_u: string) => "<html><h1>Specialist Profile</h1></html>");
+    const r = await fetchWithEscalation("https://www.linkedin.com/in/someone", { fetchHtml, specialistFetch });
+    expect(r).toEqual({
+      html: "<html><h1>Specialist Profile</h1></html>",
+      escalated: true,
+      blocked: false,
+      via: "specialist",
+    });
+    expect(specialistFetch).toHaveBeenCalledTimes(1);
+    expect(fetchHtml).not.toHaveBeenCalled(); // browser skipped entirely
+  });
+
+  it("falls through to the normal cascade when the specialist returns null (no match / no token)", async () => {
+    const fetchHtml = vi.fn(async () => "<html><h1>real page</h1></html>");
+    const specialistFetch = vi.fn(async (_u: string) => null);
+    const r = await fetchWithEscalation("https://example.com", { fetchHtml, specialistFetch });
+    expect(r.via).toBe("direct");
+    expect(r.blocked).toBe(false);
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("escalates to the general unblocker when direct + residential are both blocked", async () => {
+    const fetchHtml = vi.fn(async () => "<html>DataDome</html>"); // blocked direct + residential
+    const unblockerFetch = vi.fn(async (_u: string) => "<html><body><h1>unblocked content</h1></body></html>");
+    const r = await fetchWithEscalation("https://fortress.com", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+      unblockerFetch,
+    });
+    expect(r.via).toBe("unblocker");
+    expect(r.blocked).toBe(false);
+    expect(r.html).toContain("unblocked content");
+    expect(fetchHtml).toHaveBeenCalledTimes(2); // direct + residential, then unblocker
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports blocked:true when the unblocker is also blocked/unavailable", async () => {
+    const fetchHtml = vi.fn(async () => "<html>Access Denied</html>");
+    const unblockerFetch = vi.fn(async (_u: string) => null); // tier unavailable
+    const r = await fetchWithEscalation("https://fortress.com", { fetchHtml, unblockerFetch });
+    expect(r.blocked).toBe(true);
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
   });
 });

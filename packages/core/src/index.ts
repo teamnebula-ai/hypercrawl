@@ -15,6 +15,8 @@ export * from "./learn-browser.js";
 export * from "./learn-puppeteer.js";
 export * from "./stealth.js";
 export * from "./escalate.js";
+export * from "./unblocker.js";
+export * from "./specialists.js";
 export * from "./captcha.js";
 export * from "./backend/types.js";
 export * from "./backend/driver-types.js";

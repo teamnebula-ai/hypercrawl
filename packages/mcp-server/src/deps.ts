@@ -11,7 +11,12 @@
  */
 
 import { Registry } from "@hypercrawl/registry";
-import { fetchRenderedHtml, fetchWithEscalation } from "@hypercrawl/core";
+import {
+  fetchRenderedHtml,
+  fetchWithEscalation,
+  specialistFetch as runSpecialist,
+  unblockerFetch as runUnblocker,
+} from "@hypercrawl/core";
 import { createAnthropicClient, generateTemplate } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 
@@ -48,15 +53,28 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const tenantId = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
   const apiKey = env.ANTHROPIC_API_KEY;
 
-  // Production fetcher: direct first, then escalate ONCE through the residential proxy
-  // (HYPERCRAWL_RESIDENTIAL_PROXY) only when the direct result looks blocked. An injected
-  // fetchHtml (tests) is used verbatim — no escalation wrapping.
+  // Tiered fetcher: a per-domain specialist short-circuits the browser (LinkedIn ->
+  // Apify); otherwise direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
+  // general managed unblocker (HYPERCRAWL_UNBLOCKER_*), each tried only when the prior
+  // result looks blocked. Every new tier is inert without its credential, so the
+  // common case is unchanged. An injected fetchHtml (tests) is used verbatim.
+  const apifyToken = env.HYPERCRAWL_APIFY_TOKEN ?? env.APIFY_TOKEN;
+  const unblockerProvider = env.HYPERCRAWL_UNBLOCKER_PROVIDER;
+  const unblockerApiKey = env.HYPERCRAWL_UNBLOCKER_API_KEY ?? env.UNBLOCKER_API_KEY;
+  const unblockerEndpoint = env.HYPERCRAWL_UNBLOCKER_ENDPOINT;
   const fetchHtml: ServerDeps["fetchHtml"] =
     opts.fetchHtml ??
     (async (u, fopts) => {
       const r = await fetchWithEscalation(u, {
         fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
         env,
+        specialistFetch: (uu) => runSpecialist(uu, { apifyToken }),
+        unblockerFetch: (uu) =>
+          runUnblocker(uu, {
+            provider: unblockerProvider,
+            apiKey: unblockerApiKey,
+            endpoint: unblockerEndpoint,
+          }),
       });
       return r.html;
     });
