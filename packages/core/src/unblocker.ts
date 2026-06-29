@@ -6,16 +6,18 @@
  * TLS/behavioral/JS-challenge fortresses, not just IP-reputation blocks) but not
  * domain-specific.
  *
- * Provider-agnostic. Select one with HYPERCRAWL_UNBLOCKER_PROVIDER +
- * HYPERCRAWL_UNBLOCKER_API_KEY (and HYPERCRAWL_UNBLOCKER_ENDPOINT for the "generic"
- * provider). With no key the tier is INERT — `unblockerFetch` returns null and the
- * escalation cascade simply skips it, so nothing regresses until an account is wired.
+ * Provider-agnostic and defaults to ScrapingBee (the recommended starting provider:
+ * simplest API, lowest entry cost), so setting HYPERCRAWL_UNBLOCKER_API_KEY ALONE
+ * activates the tier. Override with HYPERCRAWL_UNBLOCKER_PROVIDER (+
+ * HYPERCRAWL_UNBLOCKER_ENDPOINT for the "generic" provider). With no key the tier is
+ * INERT — `unblockerFetch` returns null and the escalation cascade simply skips it,
+ * so nothing regresses until an account is wired.
  */
 
 export type UnblockerProvider = "scrapingbee" | "brightdata" | "oxylabs" | "generic";
 
 export interface UnblockerOptions {
-  /** Provider id, from HYPERCRAWL_UNBLOCKER_PROVIDER. Defaults to "generic". */
+  /** Provider id, from HYPERCRAWL_UNBLOCKER_PROVIDER. Defaults to "scrapingbee". */
   provider?: string;
   /** API key / token, from HYPERCRAWL_UNBLOCKER_API_KEY. No key -> tier inert. */
   apiKey?: string;
@@ -44,7 +46,7 @@ interface ProviderRequest {
  */
 export async function unblockerFetch(url: string, opts: UnblockerOptions): Promise<string | null> {
   if (!opts.apiKey) return null;
-  const provider = (opts.provider || "generic").toLowerCase() as UnblockerProvider;
+  const provider = (opts.provider || "scrapingbee").toLowerCase() as UnblockerProvider;
   const req = buildProviderRequest(provider, url, opts);
   if (!req) return null;
   const f = opts.fetch ?? fetch;

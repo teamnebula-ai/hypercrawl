@@ -27,6 +27,18 @@ describe("unblockerFetch", () => {
     expect(calledUrl).toContain("render_js=true");
   });
 
+  it("defaults to ScrapingBee when no provider is set (api key alone activates the tier)", async () => {
+    const fetchImpl = vi.fn(async (_u: string) => okHtml("<html><h1>default bee</h1></html>"));
+    const r = await unblockerFetch("https://target.com", {
+      apiKey: "ONLYKEY",
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    expect(r).toBe("<html><h1>default bee</h1></html>");
+    const calledUrl = fetchImpl.mock.calls[0]![0] as string;
+    expect(calledUrl).toContain("app.scrapingbee.com");
+    expect(calledUrl).toContain("api_key=ONLYKEY");
+  });
+
   it("unwraps the Oxylabs JSON envelope to HTML", async () => {
     const fetchImpl = vi.fn(async (_u: string) =>
       okHtml(JSON.stringify({ results: [{ content: "<html><h1>via oxy</h1></html>" }] })),
