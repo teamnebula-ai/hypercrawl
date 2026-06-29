@@ -49,6 +49,26 @@ describe("detectCaptcha", () => {
   it("returns null on a normal page", () => {
     expect(detectCaptcha(`<html><body><h1>Hello</h1></body></html>`)).toBeNull();
   });
+
+  it("prefers a present hCaptcha widget over an incidental Turnstile script reference", () => {
+    // A Cloudflare-fronted page can still reference challenges.cloudflare.com/turnstile
+    // (an edge-injected managed-challenge script our stack resolves in-browser) while the
+    // origin form actually presents hCaptcha. The real widget — carrying the data-sitekey
+    // we must solve — is the authoritative signal; the script-src mention must not shadow it.
+    const html = `<!-- edge: challenges.cloudflare.com/turnstile/v0/api.js --><form><div class="h-captcha" data-sitekey="hc-REAL-KEY"></div></form>`;
+    expect(detectCaptcha(html)).toEqual({ type: "hcaptcha", sitekey: "hc-REAL-KEY" });
+  });
+
+  it("prefers a present reCAPTCHA v2 widget over an incidental hCaptcha script reference", () => {
+    const html = `<script src="https://js.hcaptcha.com/1/api.js"></script><form><div class="g-recaptcha" data-sitekey="6Lc_real_v2"></div></form>`;
+    expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v2", sitekey: "6Lc_real_v2" });
+  });
+
+  it("still falls back to the Turnstile script src when no widget class is present", () => {
+    // No recognizable widget element — the script-src is the only signal, so it stands.
+    const html = `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>`;
+    expect(detectCaptcha(html)).toEqual({ type: "turnstile" });
+  });
 });
 
 describe("createCapSolver", () => {

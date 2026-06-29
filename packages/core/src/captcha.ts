@@ -31,38 +31,46 @@ function sitekeyNear(html: string, anchorIdx: number): string | undefined {
  * distinctive widget classes / script srcs in priority order. Returns null when none.
  */
 export function detectCaptcha(html: string): CaptchaChallenge | null {
-  // Cloudflare Turnstile
+  // STRONG signal first: an actual widget element. Its class names which captcha is being
+  // presented to the user, and it carries the `data-sitekey` we must extract to solve it. A
+  // mere script-src mention of a DIFFERENT provider (an edge-injected/migrated script, an
+  // analytics include, a comment) must NOT shadow a real widget — e.g. a Cloudflare-fronted
+  // page can still reference `challenges.cloudflare.com/turnstile` while the origin form
+  // presents hCaptcha; reporting `turnstile` (with no sitekey) there silently strands the
+  // real hCaptcha solve. So ALL widget-class checks run before any script-URL fallback.
   let idx = html.search(/class=["'][^"']*cf-turnstile/);
-  if (idx >= 0 || html.includes("challenges.cloudflare.com/turnstile")) {
-    const sitekey = idx >= 0 ? sitekeyNear(html, idx) : undefined;
+  if (idx >= 0) {
+    const sitekey = sitekeyNear(html, idx);
     return sitekey ? { type: "turnstile", sitekey } : { type: "turnstile" };
   }
-
-  // hCaptcha
   idx = html.search(/class=["'][^"']*h-captcha/);
-  if (idx >= 0 || html.includes("js.hcaptcha.com")) {
-    const sitekey = idx >= 0 ? sitekeyNear(html, idx) : undefined;
+  if (idx >= 0) {
+    const sitekey = sitekeyNear(html, idx);
     return sitekey ? { type: "hcaptcha", sitekey } : { type: "hcaptcha" };
   }
+  idx = html.search(/class=["'][^"']*g-recaptcha/);
+  if (idx >= 0) {
+    const sitekey = sitekeyNear(html, idx);
+    return sitekey ? { type: "recaptcha-v2", sitekey } : { type: "recaptcha-v2" };
+  }
 
-  // reCAPTCHA v3 (invisible, score-based) — identified by the api.js `render=`
-  // param carrying the site key. The param may appear anywhere in the query
-  // string, not just first (e.g. `?hl=en&render=<key>`). Crucially, `explicit`
-  // and `onload` are reCAPTCHA *v2* explicit-render sentinels, NOT site keys —
-  // a v2 page loading `api.js?render=explicit` must fall through to the v2 branch
-  // (which reads the real key off the g-recaptcha widget) rather than be reported
-  // as v3 with a bogus `"explicit"` sitekey.
+  // No recognizable widget element — fall back to the loaded script src.
+  //
+  // reCAPTCHA v3 (invisible, score-based) has no widget at all; it is identified by the
+  // api.js `render=` param carrying the site key. The param may appear anywhere in the query
+  // string, not just first (e.g. `?hl=en&render=<key>`). Crucially, `explicit` and `onload`
+  // are reCAPTCHA *v2* explicit-render sentinels, NOT site keys — a v2 page loading
+  // `api.js?render=explicit` must fall through to the v2 fallback rather than be reported as
+  // v3 with a bogus `"explicit"` sitekey.
   const v3 = /recaptcha\/api\.js\?(?:[^"'<>\s]*&)?render=([\w-]+)/.exec(html);
   if (v3 && v3[1] !== "explicit" && v3[1] !== "onload") {
     return { type: "recaptcha-v3", sitekey: v3[1] };
   }
 
-  // reCAPTCHA v2
-  idx = html.search(/class=["'][^"']*g-recaptcha/);
-  if (idx >= 0 || /recaptcha\/api\.js/.test(html)) {
-    const sitekey = idx >= 0 ? sitekeyNear(html, idx) : undefined;
-    return sitekey ? { type: "recaptcha-v2", sitekey } : { type: "recaptcha-v2" };
-  }
+  // Script-src-only signals (no widget present) — weakest, in the same provider priority.
+  if (html.includes("challenges.cloudflare.com/turnstile")) return { type: "turnstile" };
+  if (html.includes("js.hcaptcha.com")) return { type: "hcaptcha" };
+  if (/recaptcha\/api\.js/.test(html)) return { type: "recaptcha-v2" };
 
   return null;
 }
