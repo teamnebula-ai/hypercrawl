@@ -84,6 +84,49 @@ describe("buildFieldMap — anti-false-positive anchoring", () => {
   });
 });
 
+describe("buildFieldMap — cross-concept specificity (no wrong fills)", () => {
+  it("does NOT let location's 'address' alias hijack an 'Email Address' field", () => {
+    // Pre-fix: location matched "email address" via the bare "address" alias and typed the
+    // city into the email field — a wrong fill (worse than leaving it empty).
+    const snap = [field("e1", "Email Address")];
+    const fills = buildFieldMap(snap, { fields: { location: "Berlin" } });
+    expect(fills).toEqual([]);
+  });
+
+  it("does NOT let 'name' claim a 'Company Name' field (company denotes it more specifically)", () => {
+    // Pre-fix: fullName matched "company name" via the whole-word "name" run.
+    const snap = [field("e1", "Company Name")];
+    const fills = buildFieldMap(snap, { fields: { fullName: "Ada" } });
+    expect(fills).toEqual([]);
+  });
+
+  it("still fills a bare 'Address' field from location (no regression)", () => {
+    const snap = [field("e1", "Address")];
+    const fills = buildFieldMap(snap, { fields: { location: "Berlin" } });
+    expect(fills).toEqual([
+      { selector: "#e1", value: "Berlin", profileKey: "location", fieldName: "Address" },
+    ]);
+  });
+
+  it("routes 'Email Address' to email even when location is earlier in the profile", () => {
+    // Pre-fix: with location BEFORE email in insertion order, location greedily claimed the
+    // email field first. Specificity (email's "email address" > location's "address") fixes it.
+    const snap = [field("e1", "Email Address")];
+    const fills = buildFieldMap(snap, { fields: { location: "Berlin", email: "ada@x.com" } });
+    expect(fills).toEqual([
+      { selector: "#e1", value: "ada@x.com", profileKey: "email", fieldName: "Email Address" },
+    ]);
+  });
+
+  it("fills a 'Company Name' field from the company key", () => {
+    const snap = [field("e1", "Company Name")];
+    const fills = buildFieldMap(snap, { fields: { company: "Acme Inc" } });
+    expect(fills).toEqual([
+      { selector: "#e1", value: "Acme Inc", profileKey: "company", fieldName: "Company Name" },
+    ]);
+  });
+});
+
 describe("buildFieldMap — non-fillable controls are never auto-filled", () => {
   it("ignores buttons, checkboxes, radios, links", () => {
     const snap: ElementRef[] = [
