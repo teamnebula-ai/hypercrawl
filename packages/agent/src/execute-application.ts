@@ -188,6 +188,24 @@ const SUBMIT_NAME_HINTS = [
   "continue",
 ];
 
+/** Escape a string for safe literal use inside a RegExp. */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Whole-word(/phrase) hint match: the hint must appear as a complete word or phrase in the
+ * accessible name, not as a substring glued inside a longer word. This is what distinguishes a
+ * real "Send"/"Apply" submit from an unrelated "Resend code"/"Reapply" control — a naive
+ * `includes` substring match treated "re<send>"/"re<apply>" as a submit hit and would click the
+ * wrong (often irreversible) button on confirm:true. Hints may be multi-word ("submit
+ * application"); `\b` anchors both ends of the whole phrase so it still matches inside a longer
+ * name ("Submit Application Now"), just not inside a longer word.
+ */
+function nameHasHint(name: string, hint: string): boolean {
+  return new RegExp(`\\b${escapeRegExp(hint)}\\b`).test(name);
+}
+
 /**
  * Detect the submit control on a snapshot, PURELY (no browser). Strategy:
  *   1. Prefer a `button`-role element whose normalized accessible name contains a submit-ish
@@ -206,7 +224,7 @@ export function detectSubmitControl(snapshot: ElementRef[]): SubmitTarget["contr
   const norm = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
 
   for (const hint of SUBMIT_NAME_HINTS) {
-    const hit = buttons.find((b) => norm(b.name).includes(hint));
+    const hit = buttons.find((b) => nameHasHint(norm(b.name), hint));
     if (hit) {
       return {
         ref: hit.ref,
