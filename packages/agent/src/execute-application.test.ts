@@ -226,6 +226,34 @@ describe("detectSubmitControl (pure)", () => {
     ];
     expect(detectSubmitControl(els)).toBeUndefined();
   });
+
+  it("does not match a hint glued inside a longer word: 'Resend Code' is not the 'send' submit", () => {
+    // A 2FA/verification step: a "Resend Code" control (DOM-first) alongside the real "Send"
+    // submit. The "send" hint must match the WHOLE word "Send", not the substring inside
+    // "Re<send>". A naive substring match picked "Resend Code" → confirm:true would click
+    // resend-code instead of submitting.
+    const els: ElementRef[] = [
+      { ref: "e1", role: "button", name: "Resend Code", selector: "#resend", x: 0, y: 0 },
+      { ref: "e2", role: "button", name: "Send", selector: "#send", x: 0, y: 0 },
+    ];
+    expect(detectSubmitControl(els)?.name).toBe("Send");
+  });
+
+  it("does not match 'apply' glued inside 'Reapply'", () => {
+    const els: ElementRef[] = [
+      { ref: "e1", role: "button", name: "Reapply", selector: "#re", x: 0, y: 0 },
+      { ref: "e2", role: "button", name: "Apply", selector: "#go", x: 0, y: 0 },
+    ];
+    expect(detectSubmitControl(els)?.name).toBe("Apply");
+  });
+
+  it("still matches a multi-word hint as a phrase within a longer name", () => {
+    const els: ElementRef[] = [
+      { ref: "e1", role: "button", name: "Cancel", selector: "#x", x: 0, y: 0 },
+      { ref: "e2", role: "button", name: "Submit Application Now", selector: "#go", x: 0, y: 0 },
+    ];
+    expect(detectSubmitControl(els)?.name).toBe("Submit Application Now");
+  });
 });
 
 describe("buildAgentInstruction (pure)", () => {
