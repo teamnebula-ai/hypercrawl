@@ -177,6 +177,19 @@ function strongestAliasMatchLen(fieldName: string): number {
 }
 
 /**
+ * True when a profile value carries no content to fill: `undefined`/`null`, an empty
+ * string, OR a whitespace-only string (spaces/tabs/newlines). The form-fill must never
+ * type a blank over a field — and a blank that slipped through would also CLAIM the
+ * field, locking out a real value behind it and showing as "filled" in the dry-run
+ * preview. A whitespace-only value is as empty as `""`, so it's excluded the same way.
+ * The orchestrator's unmatched-key preview uses this same predicate so a blank value is
+ * "intentionally excluded", never surfaced as an unmatched key.
+ */
+export function isBlankValue(value: string | undefined | null): boolean {
+  return value === undefined || value === null || value.trim() === "";
+}
+
+/**
  * A field is a fillable text target iff its role is `textbox` or `combobox` (our snapshot's
  * role for `<input type=text|email|tel|url|...>`, `<textarea>`, `<select>`, and explicit
  * `[role=textbox|combobox]`) AND it has a usable selector. Buttons/links/checkboxes/radios/
@@ -217,8 +230,9 @@ export function buildFieldMap(snapshot: ElementRef[], profile: CreatorProfile): 
   const fills: Array<FieldFill & { domIndex: number }> = [];
 
   for (const [key, rawValue] of Object.entries(profile.fields)) {
-    // Skip empty values: the form-fill should never type an empty string over a field.
-    if (rawValue === undefined || rawValue === null || rawValue === "") continue;
+    // Skip blank values (empty OR whitespace-only): the form-fill should never type a
+    // blank over a field, and a blank that filled would also claim it (see isBlankValue).
+    if (isBlankValue(rawValue)) continue;
     const candidates = expandAliases(normalizeLabel(key));
 
     // First unclaimed field (DOM order) this key matches — but ONLY when no other concept

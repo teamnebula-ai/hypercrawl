@@ -28,7 +28,7 @@
  */
 
 import type { StorageState, BackendId, DriverPage } from "@hypercrawl/core";
-import { buildFieldMap, type CreatorProfile, type FieldFill } from "./field-map.js";
+import { buildFieldMap, isBlankValue, type CreatorProfile, type FieldFill } from "./field-map.js";
 import type { PageDriver, PageSnapshot, ElementRef, AgentResult } from "./types.js";
 
 export type { CreatorProfile } from "./field-map.js";
@@ -301,11 +301,12 @@ export async function runExecuteApplication(
   if (filledFields.length) {
     await deps.applyFills(filledFields);
   }
-  // Profile keys that produced no fill (empty values are intentionally excluded — they were
-  // never candidates to fill in the first place).
+  // Profile keys that produced no fill (blank values — empty OR whitespace-only — are
+  // intentionally excluded: they were never candidates to fill in the first place, so
+  // they must not be surfaced as "unmatched" either. Same predicate buildFieldMap skips on.)
   const filledKeys = new Set(filledFields.map((f) => f.profileKey));
   const unmatchedProfileKeys = Object.entries(config.profile.fields)
-    .filter(([k, v]) => v !== "" && v !== undefined && v !== null && !filledKeys.has(k))
+    .filter(([k, v]) => !isBlankValue(v) && !filledKeys.has(k))
     .map(([k]) => k);
 
   // 3. Long-tail fill via the existing agent (when a runner is wired). The agent is told NOT

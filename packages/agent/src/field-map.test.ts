@@ -174,6 +174,29 @@ describe("buildFieldMap — misses, no double-fill, empties, determinism", () =>
     ]);
   });
 
+  it("skips whitespace-only values (spaces/tabs/newlines are blanks, never typed)", () => {
+    // A value that is only whitespace is effectively empty — typing it would write a
+    // blank over the field (and CLAIM that field), exactly what the empty-string skip
+    // exists to prevent. Only the website key carries real content.
+    const snap = [field("e1", "Email"), field("e2", "Phone"), field("e3", "Website")];
+    const fills = buildFieldMap(snap, {
+      fields: { email: "   ", phone: "\t", website: "https://ada.dev" },
+    });
+    expect(fills).toEqual([
+      { selector: "#e3", value: "https://ada.dev", profileKey: "website", fieldName: "Website" },
+    ]);
+  });
+
+  it("a whitespace-only value does NOT claim its field (a later real key can still fill it)", () => {
+    // Two keys denote the same concept (website ↔ url). A blank `website` must not
+    // claim the field and lock out the real `url` value behind it.
+    const snap = [field("e1", "Website")];
+    const fills = buildFieldMap(snap, { fields: { website: "  ", url: "https://ada.dev" } });
+    expect(fills).toEqual([
+      { selector: "#e1", value: "https://ada.dev", profileKey: "url", fieldName: "Website" },
+    ]);
+  });
+
   it("emits fills in DOM order regardless of profile key order", () => {
     const snap = [field("e1", "Email"), field("e2", "Full Name"), field("e3", "Phone")];
     const profile: CreatorProfile = {

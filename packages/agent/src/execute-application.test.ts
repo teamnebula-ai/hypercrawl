@@ -157,6 +157,23 @@ describe("runExecuteApplication — filling & plan", () => {
     expect(out.plan.unmatchedProfileKeys).toEqual(["linkedin"]);
   });
 
+  it("a whitespace-only profile value is neither filled nor surfaced as unmatched (intentionally blank)", async () => {
+    // A blank (whitespace-only) value is intentionally excluded like an empty string —
+    // it must not be typed into the form, and it must not appear as an unmatched key
+    // (it was never a fill candidate, just like "" already is).
+    const deps = fakeDeps();
+    const out = await runExecuteApplication(
+      { ...baseConfig, profile: { fields: { fullName: "Ada Lovelace", email: "   " } } },
+      deps,
+    );
+    if (out.mode !== "dry-run") throw new Error("unreachable");
+    // Only the real value was applied; the blank email was not typed.
+    const fills = deps.applyFillsSpy.mock.calls[0]![0] as Array<{ value: string }>;
+    expect(fills.map((f) => f.value)).toEqual(["Ada Lovelace"]);
+    // The blank email is not reported as unmatched.
+    expect(out.plan.unmatchedProfileKeys).toEqual([]);
+  });
+
   it("instructs the long-tail agent to NOT submit", async () => {
     const deps = fakeDeps();
     await runExecuteApplication({ ...baseConfig, context: "Be concise." }, deps);
