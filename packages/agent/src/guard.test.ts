@@ -145,6 +145,67 @@ describe("guard — allowDomains (open_tab)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// allowDomains — www normalization. The production agent path builds the default
+// allowDomains from a www-STRIPPED host (mcp-server: hostname.replace(/^www\./,"")),
+// while every other host comparison in the repo (waterfall.splitUrl, hostOfApi,
+// specialists) also strips www. The guard must match the same way, or the agent
+// can't follow a same-site `www.` link (or a non-www link after a www redirect):
+// allowDomains ["example.com"] vs a navigate to "www.example.com" would wrongly deny.
+// www is normalized on BOTH sides so a `www.`-listed domain matches a bare host too.
+// ---------------------------------------------------------------------------
+
+describe("guard — allowDomains (www normalization)", () => {
+  it("allows navigate to the www host when the allowlist has the bare domain", () => {
+    // Reproduces the bug: default allowDomains=[stripped host]; the model follows a
+    // www link of the SAME site. Pre-fix this was denied.
+    const decision = check(
+      navCall("https://www.example.com/careers/123"),
+      makeState(),
+      makeConfig({ allowDomains: ["example.com"] }),
+    );
+    expect(decision.allow).toBe(true);
+  });
+
+  it("allows navigate to the bare host when the allowlist has the www domain", () => {
+    // Reverse direction: a caller-supplied www allowlist must match a bare-host nav.
+    const decision = check(
+      navCall("https://example.com/careers/123"),
+      makeState(),
+      makeConfig({ allowDomains: ["www.example.com"] }),
+    );
+    expect(decision.allow).toBe(true);
+  });
+
+  it("allows open_tab to the www host when the allowlist has the bare domain", () => {
+    const decision = check(
+      openTabCall({ url: "https://www.example.com/two" }),
+      makeState(),
+      makeConfig({ allowActions: ["open_tab", "read_page"], allowDomains: ["example.com"] }),
+    );
+    expect(decision.allow).toBe(true);
+  });
+
+  it("still denies a different domain (www stripping doesn't over-allow)", () => {
+    // "www.evil.com" strips to "evil.com" ≠ "example.com" — must stay denied.
+    const decision = check(
+      navCall("https://www.evil.com/exfil"),
+      makeState(),
+      makeConfig({ allowDomains: ["example.com"] }),
+    );
+    expect(decision.allow).toBe(false);
+  });
+
+  it("does not strip a non-www label like www2 (distinct host stays denied)", () => {
+    const decision = check(
+      navCall("https://www2.example.com/x"),
+      makeState(),
+      makeConfig({ allowDomains: ["example.com"] }),
+    );
+    expect(decision.allow).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // maxSteps
 // ---------------------------------------------------------------------------
 
