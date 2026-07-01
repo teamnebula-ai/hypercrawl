@@ -184,6 +184,20 @@ describe("runExecuteApplication — filling & plan", () => {
     expect(instruction).toContain("Be concise.");
   });
 
+  it("does not surface a blank profile value to the long-tail agent (consistent with the field-map skip)", async () => {
+    // A blank value is skipped by the field-map and excluded from unmatched keys; the long-tail
+    // agent instruction must be consistent and not present it as fill-able profile data.
+    const deps = fakeDeps();
+    await runExecuteApplication(
+      { ...baseConfig, profile: { fields: { fullName: "Ada Lovelace", coverLetter: "   " } } },
+      deps,
+    );
+    expect(deps.agentInstructions).toHaveLength(1);
+    const instruction = deps.agentInstructions[0]!;
+    expect(instruction).toContain("- fullName: Ada Lovelace");
+    expect(instruction).not.toContain("coverLetter");
+  });
+
   it("proceeds (and stays dry-run safe) when no agentFill runner is wired", async () => {
     const deps = fakeDeps({ agentFill: undefined });
     delete (deps as { agentFill?: unknown }).agentFill;
@@ -267,6 +281,35 @@ describe("buildAgentInstruction (pure)", () => {
     expect(text).toContain("Full Name");
     expect(text).toContain("Why?");
     expect(text.toLowerCase()).toContain("must not");
+  });
+
+  it("omits blank (empty or whitespace-only) profile values from the fields list", () => {
+    // A blank value is never a fill candidate (buildFieldMap skips it, and the orchestrator's
+    // unmatched-key preview excludes it via isBlankValue). The long-tail agent's "Profile
+    // fields" list must be consistent: a blank value is NOT profile data the agent may draw on,
+    // so surfacing it (as "- email: " with an empty value) would mislead the agent into typing a
+    // blank over a field — exactly what the module contract forbids.
+    const profile: CreatorProfile = {
+      fields: {
+        fullName: "Ada Lovelace",
+        email: "", // empty
+        phone: "   ", // whitespace-only
+        website: "https://ada.dev",
+      },
+    };
+    const text = buildAgentInstruction(profile, undefined, []);
+    // Real values are still surfaced.
+    expect(text).toContain("- fullName: Ada Lovelace");
+    expect(text).toContain("- website: https://ada.dev");
+    // Blank values are NOT surfaced as profile data.
+    expect(text).not.toContain("- email:");
+    expect(text).not.toContain("- phone:");
+  });
+
+  it("omits the Profile fields section entirely when every value is blank", () => {
+    const profile: CreatorProfile = { fields: { a: "", b: "  \t" } };
+    const text = buildAgentInstruction(profile, undefined, []);
+    expect(text).not.toContain("Profile fields:");
   });
 });
 
