@@ -273,7 +273,11 @@ export function buildAgentInstruction(
         .join(", ")}.`,
     );
   }
-  const fieldEntries = Object.entries(profile.fields);
+  // Blank values (empty OR whitespace-only) are NOT profile data to fill — buildFieldMap skips
+  // them and the unmatched-key preview excludes them via the same predicate. Surfacing a blank
+  // here (as "- key: " with no value) would mislead the long-tail agent into treating it as
+  // fill-able data and typing a blank over a field, exactly what the module contract forbids.
+  const fieldEntries = Object.entries(profile.fields).filter(([, v]) => !isBlankValue(v));
   if (fieldEntries.length) {
     lines.push(
       `\nProfile fields:\n${fieldEntries.map(([k, v]) => `- ${k}: ${v}`).join("\n")}`,
