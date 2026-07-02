@@ -1,4 +1,4 @@
-import { reduceDom } from "@hypercrawl/core";
+import { structuralDigest } from "@hypercrawl/core";
 
 export function buildPrompt(url: string, html: string): string {
   return [
@@ -8,7 +8,10 @@ export function buildPrompt(url: string, html: string): string {
     'method is "by_data" (data-*/id/testid) or "by_context" (tag/class/structure). confidence in [0,1].',
     "Prefer stable selectors; give 1-2 fallbacks per field.",
     `URL: ${url}`,
-    "DOM digest:",
-    reduceDom(html),
+    // Indented, hierarchy-aware digest: nesting via indentation, and repeated
+    // siblings collapsed to "… (×N similar)" — the head of any such run is the
+    // element to target for a list/card extractor.
+    "DOM digest (indented by nesting; repeated siblings collapsed):",
+    structuralDigest(html),
   ].join("\n");
 }

@@ -63,6 +63,55 @@ describe("createPlaywrightDriver", () => {
     expect(link!.role).toBe("link");
   });
 
+  it("folds interactive state into the role string (disabled/checked/expanded/collapsed/selected)", async () => {
+    await setContent(
+      `<html><body>
+        <button disabled>Save</button>
+        <input type="checkbox" aria-label="Agree" checked />
+        <button aria-label="Menu" aria-expanded="true">Open</button>
+        <button aria-label="Filters" aria-expanded="false">More</button>
+        <div role="tab" aria-selected="true" aria-label="Blue">Blue</div>
+      </body></html>`,
+    );
+    const snap = await driver.readPage();
+
+    const save = snap.elements.find((e) => e.name.includes("Save"))!;
+    expect(save).toBeTruthy();
+    expect(save.role).toBe("button [disabled]");
+
+    const agree = snap.elements.find((e) => e.name === "Agree")!;
+    expect(agree).toBeTruthy();
+    expect(agree.role).toBe("checkbox [checked]");
+
+    const menu = snap.elements.find((e) => e.name === "Menu")!;
+    expect(menu.role).toBe("button [expanded]");
+
+    const filters = snap.elements.find((e) => e.name === "Filters")!;
+    expect(filters.role).toBe("button [collapsed]");
+
+    const tab = snap.elements.find((e) => e.name === "Blue")!;
+    expect(tab.role).toBe("tab [selected]");
+  });
+
+  it("resolves accessible name from a wrapping <label> ancestor and from aria-describedby", async () => {
+    await setContent(
+      `<html><body>
+        <label>Remember me <input type="checkbox" id="rm" /></label>
+        <input type="text" id="card" aria-describedby="hint" />
+        <span id="hint">Enter your card number</span>
+      </body></html>`,
+    );
+    const snap = await driver.readPage();
+
+    const remember = snap.elements.find((e) => e.selector === '[data-hc-ref="hc-ref-0"]')!;
+    expect(remember).toBeTruthy();
+    expect(remember.name).toBe("Remember me");
+
+    const card = snap.elements.find((e) => e.selector === '[data-hc-ref="hc-ref-1"]')!;
+    expect(card).toBeTruthy();
+    expect(card.name).toBe("Enter your card number");
+  });
+
   it("click resolves a ref to a locator and clicks it (click-by-text/ref)", async () => {
     await setContent(
       `<html><body>

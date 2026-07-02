@@ -139,23 +139,46 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       Array<{ role: string; name: string; selector: string; x: number; y: number }>
     >((sel: unknown) => {
       const doc: any = (globalThis as any).document;
+      // Compute the base ARIA/role, then fold live interactive STATE into the same
+      // string (e.g. "button [disabled]", "checkbox [checked]") so the model perceives
+      // it without needing new snapshot fields. State stays on the role, never the name.
       function roleOf(el: any): string {
+        let role: string;
         const explicit = el.getAttribute("role");
-        if (explicit) return explicit;
-        const tag = el.tagName.toLowerCase();
-        if (tag === "a" && el.hasAttribute("href")) return "link";
-        if (tag === "button") return "button";
-        if (tag === "select") return "combobox";
-        if (tag === "textarea") return "textbox";
-        if (tag === "input") {
-          const t = (el.getAttribute("type") || "text").toLowerCase();
-          if (t === "checkbox") return "checkbox";
-          if (t === "radio") return "radio";
-          if (t === "button" || t === "submit" || t === "reset" || t === "image") return "button";
-          return "textbox";
+        if (explicit) {
+          role = explicit;
+        } else {
+          const tag = el.tagName.toLowerCase();
+          if (tag === "a" && el.hasAttribute("href")) role = "link";
+          else if (tag === "button") role = "button";
+          else if (tag === "select") role = "combobox";
+          else if (tag === "textarea") role = "textbox";
+          else if (tag === "input") {
+            const t = (el.getAttribute("type") || "text").toLowerCase();
+            if (t === "checkbox") role = "checkbox";
+            else if (t === "radio") role = "radio";
+            else if (t === "button" || t === "submit" || t === "reset" || t === "image")
+              role = "button";
+            else role = "textbox";
+          } else if (el.getAttribute("contenteditable") === "true") role = "textbox";
+          else role = tag;
         }
-        if (el.getAttribute("contenteditable") === "true") return "textbox";
-        return tag;
+        // Stable suffix order: disabled, checked, expanded/collapsed, selected.
+        const state: string[] = [];
+        if (el.disabled === true || el.getAttribute("aria-disabled") === "true") {
+          state.push("disabled");
+        }
+        const inputType = (el.getAttribute("type") || "").toLowerCase();
+        const checkable =
+          el.tagName.toLowerCase() === "input" &&
+          (inputType === "checkbox" || inputType === "radio");
+        if ((checkable && el.checked === true) || el.getAttribute("aria-checked") === "true") {
+          state.push("checked");
+        }
+        const expanded = el.getAttribute("aria-expanded");
+        if (expanded !== null) state.push(expanded === "true" ? "expanded" : "collapsed");
+        if (el.getAttribute("aria-selected") === "true") state.push("selected");
+        return state.length ? `${role} ${state.map((s) => `[${s}]`).join(" ")}` : role;
       }
       function nameOf(el: any): string {
         const aria = el.getAttribute("aria-label");
@@ -189,6 +212,21 @@ export function createDriver(initialPage: DriverPage): PageDriver {
         if (text) return text;
         const title = el.getAttribute("title");
         if (title && title.trim()) return title.trim();
+        // Last resorts when no better name exists: a wrapping <label> ancestor's text,
+        // then aria-describedby text (supplementary description used as a fallback name).
+        const wrapLabel = el.closest ? el.closest("label") : null;
+        if (wrapLabel) {
+          const wt = (wrapLabel.textContent || "").replace(/\s+/g, " ").trim();
+          if (wt) return wt;
+        }
+        const describedby = el.getAttribute("aria-describedby");
+        if (describedby) {
+          const parts = describedby
+            .split(/\s+/)
+            .map((id: string) => (el.ownerDocument.getElementById(id)?.textContent || "").trim())
+            .filter(Boolean);
+          if (parts.length) return parts.join(" ");
+        }
         return "";
       }
       const out: Array<{ role: string; name: string; selector: string; x: number; y: number }> = [];
