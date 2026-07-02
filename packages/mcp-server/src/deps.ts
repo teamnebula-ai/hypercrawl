@@ -17,7 +17,7 @@ import {
   specialistFetch as runSpecialist,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
-import { createAnthropicClient, generateTemplate } from "@hypercrawl/toolgen";
+import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 
 type Env = Record<string, string | undefined>;
@@ -51,7 +51,6 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // P0: a single tenant for the whole process, defaulted at the boundary.
   // TODO P1 — derive tenant from the authed api-key / Firebase context per request.
   const tenantId = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
-  const apiKey = env.ANTHROPIC_API_KEY;
 
   // Tiered fetcher: a per-domain specialist short-circuits the browser (LinkedIn ->
   // Apify); otherwise direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
@@ -79,9 +78,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       return r.html;
     });
 
+  // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
+  // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
+  // exists" contract — no client (nothing configured) means no generate.
+  const llm = resolveToolgenClient(env);
   const generate: ServerDeps["generate"] | undefined =
-    opts.generate ??
-    (apiKey ? (input) => generateTemplate(input, createAnthropicClient(apiKey)) : undefined);
+    opts.generate ?? (llm ? (input) => generateTemplate(input, llm) : undefined);
 
   return {
     fetchHtml,

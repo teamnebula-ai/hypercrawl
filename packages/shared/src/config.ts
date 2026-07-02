@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export type LlmProvider = "anthropic" | "hermes" | "auto";
+
 export interface HyperCrawlConfig {
   dataDir: string;
   dbPath: string;
@@ -8,9 +10,25 @@ export interface HyperCrawlConfig {
   cookieSyncTtlMs: number;
   hasAnthropicKey: boolean;
   logLevel: string;
+  llmProvider: LlmProvider;
+  hermesLlmUrl?: string;
+  hermesLlmToken?: string;
+  hermesLlmModel?: string;
 }
 
 type Env = Record<string, string | undefined>;
+
+const LLM_PROVIDERS = ["anthropic", "hermes", "auto"] as const;
+
+// Mirror the pickNum finiteness guard for the provider enum: an env value that
+// isn't one of the exact allowed strings (a typo, "claude", "openai", "") must
+// NOT leak downstream, where it would silently disable both backends. Fall back
+// to the documented default ("anthropic") on any unrecognized value.
+function pickProvider(env: Env, fallback: LlmProvider, ...keys: string[]): LlmProvider {
+  const raw = pick(env, ...keys);
+  if (raw === undefined) return fallback;
+  return (LLM_PROVIDERS as readonly string[]).includes(raw) ? (raw as LlmProvider) : fallback;
+}
 
 function pick(env: Env, ...keys: string[]): string | undefined {
   for (const k of keys) if (env[k]) return env[k];
@@ -39,5 +57,9 @@ export function loadConfig(env: Env = process.env): HyperCrawlConfig {
     cookieSyncTtlMs: pickNum(env, 300000, "HYPERCRAWL_COOKIE_SYNC_TTL", "GHOST_COOKIE_SYNC_TTL"),
     hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
     logLevel: pick(env, "HYPERCRAWL_LOG_LEVEL", "GHOST_LOG_LEVEL") ?? "info",
+    llmProvider: pickProvider(env, "anthropic", "HYPERCRAWL_LLM_PROVIDER"),
+    hermesLlmUrl: pick(env, "HERMES_LLM_URL"),
+    hermesLlmToken: pick(env, "HERMES_LLM_TOKEN"),
+    hermesLlmModel: pick(env, "HERMES_LLM_MODEL"),
   };
 }
