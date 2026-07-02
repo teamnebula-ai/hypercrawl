@@ -377,4 +377,69 @@ describe("vision-loop — a malformed tool input becomes a recoverable is_error 
     expect(bad!.is_error).toBe(true);
     expect(bad!.content[0]!.text).toMatch(/error:/);
   });
+
+  it("answers EVERY malformed tool_use (not just the first) so no tool_use is stranded", async () => {
+    const { page } = fakePlaywrightPage();
+    // Turn 1 batches THREE computer tool_uses: two malformed (bad coordinate / bad scroll)
+    // straddling one VALID click. The Anthropic API requires every assistant tool_use block
+    // to be answered by a matching tool_result in the next user turn; if only the FIRST
+    // malformed one is answered, the second malformed tool_use is stranded and the next
+    // request is a 400. The loop must answer all three (two is_error + one dispatched).
+    const { transport, requests } = scriptedTransport([
+      turn({
+        toolUses: [
+          { id: "bad_1", input: { action: "left_click", coordinate: "nope" } },
+          { id: "ok_1", input: { action: "left_click", coordinate: [10, 20] } },
+          { id: "bad_2", input: { action: "scroll", scroll_direction: "sideways", scroll_amount: 1 } },
+        ],
+      }),
+      turn({ text: "recovered, done" }),
+    ]);
+    const result = await runVisionLoop({
+      goal: "recover from multiple bad actions in one turn",
+      url: "https://recover-multi.test/",
+      transport,
+      page,
+      pageBackend: "playwright",
+      maxSteps: 5,
+      maxUsd: 100,
+    });
+    expect(result.stoppedReason).toBe("end_turn");
+    expect(result.steps).toBe(2);
+
+    // INVARIANT: in the second request's transcript, every assistant tool_use block has a
+    // matching tool_result in the immediately-following user message. Pre-fix, bad_2 is
+    // stranded (only bad_1 + ok_1 answered) and this fails.
+    const secondReq = requests[1] as {
+      messages: Array<{ role: string; content: unknown }>;
+    };
+    const msgs = secondReq.messages;
+    for (let m = 0; m < msgs.length - 1; m++) {
+      const cur = msgs[m]!;
+      if (cur.role !== "assistant" || !Array.isArray(cur.content)) continue;
+      const toolUseIds = (cur.content as Array<Record<string, unknown>>)
+        .filter((b) => b.type === "tool_use")
+        .map((b) => String(b.id));
+      if (toolUseIds.length === 0) continue;
+      const next = msgs[m + 1]!;
+      expect(next.role).toBe("user");
+      const answered = new Set(
+        (next.content as Array<{ type: string; tool_use_id?: string }>)
+          .filter((b) => b.type === "tool_result")
+          .map((b) => String(b.tool_use_id)),
+      );
+      for (const id of toolUseIds) expect(answered.has(id)).toBe(true);
+    }
+
+    // Both malformed ids are answered as is_error; the valid one dispatched normally.
+    const lastUser = msgs[msgs.length - 1]!;
+    const toolResults = lastUser.content as Array<{
+      tool_use_id: string;
+      is_error?: boolean;
+    }>;
+    const byId = new Map(toolResults.map((r) => [r.tool_use_id, r]));
+    expect(byId.get("bad_1")?.is_error).toBe(true);
+    expect(byId.get("bad_2")?.is_error).toBe(true);
+    expect(byId.get("ok_1")?.is_error).toBeUndefined();
+  });
 });

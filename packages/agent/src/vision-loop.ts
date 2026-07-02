@@ -568,7 +568,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       // tool_result and continue (the model self-corrects).
       const raw = await transport(req);
       const parsed: ParsedTurnSafe = parseTurnSafe(raw);
-      const parseError = parsed.parseError ?? null;
+      const parseErrors = parsed.parseErrors;
 
       steps += 1;
       usdSpent += parsed.usdCost;
@@ -585,7 +585,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       messages.push({ role: "assistant", content: parsed.rawAssistantContent });
 
       // No tool calls => the model ended its turn (task believed complete).
-      if (parsed.toolUses.length === 0 && !parseError) {
+      if (parsed.toolUses.length === 0 && parseErrors.length === 0) {
         stoppedReason = "end_turn";
         break;
       }
@@ -593,13 +593,13 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       // Dispatch each computer action and collect tool_results.
       const toolResults: unknown[] = [];
 
-      if (parseError) {
-        // A tool input was malformed — answer that ONE tool_use with an error so the model
-        // can correct itself, then continue the loop.
+      // Answer EVERY malformed tool_use with an error so the model can correct itself and no
+      // tool_use block is left stranded (an unanswered tool_use makes the next call a 400).
+      for (const pe of parseErrors) {
         toolResults.push({
           type: "tool_result",
-          tool_use_id: parseError.id,
-          content: [{ type: "text", text: `error: ${parseError.message}` }],
+          tool_use_id: pe.id,
+          content: [{ type: "text", text: `error: ${pe.message}` }],
           is_error: true,
         });
       }
@@ -648,15 +648,22 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
 // ---------------------------------------------------------------------------
 
 interface ParsedTurnSafe extends ParsedTurn {
-  /** Set when a single computer tool_use had a malformed input (id + message). */
-  parseError?: { id: string; message: string };
+  /**
+   * One entry per computer tool_use whose input was malformed (id + message). Empty when
+   * every tool_use parsed. EVERY malformed tool_use is recorded (not just the first) so the
+   * loop can answer each with an is_error tool_result — the Anthropic API rejects a turn if
+   * ANY assistant tool_use block is left without a matching tool_result.
+   */
+  parseErrors: Array<{ id: string; message: string }>;
 }
 
 /**
- * Like parseTurn, but if a single `computer` tool_use input fails validation we record the
- * failing tool_use id + message as `parseError` and keep the other (valid) tool_uses,
- * rather than throwing the entire response away. This lets the loop answer the bad call
- * with an `is_error` tool_result so the model self-corrects. A non-tool parse problem
+ * Like parseTurn, but if a `computer` tool_use input fails validation we record the failing
+ * tool_use id + message in `parseErrors` and keep the other (valid) tool_uses, rather than
+ * throwing the entire response away. This lets the loop answer each bad call with an
+ * `is_error` tool_result so the model self-corrects. EVERY malformed tool_use is recorded
+ * (not just the first): a turn can batch several tool_uses, and the API rejects the next
+ * request if ANY assistant tool_use block is left unanswered. A non-tool parse problem
  * (e.g. response not an object) still throws.
  */
 function parseTurnSafe(raw: unknown): ParsedTurnSafe {
@@ -664,7 +671,7 @@ function parseTurnSafe(raw: unknown): ParsedTurnSafe {
   const blocks = Array.isArray(r.content) ? r.content : [];
   const textParts: string[] = [];
   const toolUses: Array<{ id: string; action: ComputerAction }> = [];
-  let parseError: { id: string; message: string } | undefined;
+  const parseErrors: Array<{ id: string; message: string }> = [];
 
   for (const block of blocks) {
     if (block.type === "text" && typeof block.text === "string") {
@@ -674,13 +681,12 @@ function parseTurnSafe(raw: unknown): ParsedTurnSafe {
         const action = parseComputerAction(block.input);
         toolUses.push({ id: String(block.id), action });
       } catch (err) {
-        // Record the FIRST malformed tool input; the loop answers it with an error result.
-        if (!parseError) {
-          parseError = {
-            id: String(block.id),
-            message: err instanceof Error ? err.message : String(err),
-          };
-        }
+        // Record EVERY malformed tool input; the loop answers each with an error result so
+        // no tool_use block is stranded (an unanswered tool_use makes the next call a 400).
+        parseErrors.push({
+          id: String(block.id),
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
     }
   }
@@ -697,6 +703,6 @@ function parseTurnSafe(raw: unknown): ParsedTurnSafe {
         ? r.stop_reason
         : "end_turn",
     usdCost: computeUsd(inputTokens, outputTokens),
-    ...(parseError ? { parseError } : {}),
+    parseErrors,
   };
 }
