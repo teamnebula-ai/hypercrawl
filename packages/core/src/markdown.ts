@@ -1,11 +1,29 @@
 import * as cheerio from "cheerio";
 import TurndownService from "turndown";
 
-const NOISE = ["script", "style", "noscript", "iframe", "svg", "nav", "footer", "header", "aside"];
+// Structural noise that never carries primary content — stripped wherever it appears.
+const NOISE = ["script", "style", "noscript", "iframe", "svg", "nav", "aside"];
+
+// <header>/<footer> are PAGE chrome only at the top level. Per HTML5 they are ALSO valid
+// as a content-sectioning element's OWN header/footer — an <article>'s <header> holds its
+// title/byline, a <section>'s <footer> its metadata. Stripping them globally loses real
+// content (e.g. every post title on a blog/news index that wraps its <h2> in
+// <article><header> — exactly the listing pages a crawler wants). So remove them ONLY when
+// they are not scoped to a content section (their nearest such ancestor is <body>).
+const CONTEXTUAL_CHROME = ["header", "footer"];
+const CONTENT_SECTION = "article, section, main";
 
 export function htmlToMarkdown(html: string): string {
   const $ = cheerio.load(html);
   for (const sel of NOISE) $(sel).remove();
+  // Drop <header>/<footer> only when they are page-level chrome, keeping a content
+  // section's own header/footer (closest() tests self + ancestors, so a bare page-level
+  // header — not inside article/section/main — matches nothing and is removed).
+  for (const sel of CONTEXTUAL_CHROME) {
+    $(sel)
+      .filter((_, el) => $(el).closest(CONTENT_SECTION).length === 0)
+      .remove();
+  }
   // Do NOT delete <form>: JSF/PrimeFaces (OregonBuys) and PeopleSoft (Cal eProcure)
   // portals wrap their entire results table in a single <form>, so removing it drops
   // all content. Unwrap instead — keep the children, discard only the wrapper element.
