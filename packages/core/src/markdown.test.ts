@@ -51,6 +51,39 @@ describe("htmlToMarkdown", () => {
     expect(md).toContain("first main");
     expect(md).toContain("second main");
   });
+  it("keeps an <article>'s own <header> title (HTML5 contextual header, not page chrome)", () => {
+    // A blog/news index wraps each post's <h2> title in <article><header>. The old
+    // code removed EVERY <header> globally, so every post title was silently lost —
+    // only the excerpts survived (the same data-loss class as the multi-<article> fix).
+    const html =
+      "<body>" +
+      "<article><header><h2>First Post Title</h2><time>2026</time></header><p>Excerpt one.</p></article>" +
+      "<article><header><h2>Second Post Title</h2></header><p>Excerpt two.</p></article>" +
+      "</body>";
+    const md = htmlToMarkdown(html);
+    for (const t of ["First Post Title", "Second Post Title", "Excerpt one.", "Excerpt two."]) {
+      expect(md).toContain(t);
+    }
+  });
+  it("keeps a content section's <header>/<footer> but still strips page-level chrome", () => {
+    // Page-level <header>/<footer> (nearest sectioning root is <body>) are chrome and
+    // must go; a <header>/<footer> scoped to <main>/<article> is that content's own
+    // introductory/metadata block and must stay.
+    const html =
+      "<body>" +
+      "<header>Site Nav Home About</header>" +
+      "<main><header><h1>Page Heading</h1></header>" +
+      "<article><header><h2>My Post</h2></header><p>content body</p><footer>By Ada Lovelace</footer></article>" +
+      "</main>" +
+      "<footer>Site Footer © 2026</footer>" +
+      "</body>";
+    const md = htmlToMarkdown(html);
+    for (const keep of ["Page Heading", "My Post", "content body", "By Ada Lovelace"]) {
+      expect(md).toContain(keep);
+    }
+    expect(md).not.toContain("Site Nav Home About");
+    expect(md).not.toContain("Site Footer");
+  });
   it("preserves content wrapped in a <form> (JSF/PrimeFaces/ASP.NET tables)", () => {
     // OregonBuys (PrimeFaces) and Cal eProcure (PeopleSoft) wrap their entire
     // results table inside a <form>; we must keep that content, not delete it.
