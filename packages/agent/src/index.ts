@@ -10,6 +10,8 @@ export * from "./types.js";
 export * from "./tools.js";
 export * from "./guard.js";
 export * from "./model.js";
+export * from "./model-hermes.js";
+export * from "./provider.js";
 export * from "./driver.js";
 export * from "./driver-playwright.js";
 export * from "./driver-puppeteer.js";

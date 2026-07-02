@@ -17,7 +17,6 @@ import {
 } from "@hypercrawl/core";
 import {
   ALL_TOOL_TYPES,
-  createAnthropicAgentModel,
   createGuard,
   createDriver,
   createPlaywrightDriver,
@@ -27,6 +26,7 @@ import {
   detectFormActionViaPage,
   executeApplication as executeApplicationReal,
   isToolType,
+  resolveAgentModel,
   runAgent as runAgentReal,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
@@ -181,7 +181,7 @@ async function defaultRunAgent(
   config: AgentRunConfig,
   backendOpts: RunAgentBackendOpts = {},
 ): Promise<AgentResult> {
-  const model = createAnthropicAgentModel({ apiKey: process.env.ANTHROPIC_API_KEY });
+  const model = resolveAgentModel(process.env);
   const guard = createGuard(config.guard);
   const backend = backendOpts.backend ?? "playwright";
   const drivable = await withDrivablePage({

@@ -39,4 +39,32 @@ describe("loadConfig", () => {
     expect(loadConfig({}).hasAnthropicKey).toBe(false);
     expect(Object.values(loadConfig({ ANTHROPIC_API_KEY: "sk-abc" }))).not.toContain("sk-abc");
   });
+  it("defaults llmProvider to 'anthropic' and honors the three valid values", () => {
+    expect(loadConfig({}).llmProvider).toBe("anthropic");
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "anthropic" }).llmProvider).toBe("anthropic");
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "hermes" }).llmProvider).toBe("hermes");
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "auto" }).llmProvider).toBe("auto");
+  });
+  it("falls back to 'anthropic' when HYPERCRAWL_LLM_PROVIDER is unrecognized (never leaks a bad provider)", () => {
+    // Same philosophy as the wsPort NaN guard: an env typo ("claude", "openai",
+    // "", "HERMES") must not leak downstream where it would silently disable
+    // both backends. A bad value falls back to the documented default.
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "claude" }).llmProvider).toBe("anthropic");
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "HERMES" }).llmProvider).toBe("anthropic");
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "" }).llmProvider).toBe("anthropic");
+  });
+  it("flows the Hermes LLM backend settings through from env, undefined when unset", () => {
+    const cfg = loadConfig({
+      HERMES_LLM_URL: "https://hermes.example/llm",
+      HERMES_LLM_TOKEN: "tok-123",
+      HERMES_LLM_MODEL: "gpt-5.4",
+    });
+    expect(cfg.hermesLlmUrl).toBe("https://hermes.example/llm");
+    expect(cfg.hermesLlmToken).toBe("tok-123");
+    expect(cfg.hermesLlmModel).toBe("gpt-5.4");
+    const empty = loadConfig({});
+    expect(empty.hermesLlmUrl).toBeUndefined();
+    expect(empty.hermesLlmToken).toBeUndefined();
+    expect(empty.hermesLlmModel).toBeUndefined();
+  });
 });
