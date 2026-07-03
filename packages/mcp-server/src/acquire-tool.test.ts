@@ -222,3 +222,71 @@ describe("runDataAcquire — cold-start + capability memory (FU1)", () => {
     expect(outcome.tier).toBe(1);
   });
 });
+
+describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
+  it("stops at the extract rung (tier 2) when it satisfies the intent; agent not reached", async () => {
+    let agentCalled = false;
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "markdown", markdown: "floor" }), // fails data intent
+      runExtract: async () => ({ via: "extract", data: { price: ["$9"] }, costUsd: 0, slotSeconds: 0 }),
+      runAgent: async () => {
+        agentCalled = true;
+        return { via: "agent", data: { ok: true }, costUsd: 0, slotSeconds: 5 };
+      },
+      runSpecialist: async () => null,
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(outcome.tier).toBe(2);
+    expect(outcome.via).toBe("extract");
+    expect(agentCalled).toBe(false);
+  });
+
+  it("climbs waterfall -> extract(skip) -> agent(blocked) -> vision(win) in cost order", async () => {
+    const order: string[] = [];
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => {
+        order.push("waterfall");
+        return { source: "markdown", markdown: "floor" };
+      },
+      runExtract: async () => {
+        order.push("extract");
+        return null; // no learned tool -> skip
+      },
+      runAgent: async () => {
+        order.push("agent");
+        return { via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0, slotSeconds: 8 };
+      },
+      runVision: async () => {
+        order.push("vision");
+        return { via: "vision", data: "the answer", costUsd: 0.5, slotSeconds: 3 };
+      },
+      runSpecialist: async () => {
+        order.push("specialist");
+        return "<html>x</html>";
+      },
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(outcome.tier).toBe(5);
+    expect(outcome.via).toBe("vision");
+    expect(order).toEqual(["waterfall", "extract", "agent", "vision"]); // specialist not reached
+    expect(outcome.costUsd).toBeCloseTo(0.5, 5); // only vision has a $ cost
+    expect(outcome.slotSeconds).toBe(11); // agent 8 + vision 3
+  });
+
+  it("omitting the optional runners keeps the 2-rung [waterfall, specialist] ladder", async () => {
+    const order: string[] = [];
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => {
+        order.push("waterfall");
+        return { source: "markdown", markdown: "floor" };
+      },
+      runSpecialist: async () => {
+        order.push("specialist");
+        return "<html>x</html>";
+      },
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(order).toEqual(["waterfall", "specialist"]);
+    expect(outcome.tier).toBe(6);
+  });
+});

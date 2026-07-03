@@ -6,8 +6,10 @@
  * floor becomes a LOUD `blocked` outcome instead of a silent boilerplate return
  * (finding F5). This is the first MCP-tool adoption of acquire() (Issue 1A): it
  * ships as a NEW `hypercrawl_acquire` tool, leaving the existing data/crawl/agent
- * tools untouched, and grows more rungs (extract, agent, SoM, vision) as they are
- * wired.
+ * tools untouched. The ladder now spans waterfall (1) -> learned extract (2) ->
+ * DOM agent (3) -> vision (5) -> specialist (6); the extract/agent/vision rungs
+ * are OPTIONAL (present only when the handler wires them). The SoM rung (4) is the
+ * remaining piece.
  *
  * The rung functions are INJECTED (runWaterfall / runSpecialist), so this
  * orchestration is unit-tested with no browser/network/registry. Capability
@@ -19,7 +21,7 @@
  */
 
 import { acquire } from "@hypercrawl/core";
-import type { AcquireResult, AcquireOutcome, Intent, LadderRung } from "@hypercrawl/core";
+import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult } from "@hypercrawl/core";
 import { coldStartRung } from "@hypercrawl/registry";
 import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
 import { normalizeWaterfall, normalizeSpecialist } from "./rung-runners.js";
@@ -44,6 +46,16 @@ export interface DataAcquireDeps {
   runWaterfall: (url: string, needle: string) => Promise<AcquireResult>;
   /** Run the per-domain specialist (rung 6); null when inapplicable. Real: specialistFetch. */
   runSpecialist: (url: string) => Promise<string | null>;
+  /**
+   * Optional rung 2: run a learned extract tool (registry selectors). Returns a
+   * normalized RungResult, or null when no tool applies (skip). Present only when
+   * the handler wires it.
+   */
+  runExtract?: (url: string) => Promise<RungResult | null>;
+  /** Optional rung 3: drive the DOM agent to extract the data (normalized RungResult). */
+  runAgent?: (url: string) => Promise<RungResult>;
+  /** Optional rung 5: drive the computer-use vision loop (normalized RungResult). */
+  runVision?: (url: string) => Promise<RungResult>;
   /** Apify per-call cost estimate for the specialist rung (USD). Default 0. */
   specialistCostUsd?: number;
   /** Per-acquire USD budget (short-circuits the climb). */
@@ -76,16 +88,23 @@ export async function runDataAcquire(
 ): Promise<AcquireOutcome> {
   const needle = opts.needle ?? "";
   const intent: Intent = { kind: "data", ...(opts.needle ? { needle: opts.needle } : {}) };
+  // Cost-ordered ladder: waterfall (1) -> learned extract (2) -> DOM agent (3) ->
+  // vision (5) -> per-domain specialist (6). The extract/agent/vision rungs are
+  // present only when the handler wires them; acquire() climbs through whichever
+  // exist until the data intent is satisfied.
   const fullLadder: LadderRung[] = [
     {
       tier: 1,
       run: async (u) => normalizeWaterfall(await deps.runWaterfall(u, needle)),
     },
-    {
-      tier: 6,
-      run: async (u) => normalizeSpecialist(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),
-    },
   ];
+  if (deps.runExtract) fullLadder.push({ tier: 2, run: (u) => deps.runExtract!(u) });
+  if (deps.runAgent) fullLadder.push({ tier: 3, run: (u) => deps.runAgent!(u) });
+  if (deps.runVision) fullLadder.push({ tier: 5, run: (u) => deps.runVision!(u) });
+  fullLadder.push({
+    tier: 6,
+    run: async (u) => normalizeSpecialist(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),
+  });
   // hasRegistryTool is false here: this ladder has no extract rung, so the
   // heuristic only chooses between waterfall (0/1) and the specialist (6).
   const coldCtx: ColdStartCtx = { hasSpecialist: deps.hasSpecialist ?? false };
