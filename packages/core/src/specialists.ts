@@ -62,8 +62,12 @@ function classifyLinkedin(url: string): LinkedinRoute | null {
   } catch {
     return null;
   }
-  // Profile activity/posts: /in/<slug>/recent-activity or /in/<slug>/detail/recent-activity
-  const activity = path.match(/^\/in\/([^/]+)\/(?:detail\/)?recent-activity/);
+  // Profile activity/posts: /in/<slug>/recent-activity(/<tab>) or /in/<slug>/detail/recent-activity.
+  // The trailing (?:\/|$) is a boundary anchor (mirroring the /company and bare
+  // /in siblings' `$`) so a real sub-tab (/all, /shares, /comments, /reactions)
+  // still routes here, but a hyphen-suffixed lookalike (recent-activity-summary)
+  // does NOT over-match and falls through to the normal cascade.
+  const activity = path.match(/^\/in\/([^/]+)\/(?:detail\/)?recent-activity(?:\/|$)/);
   if (activity) {
     return { kind: "profile-posts", baseProfileUrl: `https://www.linkedin.com/in/${activity[1]}` };
   }

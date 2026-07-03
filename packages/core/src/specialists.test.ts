@@ -179,6 +179,37 @@ describe("specialistFetch (LinkedIn -> Apify)", () => {
     });
   });
 
+  it("routes a real recent-activity sub-path (/shares) to profile-posts, not just /all", async () => {
+    // The activity route must accept every recent-activity sub-tab LinkedIn
+    // serves (all/shares/comments/reactions), not only /all — a boundary anchor
+    // must not narrow the route to a single suffix.
+    const posts = [{ commentary: "Sharing a milestone.", linkedinUrl: "https://x/9" }];
+    const fetchImpl = vi.fn(async (_u: string, _init: RequestInit) => okJson(posts));
+    const html = await specialistFetch(
+      "https://www.linkedin.com/in/abrivus/recent-activity/shares/",
+      { apifyToken: "APIFYTOKEN", fetch: fetchImpl as unknown as typeof fetch },
+    );
+    expect(html).toContain("Sharing a milestone.");
+    const calledUrl = fetchImpl.mock.calls[0]![0] as string;
+    expect(calledUrl).toContain("harvestapi~linkedin-profile-posts");
+    const body = JSON.parse((fetchImpl.mock.calls[0]![1] as { body: string }).body);
+    expect(body.targetUrls).toEqual(["https://www.linkedin.com/in/abrivus"]);
+  });
+
+  it("does NOT route a hyphen-suffixed recent-activity path (over-match) to profile-posts", async () => {
+    // `/in/<slug>/recent-activity-<suffix>` is NOT a recent-activity tab; the
+    // route regex must be boundary-anchored (like its /company and bare /in
+    // siblings) so this falls through to the normal cascade instead of silently
+    // fetching the base profile's posts.
+    const fetchImpl = vi.fn();
+    const html = await specialistFetch(
+      "https://www.linkedin.com/in/abrivus/recent-activity-summary",
+      { apifyToken: "APIFYTOKEN", fetch: fetchImpl as unknown as typeof fetch },
+    );
+    expect(html).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("still routes a bare /in/<slug> through the profile actor", async () => {
     const fetchImpl = vi.fn(async (_u: string, _init: RequestInit) => okJson([{ name: "Someone" }]));
     const html = await specialistFetch("https://www.linkedin.com/in/abrivus", {
