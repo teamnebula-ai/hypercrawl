@@ -5,7 +5,14 @@
  * endpoint. Hermes has NO native tool-calling and NO vision, so the multi-turn
  * tool-use loop is emulated with a ReAct-over-text shim: each step we render the
  * transcript + tool list into one prompt, ask for EXACTLY ONE JSON action, and
- * parse it back into a synthetic ToolCall (or a finish/plain-text turn).
+ * parse it back into a synthetic ToolCall.
+ *
+ * ENDING A RUN: the agent loop (loop.ts) terminates ONLY on a `finish` TOOL call.
+ * So the shim asks the model to end via `{"tool":"finish","input":{"data":...}}`,
+ * which parses to a real `finish` ToolCall like any other tool. A bare
+ * `{"finish":true,"answer":...}` (the model's older habit, and what earlier
+ * prompt copy asked for) is REMAPPED to the same finish ToolCall — otherwise it
+ * produced no tool call and spun the loop to max_steps, returning no data (F6).
  *
  * The transport (a function that POSTs the prompt and returns text) is
  * INJECTABLE so model-hermes.test.ts runs with a fake — no network. Pure
@@ -137,9 +144,10 @@ export function buildHermesPrompt(
     "Available tools:\n" +
     toolLines +
     "\n\n" +
-    "Reply with EXACTLY ONE JSON object and NOTHING else. Either " +
-    '{"tool":"<name>","input":{...}} to call one tool, or ' +
-    '{"finish":true,"answer":<any>} to end the run with your final answer. ' +
+    "Reply with EXACTLY ONE JSON object and NOTHING else: " +
+    '{"tool":"<name>","input":{...}} to call one tool. ' +
+    "To END the run, call the finish tool with your final answer: " +
+    '{"tool":"finish","input":{"data":<your final answer>}}. ' +
     "Do not include prose, explanations, or markdown fences around the JSON.";
 
   const prompt = messages.flatMap(serializeMessage).join("\n");
@@ -160,18 +168,22 @@ function stripFences(raw: string): string {
 /**
  * Parse a raw Hermes reply into a discriminated action. Strips code fences, then
  * JSON.parses:
- *  - `finish === true`            -> { kind:"finish", answer }
- *  - `tool` is a valid ToolType   -> { kind:"tool", name, input: input ?? {} }
+ *  - `tool` is a valid ToolType     -> { kind:"tool", name, input: input ?? {} }
+ *    (this includes {"tool":"finish","input":{"data":...}})
+ *  - legacy `finish === true`       -> { kind:"tool", name:"finish",
+ *                                        input:{ data: answer } }  (F6 remap)
  *  - anything else (parse error,
  *    unknown tool, unexpected shape) -> { kind:"text", text: raw }
  *
- * Exposed for unit testing. Never throws.
+ * There is deliberately NO `kind:"finish"`: finishing is a `finish` TOOL call so
+ * the agent loop (which terminates ONLY on a finish tool call) actually
+ * finalizes instead of spinning to max_steps. Exposed for unit testing. Never
+ * throws.
  */
 export function parseHermesAction(
   raw: string,
 ):
   | { kind: "tool"; name: ToolType; input: unknown }
-  | { kind: "finish"; answer: unknown }
   | { kind: "text"; text: string } {
   let parsed: unknown;
   try {
@@ -182,11 +194,15 @@ export function parseHermesAction(
 
   if (parsed !== null && typeof parsed === "object") {
     const obj = parsed as Record<string, unknown>;
-    if (obj.finish === true) {
-      return { kind: "finish", answer: obj.answer };
-    }
+    // Canonical shape: {"tool":"<name>","input":{...}} — also {"tool":"finish",…}.
     if (typeof obj.tool === "string" && isToolType(obj.tool)) {
       return { kind: "tool", name: obj.tool, input: obj.input ?? {} };
+    }
+    // Legacy finish shape: {"finish":true,"answer":<any>} → remap to a real
+    // finish tool call. A bare {finish:true} used to emit no tool call, so the
+    // loop never finalized and spun to max_steps with no data (F6).
+    if (obj.finish === true) {
+      return { kind: "tool", name: "finish", input: { data: obj.answer ?? null } };
     }
   }
 
@@ -198,7 +214,10 @@ export function parseHermesAction(
  * injected transport). Emulates tool-use via the ReAct-over-text shim above.
  *
  * usdCost is always 0: Hermes is flat-cost / OAuth, so there is no per-token
- * spend to feed the Guard budget (intentional).
+ * spend. NOTE (F2): pricing this rung at $0 makes a cost ledger blind to the
+ * scarcest resource (single-shot Hermes, MAX_CONCURRENCY=2). The fix — a nonzero
+ * slot-seconds cost — belongs with the two-axis budget in the capability-ladder
+ * work (T3), not here; leaving it 0 keeps this hotfix behavior-neutral.
  */
 export function createHermesAgentModel(
   opts: CreateHermesAgentModelOptions,
@@ -217,15 +236,9 @@ export function createHermesAgentModel(
       const raw = await transport({ ...body, model: opts.model });
       const action = parseHermesAction(raw);
 
-      if (action.kind === "finish") {
-        const text =
-          typeof action.answer === "string"
-            ? action.answer
-            : JSON.stringify(action.answer);
-        return { text, toolCalls: [], stopReason: "end_turn", usdCost: 0 };
-      }
-
       if (action.kind === "tool") {
+        // Every action — including `finish` — is a real ToolCall. The loop
+        // terminates on a `finish` tool call; nothing else ends the run.
         counter += 1;
         const call: ToolCall = {
           id: `hc-${counter}`,
@@ -235,7 +248,11 @@ export function createHermesAgentModel(
         return { text: "", toolCalls: [call], stopReason: "tool_use", usdCost: 0 };
       }
 
-      // plain text — model neither called a tool nor finished cleanly
+      // Plain text — the model neither called a tool nor finished. Surface it as
+      // an end_turn text turn; the loop echoes it and re-prompts. The ONLY
+      // terminator is a finish tool call, so persistent non-action text runs to
+      // max_steps (same as the Anthropic path) — a genuinely stuck model, not
+      // the old finish-shape bug (F6).
       return { text: action.text, toolCalls: [], stopReason: "end_turn", usdCost: 0 };
     },
   };

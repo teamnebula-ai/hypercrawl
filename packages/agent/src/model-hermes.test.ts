@@ -5,7 +5,8 @@
  * injected so these run with NO network and NO Math.random/Date: a fake returns
  * a scripted raw text reply. We assert:
  *   (a) a scripted tool action -> correct synthetic ToolCall (name+input, id hc-1)
- *   (b) a finish action -> end_turn with the answer as text
+ *   (b) a finish -> a real `finish` ToolCall (canonical AND legacy shapes), so
+ *       the loop terminates instead of spinning to max_steps (F6)
  *   (c) malformed JSON -> end_turn with the raw text, no toolCalls
  *   (d) an unknown tool name -> end_turn text (NOT a bogus ToolCall)
  *   (e) buildHermesPrompt surfaces the tool names + the one-JSON-object rule
@@ -61,26 +62,42 @@ describe("createHermesAgentModel.step", () => {
     expect(second.toolCalls[0]?.id).toBe("hc-2");
   });
 
-  it("(b) maps a finish action into an end_turn with the answer as text", async () => {
+  it("(b) maps a canonical finish tool call into a real finish ToolCall", async () => {
+    const model = createHermesAgentModel({
+      baseUrl: "http://hermes.test",
+      transport: scripted('{"tool":"finish","input":{"data":{"answer":"42"}}}'),
+    });
+    const turn = await model.step(messages, tools);
+    expect(turn.stopReason).toBe("tool_use");
+    expect(turn.toolCalls).toEqual([
+      { id: "hc-1", name: "finish", input: { data: { answer: "42" } } },
+    ]);
+    expect(turn.usdCost).toBe(0);
+  });
+
+  it("(b) remaps a LEGACY {finish:true,answer} reply to a finish ToolCall (F6)", async () => {
     const model = createHermesAgentModel({
       baseUrl: "http://hermes.test",
       transport: scripted('{"finish":true,"answer":"all done"}'),
     });
     const turn = await model.step(messages, tools);
-    expect(turn.stopReason).toBe("end_turn");
-    expect(turn.text).toBe("all done");
-    expect(turn.toolCalls).toEqual([]);
-    expect(turn.usdCost).toBe(0);
+    // Was: end_turn with no toolCalls, which spun the loop to max_steps and
+    // returned no data. Now a real finish ToolCall the loop terminates on.
+    expect(turn.stopReason).toBe("tool_use");
+    expect(turn.toolCalls).toEqual([
+      { id: "hc-1", name: "finish", input: { data: "all done" } },
+    ]);
   });
 
-  it("stringifies a non-string finish answer", async () => {
+  it("remaps a legacy finish with an object answer (data is any JSON, no stringify)", async () => {
     const model = createHermesAgentModel({
       baseUrl: "http://hermes.test",
       transport: scripted('{"finish":true,"answer":{"count":3}}'),
     });
     const turn = await model.step(messages, tools);
-    expect(turn.text).toBe('{"count":3}');
-    expect(turn.toolCalls).toEqual([]);
+    expect(turn.toolCalls).toEqual([
+      { id: "hc-1", name: "finish", input: { data: { count: 3 } } },
+    ]);
   });
 
   it("(c) treats malformed JSON as end_turn text with no toolCalls", async () => {
@@ -133,10 +150,27 @@ describe("parseHermesAction", () => {
     });
   });
 
-  it("parses a finish action", () => {
+  it("parses a canonical finish tool call", () => {
+    expect(parseHermesAction('{"tool":"finish","input":{"data":42}}')).toEqual({
+      kind: "tool",
+      name: "finish",
+      input: { data: 42 },
+    });
+  });
+
+  it("remaps a legacy {finish:true,answer} to a finish tool action (F6)", () => {
     expect(parseHermesAction('{"finish":true,"answer":42}')).toEqual({
-      kind: "finish",
-      answer: 42,
+      kind: "tool",
+      name: "finish",
+      input: { data: 42 },
+    });
+  });
+
+  it("remaps a bare {finish:true} (no answer) to finish with data:null", () => {
+    expect(parseHermesAction('{"finish":true}')).toEqual({
+      kind: "tool",
+      name: "finish",
+      input: { data: null },
     });
   });
 
@@ -168,7 +202,9 @@ describe("buildHermesPrompt", () => {
     // the strict output contract is spelled out
     expect(system).toContain("EXACTLY ONE JSON object");
     expect(system).toContain('{"tool":"<name>","input":{...}}');
-    expect(system).toContain('{"finish":true,"answer":<any>}');
+    // finishing is a finish TOOL call now (not a bare {finish:true})
+    expect(system).toContain('{"tool":"finish","input":{"data":<your final answer>}}');
+    expect(system).not.toContain('{"finish":true');
     // DOM-only note (no screenshots)
     expect(system.toLowerCase()).toContain("dom-only");
     // the transcript text is serialized into the prompt
