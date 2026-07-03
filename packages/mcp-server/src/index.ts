@@ -116,6 +116,16 @@ export interface ServerDeps {
    */
   runVisionLoop?: (config: VisionLoopConfig) => Promise<VisionLoopResult>;
   /**
+   * Optional set-of-marks rung (tier 4) runner for hypercrawl_acquire: drive the
+   * SoM agent (numbered-mark grounded vision — packages/agent's runSomRung) and
+   * return a normalized RungResult, or null to fall through to pure vision (rung
+   * 5). Injectable so a deployment supplies the page + vision-model plumbing; when
+   * omitted, the ladder climbs the DOM agent (3) straight to vision (5) — no
+   * behavior change. The default Anthropic-backed SoM impl is a follow-up; the
+   * runnable loop + normalizer + ladder wiring ship now.
+   */
+  runSom?: (url: string) => Promise<RungResult | null>;
+  /**
    * Sink for the per-acquire observability record (T6): cost-per-extraction +
    * success-rate axes for hypercrawl_acquire. When omitted, the handler logs a
    * structured line to STDERR (safe for an MCP stdio server — stdout is the
@@ -593,6 +603,9 @@ export function createServer(deps: ServerDeps): McpServer {
             specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
           runExtract,
           runAgent: runAgentRung,
+          // The SoM rung (tier 4) is present only when a deployment injects a real
+          // runner; otherwise the ladder climbs the DOM agent straight to vision.
+          ...(deps.runSom ? { runSom: deps.runSom } : {}),
           runVision: runVisionRung,
           specialistCostUsd: 0.01,
           // A matched specialist steers the cold-start rung straight to tier 6

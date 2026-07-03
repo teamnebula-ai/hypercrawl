@@ -320,4 +320,50 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
     expect(order).toEqual(["waterfall", "specialist"]);
     expect(outcome.tier).toBe(6);
   });
+
+  it("the SoM rung (tier 4) sits between agent and vision; a fallthrough (null) climbs to vision", async () => {
+    const order: string[] = [];
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => {
+        order.push("waterfall");
+        return { source: "markdown", markdown: "floor" };
+      },
+      runAgent: async () => {
+        order.push("agent");
+        return { via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0, slotSeconds: 2 };
+      },
+      runSom: async () => {
+        order.push("som");
+        return null; // fallthrough -> climb to vision
+      },
+      runVision: async () => {
+        order.push("vision");
+        return { via: "vision", data: "answer", costUsd: 0.3, slotSeconds: 1 };
+      },
+      runSpecialist: async () => {
+        order.push("specialist");
+        return "<html>x</html>";
+      },
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(order).toEqual(["waterfall", "agent", "som", "vision"]); // som between agent and vision
+    expect(outcome.tier).toBe(5);
+    expect(outcome.via).toBe("vision");
+  });
+
+  it("the SoM rung satisfies the intent and stops the climb (via 'som')", async () => {
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "markdown", markdown: "floor" }),
+      runAgent: async () => ({ via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0, slotSeconds: 1 }),
+      runSom: async () => ({ via: "som", data: { price: 9 }, costUsd: 0, slotSeconds: 4, blocked: false }),
+      runVision: async () => {
+        throw new Error("must not reach vision");
+      },
+      runSpecialist: async () => null,
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(outcome.tier).toBe(4);
+    expect(outcome.via).toBe("som");
+    expect(outcome.data).toEqual({ price: 9 });
+  });
 });
