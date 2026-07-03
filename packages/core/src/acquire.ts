@@ -4,8 +4,9 @@
  * `acquire(url, intent)` is the single front door of the capability ladder: it
  * runs cost-ordered rungs (cheap fetch/hydration → learned tool → DOM agent →
  * set-of-marks → vision → specialist), climbs when a rung does NOT satisfy the
- * caller's intent, accumulates cost, and either returns the payload or fails
- * LOUDLY with a reason. It is the orchestration core only: each rung is an
+ * caller's intent, accumulates cost on TWO axes (USD and Hermes slot-seconds —
+ * the scarce proxy the USD axis can't see, finding F2), short-circuits the climb
+ * when either budget is hit, and either returns the payload or fails LOUDLY. It is the orchestration core only: each rung is an
  * injected `RungRunner`, so this module has no browser/network/LLM of its own
  * and is fully unit-testable with fakes. The real rungs (waterfall.acquireData,
  * runExtractTool, runAgent, the vision loop, specialistFetch) are wired into the
@@ -64,8 +65,16 @@ export interface RungResult {
   data?: unknown;
   /** Page markdown when the rung has it (rung 0/1). */
   markdown?: string;
-  /** Cost attributed to THIS rung attempt (USD; Hermes is 0 until F2/T3). */
+  /** USD cost attributed to THIS rung attempt ($-priced tiers: vision, Apify, proxy). */
   costUsd: number;
+  /**
+   * Second cost axis: Hermes/agent SLOT-SECONDS (concurrency-time). The scarce
+   * resource is the single-shot Hermes proxy (MAX_CONCURRENCY=2), which is flat
+   * $0 in USD (finding F2) — pricing it in dollars hides the real constraint. A
+   * rung runner that consumes a Hermes/agent slot reports its wall-time here;
+   * cheap rungs leave it 0/undefined. Defaults to 0 in the ledger.
+   */
+  slotSeconds?: number;
   /** The rung itself detected a hard block (authwall/captcha/max_steps/etc). */
   blocked?: boolean;
   /** Rung-level failure reason (surfaced on the loud-blocked outcome). */
@@ -85,11 +94,19 @@ export interface LadderDeps {
   /** Cost-ordered rungs. Real rungs are wired when the MCP tools adopt acquire(). */
   ladder: LadderRung[];
   /**
-   * Per-acquire USD budget. When the accumulated cost reaches this, the climb is
-   * short-circuited (outcome `blocked`, reason `budget_exhausted`) BEFORE the
-   * next rung runs — a budget that only reports after the fact is not a budget.
+   * Per-acquire USD budget. When the accumulated USD cost reaches this, the climb
+   * is short-circuited (outcome `blocked`, reason `usd_budget_exhausted`) BEFORE
+   * the next rung runs — a budget that only reports after the fact is not a budget.
    */
   maxUsd?: number;
+  /**
+   * Per-acquire Hermes/agent SLOT-SECONDS budget — the second axis (finding F2).
+   * The USD axis can't see the scarce Hermes proxy (it is $0), so a wide crawl
+   * could funnel every URL through 2 Hermes slots invisibly. When accumulated
+   * slot-seconds reach this, the climb short-circuits (reason
+   * `slot_budget_exhausted`). Independent of maxUsd; either axis stops the climb.
+   */
+  maxSlotSeconds?: number;
 }
 
 /** One rung attempt, for the cost ledger + observability. */
@@ -97,6 +114,8 @@ export interface AttemptRecord {
   tier: Tier;
   via: AcquireVia | "skip";
   costUsd: number;
+  /** Hermes/agent slot-seconds this attempt consumed (0 for cheap rungs). */
+  slotSeconds: number;
   ok: boolean;
   reason?: string;
 }
@@ -108,8 +127,10 @@ export interface AcquireOutcome {
   markdown?: string;
   /** The rung that produced the result, or the highest rung tried on block. */
   tier: Tier;
-  /** Total cost across every attempted rung. */
+  /** Total USD cost across every attempted rung. */
   costUsd: number;
+  /** Total Hermes/agent slot-seconds across every attempted rung (finding F2). */
+  slotSeconds: number;
   /** True when no rung satisfied the intent. */
   blocked: boolean;
   /** Why it is blocked (loud failure). Absent on success. */
@@ -179,13 +200,31 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
   }
 }
 
+/**
+ * Which budget axis (if any) is exhausted. USD guards $-priced tiers (vision,
+ * Apify); slot-seconds guards the scarce Hermes proxy the USD axis can't see
+ * (finding F2). Independent — either one stops the climb.
+ */
+function exceededBudget(
+  deps: LadderDeps,
+  totalUsd: number,
+  totalSlotSeconds: number,
+): string | null {
+  if (deps.maxUsd !== undefined && totalUsd >= deps.maxUsd) return "usd_budget_exhausted";
+  if (deps.maxSlotSeconds !== undefined && totalSlotSeconds >= deps.maxSlotSeconds) {
+    return "slot_budget_exhausted";
+  }
+  return null;
+}
+
 function loudBlocked(
   attempts: AttemptRecord[],
   highestTier: Tier,
   costUsd: number,
+  slotSeconds: number,
   reason: string,
 ): AcquireOutcome {
-  return { tier: highestTier, costUsd, blocked: true, reason, via: "none", attempts };
+  return { tier: highestTier, costUsd, slotSeconds, blocked: true, reason, via: "none", attempts };
 }
 
 /**
@@ -202,15 +241,18 @@ export async function acquire(
   deps: LadderDeps,
 ): Promise<AcquireOutcome> {
   const attempts: AttemptRecord[] = [];
-  let total = 0;
+  let totalUsd = 0;
+  let totalSlotSeconds = 0;
   let highestTier: Tier = deps.ladder[0]?.tier ?? 0;
   let lastFailReason: string | undefined;
 
   for (const rung of deps.ladder) {
-    // Budget short-circuits the climb BEFORE running the next (possibly
-    // expensive) rung — this is what makes cost first-class, not observed.
-    if (deps.maxUsd !== undefined && total >= deps.maxUsd) {
-      return loudBlocked(attempts, highestTier, total, "budget_exhausted");
+    // Budget short-circuits the climb BEFORE running the next (possibly expensive
+    // or slow) rung — this is what makes cost first-class, not observed. Both
+    // axes are checked: USD and Hermes slot-seconds (finding F2).
+    const budgetReason = exceededBudget(deps, totalUsd, totalSlotSeconds);
+    if (budgetReason) {
+      return loudBlocked(attempts, highestTier, totalUsd, totalSlotSeconds, budgetReason);
     }
 
     highestTier = rung.tier;
@@ -220,7 +262,7 @@ export async function acquire(
       r = await rung.run(url, intent);
     } catch (err) {
       const reason = `error: ${err instanceof Error ? err.message : String(err)}`;
-      attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, ok: false, reason });
+      attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason });
       lastFailReason = reason;
       continue;
     }
@@ -228,16 +270,26 @@ export async function acquire(
     // null = the rung is inapplicable for this URL (e.g. no specialist match, no
     // registry tool). Record a skip and climb; it is not a block.
     if (r === null) {
-      attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, ok: false, reason: "inapplicable" });
+      attempts.push({
+        tier: rung.tier,
+        via: "skip",
+        costUsd: 0,
+        slotSeconds: 0,
+        ok: false,
+        reason: "inapplicable",
+      });
       continue;
     }
 
-    total += r.costUsd;
+    const slot = r.slotSeconds ?? 0;
+    totalUsd += r.costUsd;
+    totalSlotSeconds += slot;
     const ok = succeeded(intent, r);
     attempts.push({
       tier: rung.tier,
       via: r.via,
       costUsd: r.costUsd,
+      slotSeconds: slot,
       ok,
       reason: ok ? undefined : (r.reason ?? "intent_not_satisfied"),
     });
@@ -247,7 +299,8 @@ export async function acquire(
         data: r.data,
         markdown: r.markdown,
         tier: rung.tier,
-        costUsd: total,
+        costUsd: totalUsd,
+        slotSeconds: totalSlotSeconds,
         blocked: false,
         via: r.via,
         attempts,
@@ -260,5 +313,11 @@ export async function acquire(
     else if (r.blocked) lastFailReason = "blocked";
   }
 
-  return loudBlocked(attempts, highestTier, total, lastFailReason ?? "no_rung_satisfied_intent");
+  return loudBlocked(
+    attempts,
+    highestTier,
+    totalUsd,
+    totalSlotSeconds,
+    lastFailReason ?? "no_rung_satisfied_intent",
+  );
 }
