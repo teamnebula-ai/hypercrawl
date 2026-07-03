@@ -63,6 +63,46 @@ describe("structuralDigest", () => {
     expect(out).toContain("(×5 similar)");
   });
 
+  it("collapses each CONTIGUOUS run separately, not by global sibling count", () => {
+    // Two same-signature runs split by a differently-classed sibling — the
+    // classic "list with a featured/ad item in the middle". Each run must
+    // surface its own representative + marker; the second run must NOT vanish
+    // into the first via a global count.
+    const html =
+      `<ul>` +
+      `<li class="item">alpha</li><li class="item">a2</li><li class="item">a3</li>` +
+      `<li class="ad">promo</li>` +
+      `<li class="item">bravo</li><li class="item">b2</li><li class="item">b3</li>` +
+      `</ul>`;
+    const out = structuralDigest(html);
+    // Both runs collapse to ×3, not a single global ×6 that eats the 2nd run.
+    expect((out.match(/similar\)/g) ?? []).length).toBe(2);
+    expect(out).toContain("(×3 similar)");
+    expect(out).not.toContain("×6");
+    // The interrupting item and BOTH run representatives survive, in order.
+    expect(out).toContain("promo");
+    expect(out).toContain("alpha");
+    expect(out).toContain("bravo"); // pre-fix: 2nd run folded away → absent
+    expect(out.indexOf("alpha")).toBeLessThan(out.indexOf("promo"));
+    expect(out.indexOf("promo")).toBeLessThan(out.indexOf("bravo"));
+  });
+
+  it("keeps two separate same-signature regions under one parent", () => {
+    // No wrapping <main>: two card lists in one container, separated by a
+    // heading. A global count would collapse both into one and drop the second.
+    const html =
+      `<div>` +
+      `<h2>Section one</h2>` +
+      `<p class="card">one-a</p><p class="card">one-b</p><p class="card">one-c</p>` +
+      `<h2>Section two</h2>` +
+      `<p class="card">two-a</p><p class="card">two-b</p><p class="card">two-c</p>` +
+      `</div>`;
+    const out = structuralDigest(html);
+    expect((out.match(/similar\)/g) ?? []).length).toBe(2);
+    expect(out).toContain("Section two");
+    expect(out).toContain("two-a"); // pre-fix: absent (folded into region one)
+  });
+
   it("does not collapse a run shorter than the threshold", () => {
     const out = structuralDigest(`<ul><li>one</li><li>two</li></ul>`);
     expect((out.match(/<li/g) ?? []).length).toBe(2);
