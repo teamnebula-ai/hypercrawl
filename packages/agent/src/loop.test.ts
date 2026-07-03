@@ -24,6 +24,7 @@ import type {
   ToolSpec,
 } from "./types.js";
 import { ALL_TOOL_TYPES, type ToolType } from "./tools.js";
+import { createHermesAgentModel } from "./model-hermes.js";
 
 // ---------------------------------------------------------------------------
 // Test doubles
@@ -466,5 +467,37 @@ describe("runAgent", () => {
       ),
     );
     expect(hasImage).toBe(true);
+  });
+});
+
+describe("runAgent + Hermes shim (F6 regression)", () => {
+  // The real Hermes ReAct shim driving the real loop. A finish reply MUST
+  // terminate the loop with data. The F6 bug: the shim returned a finish as an
+  // empty-toolCalls end_turn, the loop only finalizes on a finish TOOL call, so
+  // it spun to max_steps and returned data:undefined. Both the canonical
+  // {"tool":"finish",...} shape and the legacy {"finish":true,...} shape must
+  // now finalize.
+  it("a canonical Hermes finish reply finishes the loop with data", async () => {
+    const model = createHermesAgentModel({
+      baseUrl: "http://hermes.test",
+      transport: async () => '{"tool":"finish","input":{"data":{"ok":true}}}',
+    });
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const result = await runAgent(baseConfig(), { model, driver, guard, now: fixedNow });
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ ok: true });
+  });
+
+  it("a LEGACY {finish:true} Hermes reply also finishes the loop (not max_steps)", async () => {
+    const model = createHermesAgentModel({
+      baseUrl: "http://hermes.test",
+      transport: async () => '{"finish":true,"answer":{"ok":true}}',
+    });
+    const driver = new FakeDriver();
+    const guard = makeGuard(baseConfig().guard);
+    const result = await runAgent(baseConfig(), { model, driver, guard, now: fixedNow });
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ ok: true });
   });
 });
