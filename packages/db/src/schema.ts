@@ -22,6 +22,7 @@ import {
   uuid,
   boolean,
   integer,
+  doublePrecision,
   index,
   unique,
   pgPolicy,
@@ -239,6 +240,65 @@ export const sessions = pgTable(
 ).enableRLS();
 
 // =============================================================================
+// CAPABILITY MEMORY
+// =============================================================================
+
+/**
+ * Capability memory — per-(tenant, domain, page-type, rung) outcome stats that
+ * let the acquire() router start each site on the CHEAPEST rung that recently
+ * works instead of always climbing from rung 0. One row per rung tier; the
+ * router reads all tiers for a (domain, pageType) and picks the cheapest whose
+ * recent success-rate clears the threshold (see @hypercrawl/registry capability
+ * logic). Net-new table (finding F3): the registry stored only extraction
+ * templates, so capability memory has its own home — with tenant_id from day one
+ * so one tenant's routing never leaks into another's.
+ */
+export const capabilityMemory = pgTable(
+  "capability_memory",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    domain: text("domain").notNull(),
+    /** Page class within a domain (e.g. "product", "list"); "" means "any". */
+    pageType: text("page_type").notNull(),
+    /** The ladder rung this row scores (0-6). */
+    tier: integer("tier").notNull(),
+    successCount: integer("success_count").notNull().default(0),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    /** Sum of costUsd across attempts; avg = total / attemptCount. */
+    totalCostUsd: doublePrecision("total_cost_usd").notNull().default(0),
+    /** When any outcome (success/failure) was last recorded — drives decay. */
+    lastOutcomeAt: timestamp("last_outcome_at", { withTimezone: true }).notNull().defaultNow(),
+    /** When this rung last SUCCEEDED, or null if never. */
+    lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_capability_memory_tenant_domain_pagetype_tier").on(
+      table.tenantId,
+      table.domain,
+      table.pageType,
+      table.tier
+    ),
+    index("idx_capability_memory_tenant_domain_pagetype").on(
+      table.tenantId,
+      table.domain,
+      table.pageType
+    ),
+    pgPolicy("hc_capability_memory", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
 // TYPE EXPORTS
 // =============================================================================
 
@@ -254,3 +314,5 @@ export type RequestLogRow = typeof requestLog.$inferSelect;
 export type NewRequestLogRow = typeof requestLog.$inferInsert;
 export type SessionRow = typeof sessions.$inferSelect;
 export type NewSessionRow = typeof sessions.$inferInsert;
+export type CapabilityMemoryRow = typeof capabilityMemory.$inferSelect;
+export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;

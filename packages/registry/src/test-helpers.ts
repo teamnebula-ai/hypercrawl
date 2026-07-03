@@ -78,11 +78,19 @@ function dbPackageRoot(): string {
 
 function readMigrationSql(dbRoot: string): string {
   const dir = resolve(dbRoot, "drizzle");
-  const file = readdirSync(dir)
-    .filter((f) => /^0000_.*\.sql$/.test(f))
-    .sort()[0];
-  if (!file) throw new Error("No 0000_*.sql migration found in @hypercrawl/db/drizzle/");
-  return readFileSync(resolve(dir, file), "utf8");
+  // Apply ALL migrations in filename (== journal) order, not just 0000 — a new
+  // migration (e.g. 0001 capability_memory) must reach the ephemeral test DB or
+  // its table is missing. Filenames are zero-padded, so lexicographic sort is
+  // migration order.
+  const files = readdirSync(dir)
+    .filter((f) => /^\d{4}_.*\.sql$/.test(f))
+    .sort();
+  if (files.length === 0) {
+    throw new Error("No NNNN_*.sql migrations found in @hypercrawl/db/drizzle/");
+  }
+  return files
+    .map((f) => readFileSync(resolve(dir, f), "utf8"))
+    .join("\n--> statement-breakpoint\n");
 }
 
 /** Drizzle emits `--> statement-breakpoint` between statements; split on it. */
