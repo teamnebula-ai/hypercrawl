@@ -96,36 +96,43 @@ export function structuralDigest(html: string, maxChars = 12000): string {
   // digest reflects structural nesting rather than raw wrapper-div depth.
   const walk = (parent: Element | null, depth: number): void => {
     const kids = (parent ? $(parent).children() : $("body").children()).toArray() as Element[];
+    // Element children only (NOISE was stripped document-wide above; the guard
+    // stays defensive). Collapse operates on CONTIGUOUS runs of the same
+    // signature, so two separate same-signature runs — or a run split by a
+    // differently-classed item (a featured/ad card) — each surface on their
+    // own instead of the later run(s) being folded into the first by a global
+    // sibling count (which silently dropped everything after the first run).
+    const els = kids.filter((el) => el.tagName && !NOISE.includes(el.tagName));
 
-    // First pass: count sibling signatures so repeated runs can be collapsed.
-    const counts = new Map<string, number>();
-    for (const el of kids) {
+    let i = 0;
+    while (i < els.length) {
+      const el = els[i]!;
       const tag = el.tagName;
-      if (!tag || NOISE.includes(tag)) continue;
-      const s = signatureOf(tag, rawOf(el));
-      counts.set(s, (counts.get(s) ?? 0) + 1);
-    }
-
-    const collapsed = new Set<string>();
-    for (const el of kids) {
-      const tag = el.tagName;
-      if (!tag || NOISE.includes(tag)) continue;
       const raw = rawOf(el);
       const s = signatureOf(tag, raw);
-      const n = counts.get(s) ?? 1;
 
-      if (n >= REPEAT_THRESHOLD) {
-        if (collapsed.has(s)) continue; // later siblings are folded into the head
-        collapsed.add(s);
+      // Extend the contiguous run of identical-signature siblings.
+      let j = i + 1;
+      while (j < els.length && signatureOf(els[j]!.tagName, rawOf(els[j]!)) === s) j++;
+      const runLen = j - i;
+
+      if (runLen >= REPEAT_THRESHOLD) {
         entries.push({ depth, line: lineFor(tag, raw, directText(el), depth) });
         walk(el, depth + 1); // expand ONE representative so its fields are visible
-        entries.push({ depth, line: `${"  ".repeat(depth)}… (×${n} similar)` });
+        entries.push({ depth, line: `${"  ".repeat(depth)}… (×${runLen} similar)` });
+        i = j;
         continue;
       }
 
-      const emit = STRUCTURAL.has(tag) || hasKeptAttr(raw);
-      if (emit) entries.push({ depth, line: lineFor(tag, raw, directText(el), depth) });
-      walk(el, emit ? depth + 1 : depth);
+      // Short run: emit each element under the normal structural/kept-attr gate.
+      for (let k = i; k < j; k++) {
+        const e = els[k]!;
+        const eraw = rawOf(e);
+        const emit = STRUCTURAL.has(e.tagName) || hasKeptAttr(eraw);
+        if (emit) entries.push({ depth, line: lineFor(e.tagName, eraw, directText(e), depth) });
+        walk(e, emit ? depth + 1 : depth);
+      }
+      i = j;
     }
   };
 
