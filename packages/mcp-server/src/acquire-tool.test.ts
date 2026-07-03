@@ -12,7 +12,7 @@
 
 import { describe, it, expect } from "vitest";
 import type { AcquireResult } from "@hypercrawl/core";
-import { runDataAcquire, type DataAcquireDeps } from "./acquire-tool.js";
+import { runDataAcquire, type DataAcquireDeps, type DataAcquireMemory } from "./acquire-tool.js";
 
 /**
  * Build injected deps around a fixed waterfall result + specialist behavior, and a
@@ -110,5 +110,115 @@ describe("runDataAcquire", () => {
     expect(outcome.blocked).toBe(false);
     expect(outcome.tier).toBe(6);
     expect(outcome.via).toBe("specialist");
+  });
+});
+
+describe("runDataAcquire — cold-start + capability memory (FU1)", () => {
+  it("hasSpecialist steers the cold-start start rung to the specialist (skips the waterfall)", async () => {
+    let waterfallCalled = false;
+    let specialistCalled = false;
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => {
+        waterfallCalled = true;
+        return { source: "markdown", markdown: "floor" };
+      },
+      runSpecialist: async () => {
+        specialistCalled = true;
+        return "<html>x</html>";
+      },
+      hasSpecialist: true, // cold-start -> rung 6 -> the waterfall is sliced out
+    };
+    const outcome = await runDataAcquire("https://www.linkedin.com/in/x", {}, deps);
+    expect(waterfallCalled).toBe(false);
+    expect(specialistCalled).toBe(true);
+    expect(outcome.tier).toBe(6);
+    expect(outcome.via).toBe("specialist");
+  });
+
+  it("memory.startRung sets the start rung and every non-skip attempt is recorded", async () => {
+    const records: Array<{ tier: number; kind: string }> = [];
+    let startArgs: string[] = [];
+    const store: DataAcquireMemory = {
+      startRung: async (t, d, p) => {
+        startArgs = [t, d, p];
+        return 1; // start at the waterfall -> full ladder
+      },
+      record: async (_t, _d, _p, tier, outcome) => {
+        records.push({ tier, kind: outcome.kind });
+      },
+    };
+    let waterfallCalled = false;
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => {
+        waterfallCalled = true;
+        return { source: "markdown", markdown: "floor" }; // fails the data intent
+      },
+      runSpecialist: async () => "<html>x</html>",
+      memory: { store, tenantId: "t1", domain: "shop.example", pageType: "" },
+    };
+    const outcome = await runDataAcquire("https://shop.example/item", {}, deps);
+    expect(waterfallCalled).toBe(true);
+    expect(outcome.tier).toBe(6);
+    expect(startArgs).toEqual(["t1", "shop.example", ""]);
+    // the floor waterfall is a failure; the specialist that won is a success
+    expect(records).toEqual([
+      { tier: 1, kind: "failure" },
+      { tier: 6, kind: "success" },
+    ]);
+  });
+
+  it("a memory.startRung failure falls back to the cold-start rung (non-fatal)", async () => {
+    let waterfallCalled = false;
+    const store: DataAcquireMemory = {
+      startRung: async () => {
+        throw new Error("db down");
+      },
+      record: async () => {},
+    };
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => {
+        waterfallCalled = true;
+        return { source: "hydration", data: { price: 9 } };
+      },
+      runSpecialist: async () => null,
+      memory: { store, tenantId: "t1", domain: "d", pageType: "" },
+      hasSpecialist: false, // cold-start -> 0 -> full ladder, so the waterfall runs
+    };
+    const outcome = await runDataAcquire("https://shop.example/item", {}, deps);
+    expect(waterfallCalled).toBe(true);
+    expect(outcome.blocked).toBe(false);
+    expect(outcome.tier).toBe(1);
+  });
+
+  it("a memory.record failure does not break the acquisition result (non-fatal)", async () => {
+    const store: DataAcquireMemory = {
+      startRung: async () => 1,
+      record: async () => {
+        throw new Error("write failed");
+      },
+    };
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "hydration", data: { price: 9 } }),
+      runSpecialist: async () => null,
+      memory: { store, tenantId: "t1", domain: "d", pageType: "" },
+    };
+    const outcome = await runDataAcquire("https://shop.example/item", {}, deps);
+    expect(outcome.blocked).toBe(false);
+    expect(outcome.data).toEqual({ price: 9 });
+  });
+
+  it("accepts and threads the maxUsd / maxSlotSeconds budgets without breaking", async () => {
+    // The data rungs are cheap (waterfall $0/0s, specialist reports only USD), so a
+    // budget rarely trips here; the meaningful short-circuit is exercised in
+    // acquire.test.ts and becomes active once the expensive agent/vision rungs land.
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "hydration", data: { price: 9 } }),
+      runSpecialist: async () => null,
+      maxUsd: 1,
+      maxSlotSeconds: 30,
+    };
+    const outcome = await runDataAcquire("https://shop.example/item", {}, deps);
+    expect(outcome.blocked).toBe(false);
+    expect(outcome.tier).toBe(1);
   });
 });

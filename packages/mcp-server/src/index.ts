@@ -7,6 +7,7 @@ import {
   withDrivablePage,
   acquireData,
   specialistFetch,
+  resolveSpecialist,
   toApiTemplateMeta,
   replayApi as defaultReplayApi,
   makeSinglePassLearn,
@@ -43,7 +44,7 @@ import {
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
 import type { Page as PuppeteerPage } from "puppeteer";
-import type { Registry } from "@hypercrawl/registry";
+import { CapabilityMemory, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
@@ -466,11 +467,13 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: {
         url: z.string().url(),
         needle: z.string().optional(),
+        maxUsd: z.number().positive().optional(),
+        maxSlotSeconds: z.number().positive().optional(),
         backend: backendSchema,
         headless: headlessSchema,
       },
     },
-    async ({ url, needle, backend, headless }) => {
+    async ({ url, needle, maxUsd, maxSlotSeconds, backend, headless }) => {
       // Mirror hypercrawl_data's waterfall plumbing exactly: per-job capture options
       // steer the browser tiers, and a pre-resolved (sync) api-template lookup lets
       // acquireData's sync findApiTemplate hook replay browserlessly on a hit while a
@@ -485,6 +488,17 @@ export function createServer(deps: ServerDeps): McpServer {
       // climbs to the specialist ONLY when the waterfall did not satisfy the data intent.
       // The specialist is inert without an Apify token (specialistFetch returns null =>
       // acquire() records a skip and fails loudly), so the common case is unchanged.
+      // Capability memory (F3) is OPTIONAL: only when a database is configured.
+      // No DATABASE_URL => the cold-start heuristic picks the start rung and
+      // nothing is recorded (memory calls are non-fatal inside runDataAcquire).
+      const acquireMemory = process.env.DATABASE_URL
+        ? {
+            store: new CapabilityMemory(),
+            tenantId: deps.tenantId,
+            domain: hostOfApi(url),
+            pageType: "",
+          }
+        : undefined;
       const outcome = await runDataAcquire(
         url,
         { ...(needle !== undefined ? { needle } : {}) },
@@ -510,6 +524,12 @@ export function createServer(deps: ServerDeps): McpServer {
           runSpecialist: (u) =>
             specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
           specialistCostUsd: 0.01,
+          // A matched specialist steers the cold-start rung straight to tier 6
+          // (skip the waterfall for a LinkedIn-style URL a specialist owns).
+          hasSpecialist: resolveSpecialist(url) !== null,
+          ...(maxUsd !== undefined ? { maxUsd } : {}),
+          ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
+          ...(acquireMemory ? { memory: acquireMemory } : {}),
         },
       );
       return { content: [{ type: "text" as const, text: JSON.stringify(outcome, null, 2) }] };

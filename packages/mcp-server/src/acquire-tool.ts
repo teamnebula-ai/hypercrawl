@@ -10,13 +10,34 @@
  * wired.
  *
  * The rung functions are INJECTED (runWaterfall / runSpecialist), so this
- * orchestration is unit-tested with no browser/network/registry; the tool handler
- * wires the real acquireData + specialistFetch.
+ * orchestration is unit-tested with no browser/network/registry. Capability
+ * memory (F3) is OPTIONAL and also injected: when present it picks the cheapest
+ * recently-working START rung and records each rung outcome so the ladder learns
+ * (cheap-rung failures push the start up; the winning rung is reinforced); when
+ * absent (e.g. no DB) the pure cold-start heuristic picks the start and nothing is
+ * recorded. Memory calls are non-fatal — a DB hiccup never breaks acquisition.
  */
 
 import { acquire } from "@hypercrawl/core";
 import type { AcquireResult, AcquireOutcome, Intent, LadderRung } from "@hypercrawl/core";
+import { coldStartRung } from "@hypercrawl/registry";
+import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
 import { normalizeWaterfall, normalizeSpecialist } from "./rung-runners.js";
+
+/**
+ * The slice of @hypercrawl/registry's CapabilityMemory the data front door uses.
+ * Structural, so tests inject a fake and the real store satisfies it directly.
+ */
+export interface DataAcquireMemory {
+  startRung(tenantId: string, domain: string, pageType: string, coldCtx: ColdStartCtx): Promise<number>;
+  record(
+    tenantId: string,
+    domain: string,
+    pageType: string,
+    tier: number,
+    outcome: CapabilityOutcome,
+  ): Promise<void>;
+}
 
 export interface DataAcquireDeps {
   /** Run the data waterfall (rungs 0/1) for url+needle. Real: core.acquireData. */
@@ -29,13 +50,24 @@ export interface DataAcquireDeps {
   maxUsd?: number;
   /** Per-acquire Hermes slot-seconds budget (F2). */
   maxSlotSeconds?: number;
+  /** True when a per-domain specialist handles this URL — steers the cold-start rung. */
+  hasSpecialist?: boolean;
+  /**
+   * Optional capability memory (F3). When present, `startRung` picks the start
+   * rung and every non-skip rung outcome is recorded. When omitted, the pure
+   * cold-start heuristic picks the start and nothing is recorded.
+   */
+  memory?: { store: DataAcquireMemory; tenantId: string; domain: string; pageType: string };
 }
 
 /**
  * Run the data front door. The ladder is cost-ordered [waterfall (tier 1) ->
  * specialist (tier 6)]; acquire() climbs to the specialist only when the
  * waterfall did NOT satisfy the data intent (a markdown floor / empty payload
- * fails the intent-aware success check, F5). Returns the AcquireOutcome.
+ * fails the intent-aware success check, F5). The START rung comes from capability
+ * memory when available (cheapest-that-recently-works), else the cold-start
+ * heuristic (a matched specialist -> start at the specialist, skipping the
+ * waterfall). Returns the AcquireOutcome.
  */
 export async function runDataAcquire(
   url: string,
@@ -44,7 +76,7 @@ export async function runDataAcquire(
 ): Promise<AcquireOutcome> {
   const needle = opts.needle ?? "";
   const intent: Intent = { kind: "data", ...(opts.needle ? { needle: opts.needle } : {}) };
-  const ladder: LadderRung[] = [
+  const fullLadder: LadderRung[] = [
     {
       tier: 1,
       run: async (u) => normalizeWaterfall(await deps.runWaterfall(u, needle)),
@@ -54,9 +86,52 @@ export async function runDataAcquire(
       run: async (u) => normalizeSpecialist(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),
     },
   ];
-  return acquire(url, intent, {
+  // hasRegistryTool is false here: this ladder has no extract rung, so the
+  // heuristic only chooses between waterfall (0/1) and the specialist (6).
+  const coldCtx: ColdStartCtx = { hasSpecialist: deps.hasSpecialist ?? false };
+
+  // Pick the START rung: learned memory when available (cheapest recently-working
+  // rung), else the pure cold-start heuristic. A memory failure is non-fatal.
+  let startTier = coldStartRung(coldCtx);
+  if (deps.memory) {
+    try {
+      startTier = await deps.memory.store.startRung(
+        deps.memory.tenantId,
+        deps.memory.domain,
+        deps.memory.pageType,
+        coldCtx,
+      );
+    } catch {
+      // keep the cold-start tier
+    }
+  }
+  // Start at the cheapest ladder rung whose tier >= startTier; never empty.
+  const sliced = fullLadder.filter((r) => r.tier >= startTier);
+  const ladder = sliced.length > 0 ? sliced : [fullLadder[fullLadder.length - 1]!];
+
+  const outcome = await acquire(url, intent, {
     ladder,
     ...(deps.maxUsd !== undefined ? { maxUsd: deps.maxUsd } : {}),
     ...(deps.maxSlotSeconds !== undefined ? { maxSlotSeconds: deps.maxSlotSeconds } : {}),
   });
+
+  // Record each non-skip rung attempt so memory learns: a cheap rung that failed
+  // the intent pushes the start rung up next time; the winning rung is reinforced.
+  // Non-fatal — a record failure must never break the acquisition result.
+  if (deps.memory) {
+    const m = deps.memory;
+    for (const attempt of outcome.attempts) {
+      if (attempt.via === "skip") continue;
+      const capOutcome: CapabilityOutcome = attempt.ok
+        ? { kind: "success", costUsd: attempt.costUsd }
+        : { kind: "failure", costUsd: attempt.costUsd };
+      try {
+        await m.store.record(m.tenantId, m.domain, m.pageType, attempt.tier, capOutcome);
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  return outcome;
 }
