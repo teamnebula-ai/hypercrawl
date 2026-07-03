@@ -144,6 +144,14 @@ export interface ElementRef {
   /** Bounding box center in CSS pixels (for x/y fallback + screenshot mapping). */
   x?: number;
   y?: number;
+  /**
+   * Bounding box size in CSS pixels. Kept alongside the center so set-of-marks
+   * (som.ts) can reconstruct the full rect (left = x - w/2, top = y - h/2) and
+   * draw a numbered box. Previously the driver computed getBoundingClientRect()
+   * and discarded width/height, keeping only the center (finding F4).
+   */
+  w?: number;
+  h?: number;
 }
 
 /** Compact interactive-element snapshot returned by read_page. */

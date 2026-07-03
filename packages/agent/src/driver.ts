@@ -136,7 +136,7 @@ export function createDriver(initialPage: DriverPage): PageDriver {
     // keep tsc green without leaking DOM types into the Node build.
     /* eslint-disable @typescript-eslint/no-explicit-any */
     const raw = await page.evaluate<
-      Array<{ role: string; name: string; selector: string; x: number; y: number }>
+      Array<{ role: string; name: string; selector: string; x: number; y: number; w: number; h: number }>
     >((sel: unknown) => {
       const doc: any = (globalThis as any).document;
       // Compute the base ARIA/role, then fold live interactive STATE into the same
@@ -229,7 +229,15 @@ export function createDriver(initialPage: DriverPage): PageDriver {
         }
         return "";
       }
-      const out: Array<{ role: string; name: string; selector: string; x: number; y: number }> = [];
+      const out: Array<{
+        role: string;
+        name: string;
+        selector: string;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
       const nodes = Array.from(doc.querySelectorAll(sel as string)) as any[];
       let i = 0;
       for (const el of nodes) {
@@ -243,6 +251,9 @@ export function createDriver(initialPage: DriverPage): PageDriver {
           selector: `[data-hc-ref="${marker}"]`,
           x: rect.left + rect.width / 2,
           y: rect.top + rect.height / 2,
+          // Keep width/height (finding F4) so set-of-marks can draw the box.
+          w: rect.width,
+          h: rect.height,
         });
         i++;
       }
@@ -260,6 +271,8 @@ export function createDriver(initialPage: DriverPage): PageDriver {
         selector: r.selector,
         x: r.x,
         y: r.y,
+        w: r.w,
+        h: r.h,
       };
       next.set(ref, { ref: elementRef, selector: r.selector });
       return elementRef;
