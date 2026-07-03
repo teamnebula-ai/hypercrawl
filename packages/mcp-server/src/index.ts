@@ -33,6 +33,7 @@ import {
   isToolType,
   resolveAgentModel,
   runAgent as runAgentReal,
+  runSomRungReal,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
@@ -51,7 +52,7 @@ import { CapabilityMemory, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
-import { normalizeExtract, normalizeAgent, normalizeVision } from "./rung-runners.js";
+import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -116,13 +117,16 @@ export interface ServerDeps {
    */
   runVisionLoop?: (config: VisionLoopConfig) => Promise<VisionLoopResult>;
   /**
-   * Optional set-of-marks rung (tier 4) runner for hypercrawl_acquire: drive the
-   * SoM agent (numbered-mark grounded vision — packages/agent's runSomRung) and
-   * return a normalized RungResult, or null to fall through to pure vision (rung
-   * 5). Injectable so a deployment supplies the page + vision-model plumbing; when
-   * omitted, the ladder climbs the DOM agent (3) straight to vision (5) — no
-   * behavior change. The default Anthropic-backed SoM impl is a follow-up; the
-   * runnable loop + normalizer + ladder wiring ship now.
+   * OVERRIDE for the set-of-marks rung (tier 4) of hypercrawl_acquire: return a
+   * normalized RungResult, or null to fall through to pure vision (rung 5).
+   * Injectable for tests (a fake avoids any browser/network). When omitted, the
+   * DEFAULT production SoM driver runs — `runSomRungReal` (packages/agent) opens a
+   * page, draws the numbered marks, and asks `claude-opus-4-8` (regular vision +
+   * tools) to click a mark or finish with the data; a missing key / browser error
+   * resolves to a clean fall-through so the ladder climbs to vision. Kept a
+   * separate seam from `runAgent`/`runVisionLoop` because the SoM rung has its own
+   * page-adapter + model contract (mark-and-act, not a tool allowlist or raw
+   * computer-use coordinates).
    */
   runSom?: (url: string) => Promise<RungResult | null>;
   /**
@@ -577,6 +581,24 @@ export function createServer(deps: ServerDeps): McpServer {
         const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
         return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
       };
+      // The SoM rung (tier 4): the injected override wins; otherwise the default
+      // production driver opens a page, draws the numbered marks, and asks the
+      // vision model to act-a-mark / finish-with-data. slot-seconds = wall-time
+      // (the scarce agent resource the USD axis can't see, F2). A missing key /
+      // browser error resolves inside runSomRungReal to a fall-through, so this
+      // never crashes the ladder — acquire() just climbs to the vision rung (5).
+      const runSomRungRunner = async (u: string): Promise<RungResult | null> => {
+        if (deps.runSom) return deps.runSom(u);
+        const started = Date.now();
+        const r = await runSomRungReal({
+          url: u,
+          goal: dataGoal,
+          ...(backend !== undefined ? { backend } : {}),
+          ...(headless !== undefined ? { headless } : {}),
+          ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
+        });
+        return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
+      };
       const outcome = await runDataAcquire(
         url,
         { ...(needle !== undefined ? { needle } : {}) },
@@ -603,9 +625,9 @@ export function createServer(deps: ServerDeps): McpServer {
             specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
           runExtract,
           runAgent: runAgentRung,
-          // The SoM rung (tier 4) is present only when a deployment injects a real
-          // runner; otherwise the ladder climbs the DOM agent straight to vision.
-          ...(deps.runSom ? { runSom: deps.runSom } : {}),
+          // The SoM rung (tier 4) between the DOM agent (3) and vision (5): the
+          // default production driver runs unless a deployment injects deps.runSom.
+          runSom: runSomRungRunner,
           runVision: runVisionRung,
           specialistCostUsd: 0.01,
           // A matched specialist steers the cold-start rung straight to tier 6

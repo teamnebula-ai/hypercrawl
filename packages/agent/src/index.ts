@@ -22,6 +22,7 @@ export * from "./som.js";
 export * from "./som-step.js";
 export * from "./som-overlay.js";
 export * from "./som-rung.js";
+export * from "./som-rung-real.js";
 export * from "./learn.js";
 export * from "./artifacts.js";
 export * from "./field-map.js";
