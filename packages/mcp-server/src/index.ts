@@ -6,6 +6,7 @@ import {
   extractPageData,
   withDrivablePage,
   acquireData,
+  specialistFetch,
   toApiTemplateMeta,
   replayApi as defaultReplayApi,
   makeSinglePassLearn,
@@ -45,6 +46,7 @@ import type { Page as PuppeteerPage } from "puppeteer";
 import type { Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
+import { runDataAcquire } from "./acquire-tool.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -444,6 +446,73 @@ export function createServer(deps: ServerDeps): McpServer {
         ...learnDeps,
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_acquire",
+    {
+      description:
+        "Acquire the DATA behind a page by running the capability LADDER, not the raw " +
+        "waterfall: the cheap data waterfall (API replay / hydration / markdown) is tried " +
+        "first, but — unlike hypercrawl_data — a markdown FLOOR or empty payload does NOT " +
+        "count as success for a data intent, so acquire() climbs to the per-domain specialist " +
+        "(e.g. LinkedIn -> Apify) instead of silently returning boilerplate (finding F5). Pass " +
+        "`needle` (a substring you expect in the data) to steer success: a rung whose data lacks " +
+        "the needle is rejected and the climb continues. Returns the AcquireOutcome {data?, " +
+        "markdown?, tier, costUsd, slotSeconds, blocked, reason?, via, attempts} — an intent-aware " +
+        "result with a full per-rung cost ledger; a page no rung can satisfy is a LOUD blocked " +
+        "outcome, not a quiet floor.",
+      inputSchema: {
+        url: z.string().url(),
+        needle: z.string().optional(),
+        backend: backendSchema,
+        headless: headlessSchema,
+      },
+    },
+    async ({ url, needle, backend, headless }) => {
+      // Mirror hypercrawl_data's waterfall plumbing exactly: per-job capture options
+      // steer the browser tiers, and a pre-resolved (sync) api-template lookup lets
+      // acquireData's sync findApiTemplate hook replay browserlessly on a hit while a
+      // miss falls through to the browser tiers. Reused verbatim here so the waterfall
+      // RUNG behaves identically to the standalone hypercrawl_data tool.
+      const captureOpts: FetchOpts = {
+        ...(backend ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+      };
+      const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
+      // Run the ladder [waterfall (tier 1) -> per-domain specialist (tier 6)]. acquire()
+      // climbs to the specialist ONLY when the waterfall did not satisfy the data intent.
+      // The specialist is inert without an Apify token (specialistFetch returns null =>
+      // acquire() records a skip and fails loudly), so the common case is unchanged.
+      const outcome = await runDataAcquire(
+        url,
+        { ...(needle !== undefined ? { needle } : {}) },
+        {
+          runWaterfall: (u, n) =>
+            acquireData(u, n, {
+              replay: deps.replayApi ?? defaultReplayApi,
+              fetchHtml: (uu) => deps.fetchHtml(uu, captureOpts),
+              findApiTemplate: (d, p) => {
+                if (!preApi) return null;
+                if (preApi.meta.domain !== d) return null;
+                if (p !== undefined && preApi.template.url_pattern !== p) return null;
+                return { request: preApi.meta.request };
+              },
+              // storeApiTemplate is fire-and-forget (maybeLearn does not await it); kick
+              // off the async upsert without blocking the rung result.
+              storeApiTemplate: (d, p, req) => {
+                void deps.registry
+                  .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
+                  .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
+              },
+            }),
+          runSpecialist: (u) =>
+            specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
+          specialistCostUsd: 0.01,
+        },
+      );
+      return { content: [{ type: "text" as const, text: JSON.stringify(outcome, null, 2) }] };
     },
   );
 
