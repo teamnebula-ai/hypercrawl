@@ -16,6 +16,7 @@ import {
   type DrivablePageOptions,
   type CrawlAction,
   type CapturedRequest,
+  type RungResult,
 } from "@hypercrawl/core";
 import {
   ALL_TOOL_TYPES,
@@ -48,6 +49,7 @@ import { CapabilityMemory, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
+import { normalizeExtract, normalizeAgent, normalizeVision } from "./rung-runners.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -457,8 +459,11 @@ export function createServer(deps: ServerDeps): McpServer {
         "Acquire the DATA behind a page by running the capability LADDER, not the raw " +
         "waterfall: the cheap data waterfall (API replay / hydration / markdown) is tried " +
         "first, but — unlike hypercrawl_data — a markdown FLOOR or empty payload does NOT " +
-        "count as success for a data intent, so acquire() climbs to the per-domain specialist " +
-        "(e.g. LinkedIn -> Apify) instead of silently returning boilerplate (finding F5). Pass " +
+        "count as success for a data intent, so acquire() CLIMBS the ladder — a learned extract " +
+        "tool, then a DOM agent, then the vision loop, then the per-domain specialist (e.g. " +
+        "LinkedIn -> Apify) — instead of silently returning boilerplate (finding F5). Bound the " +
+        "escalation with `maxUsd` and/or `maxSlotSeconds` (the Hermes-agent budget axis); a " +
+        "matched specialist or learned memory starts higher and skips the cheap rungs. Pass " +
         "`needle` (a substring you expect in the data) to steer success: a rung whose data lacks " +
         "the needle is rejected and the climb continues. Returns the AcquireOutcome {data?, " +
         "markdown?, tier, costUsd, slotSeconds, blocked, reason?, via, attempts} — an intent-aware " +
@@ -499,6 +504,60 @@ export function createServer(deps: ServerDeps): McpServer {
             pageType: "",
           }
         : undefined;
+      // The rungs beyond waterfall/specialist: a learned extract tool (2), the DOM
+      // agent (3), and the vision loop (5). The agent/vision rungs escalate a HARD
+      // data page to a real browser drive; their cost is bounded by the two-axis
+      // budget (maxUsd + the slot-seconds the agent reports, F2) and by capability
+      // memory learning to start higher. The goal is a data-extraction instruction.
+      const host = hostOfApi(url);
+      const dataGoal =
+        "Find and return the structured data on this page" +
+        (needle ? ` matching "${needle}"` : "") +
+        ". Call finish with the data as JSON.";
+      const runExtract = async (u: string): Promise<RungResult | null> => {
+        const templates = await deps.registry.findByDomain(deps.tenantId, host);
+        const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
+        if (!tool) return null; // no learned extract tool for this domain -> skip
+        const html = await deps.fetchHtml(u, captureOpts);
+        return normalizeExtract(runExtractTool(tool, html));
+      };
+      const runAgentRung = async (u: string): Promise<RungResult> => {
+        const cfg: AgentRunConfig = {
+          goal: dataGoal,
+          startUrl: u,
+          guard: {
+            allowDomains: [host],
+            allowActions: [...ALL_TOOL_TYPES],
+            maxSteps: 20,
+            maxUsd: maxUsd ?? 1.0,
+            timeoutMs: 300000,
+          },
+        };
+        const started = Date.now();
+        const r = deps.runAgent
+          ? await deps.runAgent(cfg)
+          : await defaultRunAgent(cfg, {
+              ...(backend !== undefined ? { backend } : {}),
+              ...(headless !== undefined ? { headless } : {}),
+            });
+        // slot-seconds = agent wall-time (the scarce Hermes resource the USD axis
+        // can't see, F2).
+        return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
+      };
+      const runVisionRung = async (u: string): Promise<RungResult> => {
+        const cfg: VisionLoopConfig = {
+          goal: dataGoal,
+          url: u,
+          maxSteps: 25,
+          maxUsd: maxUsd ?? 1.0,
+          ...(backend !== undefined ? { backend } : {}),
+          ...(headless !== undefined ? { headless } : {}),
+          apiKey: process.env.ANTHROPIC_API_KEY,
+        };
+        const started = Date.now();
+        const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
+        return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
+      };
       const outcome = await runDataAcquire(
         url,
         { ...(needle !== undefined ? { needle } : {}) },
@@ -523,6 +582,9 @@ export function createServer(deps: ServerDeps): McpServer {
             }),
           runSpecialist: (u) =>
             specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
+          runExtract,
+          runAgent: runAgentRung,
+          runVision: runVisionRung,
           specialistCostUsd: 0.01,
           // A matched specialist steers the cold-start rung straight to tier 6
           // (skip the waterfall for a LinkedIn-style URL a specialist owns).
