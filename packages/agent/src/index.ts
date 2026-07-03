@@ -18,6 +18,7 @@ export * from "./driver-puppeteer.js";
 export * from "./vision-driver.js";
 export * from "./vision-loop.js";
 export * from "./loop.js";
+export * from "./som.js";
 export * from "./learn.js";
 export * from "./artifacts.js";
 export * from "./field-map.js";
