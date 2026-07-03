@@ -17,6 +17,8 @@ import {
   type CrawlAction,
   type CapturedRequest,
   type RungResult,
+  toAcquireRecord,
+  type AcquireRecord,
 } from "@hypercrawl/core";
 import {
   ALL_TOOL_TYPES,
@@ -113,6 +115,13 @@ export interface ServerDeps {
    * to inject).
    */
   runVisionLoop?: (config: VisionLoopConfig) => Promise<VisionLoopResult>;
+  /**
+   * Sink for the per-acquire observability record (T6): cost-per-extraction +
+   * success-rate axes for hypercrawl_acquire. When omitted, the handler logs a
+   * structured line to STDERR (safe for an MCP stdio server — stdout is the
+   * protocol channel). A deployment wires this to its real metrics sink.
+   */
+  emitAcquireMetric?: (record: AcquireRecord) => void;
   /**
    * Run the Batch 4 "execute application" orchestrator — the `hypercrawl_apply` tool's
    * worker. Injectable for tests (a fake avoids any browser/network, and crucially lets the
@@ -594,6 +603,13 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(acquireMemory ? { memory: acquireMemory } : {}),
         },
       );
+      // Emit the acquisition metric (T6): the cost-per-extraction / success-rate
+      // axes for this acquire. Injectable sink; default logs a structured line to
+      // STDERR so a "everything now climbs to vision" cost regression is visible.
+      const emitMetric =
+        deps.emitAcquireMetric ??
+        ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
+      emitMetric(toAcquireRecord(url, outcome));
       return { content: [{ type: "text" as const, text: JSON.stringify(outcome, null, 2) }] };
     },
   );

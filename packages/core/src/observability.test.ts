@@ -60,6 +60,14 @@ describe("toAcquireRecord", () => {
     expect(toAcquireRecord("https://wwwary.com/x", success()).domain).toBe("wwwary.com");
   });
 
+  it("does not mangle a site legitimately hosted at www.<tld> (review #5)", () => {
+    // "www" is the second-level domain here, not a subdomain prefix — stripping it
+    // to the bare TLD "com" would collide with every other .com site.
+    expect(toAcquireRecord("https://www.com/x", success()).domain).toBe("www.com");
+    // a normal www subdomain still folds to the registered domain
+    expect(toAcquireRecord("https://www.shop.co.uk/x", success()).domain).toBe("shop.co.uk");
+  });
+
   it("maps a blocked outcome to success=false and carries the block reason", () => {
     const rec = toAcquireRecord(
       "https://shop.test/item",

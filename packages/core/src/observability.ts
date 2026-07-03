@@ -142,7 +142,11 @@ export function rollup(records: AcquireRecord[]): AcquireRollup {
  */
 function hostOf(url: string): string {
   try {
-    return new URL(url).host.replace(/^www\./, "");
+    const host = new URL(url).host;
+    // Only strip a leading "www." when at least one more label follows, so a site
+    // legitimately hosted at www.com (where "www" IS the second-level domain) is
+    // not mangled down to the bare TLD "com".
+    return /^www\.[^.]+\./.test(host) ? host.replace(/^www\./, "") : host;
   } catch {
     return "";
   }
