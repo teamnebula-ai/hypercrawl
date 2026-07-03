@@ -54,6 +54,8 @@ export interface DataAcquireDeps {
   runExtract?: (url: string) => Promise<RungResult | null>;
   /** Optional rung 3: drive the DOM agent to extract the data (normalized RungResult). */
   runAgent?: (url: string) => Promise<RungResult>;
+  /** Optional rung 4: the set-of-marks agent; null = fallthrough to vision (rung 5). */
+  runSom?: (url: string) => Promise<RungResult | null>;
   /** Optional rung 5: drive the computer-use vision loop (normalized RungResult). */
   runVision?: (url: string) => Promise<RungResult>;
   /** Apify per-call cost estimate for the specialist rung (USD). Default 0. */
@@ -100,6 +102,7 @@ export async function runDataAcquire(
   ];
   if (deps.runExtract) fullLadder.push({ tier: 2, run: (u) => deps.runExtract!(u) });
   if (deps.runAgent) fullLadder.push({ tier: 3, run: (u) => deps.runAgent!(u) });
+  if (deps.runSom) fullLadder.push({ tier: 4, run: (u) => deps.runSom!(u) });
   if (deps.runVision) fullLadder.push({ tier: 5, run: (u) => deps.runVision!(u) });
   fullLadder.push({
     tier: 6,

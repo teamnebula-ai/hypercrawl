@@ -17,7 +17,7 @@
 import { succeeded } from "@hypercrawl/core";
 import type { RungResult, Intent, AcquireResult, ExtractResult } from "@hypercrawl/core";
 import type { CapabilityOutcome } from "@hypercrawl/registry";
-import type { AgentResult, VisionLoopResult } from "@hypercrawl/agent";
+import type { AgentResult, VisionLoopResult, SomRungResult } from "@hypercrawl/agent";
 
 /**
  * Map waterfall.acquireData's result (rungs 0/1) into a RungResult. `source`
@@ -84,6 +84,26 @@ export function normalizeVision(
     blocked,
     reason: blocked ? r.stoppedReason : undefined,
   };
+}
+
+/**
+ * Map runSomRung's result (rung 4) into a RungResult, or null. A `fallthrough`
+ * (no markable elements / an out-of-range mark) returns null so acquire() SKIPS
+ * this rung and climbs to pure vision (rung 5) — the documented SoM->vision
+ * escalation. `finished` is a success carrying the data; `blocked` (max_steps) is
+ * a hard block. slotSeconds (SoM agent wall-time) is measured by the runner.
+ */
+export function normalizeSomRung(
+  r: SomRungResult,
+  opts: { costUsd?: number; slotSeconds?: number } = {},
+): RungResult | null {
+  if (r.kind === "fallthrough") return null;
+  const costUsd = opts.costUsd ?? 0;
+  const slotSeconds = opts.slotSeconds ?? 0;
+  if (r.kind === "finished") {
+    return { via: "som", data: r.data, costUsd, slotSeconds, blocked: false };
+  }
+  return { via: "som", data: undefined, costUsd, slotSeconds, blocked: true, reason: r.reason };
 }
 
 /**
