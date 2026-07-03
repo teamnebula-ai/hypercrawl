@@ -1,0 +1,255 @@
+/**
+ * @hypercrawl/core — acquire.test.ts
+ *
+ * Unit tests for the capability-ladder orchestrator. Rungs are injected fakes, so
+ * these run with no browser/network/LLM. We cover:
+ *   - isEmptyData (the emptiness rule the predicate leans on)
+ *   - succeeded (the INTENT-AWARE predicate, F5): markdown floor is a failure for
+ *     a data/extract intent; empty payloads fail; a blocked agent fails; needle
+ *   - acquire (the loop): visits rungs in order, climbs past the floor (F5),
+ *     records cost per rung + total, budget short-circuits the climb, exhausted
+ *     -> loud blocked with reason + highest tier, throwing/inapplicable rungs
+ */
+
+import { describe, it, expect } from "vitest";
+import {
+  acquire,
+  succeeded,
+  isEmptyData,
+  type Intent,
+  type LadderRung,
+  type RungResult,
+  type Tier,
+} from "./acquire.js";
+
+/** Build a rung from a fixed result (or a function for throw/side-effect cases). */
+function rung(
+  tier: Tier,
+  result: RungResult | null | ((url: string, intent: Intent) => Promise<RungResult | null>),
+): LadderRung {
+  return {
+    tier,
+    run: typeof result === "function" ? result : async () => result,
+  };
+}
+
+describe("isEmptyData", () => {
+  it("treats nullish, blank strings, and empty containers as empty", () => {
+    expect(isEmptyData(undefined)).toBe(true);
+    expect(isEmptyData(null)).toBe(true);
+    expect(isEmptyData("")).toBe(true);
+    expect(isEmptyData("   ")).toBe(true);
+    expect(isEmptyData([])).toBe(true);
+    expect(isEmptyData({})).toBe(true);
+  });
+
+  it("treats an all-empty extract result as empty", () => {
+    expect(isEmptyData({ price: [], sku: [] })).toBe(true);
+    expect(isEmptyData([[], [], ""])).toBe(true);
+  });
+
+  it("treats any present value as non-empty", () => {
+    expect(isEmptyData("x")).toBe(false);
+    expect(isEmptyData(0)).toBe(false);
+    expect(isEmptyData(false)).toBe(false);
+    expect(isEmptyData(["a"])).toBe(false);
+    expect(isEmptyData({ price: ["$9"] })).toBe(false);
+    // partial extract (one field present) is non-empty
+    expect(isEmptyData({ price: ["$9"], sku: [] })).toBe(false);
+  });
+});
+
+describe("succeeded (intent-aware predicate, F5)", () => {
+  it("markdown intent: any non-empty markdown succeeds; blank fails", () => {
+    expect(succeeded({ kind: "markdown" }, { via: "markdown", markdown: "hello", costUsd: 0 })).toBe(true);
+    expect(succeeded({ kind: "markdown" }, { via: "markdown", markdown: "  ", costUsd: 0 })).toBe(false);
+    expect(succeeded({ kind: "markdown" }, { via: "markdown", costUsd: 0 })).toBe(false);
+  });
+
+  it("data intent: the markdown floor is NOT success (F5 core)", () => {
+    // a floor with page text but no structured data must fail a data intent
+    expect(
+      succeeded({ kind: "data" }, { via: "markdown", markdown: "lots of text", costUsd: 0 }),
+    ).toBe(false);
+  });
+
+  it("data intent: real structured data succeeds", () => {
+    expect(
+      succeeded({ kind: "data" }, { via: "hydration", data: { price: 9.99 }, costUsd: 0 }),
+    ).toBe(true);
+    expect(
+      succeeded({ kind: "data" }, { via: "api-replay", data: [{ id: 1 }], costUsd: 0 }),
+    ).toBe(true);
+  });
+
+  it("data intent: empty data fails", () => {
+    expect(succeeded({ kind: "data" }, { via: "hydration", data: {}, costUsd: 0 })).toBe(false);
+    expect(succeeded({ kind: "data" }, { via: "api-replay", data: null, costUsd: 0 })).toBe(false);
+  });
+
+  it("data intent: needle must appear in the data", () => {
+    const r: RungResult = { via: "hydration", data: { sku: "ABC-123" }, costUsd: 0 };
+    expect(succeeded({ kind: "data", needle: "ABC-123" }, r)).toBe(true);
+    expect(succeeded({ kind: "data", needle: "ZZZ-999" }, r)).toBe(false);
+  });
+
+  it("extract intent: an all-empty extraction fails, a partial one succeeds", () => {
+    expect(
+      succeeded({ kind: "extract" }, { via: "extract", data: { price: [], sku: [] }, costUsd: 0 }),
+    ).toBe(false);
+    expect(
+      succeeded({ kind: "extract" }, { via: "extract", data: { price: ["$9"], sku: [] }, costUsd: 0 }),
+    ).toBe(true);
+  });
+
+  it("interact intent: a blocked (max_steps) agent fails; a finished one succeeds", () => {
+    expect(
+      succeeded(
+        { kind: "interact", goal: "log in" },
+        { via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0 },
+      ),
+    ).toBe(false);
+    expect(
+      succeeded(
+        { kind: "interact", goal: "log in" },
+        { via: "agent", data: { ok: true }, costUsd: 0 },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("acquire (ladder loop)", () => {
+  it("returns the first rung that satisfies the intent", async () => {
+    const ladder = [
+      rung(0, { via: "hydration", data: { price: 9.99 }, costUsd: 0 }),
+      rung(2, async () => {
+        throw new Error("must not reach rung 2");
+      }),
+    ];
+    const out = await acquire("https://shop.test/p", { kind: "data" }, { ladder });
+    expect(out.blocked).toBe(false);
+    expect(out.tier).toBe(0);
+    expect(out.via).toBe("hydration");
+    expect(out.data).toEqual({ price: 9.99 });
+    expect(out.attempts).toHaveLength(1);
+    expect(out.attempts[0]).toMatchObject({ tier: 0, via: "hydration", ok: true });
+  });
+
+  it("F5: climbs past the markdown floor for a data intent to a rung with real data", async () => {
+    const ladder = [
+      rung(0, { via: "markdown", markdown: "boilerplate, no price", costUsd: 0 }), // floor
+      rung(2, { via: "extract", data: { price: ["$9.99"] }, costUsd: 0 }),
+    ];
+    const out = await acquire("https://shop.test/p", { kind: "data" }, { ladder });
+    expect(out.blocked).toBe(false);
+    expect(out.tier).toBe(2);
+    expect(out.via).toBe("extract");
+    expect(out.data).toEqual({ price: ["$9.99"] });
+    // the floor was tried AND rejected before the climb
+    expect(out.attempts[0]).toMatchObject({ tier: 0, via: "markdown", ok: false });
+    expect(out.attempts[1]).toMatchObject({ tier: 2, via: "extract", ok: true });
+  });
+
+  it("markdown intent accepts the floor and stops at rung 0", async () => {
+    const ladder = [
+      rung(0, { via: "markdown", markdown: "the page text", costUsd: 0 }),
+      rung(2, async () => {
+        throw new Error("must not climb for a markdown intent");
+      }),
+    ];
+    const out = await acquire("https://x.test", { kind: "markdown" }, { ladder });
+    expect(out.tier).toBe(0);
+    expect(out.via).toBe("markdown");
+    expect(out.markdown).toBe("the page text");
+    expect(out.blocked).toBe(false);
+  });
+
+  it("accumulates cost per rung and reports the total", async () => {
+    const ladder = [
+      rung(0, { via: "markdown", markdown: "floor", costUsd: 0.01 }), // fails data intent
+      rung(2, { via: "extract", data: {}, costUsd: 0.02 }), // empty → fails
+      rung(3, { via: "agent", data: { ok: true }, costUsd: 0.5 }), // succeeds
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder });
+    expect(out.via).toBe("agent");
+    expect(out.tier).toBe(3);
+    expect(out.costUsd).toBeCloseTo(0.53, 5);
+    expect(out.attempts.map((a) => a.costUsd)).toEqual([0.01, 0.02, 0.5]);
+  });
+
+  it("budget short-circuits the climb BEFORE the next rung runs", async () => {
+    let rung2Ran = false;
+    const ladder: LadderRung[] = [
+      rung(0, { via: "markdown", markdown: "floor", costUsd: 0.6 }), // fails data, costs 0.6
+      {
+        tier: 2,
+        run: async () => {
+          rung2Ran = true;
+          return { via: "extract", data: { a: 1 }, costUsd: 0.5 };
+        },
+      },
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder, maxUsd: 0.5 });
+    expect(out.blocked).toBe(true);
+    expect(out.reason).toBe("budget_exhausted");
+    expect(rung2Ran).toBe(false);
+    expect(out.costUsd).toBeCloseTo(0.6, 5);
+    expect(out.via).toBe("none");
+  });
+
+  it("exhausted ladder → loud blocked with the last rung reason and highest tier", async () => {
+    const ladder = [
+      rung(0, { via: "markdown", markdown: "floor", costUsd: 0 }),
+      rung(2, { via: "extract", data: {}, costUsd: 0, reason: "no fields matched" }),
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder });
+    expect(out.blocked).toBe(true);
+    expect(out.via).toBe("none");
+    expect(out.tier).toBe(2);
+    expect(out.reason).toBe("no fields matched");
+    expect(out.attempts).toHaveLength(2);
+  });
+
+  it("surfaces a hard block reason when a rung reports blocked", async () => {
+    const ladder = [
+      rung(3, { via: "agent", data: undefined, blocked: true, reason: "authwall", costUsd: 0.2 }),
+    ];
+    const out = await acquire("https://x.test", { kind: "interact", goal: "read" }, { ladder });
+    expect(out.blocked).toBe(true);
+    expect(out.reason).toBe("authwall");
+    expect(out.tier).toBe(3);
+  });
+
+  it("a throwing rung is recorded and the climb continues", async () => {
+    const ladder = [
+      rung(0, async () => {
+        throw new Error("boom");
+      }),
+      rung(2, { via: "extract", data: { ok: true }, costUsd: 0 }),
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder });
+    expect(out.blocked).toBe(false);
+    expect(out.tier).toBe(2);
+    expect(out.attempts[0]).toMatchObject({ tier: 0, via: "skip", ok: false });
+    expect(out.attempts[0]?.reason).toContain("boom");
+  });
+
+  it("an inapplicable (null) rung is skipped, not treated as a block", async () => {
+    const ladder = [
+      rung(6, null), // e.g. no specialist matches this URL
+      rung(0, { via: "hydration", data: { ok: true }, costUsd: 0 }),
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder });
+    expect(out.blocked).toBe(false);
+    expect(out.via).toBe("hydration");
+    expect(out.attempts[0]).toMatchObject({ tier: 6, via: "skip", reason: "inapplicable" });
+  });
+
+  it("an empty ladder fails loudly without throwing", async () => {
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder: [] });
+    expect(out.blocked).toBe(true);
+    expect(out.via).toBe("none");
+    expect(out.attempts).toHaveLength(0);
+    expect(out.reason).toBe("no_rung_satisfied_intent");
+  });
+});

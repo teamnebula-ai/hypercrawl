@@ -11,6 +11,7 @@ export * from "./network.js";
 export * from "./api-replay.js";
 export * from "./heal.js";
 export * from "./waterfall.js";
+export * from "./acquire.js";
 export * from "./learn-browser.js";
 export * from "./learn-puppeteer.js";
 export * from "./stealth.js";
