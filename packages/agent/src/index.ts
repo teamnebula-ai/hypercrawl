@@ -20,6 +20,7 @@ export * from "./vision-loop.js";
 export * from "./loop.js";
 export * from "./som.js";
 export * from "./som-step.js";
+export * from "./som-overlay.js";
 export * from "./learn.js";
 export * from "./artifacts.js";
 export * from "./field-map.js";
