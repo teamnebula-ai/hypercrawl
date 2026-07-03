@@ -24,7 +24,7 @@ import { acquire } from "@hypercrawl/core";
 import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult } from "@hypercrawl/core";
 import { coldStartRung } from "@hypercrawl/registry";
 import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
-import { normalizeWaterfall, normalizeSpecialist } from "./rung-runners.js";
+import { normalizeWaterfall, normalizeSpecialist, isTransientAgentStop } from "./rung-runners.js";
 
 /**
  * The slice of @hypercrawl/registry's CapabilityMemory the data front door uses.
@@ -141,6 +141,13 @@ export async function runDataAcquire(
     const m = deps.memory;
     for (const attempt of outcome.attempts) {
       if (attempt.via === "skip") continue;
+      // F3 flake rule: a transient agent/vision stop (timeout / error) is a blip,
+      // NOT a capability failure — never record it, so a network hiccup can't
+      // demote a rung that normally works. The agent/vision normalizers fold such
+      // stops into blocked + reason, so the attempt's reason carries the signal.
+      if (!attempt.ok && attempt.reason !== undefined && isTransientAgentStop(attempt.reason)) {
+        continue;
+      }
       const capOutcome: CapabilityOutcome = attempt.ok
         ? { kind: "success", costUsd: attempt.costUsd }
         : { kind: "failure", costUsd: attempt.costUsd };

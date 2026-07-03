@@ -207,6 +207,37 @@ describe("runDataAcquire — cold-start + capability memory (FU1)", () => {
     expect(outcome.data).toEqual({ price: 9 });
   });
 
+  it("a transient agent stop (timeout/error) is a FLAKE — not recorded (F3)", async () => {
+    const records: Array<{ tier: number; kind: string }> = [];
+    const store: DataAcquireMemory = {
+      startRung: async () => 1, // full ladder
+      record: async (_t, _d, _p, tier, o) => {
+        records.push({ tier, kind: o.kind });
+      },
+    };
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "markdown", markdown: "floor" }), // real failure
+      runAgent: async () => ({
+        via: "agent",
+        data: undefined,
+        blocked: true,
+        reason: "timeout", // transient -> flake, must NOT be recorded
+        costUsd: 0,
+        slotSeconds: 8,
+      }),
+      runSpecialist: async () => "<html>x</html>", // success
+      memory: { store, tenantId: "t1", domain: "d", pageType: "" },
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(outcome.tier).toBe(6);
+    // the tier-3 agent timeout is a flake and is skipped; only the waterfall
+    // failure and the specialist success are recorded (a blip can't demote tier 3).
+    expect(records).toEqual([
+      { tier: 1, kind: "failure" },
+      { tier: 6, kind: "success" },
+    ]);
+  });
+
   it("accepts and threads the maxUsd / maxSlotSeconds budgets without breaking", async () => {
     // The data rungs are cheap (waterfall $0/0s, specialist reports only USD), so a
     // budget rarely trips here; the meaningful short-circuit is exercised in
