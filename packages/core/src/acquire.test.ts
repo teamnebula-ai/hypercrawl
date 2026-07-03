@@ -191,10 +191,50 @@ describe("acquire (ladder loop)", () => {
     ];
     const out = await acquire("https://x.test", { kind: "data" }, { ladder, maxUsd: 0.5 });
     expect(out.blocked).toBe(true);
-    expect(out.reason).toBe("budget_exhausted");
+    expect(out.reason).toBe("usd_budget_exhausted");
     expect(rung2Ran).toBe(false);
     expect(out.costUsd).toBeCloseTo(0.6, 5);
     expect(out.via).toBe("none");
+  });
+
+  it("tracks slot-seconds per rung and totals them on the outcome (F2)", async () => {
+    const ladder = [
+      rung(0, { via: "markdown", markdown: "floor", costUsd: 0, slotSeconds: 0 }), // cheap, fails data
+      rung(3, { via: "agent", data: { ok: true }, costUsd: 0, slotSeconds: 12 }), // Hermes slot
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder });
+    expect(out.via).toBe("agent");
+    expect(out.slotSeconds).toBe(12);
+    expect(out.attempts.map((a) => a.slotSeconds)).toEqual([0, 12]);
+  });
+
+  it("the slot-seconds budget short-circuits the climb independently of USD (F2)", async () => {
+    let rung5Ran = false;
+    const ladder: LadderRung[] = [
+      // rung 3 is $0 in USD but burns 20 slot-seconds and fails the data intent
+      rung(3, { via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0, slotSeconds: 20 }),
+      {
+        tier: 5,
+        run: async () => {
+          rung5Ran = true;
+          return { via: "vision", data: { ok: true }, costUsd: 1.0, slotSeconds: 5 };
+        },
+      },
+    ];
+    // No USD budget would ever trip (rung 3 is $0) — only the slot axis catches it.
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder, maxSlotSeconds: 15 });
+    expect(out.blocked).toBe(true);
+    expect(out.reason).toBe("slot_budget_exhausted");
+    expect(rung5Ran).toBe(false);
+    expect(out.slotSeconds).toBe(20);
+    expect(out.costUsd).toBe(0);
+  });
+
+  it("a missing slotSeconds defaults to 0 in the ledger", async () => {
+    const ladder = [rung(0, { via: "hydration", data: { ok: true }, costUsd: 0 })]; // no slotSeconds
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder });
+    expect(out.slotSeconds).toBe(0);
+    expect(out.attempts[0]?.slotSeconds).toBe(0);
   });
 
   it("exhausted ladder → loud blocked with the last rung reason and highest tier", async () => {
