@@ -182,6 +182,10 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
 
     case "data":
     case "extract": {
+      // A rung that reported a hard block (max_steps / max_usd / authwall) did NOT
+      // cleanly produce its result — reject it even if it left behind data-shaped
+      // chatter (e.g. a blocked vision rung whose finalText holds model narration).
+      if (r.blocked) return false;
       // The markdown floor is NOT structured data — keep climbing.
       if (r.via === "markdown") return false;
       if (isEmptyData(r.data)) return false;

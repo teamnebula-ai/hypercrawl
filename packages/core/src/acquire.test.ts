@@ -87,6 +87,21 @@ describe("succeeded (intent-aware predicate, F5)", () => {
     expect(succeeded({ kind: "data" }, { via: "api-replay", data: null, costUsd: 0 })).toBe(false);
   });
 
+  it("data intent: a BLOCKED rung is not success even with data-shaped chatter", () => {
+    // a blocked vision rung (max_steps) whose finalText holds narration must be
+    // rejected — a hard block did not cleanly produce a result.
+    expect(
+      succeeded(
+        { kind: "data" },
+        { via: "vision", data: "some model narration", blocked: true, reason: "max_steps", costUsd: 0 },
+      ),
+    ).toBe(false);
+    // extract intent behaves the same
+    expect(
+      succeeded({ kind: "extract" }, { via: "agent", data: { x: 1 }, blocked: true, costUsd: 0 }),
+    ).toBe(false);
+  });
+
   it("data intent: needle must appear in the data", () => {
     const r: RungResult = { via: "hydration", data: { sku: "ABC-123" }, costUsd: 0 };
     expect(succeeded({ kind: "data", needle: "ABC-123" }, r)).toBe(true);
