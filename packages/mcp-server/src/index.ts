@@ -160,6 +160,7 @@ function defaultSinglePassLearn(
 }
 
 export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
+export * from "./rung-runners.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
 interface RunAgentBackendOpts {

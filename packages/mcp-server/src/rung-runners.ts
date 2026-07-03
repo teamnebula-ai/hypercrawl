@@ -1,0 +1,115 @@
+/**
+ * @hypercrawl/mcp-server — rung-runners.ts
+ *
+ * The glue between acquire()'s ladder (core) and the real rung functions: pure
+ * NORMALIZERS that map each rung's native result shape into acquire()'s
+ * RungResult, plus classifyOutcome() — the capability-memory outcome classifier
+ * that folds the F5 intent-aware success check and the F3 flake rule together.
+ *
+ * These are the pure mapping/classification pieces. The RungRunner that actually
+ * CALLS a rung function (with its config), catches transient errors, and measures
+ * slot-seconds wraps them. Kept pure so the tricky mapping is unit-tested with no
+ * browser/LLM. Each MCP tool adopts acquire() by wiring a ladder of these runners
+ * (Issue 1A: one tool at a time) — this is the shared normalization those runners
+ * lean on so the seven rungs report a single, comparable result shape.
+ */
+
+import { succeeded } from "@hypercrawl/core";
+import type { RungResult, Intent, AcquireResult, ExtractResult } from "@hypercrawl/core";
+import type { CapabilityOutcome } from "@hypercrawl/registry";
+import type { AgentResult, VisionLoopResult } from "@hypercrawl/agent";
+
+/**
+ * Map waterfall.acquireData's result (rungs 0/1) into a RungResult. `source`
+ * doubles as the via ("api-replay" | "hydration" | "markdown"); embedded records
+ * become the data when there is no top-level `data`. The markdown floor is
+ * carried as markdown — succeeded() rejects it for a data/extract intent (F5).
+ */
+export function normalizeWaterfall(r: AcquireResult): RungResult {
+  const data = r.data ?? (r.embedded && r.embedded.length > 0 ? r.embedded : undefined);
+  return { via: r.source, data, markdown: r.markdown, costUsd: 0, slotSeconds: 0 };
+}
+
+/** Map runExtractTool's result (rung 2) into a RungResult. */
+export function normalizeExtract(r: ExtractResult): RungResult {
+  return { via: "extract", data: r.fields, costUsd: 0, slotSeconds: 0 };
+}
+
+/** Agent stopped-reasons that are TRANSIENT (a flake), not a capability failure. */
+const AGENT_TRANSIENT: ReadonlySet<string> = new Set(["error", "timeout"]);
+
+/** Whether an agent stopped-reason should be treated as transient (flake), per F3. */
+export function isTransientAgentStop(stoppedReason: string): boolean {
+  return AGENT_TRANSIENT.has(stoppedReason);
+}
+
+/**
+ * Map runAgent's result (rung 3, or rung 4 SoM) into a RungResult. Only
+ * `finished` is a candidate success; anything else is blocked (with the
+ * stopped-reason as the reason). usdSpent is the USD cost (0 for Hermes);
+ * slotSeconds (agent wall-time) is measured by the runner and passed in — the
+ * scarce Hermes resource the USD axis can't see (F2).
+ */
+export function normalizeAgent(
+  r: AgentResult,
+  opts: { slotSeconds?: number; via?: "agent" | "som" } = {},
+): RungResult {
+  const blocked = r.stoppedReason !== "finished";
+  return {
+    via: opts.via ?? "agent",
+    data: r.data,
+    markdown: r.finalMarkdown,
+    costUsd: r.usdSpent,
+    slotSeconds: opts.slotSeconds ?? 0,
+    blocked,
+    reason: blocked ? r.stoppedReason : undefined,
+  };
+}
+
+/**
+ * Map runVisionLoop's result (rung 5) into a RungResult. Only `end_turn` (the
+ * model finished its turn) is a candidate success; max_steps/max_usd are blocked.
+ * Vision is $-priced, so costUsd is supplied by the runner from the loop's spend.
+ */
+export function normalizeVision(
+  r: VisionLoopResult,
+  opts: { costUsd: number; slotSeconds?: number },
+): RungResult {
+  const blocked = r.stoppedReason !== "end_turn";
+  return {
+    via: "vision",
+    data: r.finalText,
+    costUsd: opts.costUsd,
+    slotSeconds: opts.slotSeconds ?? 0,
+    blocked,
+    reason: blocked ? r.stoppedReason : undefined,
+  };
+}
+
+/**
+ * Map a specialist fetch (rung 6): null means the specialist is INAPPLICABLE for
+ * this URL (no handler / no token) → return null so acquire() records a skip and
+ * climbs. Otherwise the returned HTML is both the data and the markdown; costUsd
+ * (Apify per-call) is supplied by the runner.
+ */
+export function normalizeSpecialist(html: string | null, costUsd: number): RungResult | null {
+  if (html === null) return null;
+  return { via: "specialist", data: html, markdown: html, costUsd, slotSeconds: 0 };
+}
+
+/**
+ * Classify one rung attempt for capability memory (F3). A transient error
+ * (5xx/timeout/network — the runner catches it, or an agent stopped with
+ * error/timeout) is a FLAKE and is never recorded, so a blip can't demote a good
+ * rung. Otherwise the F5 intent-aware success check (succeeded) decides success
+ * vs. a real failure. costUsd flows to the memory's running average.
+ */
+export function classifyOutcome(
+  intent: Intent,
+  r: RungResult,
+  transient = false,
+): CapabilityOutcome {
+  if (transient) return { kind: "flake" };
+  if (succeeded(intent, r)) return { kind: "success", costUsd: r.costUsd };
+  return { kind: "failure", costUsd: r.costUsd };
+}
