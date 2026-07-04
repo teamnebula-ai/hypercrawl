@@ -1,5 +1,12 @@
 # Multi-page site traversal (map + crawl) Implementation Plan
 
+> **STATUS — COMPLETE + EXTENDED (2026-07-04).** All tasks below shipped (PR #99, `03de873`), AND every "deferred to v1.1" item noted later in this plan was subsequently completed in the same effort — so the "v1 markdown-only / deferred" language below is historical, not the final state:
+> - `crawl_site` **data intent** via the shared `acquire()` ladder + aggregate budget — DONE (`buildAcquireRunner`).
+> - **sitemap-index recursion** in `seedUrls` — DONE.
+> - **double-fetch eliminated** — `crawl_site` renders markdown from the pages traverse already fetched (`onVisit` hook) — DONE.
+> - **`hypercrawl_search`** (DuckDuckGo front door) and opt-in **`respectRobots`** — DONE (PR #99 addendum).
+> - Dependency audit driven to **0** (PRs #100/#101). Genuinely-future (not built): cross-crawl change tracking, concurrency tuning, additional SERP providers behind `serp.ts`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add in-house multi-page URL discovery (`hypercrawl_map`) and whole-site markdown crawl (`hypercrawl_crawl_site`) on top of the existing single-URL fetch, so HyperCrawl can traverse a domain (including authed sites) without adopting Firecrawl.
