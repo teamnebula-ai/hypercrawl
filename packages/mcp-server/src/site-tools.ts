@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, parseDuckDuckGoHtml, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -26,6 +26,9 @@ export interface SiteToolDeps {
     url: string,
     opts?: { needle?: string; maxUsd?: number; maxSlotSeconds?: number; backend?: "playwright" | "puppeteer"; headless?: boolean },
   ) => Promise<AcquireOutcomeLike>;
+  /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
+   *  browser render would mangle the JSON. Defaults to global fetch. */
+  httpFetch?: (url: string) => Promise<string>;
 }
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
@@ -220,26 +223,52 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     "hypercrawl_search",
     {
       description:
-        "Web search front door: query DuckDuckGo and return the organic results " +
-        "({url,title,snippet?}). Pass scrape=true to also render each result page to LLM-ready " +
-        "markdown (per-result failures isolated as {error}). maxResults caps the count (default " +
-        "10). Self-hosted — scrapes the DuckDuckGo HTML endpoint through our own fetch, no search " +
-        "API key. Returns { results, count }.",
+        "Web search front door: query a search engine and return the organic results " +
+        "({url,title,snippet?}). `provider` selects the engine (default duckduckgo; also bing, " +
+        "brave, and searxng — searxng needs `searxngBaseUrl` or HYPERCRAWL_SEARXNG_URL). Pass " +
+        "scrape=true to also render each result page to LLM-ready markdown (per-result failures " +
+        "isolated as {error}). maxResults caps the count (default 10). Self-hosted — no search API " +
+        "key (HTML engines scrape via our own fetch; searxng calls its JSON API). Returns { results, count }.",
       inputSchema: {
         query: z.string().min(1),
+        provider: z.enum(["duckduckgo", "bing", "brave", "searxng"]).optional(),
+        searxngBaseUrl: z.string().url().optional(),
         maxResults: z.number().int().positive().optional(),
         scrape: z.boolean().optional(),
         backend: z.enum(["playwright", "puppeteer"]).optional(),
         headless: z.boolean().optional(),
       },
     },
-    async (s: { query: string; maxResults?: number; scrape?: boolean; backend?: "playwright" | "puppeteer"; headless?: boolean }) => {
+    async (s: {
+      query: string;
+      provider?: "duckduckgo" | "bing" | "brave" | "searxng";
+      searxngBaseUrl?: string;
+      maxResults?: number;
+      scrape?: boolean;
+      backend?: "playwright" | "puppeteer";
+      headless?: boolean;
+    }) => {
+      const provider = getSerpProvider(s.provider ?? "duckduckgo")!; // enum-constrained -> always defined
       const fetchOpts = {
         ...(s.backend ? { backend: s.backend } : {}),
         ...(s.headless !== undefined ? { headless: s.headless } : {}),
       };
-      const serpHtml = await deps.fetchHtml(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(s.query)}`, fetchOpts);
-      const hits = parseDuckDuckGoHtml(serpHtml).slice(0, s.maxResults ?? 10);
+      let searchUrl: string;
+      try {
+        searchUrl = provider.searchUrl(s.query, {
+          ...(s.searxngBaseUrl ?? process.env.HYPERCRAWL_SEARXNG_URL
+            ? { searxngBaseUrl: s.searxngBaseUrl ?? process.env.HYPERCRAWL_SEARXNG_URL }
+            : {}),
+        });
+      } catch (err) {
+        // e.g. searxng with no configured base URL
+        return { content: [{ type: "text" as const, text: JSON.stringify({ results: [], count: 0, error: err instanceof Error ? err.message : String(err) }, null, 2) }] };
+      }
+      // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
+      const body = provider.json
+        ? await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl)
+        : await deps.fetchHtml(searchUrl, fetchOpts);
+      const hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
       for (const hit of hits) {
         if (!s.scrape) {
@@ -253,7 +282,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
         }
       }
-      await deps.registry.recordRequest(deps.tenantId, "duckduckgo.com", "ok");
+      await deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, "ok");
       return { content: [{ type: "text" as const, text: JSON.stringify({ results, count: results.length }, null, 2) }] };
     },
   );

@@ -188,6 +188,45 @@ describe("site tools", () => {
     expect(out.results[0].markdown).toContain("Page One Body");
   });
 
+  it("hypercrawl_search provider=bing hits the bing endpoint and parses b_algo results", async () => {
+    const BING = `<ol id="b_results"><li class="b_algo"><h2><a href="https://b.test/1">Bing One</a></h2><div class="b_caption"><p>bing snip</p></div></li></ol>`;
+    let hitUrl = "";
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => {
+        if (url.startsWith("https://www.bing.com/search")) { hitUrl = url; return BING; }
+        return "";
+      },
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "hi there", provider: "bing" } }));
+    expect(hitUrl).toBe("https://www.bing.com/search?q=hi%20there");
+    expect(out.results).toEqual([{ url: "https://b.test/1", title: "Bing One", snippet: "bing snip" }]);
+  });
+
+  it("hypercrawl_search provider=searxng uses httpFetch (JSON) and errors without a base URL", async () => {
+    const SX = JSON.stringify({ results: [{ url: "https://sx.test/1", title: "SX One", content: "c1" }] });
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async () => "",
+      httpFetch: async (url) => (url.startsWith("https://sx.example/") ? SX : ""),
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const ok = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "x", provider: "searxng", searxngBaseUrl: "https://sx.example" } }));
+    expect(ok.results).toEqual([{ url: "https://sx.test/1", title: "SX One", snippet: "c1" }]);
+    const err = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "x", provider: "searxng" } }));
+    expect(err.error).toMatch(/base URL/i);
+    expect(err.count).toBe(0);
+  });
+
   it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
     const INDEX_SITE: Record<string, string> = {
       "https://y.test/": ``,
