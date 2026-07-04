@@ -89,7 +89,7 @@ describe.skipIf(!RUN)("createServer", () => {
     expect(parsed.frameworks).toContain("nextjs");
   });
 
-  it("lists all 6 registered tools", async () => {
+  it("lists the registered tools (incl. site traversal)", async () => {
     const client = await connectedClient({ fetchHtml: async () => "", version: "1.0.0" });
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
@@ -101,6 +101,8 @@ describe.skipIf(!RUN)("createServer", () => {
         "hypercrawl_extract",
         "hypercrawl_generate",
         "hypercrawl_cookie_sync",
+        "hypercrawl_map",
+        "hypercrawl_crawl_site",
       ]),
     );
   });

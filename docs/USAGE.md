@@ -29,6 +29,8 @@ Point an HTTP MCP client at `http://<host>:9967/mcp`. Loopback by default; set `
 Tools exposed:
 - `hypercrawl_status`
 - `hypercrawl_crawl`
+- `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded
+- `hypercrawl_crawl_site` — crawl a whole site to markdown (discover, then fetch each page), auth/scope-aware
 - `hypercrawl_tools`
 - `hypercrawl_extract`
 - `hypercrawl_generate`
