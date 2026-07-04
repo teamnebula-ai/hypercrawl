@@ -14,6 +14,7 @@ export * from "./waterfall.js";
 export * from "./acquire.js";
 export * from "./sitemap.js";
 export * from "./links.js";
+export * from "./traverse.js";
 export * from "./observability.js";
 export * from "./learn-browser.js";
 export * from "./learn-puppeteer.js";

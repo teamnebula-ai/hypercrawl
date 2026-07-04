@@ -1,0 +1,54 @@
+import { describe, it, expect } from "vitest";
+import { traverse, type TraverseDeps } from "./traverse.js";
+
+/** Fake site: url -> outbound links. */
+function fakeDeps(graph: Record<string, string[]>, seed: string[] = []): TraverseDeps {
+  return {
+    fetchPage: async (url) => {
+      if (url in graph) return `HTML:${url}`;
+      throw new Error("404");
+    },
+    discoverLinks: (html) => graph[html.replace("HTML:", "")] ?? [],
+    seedUrls: async () => seed,
+  };
+}
+
+describe("traverse", () => {
+  it("BFS-discovers reachable urls, deduping cycles", async () => {
+    const graph = {
+      "https://x.test/": ["https://x.test/a", "https://x.test/b"],
+      "https://x.test/a": ["https://x.test/"],
+      "https://x.test/b": [],
+    };
+    const r = await traverse("https://x.test/", fakeDeps(graph));
+    expect(r.stoppedReason).toBe("complete");
+    expect(r.urls.sort()).toEqual(["https://x.test/", "https://x.test/a", "https://x.test/b"]);
+  });
+  it("honors maxPages and reports the stop reason", async () => {
+    const graph = {
+      "https://x.test/": ["https://x.test/a", "https://x.test/b", "https://x.test/c"],
+      "https://x.test/a": [],
+      "https://x.test/b": [],
+      "https://x.test/c": [],
+    };
+    const r = await traverse("https://x.test/", fakeDeps(graph), { maxPages: 2 });
+    expect(r.stoppedReason).toBe("max_pages");
+    expect(r.visited.filter((v) => v.ok).length).toBe(2);
+  });
+  it("honors maxDepth (depth 0 = seed only)", async () => {
+    const graph = {
+      "https://x.test/": ["https://x.test/a"],
+      "https://x.test/a": ["https://x.test/b"],
+      "https://x.test/b": [],
+    };
+    const r = await traverse("https://x.test/", fakeDeps(graph), { maxDepth: 1 });
+    expect(r.urls).toContain("https://x.test/a");
+    expect(r.urls).not.toContain("https://x.test/b");
+  });
+  it("seeds the frontier from seedUrls (sitemap) and records fetch failures", async () => {
+    const graph = { "https://x.test/": [] };
+    const r = await traverse("https://x.test/", fakeDeps(graph, ["https://x.test/dead"]));
+    expect(r.urls).toContain("https://x.test/dead");
+    expect(r.visited.find((v) => v.url === "https://x.test/dead")?.ok).toBe(false);
+  });
+});

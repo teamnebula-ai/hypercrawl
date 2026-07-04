@@ -13,8 +13,7 @@ export function parseSitemap(xml: string): { urls: string[]; sitemaps: string[] 
   } catch {
     return { urls: [], sitemaps: [] };
   }
-  const text = (el: cheerio.Element): string => $(el).text().trim();
-  const sitemaps = $("sitemap > loc").map((_, el) => text(el)).get().filter(Boolean);
-  const urls = $("url > loc").map((_, el) => text(el)).get().filter(Boolean);
-  return { urls, sitemaps };
+  const locs = (sel: string): string[] =>
+    $(sel).map((_, el) => $(el).text().trim()).get().filter(Boolean);
+  return { urls: locs("url > loc"), sitemaps: locs("sitemap > loc") };
 }
