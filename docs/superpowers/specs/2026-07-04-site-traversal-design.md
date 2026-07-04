@@ -125,9 +125,31 @@ seed URL
   fake `acquire`, in the style of the existing `server.test.ts`: URL inventory shape, crawl
   aggregation, aggregate-budget halt, per-page failure isolation.
 
+## Addendum (2026-07-04) — deferred items now completed
+
+Both items originally deferred below are now in scope for this PR:
+
+### Search front door — `hypercrawl_search`
+- Provider: **DuckDuckGo HTML** (`https://html.duckduckgo.com/html/?q=…`) scraped through the
+  existing `fetchRenderedHtml`. Chosen because it needs no API key, returns static HTML, and
+  keeps search self-hosted (on-thesis) rather than adding a paid search API or Apify actor.
+- `packages/core/src/serp.ts` (pure): `parseDuckDuckGoHtml(html)` → `[{url,title,snippet?}]`,
+  decoding DDG's `/l/?uddg=…` redirect wrapper and deduping. Provider-specific parser kept in
+  its own module so Bing/Brave/SearXNG can be added later without touching the tool.
+- Tool `hypercrawl_search(query, maxResults?, scrape?, backend?, headless?)`: fetch → parse →
+  top `maxResults`; when `scrape`, also render each result to markdown (reusing `htmlToMarkdown`).
+  Returns `{ results:[{url,title,snippet?,markdown?}], count }`.
+
+### robots.txt gating — opt-in `respectRobots`
+- `packages/core/src/robots.ts` (pure): `parseRobots(txt, userAgent?)` → `isAllowed(pathname)`.
+  Honors User-agent groups (specific UA else `*`), `Disallow`/`Allow` with longest-match
+  precedence, and basic `*`/`$` path wildcards.
+- `hypercrawl_map` / `hypercrawl_crawl_site` accept `respectRobots` (default **false**, matching
+  the existing stealth-scraper posture). When true, `/robots.txt` is fetched once and the matcher
+  filters both discovered links and sitemap seeds (the user-provided seed URL is always allowed).
+
 ## Out-of-scope / future
 
-- Search front door (query → URLs → scrape).
-- robots.txt opt-in flag.
 - Cross-crawl change tracking.
 - Concurrency tuning beyond a conservative default parallel-fetch limit.
+- Additional SERP providers (Bing/Brave/SearXNG) behind the `serp.ts` seam.
