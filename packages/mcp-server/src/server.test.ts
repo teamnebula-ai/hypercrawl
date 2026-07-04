@@ -103,6 +103,7 @@ describe.skipIf(!RUN)("createServer", () => {
         "hypercrawl_cookie_sync",
         "hypercrawl_map",
         "hypercrawl_crawl_site",
+        "hypercrawl_search",
       ]),
     );
   });
