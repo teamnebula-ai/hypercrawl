@@ -51,14 +51,26 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs): TraverseDeps {
     fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
     discoverLinks: (html, base) => extractLinks(html, base, scope),
     seedUrls: async (seed) => {
+      // Apply the same scope to sitemap entries as to on-page links: wrap each in a
+      // one-anchor doc and reuse extractLinks so include/exclude globs + same-origin
+      // are honored identically (a scope-rejected sitemap URL yields []).
+      const inScope = (u: string): boolean => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0;
       try {
         const origin = new URL(seed).origin;
-        const xml = await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts);
-        const { urls } = parseSitemap(xml);
-        // Apply the same scope to sitemap entries as to on-page links: wrap each in a
-        // one-anchor doc and reuse extractLinks so include/exclude globs + same-origin
-        // are honored identically (a scope-rejected sitemap URL yields []).
-        return urls.filter((u) => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0);
+        const root = parseSitemap(await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts));
+        const collected = [...root.urls];
+        // One level of sitemap-index recursion: a sitemapindex points at child sitemaps
+        // rather than pages, so fetch each child and merge its URLs (bounded so a huge
+        // index can't fan out unboundedly). A child that fails to fetch is skipped.
+        const MAX_CHILDREN = 25;
+        for (const child of root.sitemaps.slice(0, MAX_CHILDREN)) {
+          try {
+            collected.push(...parseSitemap(await deps.fetchHtml(child, fetchOpts)).urls);
+          } catch {
+            // unreachable child sitemap -> skip
+          }
+        }
+        return collected.filter(inScope);
       } catch {
         return []; // no/failed sitemap -> BFS-only discovery
       }

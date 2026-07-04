@@ -74,4 +74,27 @@ describe("site tools", () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
     expect(out.stoppedReason).toBe("max_pages");
   });
+
+  it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
+    const INDEX_SITE: Record<string, string> = {
+      "https://y.test/": ``,
+      "https://y.test/sitemap.xml": `<sitemapindex><sitemap><loc>https://y.test/sm-a.xml</loc></sitemap><sitemap><loc>https://y.test/sm-b.xml</loc></sitemap></sitemapindex>`,
+      "https://y.test/sm-a.xml": `<urlset><url><loc>https://y.test/from-a</loc></url></urlset>`,
+      "https://y.test/sm-b.xml": `<urlset><url><loc>https://y.test/from-b</loc></url></urlset>`,
+      "https://y.test/from-a": `<h1>A</h1>`,
+      "https://y.test/from-b": `<h1>B</h1>`,
+    };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => INDEX_SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_map", arguments: { url: "https://y.test/" } }));
+    expect(out.urls).toContain("https://y.test/from-a");
+    expect(out.urls).toContain("https://y.test/from-b");
+  });
 });
