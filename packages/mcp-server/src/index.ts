@@ -20,6 +20,7 @@ import {
   type RungResult,
   toAcquireRecord,
   type AcquireRecord,
+  type AcquireOutcome,
 } from "@hypercrawl/core";
 import {
   ALL_TOOL_TYPES,
@@ -356,9 +357,147 @@ const actionSchema = z.discriminatedUnion("type", [
 const backendSchema = z.enum(["playwright", "puppeteer"]).optional();
 const headlessSchema = z.boolean().optional();
 
+/** Options for a single acquire() run (mirror the hypercrawl_acquire tool inputs). */
+export interface AcquireRunnerOpts {
+  needle?: string;
+  maxUsd?: number;
+  maxSlotSeconds?: number;
+  backend?: "playwright" | "puppeteer";
+  headless?: boolean;
+}
+
+/**
+ * Build the per-URL acquire() ladder runner from the server deps. This is the exact
+ * wiring the hypercrawl_acquire tool uses (waterfall → learned extract → DOM agent →
+ * SoM → vision → specialist, intent-aware, two-axis budget, capability memory, metric
+ * emission), factored out so hypercrawl_crawl_site can run the same ladder per page.
+ * Returns the AcquireOutcome (the tool wraps it in MCP content; the crawl aggregates it).
+ */
+export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: AcquireRunnerOpts) => Promise<AcquireOutcome> {
+  return async (url, opts = {}) => {
+    const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
+    const captureOpts: FetchOpts = {
+      ...(backend ? { backend } : {}),
+      ...(headless !== undefined ? { headless } : {}),
+    };
+    const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
+    const acquireMemory = process.env.DATABASE_URL
+      ? {
+          store: new CapabilityMemory(),
+          tenantId: deps.tenantId,
+          domain: hostOfApi(url),
+          pageType: "",
+        }
+      : undefined;
+    const host = hostOfApi(url);
+    const dataGoal =
+      "Find and return the structured data on this page" +
+      (needle ? ` matching "${needle}"` : "") +
+      ". Call finish with the data as JSON.";
+    const runExtract = async (u: string): Promise<RungResult | null> => {
+      const templates = await deps.registry.findByDomain(deps.tenantId, host);
+      const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
+      if (!tool) return null; // no learned extract tool for this domain -> skip
+      const html = await deps.fetchHtml(u, captureOpts);
+      return normalizeExtract(runExtractTool(tool, html));
+    };
+    const runAgentRung = async (u: string): Promise<RungResult> => {
+      const cfg: AgentRunConfig = {
+        goal: dataGoal,
+        startUrl: u,
+        guard: {
+          allowDomains: [host],
+          allowActions: [...ALL_TOOL_TYPES],
+          maxSteps: 20,
+          maxUsd: maxUsd ?? 1.0,
+          timeoutMs: 300000,
+        },
+      };
+      const started = Date.now();
+      const r = deps.runAgent
+        ? await deps.runAgent(cfg)
+        : await defaultRunAgent(cfg, {
+            ...(backend !== undefined ? { backend } : {}),
+            ...(headless !== undefined ? { headless } : {}),
+          });
+      return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
+    };
+    const runVisionRung = async (u: string): Promise<RungResult> => {
+      const cfg: VisionLoopConfig = {
+        goal: dataGoal,
+        url: u,
+        maxSteps: 25,
+        maxUsd: maxUsd ?? 1.0,
+        ...(backend !== undefined ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+        apiKey: process.env.ANTHROPIC_API_KEY,
+      };
+      const started = Date.now();
+      const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
+      return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
+    };
+    const runSomRungRunner = async (u: string): Promise<RungResult | null> => {
+      if (deps.runSom) return deps.runSom(u);
+      const started = Date.now();
+      const r = await runSomRungReal({
+        url: u,
+        goal: dataGoal,
+        ...(backend !== undefined ? { backend } : {}),
+        ...(headless !== undefined ? { headless } : {}),
+        ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
+      });
+      return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
+    };
+    const outcome = await runDataAcquire(
+      url,
+      { ...(needle !== undefined ? { needle } : {}) },
+      {
+        runWaterfall: (u, n) =>
+          acquireData(u, n, {
+            replay: deps.replayApi ?? defaultReplayApi,
+            fetchHtml: (uu) => deps.fetchHtml(uu, captureOpts),
+            findApiTemplate: (d, p) => {
+              if (!preApi) return null;
+              if (preApi.meta.domain !== d) return null;
+              if (p !== undefined && preApi.template.url_pattern !== p) return null;
+              return { request: preApi.meta.request };
+            },
+            storeApiTemplate: (d, p, req) => {
+              void deps.registry
+                .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
+                .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
+            },
+          }),
+        runSpecialist: (u) =>
+          specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
+        runExtract,
+        runAgent: runAgentRung,
+        runSom: runSomRungRunner,
+        runVision: runVisionRung,
+        specialistCostUsd: 0.01,
+        hasSpecialist: resolveSpecialist(url) !== null,
+        ...(maxUsd !== undefined ? { maxUsd } : {}),
+        ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
+        ...(acquireMemory ? { memory: acquireMemory } : {}),
+      },
+    );
+    const emitMetric =
+      deps.emitAcquireMetric ??
+      ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
+    emitMetric(toAcquireRecord(url, outcome));
+    return outcome;
+  };
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
-  registerSiteTools(server, { fetchHtml: deps.fetchHtml, registry: deps.registry, tenantId: deps.tenantId });
+  const acquireRunner = buildAcquireRunner(deps);
+  registerSiteTools(server, {
+    fetchHtml: deps.fetchHtml,
+    registry: deps.registry,
+    tenantId: deps.tenantId,
+    runAcquire: acquireRunner,
+  });
 
   server.registerTool(
     "hypercrawl_status",
@@ -504,149 +643,15 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, needle, maxUsd, maxSlotSeconds, backend, headless }) => {
-      // Mirror hypercrawl_data's waterfall plumbing exactly: per-job capture options
-      // steer the browser tiers, and a pre-resolved (sync) api-template lookup lets
-      // acquireData's sync findApiTemplate hook replay browserlessly on a hit while a
-      // miss falls through to the browser tiers. Reused verbatim here so the waterfall
-      // RUNG behaves identically to the standalone hypercrawl_data tool.
-      const captureOpts: FetchOpts = {
+      // The full ladder wiring lives in buildAcquireRunner (shared with crawl_site);
+      // this handler just runs it for one URL and wraps the AcquireOutcome as content.
+      const outcome = await acquireRunner(url, {
+        ...(needle !== undefined ? { needle } : {}),
+        ...(maxUsd !== undefined ? { maxUsd } : {}),
+        ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
         ...(backend ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
-      };
-      const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
-      // Run the ladder [waterfall (tier 1) -> per-domain specialist (tier 6)]. acquire()
-      // climbs to the specialist ONLY when the waterfall did not satisfy the data intent.
-      // The specialist is inert without an Apify token (specialistFetch returns null =>
-      // acquire() records a skip and fails loudly), so the common case is unchanged.
-      // Capability memory (F3) is OPTIONAL: only when a database is configured.
-      // No DATABASE_URL => the cold-start heuristic picks the start rung and
-      // nothing is recorded (memory calls are non-fatal inside runDataAcquire).
-      const acquireMemory = process.env.DATABASE_URL
-        ? {
-            store: new CapabilityMemory(),
-            tenantId: deps.tenantId,
-            domain: hostOfApi(url),
-            pageType: "",
-          }
-        : undefined;
-      // The rungs beyond waterfall/specialist: a learned extract tool (2), the DOM
-      // agent (3), and the vision loop (5). The agent/vision rungs escalate a HARD
-      // data page to a real browser drive; their cost is bounded by the two-axis
-      // budget (maxUsd + the slot-seconds the agent reports, F2) and by capability
-      // memory learning to start higher. The goal is a data-extraction instruction.
-      const host = hostOfApi(url);
-      const dataGoal =
-        "Find and return the structured data on this page" +
-        (needle ? ` matching "${needle}"` : "") +
-        ". Call finish with the data as JSON.";
-      const runExtract = async (u: string): Promise<RungResult | null> => {
-        const templates = await deps.registry.findByDomain(deps.tenantId, host);
-        const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
-        if (!tool) return null; // no learned extract tool for this domain -> skip
-        const html = await deps.fetchHtml(u, captureOpts);
-        return normalizeExtract(runExtractTool(tool, html));
-      };
-      const runAgentRung = async (u: string): Promise<RungResult> => {
-        const cfg: AgentRunConfig = {
-          goal: dataGoal,
-          startUrl: u,
-          guard: {
-            allowDomains: [host],
-            allowActions: [...ALL_TOOL_TYPES],
-            maxSteps: 20,
-            maxUsd: maxUsd ?? 1.0,
-            timeoutMs: 300000,
-          },
-        };
-        const started = Date.now();
-        const r = deps.runAgent
-          ? await deps.runAgent(cfg)
-          : await defaultRunAgent(cfg, {
-              ...(backend !== undefined ? { backend } : {}),
-              ...(headless !== undefined ? { headless } : {}),
-            });
-        // slot-seconds = agent wall-time (the scarce Hermes resource the USD axis
-        // can't see, F2).
-        return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
-      };
-      const runVisionRung = async (u: string): Promise<RungResult> => {
-        const cfg: VisionLoopConfig = {
-          goal: dataGoal,
-          url: u,
-          maxSteps: 25,
-          maxUsd: maxUsd ?? 1.0,
-          ...(backend !== undefined ? { backend } : {}),
-          ...(headless !== undefined ? { headless } : {}),
-          apiKey: process.env.ANTHROPIC_API_KEY,
-        };
-        const started = Date.now();
-        const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
-        return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
-      };
-      // The SoM rung (tier 4): the injected override wins; otherwise the default
-      // production driver opens a page, draws the numbered marks, and asks the
-      // vision model to act-a-mark / finish-with-data. slot-seconds = wall-time
-      // (the scarce agent resource the USD axis can't see, F2). A missing key /
-      // browser error resolves inside runSomRungReal to a fall-through, so this
-      // never crashes the ladder — acquire() just climbs to the vision rung (5).
-      const runSomRungRunner = async (u: string): Promise<RungResult | null> => {
-        if (deps.runSom) return deps.runSom(u);
-        const started = Date.now();
-        const r = await runSomRungReal({
-          url: u,
-          goal: dataGoal,
-          ...(backend !== undefined ? { backend } : {}),
-          ...(headless !== undefined ? { headless } : {}),
-          ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
-        });
-        return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
-      };
-      const outcome = await runDataAcquire(
-        url,
-        { ...(needle !== undefined ? { needle } : {}) },
-        {
-          runWaterfall: (u, n) =>
-            acquireData(u, n, {
-              replay: deps.replayApi ?? defaultReplayApi,
-              fetchHtml: (uu) => deps.fetchHtml(uu, captureOpts),
-              findApiTemplate: (d, p) => {
-                if (!preApi) return null;
-                if (preApi.meta.domain !== d) return null;
-                if (p !== undefined && preApi.template.url_pattern !== p) return null;
-                return { request: preApi.meta.request };
-              },
-              // storeApiTemplate is fire-and-forget (maybeLearn does not await it); kick
-              // off the async upsert without blocking the rung result.
-              storeApiTemplate: (d, p, req) => {
-                void deps.registry
-                  .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
-                  .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
-              },
-            }),
-          runSpecialist: (u) =>
-            specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
-          runExtract,
-          runAgent: runAgentRung,
-          // The SoM rung (tier 4) between the DOM agent (3) and vision (5): the
-          // default production driver runs unless a deployment injects deps.runSom.
-          runSom: runSomRungRunner,
-          runVision: runVisionRung,
-          specialistCostUsd: 0.01,
-          // A matched specialist steers the cold-start rung straight to tier 6
-          // (skip the waterfall for a LinkedIn-style URL a specialist owns).
-          hasSpecialist: resolveSpecialist(url) !== null,
-          ...(maxUsd !== undefined ? { maxUsd } : {}),
-          ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
-          ...(acquireMemory ? { memory: acquireMemory } : {}),
-        },
-      );
-      // Emit the acquisition metric (T6): the cost-per-extraction / success-rate
-      // axes for this acquire. Injectable sink; default logs a structured line to
-      // STDERR so a "everything now climbs to vision" cost regression is visible.
-      const emitMetric =
-        deps.emitAcquireMetric ??
-        ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
-      emitMetric(toAcquireRecord(url, outcome));
+      });
       return { content: [{ type: "text" as const, text: JSON.stringify(outcome, null, 2) }] };
     },
   );

@@ -2,11 +2,27 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, type TraverseDeps } from "@hypercrawl/core";
 
+/** The subset of an AcquireOutcome the crawl aggregates (structural, keeps us decoupled). */
+export interface AcquireOutcomeLike {
+  data?: unknown;
+  markdown?: string;
+  via?: string;
+  blocked?: boolean;
+  reason?: string;
+  costUsd?: number;
+  slotSeconds?: number;
+}
+
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
   fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
   registry: { recordRequest: (tenantId: string, host: string, status: string) => Promise<unknown> };
   tenantId: string;
+  /** Run the acquire() ladder on one URL (buildAcquireRunner). Enables crawl_site's data intent. */
+  runAcquire?: (
+    url: string,
+    opts?: { needle?: string; maxUsd?: number; maxSlotSeconds?: number; backend?: "playwright" | "puppeteer"; headless?: boolean },
+  ) => Promise<AcquireOutcomeLike>;
 }
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
@@ -30,6 +46,24 @@ interface ScopeArgs {
   excludePaths?: string[];
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
+}
+
+/** crawl_site adds intent selection + the data-intent knobs (needle + aggregate budget). */
+const crawlShape = {
+  ...scopeShape,
+  intent: z.enum(["markdown", "data"]).optional(),
+  needle: z.string().optional(),
+  maxUsd: z.number().positive().optional(),
+  maxSlotSeconds: z.number().positive().optional(),
+};
+
+interface CrawlArgs extends ScopeArgs {
+  intent?: "markdown" | "data";
+  needle?: string;
+  /** Aggregate USD budget across the whole crawl (not per page). */
+  maxUsd?: number;
+  /** Aggregate agent slot-seconds budget across the whole crawl. */
+  maxSlotSeconds?: number;
 }
 
 function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; headless?: boolean } {
@@ -113,16 +147,26 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     "hypercrawl_crawl_site",
     {
       description:
-        "Crawl a whole site to markdown: discovers URLs like hypercrawl_map, then fetches each " +
-        "discovered page and returns its LLM-ready markdown, bounded by maxPages/maxDepth. Same " +
-        "scope + auth threading as hypercrawl_map. Per-page fetch failures are isolated (ok:false " +
-        "with the error), never fatal. Returns { pages:[{url,markdown?,ok,error?}], count, stoppedReason }.",
-      inputSchema: scopeShape,
+        "Crawl a whole site: discovers URLs like hypercrawl_map, then processes each crawled page " +
+        "by `intent`. intent='markdown' (default) returns each page's LLM-ready markdown (rendered " +
+        "from the page already fetched during discovery — no second fetch). intent='data' runs the " +
+        "full acquire() ladder per page (API replay/hydration → learned tool → DOM agent → SoM → " +
+        "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
+        "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
+        "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
+        "failures are isolated (ok:false), never fatal. Returns { pages, count, stoppedReason }.",
+      inputSchema: crawlShape,
     },
-    async (a: ScopeArgs) => {
-      // Capture each page's HTML during traversal so we render markdown from the pages
-      // we already crawled — no second fetch. Pages are the ones actually visited
-      // (bounded by maxPages/maxDepth/time), not every discovered-but-uncrawled URL.
+    async (a: CrawlArgs) => {
+      const host = new URL(a.url).hostname;
+      if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
+        const out = await crawlData(deps, a);
+        await deps.registry.recordRequest(deps.tenantId, host, "ok");
+        return { content: [{ type: "text" as const, text: JSON.stringify(out, null, 2) }] };
+      }
+      // markdown intent: capture each page's HTML during traversal so we render markdown
+      // from the pages we already crawled — no second fetch. Pages are the ones actually
+      // visited (bounded by maxPages/maxDepth/time), not every discovered-but-uncrawled URL.
       const htmlByUrl = new Map<string, string>();
       const tdeps: TraverseDeps = { ...traverseDeps(deps, a), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
@@ -131,7 +175,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           ? { url: v.url, markdown: htmlToMarkdown(htmlByUrl.get(v.url) ?? ""), ok: true }
           : { url: v.url, ok: false, error: v.error },
       );
-      await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
+      await deps.registry.recordRequest(deps.tenantId, host, "ok");
       return {
         content: [
           { type: "text" as const, text: JSON.stringify({ pages, count: pages.length, stoppedReason: r.stoppedReason }, null, 2) },
@@ -139,4 +183,51 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       };
     },
   );
+}
+
+interface DataPage {
+  url: string;
+  data?: unknown;
+  markdown?: string;
+  via: string;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Run the acquire() ladder on each crawled page under one AGGREGATE budget. maxUsd /
+ * maxSlotSeconds are the totals for the whole crawl: each page gets the remaining budget,
+ * and the crawl halts (loud stoppedReason) the moment a total is exhausted — so a big
+ * site can't run the full escalating ladder unbounded. Requires deps.runAcquire.
+ */
+async function crawlData(deps: SiteToolDeps, a: CrawlArgs): Promise<{ pages: DataPage[]; count: number; stoppedReason: string }> {
+  const runAcquire = deps.runAcquire!;
+  const fetchOpts = fetchOptsOf(a);
+  const r = await traverse(a.url, traverseDeps(deps, a), traverseOpts(a));
+  const crawled = r.visited.filter((v) => v.ok).map((v) => v.url);
+  const pages: DataPage[] = [];
+  let spentUsd = 0;
+  let spentSlot = 0;
+  let stoppedReason: string = r.stoppedReason;
+  for (const url of crawled) {
+    if (a.maxUsd !== undefined && spentUsd >= a.maxUsd) { stoppedReason = "max_usd"; break; }
+    if (a.maxSlotSeconds !== undefined && spentSlot >= a.maxSlotSeconds) { stoppedReason = "max_slot_seconds"; break; }
+    const o = await runAcquire(url, {
+      ...(a.needle !== undefined ? { needle: a.needle } : {}),
+      ...(a.maxUsd !== undefined ? { maxUsd: a.maxUsd - spentUsd } : {}),
+      ...(a.maxSlotSeconds !== undefined ? { maxSlotSeconds: a.maxSlotSeconds - spentSlot } : {}),
+      ...fetchOpts,
+    });
+    spentUsd += o.costUsd ?? 0;
+    spentSlot += o.slotSeconds ?? 0;
+    pages.push({
+      url,
+      ...(o.data !== undefined ? { data: o.data } : {}),
+      ...(o.markdown !== undefined ? { markdown: o.markdown } : {}),
+      via: o.via ?? "none",
+      ok: !o.blocked,
+      ...(o.blocked && o.reason ? { error: o.reason } : {}),
+    });
+  }
+  return { pages, count: pages.length, stoppedReason };
 }

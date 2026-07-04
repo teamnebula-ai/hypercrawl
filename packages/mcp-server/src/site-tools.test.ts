@@ -75,6 +75,51 @@ describe("site tools", () => {
     expect(out.stoppedReason).toBe("max_pages");
   });
 
+  it("hypercrawl_crawl_site intent=data runs the acquire ladder per crawled page", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    const acquired: string[] = [];
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      runAcquire: async (url) => {
+        acquired.push(url);
+        return { data: { u: url }, via: "hydration", blocked: false, costUsd: 0.001, slotSeconds: 0 };
+      },
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", intent: "data", maxPages: 10 } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const a1 = out.pages.find((p: any) => p.url === "https://x.test/a");
+    expect(a1.ok).toBe(true);
+    expect(a1.data).toEqual({ u: "https://x.test/a" });
+    expect(a1.via).toBe("hydration");
+    expect(acquired).toContain("https://x.test/a");
+  });
+
+  it("hypercrawl_crawl_site intent=data halts on the aggregate USD budget", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    let calls = 0;
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      // Each page costs $0.05; a $0.05 total budget is exhausted after exactly one page.
+      runAcquire: async (url) => {
+        calls++;
+        return { data: { u: url }, via: "agent", blocked: false, costUsd: 0.05, slotSeconds: 0 };
+      },
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", intent: "data", maxUsd: 0.05, maxPages: 10 } }));
+    expect(out.stoppedReason).toBe("max_usd");
+    expect(calls).toBe(1); // one page ran; the aggregate budget stopped the rest
+  });
+
   it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
     const INDEX_SITE: Record<string, string> = {
       "https://y.test/": ``,
