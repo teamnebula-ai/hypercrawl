@@ -5,6 +5,9 @@ export interface TraverseDeps {
   discoverLinks(html: string, baseUrl: string): string[];
   /** Optional: seed the frontier (e.g. sitemap.xml URLs) before BFS. */
   seedUrls?(seed: string): Promise<string[]>;
+  /** Optional: called with each successfully fetched page's HTML, so a caller can
+   *  reuse it (e.g. render markdown) without a second fetch. Not called on failures. */
+  onVisit?(url: string, html: string): void;
 }
 
 export interface TraverseOpts {
@@ -79,6 +82,7 @@ export async function traverse(seed: string, deps: TraverseDeps, opts: TraverseO
       html = await deps.fetchPage(node.url);
       fetched++;
       visited.push({ url: node.url, depth: node.depth, ok: true });
+      deps.onVisit?.(node.url, html);
     } catch (err) {
       fetched++;
       visited.push({ url: node.url, depth: node.depth, ok: false, error: err instanceof Error ? err.message : String(err) });

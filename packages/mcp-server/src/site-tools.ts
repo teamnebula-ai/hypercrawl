@@ -108,17 +108,17 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: scopeShape,
     },
     async (a: ScopeArgs) => {
-      const r = await traverse(a.url, traverseDeps(deps, a), traverseOpts(a));
-      const fetchOpts = fetchOptsOf(a);
-      const pages: { url: string; markdown?: string; ok: boolean; error?: string }[] = [];
-      for (const url of r.urls) {
-        try {
-          const html = await deps.fetchHtml(url, fetchOpts);
-          pages.push({ url, markdown: htmlToMarkdown(html), ok: true });
-        } catch (err) {
-          pages.push({ url, ok: false, error: err instanceof Error ? err.message : String(err) });
-        }
-      }
+      // Capture each page's HTML during traversal so we render markdown from the pages
+      // we already crawled — no second fetch. Pages are the ones actually visited
+      // (bounded by maxPages/maxDepth/time), not every discovered-but-uncrawled URL.
+      const htmlByUrl = new Map<string, string>();
+      const tdeps: TraverseDeps = { ...traverseDeps(deps, a), onVisit: (u, html) => htmlByUrl.set(u, html) };
+      const r = await traverse(a.url, tdeps, traverseOpts(a));
+      const pages: { url: string; markdown?: string; ok: boolean; error?: string }[] = r.visited.map((v) =>
+        v.ok
+          ? { url: v.url, markdown: htmlToMarkdown(htmlByUrl.get(v.url) ?? ""), ok: true }
+          : { url: v.url, ok: false, error: v.error },
+      );
       await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
       return {
         content: [

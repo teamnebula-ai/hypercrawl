@@ -49,6 +49,27 @@ describe("site tools", () => {
     expect(a.markdown).toContain("A");
   });
 
+  it("hypercrawl_crawl_site fetches each page exactly once (no double-fetch)", async () => {
+    const calls: Record<string, number> = {};
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => {
+        calls[url] = (calls[url] ?? 0) + 1;
+        return SITE[url] ?? "";
+      },
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    await c.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 } });
+    // Each content page fetched once (discovery reuses the HTML for markdown).
+    expect(calls["https://x.test/a"]).toBe(1);
+    expect(calls["https://x.test/b"]).toBe(1);
+    expect(calls["https://x.test/"]).toBe(1);
+  });
+
   it("hypercrawl_map honors maxPages with a stopped reason", async () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
     expect(out.stoppedReason).toBe("max_pages");

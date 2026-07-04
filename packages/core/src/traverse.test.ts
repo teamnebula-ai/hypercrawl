@@ -51,4 +51,13 @@ describe("traverse", () => {
     expect(r.urls).toContain("https://x.test/dead");
     expect(r.visited.find((v) => v.url === "https://x.test/dead")?.ok).toBe(false);
   });
+  it("invokes onVisit(url, html) once per successfully fetched page, never on failures", async () => {
+    const graph = { "https://x.test/": ["https://x.test/a"], "https://x.test/a": [] };
+    const seen: Record<string, string> = {};
+    const deps: TraverseDeps = { ...fakeDeps(graph, ["https://x.test/dead"]), onVisit: (url, html) => { seen[url] = html; } };
+    await traverse("https://x.test/", deps);
+    expect(seen["https://x.test/"]).toBe("HTML:https://x.test/");
+    expect(seen["https://x.test/a"]).toBe("HTML:https://x.test/a");
+    expect(seen["https://x.test/dead"]).toBeUndefined(); // fetch threw -> no onVisit
+  });
 });
