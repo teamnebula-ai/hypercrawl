@@ -70,6 +70,36 @@ describe("site tools", () => {
     expect(calls["https://x.test/"]).toBe(1);
   });
 
+  it("hypercrawl_map respectRobots filters disallowed paths (opt-in)", async () => {
+    const ROB: Record<string, string> = {
+      "https://r.test/": `<a href="/public">p</a><a href="/private/x">s</a>`,
+      "https://r.test/public": `<h1>ok</h1>`,
+      "https://r.test/private/x": `<h1>secret</h1>`,
+      "https://r.test/robots.txt": "User-agent: *\nDisallow: /private",
+      "https://r.test/sitemap.xml": "",
+    };
+    const mk = () => {
+      const server = new McpServer({ name: "t", version: "0" });
+      registerSiteTools(server, {
+        fetchHtml: async (url) => ROB[url] ?? "",
+        registry: { recordRequest: async () => undefined },
+        tenantId: "t",
+      });
+      return server;
+    };
+    async function call(args: Record<string, unknown>) {
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const c = new Client({ name: "c", version: "0" });
+      await Promise.all([mk().connect(a), c.connect(b)]);
+      return parse(await c.callTool({ name: "hypercrawl_map", arguments: args }));
+    }
+    const gated = await call({ url: "https://r.test/", respectRobots: true });
+    expect(gated.urls).toContain("https://r.test/public");
+    expect(gated.urls).not.toContain("https://r.test/private/x");
+    const ungated = await call({ url: "https://r.test/" });
+    expect(ungated.urls).toContain("https://r.test/private/x"); // default posture ignores robots
+  });
+
   it("hypercrawl_map honors maxPages with a stopped reason", async () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
     expect(out.stoppedReason).toBe("max_pages");

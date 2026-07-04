@@ -1,6 +1,9 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, type TraverseDeps } from "@hypercrawl/core";
+
+/** robots.txt matcher: given a URL's pathname, is it crawlable? */
+type RobotsFilter = (pathname: string) => boolean;
 
 /** The subset of an AcquireOutcome the crawl aggregates (structural, keeps us decoupled). */
 export interface AcquireOutcomeLike {
@@ -33,6 +36,7 @@ const scopeShape = {
   sameOrigin: z.boolean().optional(),
   includePaths: z.array(z.string()).optional(),
   excludePaths: z.array(z.string()).optional(),
+  respectRobots: z.boolean().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
   headless: z.boolean().optional(),
 };
@@ -44,6 +48,8 @@ interface ScopeArgs {
   sameOrigin?: boolean;
   includePaths?: string[];
   excludePaths?: string[];
+  /** Opt-in: obey the site's robots.txt (default off, matching the stealth-scraper posture). */
+  respectRobots?: boolean;
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
 }
@@ -73,17 +79,41 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; head
   };
 }
 
-/** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding. */
-function traverseDeps(deps: SiteToolDeps, a: ScopeArgs): TraverseDeps {
+/**
+ * Build a robots.txt matcher when respectRobots is set, else undefined. Fetches
+ * `${origin}/robots.txt` once; an unreachable robots.txt means no restriction (standard).
+ */
+async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilter | undefined> {
+  if (!a.respectRobots) return undefined;
+  try {
+    const origin = new URL(a.url).origin;
+    const txt = await deps.fetchHtml(`${origin}/robots.txt`, fetchOptsOf(a));
+    return parseRobots(txt, "hypercrawl");
+  } catch {
+    return undefined; // no/failed robots.txt -> allow all
+  }
+}
+
+/** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding + robots. */
+function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): TraverseDeps {
   const fetchOpts = fetchOptsOf(a);
   const scope = {
     ...(a.sameOrigin !== undefined ? { sameOrigin: a.sameOrigin } : {}),
     ...(a.includePaths ? { includePaths: a.includePaths } : {}),
     ...(a.excludePaths ? { excludePaths: a.excludePaths } : {}),
   };
+  // A discovered/seeded URL passes only if robots allows its pathname (when respectRobots).
+  const robotsOk = (u: string): boolean => {
+    if (!robots) return true;
+    try {
+      return robots(new URL(u).pathname);
+    } catch {
+      return true;
+    }
+  };
   return {
     fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
-    discoverLinks: (html, base) => extractLinks(html, base, scope),
+    discoverLinks: (html, base) => extractLinks(html, base, scope).filter(robotsOk),
     seedUrls: async (seed) => {
       // Apply the same scope to sitemap entries as to on-page links: wrap each in a
       // one-anchor doc and reuse extractLinks so include/exclude globs + same-origin
@@ -104,7 +134,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs): TraverseDeps {
             // unreachable child sitemap -> skip
           }
         }
-        return collected.filter(inScope);
+        return collected.filter((u) => inScope(u) && robotsOk(u));
       } catch {
         return []; // no/failed sitemap -> BFS-only discovery
       }
@@ -133,7 +163,8 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: scopeShape,
     },
     async (a: ScopeArgs) => {
-      const r = await traverse(a.url, traverseDeps(deps, a), traverseOpts(a));
+      const robots = await buildRobots(deps, a);
+      const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
       await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
       return {
         content: [
@@ -159,8 +190,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     },
     async (a: CrawlArgs) => {
       const host = new URL(a.url).hostname;
+      const robots = await buildRobots(deps, a);
       if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
-        const out = await crawlData(deps, a);
+        const out = await crawlData(deps, a, robots);
         await deps.registry.recordRequest(deps.tenantId, host, "ok");
         return { content: [{ type: "text" as const, text: JSON.stringify(out, null, 2) }] };
       }
@@ -168,7 +200,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       // from the pages we already crawled — no second fetch. Pages are the ones actually
       // visited (bounded by maxPages/maxDepth/time), not every discovered-but-uncrawled URL.
       const htmlByUrl = new Map<string, string>();
-      const tdeps: TraverseDeps = { ...traverseDeps(deps, a), onVisit: (u, html) => htmlByUrl.set(u, html) };
+      const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
       const pages: { url: string; markdown?: string; ok: boolean; error?: string }[] = r.visited.map((v) =>
         v.ok
@@ -200,10 +232,10 @@ interface DataPage {
  * and the crawl halts (loud stoppedReason) the moment a total is exhausted — so a big
  * site can't run the full escalating ladder unbounded. Requires deps.runAcquire.
  */
-async function crawlData(deps: SiteToolDeps, a: CrawlArgs): Promise<{ pages: DataPage[]; count: number; stoppedReason: string }> {
+async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter): Promise<{ pages: DataPage[]; count: number; stoppedReason: string }> {
   const runAcquire = deps.runAcquire!;
   const fetchOpts = fetchOptsOf(a);
-  const r = await traverse(a.url, traverseDeps(deps, a), traverseOpts(a));
+  const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
   const crawled = r.visited.filter((v) => v.ok).map((v) => v.url);
   const pages: DataPage[] = [];
   let spentUsd = 0;
