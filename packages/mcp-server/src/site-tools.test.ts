@@ -150,6 +150,44 @@ describe("site tools", () => {
     expect(calls).toBe(1); // one page ran; the aggregate budget stopped the rest
   });
 
+  it("hypercrawl_search returns parsed DDG results and honors maxResults", async () => {
+    const DDG = `
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F2">Hit Two</a>
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F3">Hit Three</a>`;
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => (url.startsWith("https://html.duckduckgo.com/html/") ? DDG : ""),
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const all = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar" } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(all.results.map((r: any) => r.url)).toEqual(["https://hit.test/1", "https://hit.test/2", "https://hit.test/3"]);
+    expect(all.count).toBe(3);
+    const capped = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar", maxResults: 1 } }));
+    expect(capped.count).toBe(1);
+  });
+
+  it("hypercrawl_search scrape=true renders each result to markdown", async () => {
+    const DDG = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>`;
+    const PAGES: Record<string, string> = { "https://hit.test/1": "<h1>Page One Body</h1>" };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => (url.startsWith("https://html.duckduckgo.com/html/") ? DDG : PAGES[url] ?? ""),
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo", scrape: true } }));
+    expect(out.results[0].markdown).toContain("Page One Body");
+  });
+
   it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
     const INDEX_SITE: Record<string, string> = {
       "https://y.test/": ``,

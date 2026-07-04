@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, parseDuckDuckGoHtml, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -213,6 +213,48 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           { type: "text" as const, text: JSON.stringify({ pages, count: pages.length, stoppedReason: r.stoppedReason }, null, 2) },
         ],
       };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_search",
+    {
+      description:
+        "Web search front door: query DuckDuckGo and return the organic results " +
+        "({url,title,snippet?}). Pass scrape=true to also render each result page to LLM-ready " +
+        "markdown (per-result failures isolated as {error}). maxResults caps the count (default " +
+        "10). Self-hosted — scrapes the DuckDuckGo HTML endpoint through our own fetch, no search " +
+        "API key. Returns { results, count }.",
+      inputSchema: {
+        query: z.string().min(1),
+        maxResults: z.number().int().positive().optional(),
+        scrape: z.boolean().optional(),
+        backend: z.enum(["playwright", "puppeteer"]).optional(),
+        headless: z.boolean().optional(),
+      },
+    },
+    async (s: { query: string; maxResults?: number; scrape?: boolean; backend?: "playwright" | "puppeteer"; headless?: boolean }) => {
+      const fetchOpts = {
+        ...(s.backend ? { backend: s.backend } : {}),
+        ...(s.headless !== undefined ? { headless: s.headless } : {}),
+      };
+      const serpHtml = await deps.fetchHtml(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(s.query)}`, fetchOpts);
+      const hits = parseDuckDuckGoHtml(serpHtml).slice(0, s.maxResults ?? 10);
+      const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
+      for (const hit of hits) {
+        if (!s.scrape) {
+          results.push(hit);
+          continue;
+        }
+        try {
+          const html = await deps.fetchHtml(hit.url, fetchOpts);
+          results.push({ ...hit, markdown: htmlToMarkdown(html) });
+        } catch (err) {
+          results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      await deps.registry.recordRequest(deps.tenantId, "duckduckgo.com", "ok");
+      return { content: [{ type: "text" as const, text: JSON.stringify({ results, count: results.length }, null, 2) }] };
     },
   );
 }
