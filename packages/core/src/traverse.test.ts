@@ -51,6 +51,40 @@ describe("traverse", () => {
     expect(r.urls).toContain("https://x.test/dead");
     expect(r.visited.find((v) => v.url === "https://x.test/dead")?.ok).toBe(false);
   });
+  it("fetches up to `concurrency` pages in parallel, never exceeding it", async () => {
+    const graph: Record<string, string[]> = {
+      "https://x.test/": ["https://x.test/1", "https://x.test/2", "https://x.test/3", "https://x.test/4", "https://x.test/5", "https://x.test/6"],
+    };
+    for (let i = 1; i <= 6; i++) graph[`https://x.test/${i}`] = [];
+    let inflight = 0;
+    let maxInflight = 0;
+    const deps: TraverseDeps = {
+      fetchPage: async (url) => {
+        inflight++;
+        maxInflight = Math.max(maxInflight, inflight);
+        await new Promise((r) => setTimeout(r, 5));
+        inflight--;
+        return `HTML:${url}`;
+      },
+      discoverLinks: (html) => graph[html.replace("HTML:", "")] ?? [],
+    };
+    const r = await traverse("https://x.test/", deps, { concurrency: 3 });
+    expect(r.urls.length).toBe(7); // seed + 6 children all crawled
+    expect(maxInflight).toBeGreaterThan(1); // actually parallel
+    expect(maxInflight).toBeLessThanOrEqual(3); // never exceeds the limit
+  });
+  it("concurrency never overshoots maxPages", async () => {
+    const graph: Record<string, string[]> = { "https://x.test/": ["https://x.test/a", "https://x.test/b", "https://x.test/c", "https://x.test/d"] };
+    for (const p of ["a", "b", "c", "d"]) graph[`https://x.test/${p}`] = [];
+    let fetched = 0;
+    const deps: TraverseDeps = {
+      fetchPage: async (url) => { fetched++; return `HTML:${url}`; },
+      discoverLinks: (html) => graph[html.replace("HTML:", "")] ?? [],
+    };
+    const r = await traverse("https://x.test/", deps, { concurrency: 5, maxPages: 3 });
+    expect(fetched).toBe(3);
+    expect(r.stoppedReason).toBe("max_pages");
+  });
   it("invokes onVisit(url, html) once per successfully fetched page, never on failures", async () => {
     const graph = { "https://x.test/": ["https://x.test/a"], "https://x.test/a": [] };
     const seen: Record<string, string> = {};

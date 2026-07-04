@@ -40,6 +40,7 @@ const scopeShape = {
   includePaths: z.array(z.string()).optional(),
   excludePaths: z.array(z.string()).optional(),
   respectRobots: z.boolean().optional(),
+  concurrency: z.number().int().positive().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
   headless: z.boolean().optional(),
 };
@@ -53,6 +54,8 @@ interface ScopeArgs {
   excludePaths?: string[];
   /** Opt-in: obey the site's robots.txt (default off, matching the stealth-scraper posture). */
   respectRobots?: boolean;
+  /** Pages fetched in parallel per wave (default 3). */
+  concurrency?: number;
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
 }
@@ -145,10 +148,11 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
   };
 }
 
-function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number } {
+function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number; concurrency?: number } {
   return {
     ...(a.maxPages !== undefined ? { maxPages: a.maxPages } : {}),
     ...(a.maxDepth !== undefined ? { maxDepth: a.maxDepth } : {}),
+    ...(a.concurrency !== undefined ? { concurrency: a.concurrency } : {}),
   };
 }
 
