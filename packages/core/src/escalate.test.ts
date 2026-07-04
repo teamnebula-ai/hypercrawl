@@ -113,4 +113,41 @@ describe("fetchWithEscalation", () => {
     expect(r.blocked).toBe(true);
     expect(unblockerFetch).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the unblocker's (still-blocked) HTML as the best attempt over the direct stub", async () => {
+    // No residential proxy. Direct is a 403-class block stub; the unblocker — the most
+    // capable tier — returns a fuller page that still trips a block marker (e.g. an
+    // interstitial CAPTCHA on an otherwise-rendered page). That richer attempt must be
+    // the returned "best", and the metadata must reflect that the unblocker ran.
+    const fetchHtml = vi.fn(async () => "<html>Access Denied</html>");
+    const unblockerFetch = vi.fn(
+      async (_u: string) => "<html><body><h1>real-ish</h1> are you a human</body></html>",
+    );
+    const r = await fetchWithEscalation("https://fortress.com", { fetchHtml, unblockerFetch });
+    expect(r.via).toBe("unblocker");
+    expect(r.escalated).toBe(true);
+    expect(r.blocked).toBe(true);
+    expect(r.html).toContain("real-ish"); // NOT the discarded "Access Denied" direct stub
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers the unblocker's blocked attempt over the residential blocked attempt", async () => {
+    // Direct + residential both blocked; the unblocker (tried last, most capable) returns
+    // a still-blocked-but-richer page. It should win as the best attempt over residential.
+    const fetchHtml = vi.fn(async () => "<html>DataDome</html>"); // blocked direct + residential
+    const unblockerFetch = vi.fn(
+      async (_u: string) => "<html><body><h1>fuller</h1> please solve the captcha</body></html>",
+    );
+    const r = await fetchWithEscalation("https://fortress.com", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+      unblockerFetch,
+    });
+    expect(r.via).toBe("unblocker");
+    expect(r.escalated).toBe(true);
+    expect(r.blocked).toBe(true);
+    expect(r.html).toContain("fuller"); // NOT the residential "DataDome" stub
+    expect(fetchHtml).toHaveBeenCalledTimes(2); // direct + residential
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+  });
 });

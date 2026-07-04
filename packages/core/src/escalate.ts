@@ -142,11 +142,22 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     best = viaResidential;
   }
 
-  // Tier 2: general managed unblocker.
+  // Tier 2: general managed unblocker — the most capable tier (defeats TLS/behavioral/
+  // JS-challenge fortresses). A non-null result is a real attempt: return it when clean,
+  // otherwise keep it as the best (still-blocked) attempt, mirroring the residential tier.
+  // A richer-but-still-blocked unblocker page (e.g. a rendered page behind an interstitial
+  // CAPTCHA) is a better "best" than the earlier direct/residential stub, and `escalated`/
+  // `via` must reflect that the unblocker actually ran. `null` means the tier was
+  // unavailable (no provider/key or a failed request) — leave the prior best untouched.
   if (deps.unblockerFetch) {
     const viaUnblocker = await deps.unblockerFetch(url).catch(() => null);
-    if (viaUnblocker && !looksBlocked(viaUnblocker)) {
-      return { html: viaUnblocker, escalated: true, blocked: false, via: "unblocker" };
+    if (viaUnblocker) {
+      escalated = true;
+      via = "unblocker";
+      if (!looksBlocked(viaUnblocker)) {
+        return { html: viaUnblocker, escalated: true, blocked: false, via: "unblocker" };
+      }
+      best = viaUnblocker;
     }
   }
 
