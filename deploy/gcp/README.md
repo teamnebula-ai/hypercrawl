@@ -148,5 +148,16 @@ sudo systemctl restart hypercrawl.service
 
 ```bash
 # on the VM, as the hypercrawl user:
-cd ~/hypercrawl && git pull && sudo systemctl restart hypercrawl.service
+cd ~/hypercrawl
+git fetch && git reset --hard origin/main   # robust vs a diverged working tree
+npm install                                  # REQUIRED when deps/lockfile changed
+npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
+                                             #   else scraping fails with "Executable doesn't exist"
+sudo systemctl restart hypercrawl.service
+# verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
+curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 401)
 ```
+
+Skipping `npm install` leaves the running service on stale dependencies; skipping
+`npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
+so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime even though `/health` is 200.
