@@ -10,11 +10,11 @@
     "db:rls-bootstrap": "tsx scripts/apply-rls.ts"
   },
   "dependencies": {
-    "drizzle-orm": "^0.36.0",
+    "drizzle-orm": "^0.45.2",
     "pg": "^8.13.0"
   },
   "devDependencies": {
-    "drizzle-kit": "^0.28.0",
+    "drizzle-kit": "^0.31.10",
     "@types/pg": "^8.11.0",
     "@testcontainers/postgresql": "^10.13.0",
     "testcontainers": "^10.13.0"
