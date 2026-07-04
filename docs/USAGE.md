@@ -30,7 +30,7 @@ Tools exposed:
 - `hypercrawl_status`
 - `hypercrawl_crawl`
 - `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded
-- `hypercrawl_crawl_site` — crawl a whole site to markdown (discover, then fetch each page), auth/scope-aware
+- `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) returns each page's markdown; `intent=data` runs the acquire() ladder per page under an aggregate budget. Auth/scope-aware
 - `hypercrawl_tools`
 - `hypercrawl_extract`
 - `hypercrawl_generate`
