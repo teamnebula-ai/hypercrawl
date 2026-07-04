@@ -1,0 +1,307 @@
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, parseDuckDuckGoHtml, type TraverseDeps } from "@hypercrawl/core";
+
+/** robots.txt matcher: given a URL's pathname, is it crawlable? */
+type RobotsFilter = (pathname: string) => boolean;
+
+/** The subset of an AcquireOutcome the crawl aggregates (structural, keeps us decoupled). */
+export interface AcquireOutcomeLike {
+  data?: unknown;
+  markdown?: string;
+  via?: string;
+  blocked?: boolean;
+  reason?: string;
+  costUsd?: number;
+  slotSeconds?: number;
+}
+
+/** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
+export interface SiteToolDeps {
+  fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
+  registry: { recordRequest: (tenantId: string, host: string, status: string) => Promise<unknown> };
+  tenantId: string;
+  /** Run the acquire() ladder on one URL (buildAcquireRunner). Enables crawl_site's data intent. */
+  runAcquire?: (
+    url: string,
+    opts?: { needle?: string; maxUsd?: number; maxSlotSeconds?: number; backend?: "playwright" | "puppeteer"; headless?: boolean },
+  ) => Promise<AcquireOutcomeLike>;
+}
+
+/** Shared input schema: a seed URL plus scope + bound + browser knobs. */
+const scopeShape = {
+  url: z.string().url(),
+  maxPages: z.number().int().positive().optional(),
+  maxDepth: z.number().int().min(0).optional(),
+  sameOrigin: z.boolean().optional(),
+  includePaths: z.array(z.string()).optional(),
+  excludePaths: z.array(z.string()).optional(),
+  respectRobots: z.boolean().optional(),
+  backend: z.enum(["playwright", "puppeteer"]).optional(),
+  headless: z.boolean().optional(),
+};
+
+interface ScopeArgs {
+  url: string;
+  maxPages?: number;
+  maxDepth?: number;
+  sameOrigin?: boolean;
+  includePaths?: string[];
+  excludePaths?: string[];
+  /** Opt-in: obey the site's robots.txt (default off, matching the stealth-scraper posture). */
+  respectRobots?: boolean;
+  backend?: "playwright" | "puppeteer";
+  headless?: boolean;
+}
+
+/** crawl_site adds intent selection + the data-intent knobs (needle + aggregate budget). */
+const crawlShape = {
+  ...scopeShape,
+  intent: z.enum(["markdown", "data"]).optional(),
+  needle: z.string().optional(),
+  maxUsd: z.number().positive().optional(),
+  maxSlotSeconds: z.number().positive().optional(),
+};
+
+interface CrawlArgs extends ScopeArgs {
+  intent?: "markdown" | "data";
+  needle?: string;
+  /** Aggregate USD budget across the whole crawl (not per page). */
+  maxUsd?: number;
+  /** Aggregate agent slot-seconds budget across the whole crawl. */
+  maxSlotSeconds?: number;
+}
+
+function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; headless?: boolean } {
+  return {
+    ...(a.backend ? { backend: a.backend } : {}),
+    ...(a.headless !== undefined ? { headless: a.headless } : {}),
+  };
+}
+
+/**
+ * Build a robots.txt matcher when respectRobots is set, else undefined. Fetches
+ * `${origin}/robots.txt` once; an unreachable robots.txt means no restriction (standard).
+ */
+async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilter | undefined> {
+  if (!a.respectRobots) return undefined;
+  try {
+    const origin = new URL(a.url).origin;
+    const txt = await deps.fetchHtml(`${origin}/robots.txt`, fetchOptsOf(a));
+    return parseRobots(txt, "hypercrawl");
+  } catch {
+    return undefined; // no/failed robots.txt -> allow all
+  }
+}
+
+/** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding + robots. */
+function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): TraverseDeps {
+  const fetchOpts = fetchOptsOf(a);
+  const scope = {
+    ...(a.sameOrigin !== undefined ? { sameOrigin: a.sameOrigin } : {}),
+    ...(a.includePaths ? { includePaths: a.includePaths } : {}),
+    ...(a.excludePaths ? { excludePaths: a.excludePaths } : {}),
+  };
+  // A discovered/seeded URL passes only if robots allows its pathname (when respectRobots).
+  const robotsOk = (u: string): boolean => {
+    if (!robots) return true;
+    try {
+      return robots(new URL(u).pathname);
+    } catch {
+      return true;
+    }
+  };
+  return {
+    fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
+    discoverLinks: (html, base) => extractLinks(html, base, scope).filter(robotsOk),
+    seedUrls: async (seed) => {
+      // Apply the same scope to sitemap entries as to on-page links: wrap each in a
+      // one-anchor doc and reuse extractLinks so include/exclude globs + same-origin
+      // are honored identically (a scope-rejected sitemap URL yields []).
+      const inScope = (u: string): boolean => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0;
+      try {
+        const origin = new URL(seed).origin;
+        const root = parseSitemap(await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts));
+        const collected = [...root.urls];
+        // One level of sitemap-index recursion: a sitemapindex points at child sitemaps
+        // rather than pages, so fetch each child and merge its URLs (bounded so a huge
+        // index can't fan out unboundedly). A child that fails to fetch is skipped.
+        const MAX_CHILDREN = 25;
+        for (const child of root.sitemaps.slice(0, MAX_CHILDREN)) {
+          try {
+            collected.push(...parseSitemap(await deps.fetchHtml(child, fetchOpts)).urls);
+          } catch {
+            // unreachable child sitemap -> skip
+          }
+        }
+        return collected.filter((u) => inScope(u) && robotsOk(u));
+      } catch {
+        return []; // no/failed sitemap -> BFS-only discovery
+      }
+    },
+  };
+}
+
+function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number } {
+  return {
+    ...(a.maxPages !== undefined ? { maxPages: a.maxPages } : {}),
+    ...(a.maxDepth !== undefined ? { maxDepth: a.maxDepth } : {}),
+  };
+}
+
+/** Register the multi-page traversal tools (hypercrawl_map + hypercrawl_crawl_site). */
+export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
+  server.registerTool(
+    "hypercrawl_map",
+    {
+      description:
+        "Fast multi-page URL discovery for a domain: seeds from /sitemap.xml, then BFS-follows " +
+        "on-page links, scoped same-origin by default (override with sameOrigin/includePaths/" +
+        "excludePaths and bounded by maxPages/maxDepth). Returns the URL inventory only — no " +
+        "content. Threads backend/headless (and the session/proxy the server is configured with) " +
+        "so it can map authed sites. Returns { urls, count, stoppedReason }.",
+      inputSchema: scopeShape,
+    },
+    async (a: ScopeArgs) => {
+      const robots = await buildRobots(deps, a);
+      const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
+      await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
+      return {
+        content: [
+          { type: "text" as const, text: JSON.stringify({ urls: r.urls, count: r.urls.length, stoppedReason: r.stoppedReason }, null, 2) },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_crawl_site",
+    {
+      description:
+        "Crawl a whole site: discovers URLs like hypercrawl_map, then processes each crawled page " +
+        "by `intent`. intent='markdown' (default) returns each page's LLM-ready markdown (rendered " +
+        "from the page already fetched during discovery — no second fetch). intent='data' runs the " +
+        "full acquire() ladder per page (API replay/hydration → learned tool → DOM agent → SoM → " +
+        "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
+        "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
+        "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
+        "failures are isolated (ok:false), never fatal. Returns { pages, count, stoppedReason }.",
+      inputSchema: crawlShape,
+    },
+    async (a: CrawlArgs) => {
+      const host = new URL(a.url).hostname;
+      const robots = await buildRobots(deps, a);
+      if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
+        const out = await crawlData(deps, a, robots);
+        await deps.registry.recordRequest(deps.tenantId, host, "ok");
+        return { content: [{ type: "text" as const, text: JSON.stringify(out, null, 2) }] };
+      }
+      // markdown intent: capture each page's HTML during traversal so we render markdown
+      // from the pages we already crawled — no second fetch. Pages are the ones actually
+      // visited (bounded by maxPages/maxDepth/time), not every discovered-but-uncrawled URL.
+      const htmlByUrl = new Map<string, string>();
+      const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
+      const r = await traverse(a.url, tdeps, traverseOpts(a));
+      const pages: { url: string; markdown?: string; ok: boolean; error?: string }[] = r.visited.map((v) =>
+        v.ok
+          ? { url: v.url, markdown: htmlToMarkdown(htmlByUrl.get(v.url) ?? ""), ok: true }
+          : { url: v.url, ok: false, error: v.error },
+      );
+      await deps.registry.recordRequest(deps.tenantId, host, "ok");
+      return {
+        content: [
+          { type: "text" as const, text: JSON.stringify({ pages, count: pages.length, stoppedReason: r.stoppedReason }, null, 2) },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_search",
+    {
+      description:
+        "Web search front door: query DuckDuckGo and return the organic results " +
+        "({url,title,snippet?}). Pass scrape=true to also render each result page to LLM-ready " +
+        "markdown (per-result failures isolated as {error}). maxResults caps the count (default " +
+        "10). Self-hosted — scrapes the DuckDuckGo HTML endpoint through our own fetch, no search " +
+        "API key. Returns { results, count }.",
+      inputSchema: {
+        query: z.string().min(1),
+        maxResults: z.number().int().positive().optional(),
+        scrape: z.boolean().optional(),
+        backend: z.enum(["playwright", "puppeteer"]).optional(),
+        headless: z.boolean().optional(),
+      },
+    },
+    async (s: { query: string; maxResults?: number; scrape?: boolean; backend?: "playwright" | "puppeteer"; headless?: boolean }) => {
+      const fetchOpts = {
+        ...(s.backend ? { backend: s.backend } : {}),
+        ...(s.headless !== undefined ? { headless: s.headless } : {}),
+      };
+      const serpHtml = await deps.fetchHtml(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(s.query)}`, fetchOpts);
+      const hits = parseDuckDuckGoHtml(serpHtml).slice(0, s.maxResults ?? 10);
+      const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
+      for (const hit of hits) {
+        if (!s.scrape) {
+          results.push(hit);
+          continue;
+        }
+        try {
+          const html = await deps.fetchHtml(hit.url, fetchOpts);
+          results.push({ ...hit, markdown: htmlToMarkdown(html) });
+        } catch (err) {
+          results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      await deps.registry.recordRequest(deps.tenantId, "duckduckgo.com", "ok");
+      return { content: [{ type: "text" as const, text: JSON.stringify({ results, count: results.length }, null, 2) }] };
+    },
+  );
+}
+
+interface DataPage {
+  url: string;
+  data?: unknown;
+  markdown?: string;
+  via: string;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Run the acquire() ladder on each crawled page under one AGGREGATE budget. maxUsd /
+ * maxSlotSeconds are the totals for the whole crawl: each page gets the remaining budget,
+ * and the crawl halts (loud stoppedReason) the moment a total is exhausted — so a big
+ * site can't run the full escalating ladder unbounded. Requires deps.runAcquire.
+ */
+async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter): Promise<{ pages: DataPage[]; count: number; stoppedReason: string }> {
+  const runAcquire = deps.runAcquire!;
+  const fetchOpts = fetchOptsOf(a);
+  const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
+  const crawled = r.visited.filter((v) => v.ok).map((v) => v.url);
+  const pages: DataPage[] = [];
+  let spentUsd = 0;
+  let spentSlot = 0;
+  let stoppedReason: string = r.stoppedReason;
+  for (const url of crawled) {
+    if (a.maxUsd !== undefined && spentUsd >= a.maxUsd) { stoppedReason = "max_usd"; break; }
+    if (a.maxSlotSeconds !== undefined && spentSlot >= a.maxSlotSeconds) { stoppedReason = "max_slot_seconds"; break; }
+    const o = await runAcquire(url, {
+      ...(a.needle !== undefined ? { needle: a.needle } : {}),
+      ...(a.maxUsd !== undefined ? { maxUsd: a.maxUsd - spentUsd } : {}),
+      ...(a.maxSlotSeconds !== undefined ? { maxSlotSeconds: a.maxSlotSeconds - spentSlot } : {}),
+      ...fetchOpts,
+    });
+    spentUsd += o.costUsd ?? 0;
+    spentSlot += o.slotSeconds ?? 0;
+    pages.push({
+      url,
+      ...(o.data !== undefined ? { data: o.data } : {}),
+      ...(o.markdown !== undefined ? { markdown: o.markdown } : {}),
+      via: o.via ?? "none",
+      ok: !o.blocked,
+      ...(o.blocked && o.reason ? { error: o.reason } : {}),
+    });
+  }
+  return { pages, count: pages.length, stoppedReason };
+}
