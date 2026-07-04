@@ -23,6 +23,9 @@
     "vitest": "^4.1.9"
   },
   "overrides": {
-    "uuid": "^11.1.1"
+    "uuid": "^11.1.1",
+    "esbuild": "^0.28.1",
+    "@esbuild-kit/esm-loader": "npm:tsx@^4.19.0",
+    "@esbuild-kit/core-utils": "npm:tsx@^4.19.0"
   }
 }
