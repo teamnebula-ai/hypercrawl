@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerSiteTools } from "./site-tools.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
@@ -357,6 +358,7 @@ const headlessSchema = z.boolean().optional();
 
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
+  registerSiteTools(server, { fetchHtml: deps.fetchHtml, registry: deps.registry, tenantId: deps.tenantId });
 
   server.registerTool(
     "hypercrawl_status",

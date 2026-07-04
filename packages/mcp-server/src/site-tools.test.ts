@@ -1,0 +1,56 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { registerSiteTools } from "./site-tools.js";
+
+const SITE: Record<string, string> = {
+  "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
+  "https://x.test/a": `<h1>A</h1><a href="/">home</a>`,
+  "https://x.test/b": `<h1>B</h1>`,
+  "https://x.test/sitemap.xml": `<urlset><url><loc>https://x.test/c</loc></url></urlset>`,
+  "https://x.test/c": `<h1>C</h1>`,
+};
+
+async function connect() {
+  const server = new McpServer({ name: "t", version: "0" });
+  registerSiteTools(server, {
+    fetchHtml: async (url) => SITE[url] ?? "",
+    registry: { recordRequest: async () => undefined },
+    tenantId: "t",
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "c", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  return client;
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parse(res: any) {
+  return JSON.parse(res.content[0].text);
+}
+
+describe("site tools", () => {
+  let client: Awaited<ReturnType<typeof connect>>;
+  beforeEach(async () => {
+    client = await connect();
+  });
+
+  it("hypercrawl_map returns the same-origin url inventory incl. sitemap seeds", async () => {
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/" } }));
+    expect(out.urls.sort()).toEqual(["https://x.test/", "https://x.test/a", "https://x.test/b", "https://x.test/c"]);
+    expect(out.count).toBe(4);
+  });
+
+  it("hypercrawl_crawl_site returns markdown per discovered page", async () => {
+    const out = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const a = out.pages.find((p: any) => p.url === "https://x.test/a");
+    expect(a.ok).toBe(true);
+    expect(a.markdown).toContain("A");
+  });
+
+  it("hypercrawl_map honors maxPages with a stopped reason", async () => {
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
+    expect(out.stoppedReason).toBe("max_pages");
+  });
+});
