@@ -105,6 +105,29 @@ describe("site tools", () => {
     expect(out.stoppedReason).toBe("max_pages");
   });
 
+  it("hypercrawl_crawl_site tracks changes against previousHashes (new/unchanged/changed/removed)", async () => {
+    const out1 = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(out1.pages.every((p: any) => typeof p.contentHash === "string")).toBe(true);
+    expect(out1.removed).toBeUndefined(); // no previousHashes -> no change fields
+    // Build a prior map: keep /a's real hash (unchanged), give /b a stale hash (changed),
+    // and include a URL not in the site (removed). / and /c are absent -> new.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hashOf = (u: string) => out1.pages.find((p: any) => p.url === u)?.contentHash as string;
+    const previousHashes = {
+      "https://x.test/a": hashOf("https://x.test/a"),
+      "https://x.test/b": "stale-hash",
+      "https://x.test/gone": "old",
+    };
+    const out2 = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10, previousHashes } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const change = (u: string) => out2.pages.find((p: any) => p.url === u)?.change;
+    expect(change("https://x.test/a")).toBe("unchanged");
+    expect(change("https://x.test/b")).toBe("changed");
+    expect(change("https://x.test/")).toBe("new");
+    expect(out2.removed).toEqual(["https://x.test/gone"]);
+  });
+
   it("hypercrawl_crawl_site intent=data runs the acquire ladder per crawled page", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     const acquired: string[] = [];

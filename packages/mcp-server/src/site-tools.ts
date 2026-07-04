@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -67,6 +67,7 @@ const crawlShape = {
   needle: z.string().optional(),
   maxUsd: z.number().positive().optional(),
   maxSlotSeconds: z.number().positive().optional(),
+  previousHashes: z.record(z.string()).optional(),
 };
 
 interface CrawlArgs extends ScopeArgs {
@@ -76,6 +77,9 @@ interface CrawlArgs extends ScopeArgs {
   maxUsd?: number;
   /** Aggregate agent slot-seconds budget across the whole crawl. */
   maxSlotSeconds?: number;
+  /** A prior crawl's { url: contentHash } map. When set (markdown intent), each page is
+   *  classified new/unchanged/changed and top-level `removed` lists dropped URLs. */
+  previousHashes?: Record<string, string>;
 }
 
 function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; headless?: boolean } {
@@ -192,7 +196,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
         "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
-        "failures are isolated (ok:false), never fatal. Returns { pages, count, stoppedReason }.",
+        "failures are isolated (ok:false), never fatal. CHANGE TRACKING (markdown intent): pass " +
+        "`previousHashes` (a prior crawl's {url:contentHash} map) and each page is classified " +
+        "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +
+        "a `contentHash` to store for next time. Returns { pages, count, stoppedReason, removed? }.",
       inputSchema: crawlShape,
     },
     async (a: CrawlArgs) => {
@@ -209,15 +216,27 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const htmlByUrl = new Map<string, string>();
       const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
-      const pages: { url: string; markdown?: string; ok: boolean; error?: string }[] = r.visited.map((v) =>
-        v.ok
-          ? { url: v.url, markdown: htmlToMarkdown(htmlByUrl.get(v.url) ?? ""), ok: true }
-          : { url: v.url, ok: false, error: v.error },
+      const pages: { url: string; markdown?: string; ok: boolean; error?: string; contentHash?: string; change?: string }[] = r.visited.map(
+        (v) => {
+          if (!v.ok) return { url: v.url, ok: false, error: v.error };
+          const markdown = htmlToMarkdown(htmlByUrl.get(v.url) ?? "");
+          const hash = contentHash(markdown);
+          const change = classifyChange(v.url, hash, a.previousHashes);
+          return { url: v.url, markdown, ok: true, contentHash: hash, ...(change ? { change } : {}) };
+        },
       );
+      const removed = removedUrls(a.previousHashes, r.visited.filter((v) => v.ok).map((v) => v.url));
       await deps.registry.recordRequest(deps.tenantId, host, "ok");
       return {
         content: [
-          { type: "text" as const, text: JSON.stringify({ pages, count: pages.length, stoppedReason: r.stoppedReason }, null, 2) },
+          {
+            type: "text" as const,
+            text: JSON.stringify(
+              { pages, count: pages.length, stoppedReason: r.stoppedReason, ...(a.previousHashes ? { removed } : {}) },
+              null,
+              2,
+            ),
+          },
         ],
       };
     },
