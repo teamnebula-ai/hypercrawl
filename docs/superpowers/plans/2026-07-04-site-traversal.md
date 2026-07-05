@@ -5,7 +5,8 @@
 > - **sitemap-index recursion** in `seedUrls` — DONE.
 > - **double-fetch eliminated** — `crawl_site` renders markdown from the pages traverse already fetched (`onVisit` hook) — DONE.
 > - **`hypercrawl_search`** (DuckDuckGo front door) and opt-in **`respectRobots`** — DONE (PR #99 addendum).
-> - Dependency audit driven to **0** (PRs #100/#101). Genuinely-future (not built): cross-crawl change tracking, concurrency tuning, additional SERP providers behind `serp.ts`.
+> - Dependency audit driven to **0** (PRs #100/#101).
+> - The three items previously listed as "genuinely-future" — cross-crawl change tracking, crawl concurrency, and additional SERP providers behind `serp.ts` — shipped on `feat/be-traversal-enhancements` (stateless `previousHashes`/`contentHash`/`removed`, budget-bounded parallel `concurrency`, and bing/brave/searxng providers). Still deferred: stateful DB-backed change tracking and change tracking for `intent=data`.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
