@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, parseDuckDuckGoHtml, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -26,6 +26,9 @@ export interface SiteToolDeps {
     url: string,
     opts?: { needle?: string; maxUsd?: number; maxSlotSeconds?: number; backend?: "playwright" | "puppeteer"; headless?: boolean },
   ) => Promise<AcquireOutcomeLike>;
+  /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
+   *  browser render would mangle the JSON. Defaults to global fetch. */
+  httpFetch?: (url: string) => Promise<string>;
 }
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
@@ -37,6 +40,7 @@ const scopeShape = {
   includePaths: z.array(z.string()).optional(),
   excludePaths: z.array(z.string()).optional(),
   respectRobots: z.boolean().optional(),
+  concurrency: z.number().int().positive().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
   headless: z.boolean().optional(),
 };
@@ -50,6 +54,8 @@ interface ScopeArgs {
   excludePaths?: string[];
   /** Opt-in: obey the site's robots.txt (default off, matching the stealth-scraper posture). */
   respectRobots?: boolean;
+  /** Pages fetched in parallel per wave (default 3). */
+  concurrency?: number;
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
 }
@@ -61,6 +67,7 @@ const crawlShape = {
   needle: z.string().optional(),
   maxUsd: z.number().positive().optional(),
   maxSlotSeconds: z.number().positive().optional(),
+  previousHashes: z.record(z.string()).optional(),
 };
 
 interface CrawlArgs extends ScopeArgs {
@@ -70,6 +77,9 @@ interface CrawlArgs extends ScopeArgs {
   maxUsd?: number;
   /** Aggregate agent slot-seconds budget across the whole crawl. */
   maxSlotSeconds?: number;
+  /** A prior crawl's { url: contentHash } map. When set (markdown intent), each page is
+   *  classified new/unchanged/changed and top-level `removed` lists dropped URLs. */
+  previousHashes?: Record<string, string>;
 }
 
 function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; headless?: boolean } {
@@ -142,10 +152,11 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
   };
 }
 
-function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number } {
+function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number; concurrency?: number } {
   return {
     ...(a.maxPages !== undefined ? { maxPages: a.maxPages } : {}),
     ...(a.maxDepth !== undefined ? { maxDepth: a.maxDepth } : {}),
+    ...(a.concurrency !== undefined ? { concurrency: a.concurrency } : {}),
   };
 }
 
@@ -185,7 +196,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
         "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
-        "failures are isolated (ok:false), never fatal. Returns { pages, count, stoppedReason }.",
+        "failures are isolated (ok:false), never fatal. CHANGE TRACKING (markdown intent): pass " +
+        "`previousHashes` (a prior crawl's {url:contentHash} map) and each page is classified " +
+        "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +
+        "a `contentHash` to store for next time. Returns { pages, count, stoppedReason, removed? }.",
       inputSchema: crawlShape,
     },
     async (a: CrawlArgs) => {
@@ -202,15 +216,27 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const htmlByUrl = new Map<string, string>();
       const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
-      const pages: { url: string; markdown?: string; ok: boolean; error?: string }[] = r.visited.map((v) =>
-        v.ok
-          ? { url: v.url, markdown: htmlToMarkdown(htmlByUrl.get(v.url) ?? ""), ok: true }
-          : { url: v.url, ok: false, error: v.error },
+      const pages: { url: string; markdown?: string; ok: boolean; error?: string; contentHash?: string; change?: string }[] = r.visited.map(
+        (v) => {
+          if (!v.ok) return { url: v.url, ok: false, error: v.error };
+          const markdown = htmlToMarkdown(htmlByUrl.get(v.url) ?? "");
+          const hash = contentHash(markdown);
+          const change = classifyChange(v.url, hash, a.previousHashes);
+          return { url: v.url, markdown, ok: true, contentHash: hash, ...(change ? { change } : {}) };
+        },
       );
+      const removed = removedUrls(a.previousHashes, r.visited.filter((v) => v.ok).map((v) => v.url));
       await deps.registry.recordRequest(deps.tenantId, host, "ok");
       return {
         content: [
-          { type: "text" as const, text: JSON.stringify({ pages, count: pages.length, stoppedReason: r.stoppedReason }, null, 2) },
+          {
+            type: "text" as const,
+            text: JSON.stringify(
+              { pages, count: pages.length, stoppedReason: r.stoppedReason, ...(a.previousHashes ? { removed } : {}) },
+              null,
+              2,
+            ),
+          },
         ],
       };
     },
@@ -220,26 +246,52 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     "hypercrawl_search",
     {
       description:
-        "Web search front door: query DuckDuckGo and return the organic results " +
-        "({url,title,snippet?}). Pass scrape=true to also render each result page to LLM-ready " +
-        "markdown (per-result failures isolated as {error}). maxResults caps the count (default " +
-        "10). Self-hosted — scrapes the DuckDuckGo HTML endpoint through our own fetch, no search " +
-        "API key. Returns { results, count }.",
+        "Web search front door: query a search engine and return the organic results " +
+        "({url,title,snippet?}). `provider` selects the engine (default duckduckgo; also bing, " +
+        "brave, and searxng — searxng needs `searxngBaseUrl` or HYPERCRAWL_SEARXNG_URL). Pass " +
+        "scrape=true to also render each result page to LLM-ready markdown (per-result failures " +
+        "isolated as {error}). maxResults caps the count (default 10). Self-hosted — no search API " +
+        "key (HTML engines scrape via our own fetch; searxng calls its JSON API). Returns { results, count }.",
       inputSchema: {
         query: z.string().min(1),
+        provider: z.enum(["duckduckgo", "bing", "brave", "searxng"]).optional(),
+        searxngBaseUrl: z.string().url().optional(),
         maxResults: z.number().int().positive().optional(),
         scrape: z.boolean().optional(),
         backend: z.enum(["playwright", "puppeteer"]).optional(),
         headless: z.boolean().optional(),
       },
     },
-    async (s: { query: string; maxResults?: number; scrape?: boolean; backend?: "playwright" | "puppeteer"; headless?: boolean }) => {
+    async (s: {
+      query: string;
+      provider?: "duckduckgo" | "bing" | "brave" | "searxng";
+      searxngBaseUrl?: string;
+      maxResults?: number;
+      scrape?: boolean;
+      backend?: "playwright" | "puppeteer";
+      headless?: boolean;
+    }) => {
+      const provider = getSerpProvider(s.provider ?? "duckduckgo")!; // enum-constrained -> always defined
       const fetchOpts = {
         ...(s.backend ? { backend: s.backend } : {}),
         ...(s.headless !== undefined ? { headless: s.headless } : {}),
       };
-      const serpHtml = await deps.fetchHtml(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(s.query)}`, fetchOpts);
-      const hits = parseDuckDuckGoHtml(serpHtml).slice(0, s.maxResults ?? 10);
+      let searchUrl: string;
+      try {
+        searchUrl = provider.searchUrl(s.query, {
+          ...(s.searxngBaseUrl ?? process.env.HYPERCRAWL_SEARXNG_URL
+            ? { searxngBaseUrl: s.searxngBaseUrl ?? process.env.HYPERCRAWL_SEARXNG_URL }
+            : {}),
+        });
+      } catch (err) {
+        // e.g. searxng with no configured base URL
+        return { content: [{ type: "text" as const, text: JSON.stringify({ results: [], count: 0, error: err instanceof Error ? err.message : String(err) }, null, 2) }] };
+      }
+      // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
+      const body = provider.json
+        ? await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl)
+        : await deps.fetchHtml(searchUrl, fetchOpts);
+      const hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
       for (const hit of hits) {
         if (!s.scrape) {
@@ -253,7 +305,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
         }
       }
-      await deps.registry.recordRequest(deps.tenantId, "duckduckgo.com", "ok");
+      await deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, "ok");
       return { content: [{ type: "text" as const, text: JSON.stringify({ results, count: results.length }, null, 2) }] };
     },
   );

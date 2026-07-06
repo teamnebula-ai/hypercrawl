@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml } from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider } from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
@@ -26,5 +26,65 @@ describe("parseDuckDuckGoHtml", () => {
       <a class="result__a" href="https://a.test/">A two (dupe)</a>
       <a class="result__a" href="javascript:void(0)">bad</a>`;
     expect(parseDuckDuckGoHtml(html).map((r) => r.url)).toEqual(["https://a.test/"]);
+  });
+});
+
+describe("parseBingHtml", () => {
+  it("extracts organic results (b_algo) with title + snippet", () => {
+    const html = `
+      <ol id="b_results">
+        <li class="b_algo"><h2><a href="https://foo.test/a">Foo A</a></h2><div class="b_caption"><p>Foo snippet.</p></div></li>
+        <li class="b_algo"><h2><a href="https://bar.test/b">Bar B</a></h2></li>
+        <li class="b_ad"><h2><a href="https://ad.test/x">Ad</a></h2></li>
+      </ol>`;
+    expect(parseBingHtml(html)).toEqual([
+      { url: "https://foo.test/a", title: "Foo A", snippet: "Foo snippet." },
+      { url: "https://bar.test/b", title: "Bar B" },
+    ]);
+  });
+});
+
+describe("parseBraveHtml", () => {
+  it("extracts results from snippet blocks, skipping non-http", () => {
+    const html = `
+      <div class="snippet" data-type="web"><a href="https://brave.test/1"><div class="title">Brave One</div></a><div class="snippet-description">Desc one.</div></div>
+      <div class="snippet" data-type="web"><a href="https://brave.test/2"><div class="title">Brave Two</div></a></div>
+      <div class="snippet"><a href="/local"><div class="title">skip relative-only</div></a></div>`;
+    expect(parseBraveHtml("https://search.brave.com/search?q=x", html)).toEqual([
+      { url: "https://brave.test/1", title: "Brave One", snippet: "Desc one." },
+      { url: "https://brave.test/2", title: "Brave Two" },
+    ]);
+  });
+});
+
+describe("parseSearxngJson", () => {
+  it("maps the JSON results array to SerpResult", () => {
+    const json = JSON.stringify({
+      results: [
+        { url: "https://sx.test/1", title: "SX One", content: "content one" },
+        { url: "https://sx.test/2", title: "SX Two" },
+        { title: "no url — skipped" },
+      ],
+    });
+    expect(parseSearxngJson(json)).toEqual([
+      { url: "https://sx.test/1", title: "SX One", snippet: "content one" },
+      { url: "https://sx.test/2", title: "SX Two" },
+    ]);
+  });
+});
+
+describe("provider registry", () => {
+  it("exposes duckduckgo/bing/brave/searxng", () => {
+    expect(Object.keys(SERP_PROVIDERS).sort()).toEqual(["bing", "brave", "duckduckgo", "searxng"]);
+  });
+  it("getSerpProvider returns the provider or undefined", () => {
+    expect(getSerpProvider("bing")?.id).toBe("bing");
+    expect(getSerpProvider("nope")).toBeUndefined();
+  });
+  it("duckduckgo/bing build a query URL; searxng needs a configured base", () => {
+    expect(SERP_PROVIDERS.duckduckgo.searchUrl("hello world")).toContain("q=hello%20world");
+    expect(SERP_PROVIDERS.bing.searchUrl("a b")).toBe("https://www.bing.com/search?q=a%20b");
+    expect(() => SERP_PROVIDERS.searxng.searchUrl("x", {})).toThrow(/base/i);
+    expect(SERP_PROVIDERS.searxng.searchUrl("x", { searxngBaseUrl: "https://sx.test" })).toBe("https://sx.test/search?q=x&format=json");
   });
 });

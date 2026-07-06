@@ -148,8 +148,19 @@ Both items originally deferred below are now in scope for this PR:
   the existing stealth-scraper posture). When true, `/robots.txt` is fetched once and the matcher
   filters both discovered links and sitemap seeds (the user-provided seed URL is always allowed).
 
+## Enhancements (2026-07-04) — the "future" items now shipped
+
+All three items originally listed as future are done:
+- **Additional SERP providers** — `serp.ts` has a `SerpProvider` abstraction; `hypercrawl_search`
+  takes `provider` = duckduckgo (default) / bing / brave / searxng (JSON, `searxngBaseUrl`).
+- **Crawl concurrency** — `traverse` fetches a wave of up to `concurrency` pages in parallel
+  (default 3, budget-bounded so it never overshoots `maxPages`); exposed on map + crawl_site.
+- **Cross-crawl change tracking** — STATELESS: `crawl_site` (markdown) returns a `contentHash`
+  per page and, given `previousHashes`, classifies each new/unchanged/changed + a `removed` list.
+  The caller owns persistence (a JSON blob) — no DB.
+
 ## Out-of-scope / future
 
-- Cross-crawl change tracking.
-- Concurrency tuning beyond a conservative default parallel-fetch limit.
-- Additional SERP providers (Bing/Brave/SearXNG) behind the `serp.ts` seam.
+- Stateful (DB-backed) change tracking that auto-compares to the last crawl (the current design
+  is stateless: the caller holds the hash map between crawls).
+- Change tracking for `intent=data` (currently markdown-intent only).

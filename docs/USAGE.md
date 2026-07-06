@@ -29,9 +29,9 @@ Point an HTTP MCP client at `http://<host>:9967/mcp`. Loopback by default; set `
 Tools exposed:
 - `hypercrawl_status`
 - `hypercrawl_crawl`
-- `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`
-- `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) returns each page's markdown; `intent=data` runs the acquire() ladder per page under an aggregate budget. Auth/scope-aware; opt-in `respectRobots`
-- `hypercrawl_search` — web search front door (DuckDuckGo); returns organic results, `scrape=true` renders each to markdown
+- `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`, tunable `concurrency` (default 3)
+- `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default; change tracking via `previousHashes` → per-page `contentHash`/`change` + top-level `removed`) or `intent=data` (acquire() ladder per page, aggregate budget). Auth/scope-aware; opt-in `respectRobots`, tunable `concurrency`
+- `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
 - `hypercrawl_tools`
 - `hypercrawl_extract`
 - `hypercrawl_generate`

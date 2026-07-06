@@ -19,6 +19,8 @@ export interface TraverseOpts {
   now?(): number;
   /** Wall-clock budget in ms. Default: none. */
   timeoutMs?: number;
+  /** Max pages fetched in parallel per wave. Default 3 (conservative/polite). */
+  concurrency?: number;
 }
 
 export interface VisitedEntry {
@@ -48,6 +50,7 @@ interface Node {
 export async function traverse(seed: string, deps: TraverseDeps, opts: TraverseOpts = {}): Promise<TraverseResult> {
   const maxPages = opts.maxPages ?? 50;
   const maxDepth = opts.maxDepth ?? 3;
+  const concurrency = Math.max(1, opts.concurrency ?? 3);
   const now = opts.now ?? Date.now;
   const deadline = opts.timeoutMs !== undefined ? now() + opts.timeoutMs : Infinity;
 
@@ -76,26 +79,36 @@ export async function traverse(seed: string, deps: TraverseDeps, opts: TraverseO
   while (queue.length > 0) {
     if (now() >= deadline) { stoppedReason = "time"; break; }
     if (fetched >= maxPages) { stoppedReason = "max_pages"; break; }
-    const node = queue.shift() as Node;
-    let html: string;
-    try {
-      html = await deps.fetchPage(node.url);
+    // Take a wave of up to `concurrency` nodes, bounded by the remaining page budget so
+    // parallelism can never overshoot maxPages. Fetch the wave in parallel, then process
+    // results sequentially (so admit()'s dedup and the visited order stay deterministic).
+    const batch = queue.splice(0, Math.min(concurrency, queue.length, maxPages - fetched));
+    const settled = await Promise.all(
+      batch.map(async (node) => {
+        try {
+          return { node, html: await deps.fetchPage(node.url), ok: true as const };
+        } catch (err) {
+          return { node, err, ok: false as const };
+        }
+      }),
+    );
+    for (const res of settled) {
       fetched++;
-      visited.push({ url: node.url, depth: node.depth, ok: true });
-      deps.onVisit?.(node.url, html);
-    } catch (err) {
-      fetched++;
-      visited.push({ url: node.url, depth: node.depth, ok: false, error: err instanceof Error ? err.message : String(err) });
-      continue;
+      if (!res.ok) {
+        visited.push({ url: res.node.url, depth: res.node.depth, ok: false, error: res.err instanceof Error ? res.err.message : String(res.err) });
+        continue;
+      }
+      visited.push({ url: res.node.url, depth: res.node.depth, ok: true });
+      deps.onVisit?.(res.node.url, res.html);
+      const links = deps.discoverLinks(res.html, res.node.url);
+      if (res.node.depth >= maxDepth) {
+        // At the depth boundary: don't enqueue, but if there were genuinely unexplored
+        // links we're dropping, that's a real depth truncation worth reporting.
+        if (links.some((l) => !seen.has(l))) depthCapped = true;
+        continue;
+      }
+      for (const link of links) admit(link, res.node.depth + 1);
     }
-    const links = deps.discoverLinks(html, node.url);
-    if (node.depth >= maxDepth) {
-      // At the depth boundary: don't enqueue, but if there were genuinely unexplored
-      // links we're dropping, that's a real depth truncation worth reporting.
-      if (links.some((l) => !seen.has(l))) depthCapped = true;
-      continue;
-    }
-    for (const link of links) admit(link, node.depth + 1);
   }
 
   // Frontier drained cleanly, but we dropped links at the depth boundary → report it.

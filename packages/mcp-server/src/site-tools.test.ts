@@ -105,6 +105,29 @@ describe("site tools", () => {
     expect(out.stoppedReason).toBe("max_pages");
   });
 
+  it("hypercrawl_crawl_site tracks changes against previousHashes (new/unchanged/changed/removed)", async () => {
+    const out1 = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(out1.pages.every((p: any) => typeof p.contentHash === "string")).toBe(true);
+    expect(out1.removed).toBeUndefined(); // no previousHashes -> no change fields
+    // Build a prior map: keep /a's real hash (unchanged), give /b a stale hash (changed),
+    // and include a URL not in the site (removed). / and /c are absent -> new.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hashOf = (u: string) => out1.pages.find((p: any) => p.url === u)?.contentHash as string;
+    const previousHashes = {
+      "https://x.test/a": hashOf("https://x.test/a"),
+      "https://x.test/b": "stale-hash",
+      "https://x.test/gone": "old",
+    };
+    const out2 = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10, previousHashes } }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const change = (u: string) => out2.pages.find((p: any) => p.url === u)?.change;
+    expect(change("https://x.test/a")).toBe("unchanged");
+    expect(change("https://x.test/b")).toBe("changed");
+    expect(change("https://x.test/")).toBe("new");
+    expect(out2.removed).toEqual(["https://x.test/gone"]);
+  });
+
   it("hypercrawl_crawl_site intent=data runs the acquire ladder per crawled page", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     const acquired: string[] = [];
@@ -186,6 +209,45 @@ describe("site tools", () => {
     await Promise.all([server.connect(a), c.connect(b)]);
     const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo", scrape: true } }));
     expect(out.results[0].markdown).toContain("Page One Body");
+  });
+
+  it("hypercrawl_search provider=bing hits the bing endpoint and parses b_algo results", async () => {
+    const BING = `<ol id="b_results"><li class="b_algo"><h2><a href="https://b.test/1">Bing One</a></h2><div class="b_caption"><p>bing snip</p></div></li></ol>`;
+    let hitUrl = "";
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => {
+        if (url.startsWith("https://www.bing.com/search")) { hitUrl = url; return BING; }
+        return "";
+      },
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "hi there", provider: "bing" } }));
+    expect(hitUrl).toBe("https://www.bing.com/search?q=hi%20there");
+    expect(out.results).toEqual([{ url: "https://b.test/1", title: "Bing One", snippet: "bing snip" }]);
+  });
+
+  it("hypercrawl_search provider=searxng uses httpFetch (JSON) and errors without a base URL", async () => {
+    const SX = JSON.stringify({ results: [{ url: "https://sx.test/1", title: "SX One", content: "c1" }] });
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async () => "",
+      httpFetch: async (url) => (url.startsWith("https://sx.example/") ? SX : ""),
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const ok = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "x", provider: "searxng", searxngBaseUrl: "https://sx.example" } }));
+    expect(ok.results).toEqual([{ url: "https://sx.test/1", title: "SX One", snippet: "c1" }]);
+    const err = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "x", provider: "searxng" } }));
+    expect(err.error).toMatch(/base URL/i);
+    expect(err.count).toBe(0);
   });
 
   it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
