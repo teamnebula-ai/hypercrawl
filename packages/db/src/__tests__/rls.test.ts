@@ -61,14 +61,21 @@ const PKG_ROOT = resolve(__dirname, "..", "..");
 let container: StartedPostgreSqlContainer;
 let admin: Client;
 
-/** Find the generated migration SQL (drizzle/0000_*.sql) without hardcoding the slug. */
+/**
+ * Read ALL generated migrations (drizzle/NNNN_*.sql) in order — not just 0000 —
+ * so tables added by later migrations (capability_memory, crawl_snapshots, ...)
+ * exist in the ephemeral DB. Filenames are zero-padded, so lexicographic sort
+ * is migration order (mirrors packages/registry/src/test-helpers.ts).
+ */
 function readMigrationSql(): string {
   const dir = resolve(PKG_ROOT, "drizzle");
-  const file = readdirSync(dir)
-    .filter((f) => /^0000_.*\.sql$/.test(f))
-    .sort()[0];
-  if (!file) throw new Error("No 0000_*.sql migration found in drizzle/");
-  return readFileSync(resolve(dir, file), "utf8");
+  const files = readdirSync(dir)
+    .filter((f) => /^\d{4}_.*\.sql$/.test(f))
+    .sort();
+  if (files.length === 0) throw new Error("No NNNN_*.sql migrations found in drizzle/");
+  return files
+    .map((f) => readFileSync(resolve(dir, f), "utf8"))
+    .join("\n--> statement-breakpoint\n");
 }
 
 /** Drizzle emits `--> statement-breakpoint` between statements; split on it. */
@@ -220,5 +227,22 @@ describe.skipIf(!RUN)("RLS cross-tenant isolation", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.tenant_id).toBe("A");
     expect(rows[0]!.name).toBe("key-A");
+  });
+
+  it("tenant A sees only its own crawl_snapshots (B invisible)", async () => {
+    await admin.query(
+      `INSERT INTO crawl_snapshots (tenant_id, stream_key, intent, seed_url, hashes, page_count)
+       VALUES ('A', 'https://a.com/#markdown', 'markdown', 'https://a.com/', '{"https://a.com/":"h1"}', 1),
+              ('B', 'https://b.com/#markdown', 'markdown', 'https://b.com/', '{"https://b.com/":"h2"}', 1)`
+    );
+    const rows = await asTenant("A", async (c) => {
+      const r = await c.query<{ tenant_id: string; stream_key: string }>(
+        "SELECT tenant_id, stream_key FROM crawl_snapshots"
+      );
+      return r.rows;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.tenant_id).toBe("A");
+    expect(rows[0]!.stream_key).toBe("https://a.com/#markdown");
   });
 });

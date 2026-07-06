@@ -29,6 +29,45 @@ function parse(res: any) {
   return JSON.parse(res.content[0].text);
 }
 
+interface FakeSnapshotOpts {
+  baseline?: import("./site-tools.js").CrawlSnapshotLike | null;
+  loadError?: string;
+  saveError?: string;
+}
+function fakeSnapshots(opts: FakeSnapshotOpts = {}) {
+  const savedCalls: import("./site-tools.js").CrawlSnapshotLike[] = [];
+  const loads: string[] = [];
+  return {
+    savedCalls,
+    loads,
+    seam: {
+      load: async (_t: string, stream: string) => {
+        loads.push(stream);
+        if (opts.loadError) throw new Error(opts.loadError);
+        return opts.baseline ?? null;
+      },
+      save: async (_t: string, snap: import("./site-tools.js").CrawlSnapshotLike) => {
+        if (opts.saveError) throw new Error(opts.saveError);
+        savedCalls.push(snap);
+      },
+    },
+  };
+}
+
+async function connectTracked(snapshots?: ReturnType<typeof fakeSnapshots>["seam"]) {
+  const server = new McpServer({ name: "t", version: "0" });
+  registerSiteTools(server, {
+    fetchHtml: async (url) => SITE[url] ?? "",
+    registry: { recordRequest: async () => undefined },
+    tenantId: "t",
+    ...(snapshots ? { snapshots } : {}),
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "c", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  return client;
+}
+
 describe("site tools", () => {
   let client: Awaited<ReturnType<typeof connect>>;
   beforeEach(async () => {
@@ -271,5 +310,230 @@ describe("site tools", () => {
     const out = parse(await c.callTool({ name: "hypercrawl_map", arguments: { url: "https://y.test/" } }));
     expect(out.urls).toContain("https://y.test/from-a");
     expect(out.urls).toContain("https://y.test/from-b");
+  });
+
+  it("intent=data + previousHashes classifies via dataHash; extraction failures are neither removed nor classified", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      runAcquire: async (url) =>
+        url === "https://x.test/b"
+          ? { blocked: true, reason: "no data" }               // extraction fails
+          : { data: { page: url }, via: "api" },               // stable payload
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+
+    // Baseline: "/" unchanged, "/a" changed, "/gone" removed; "/b" was in the
+    // baseline but fails extraction this run -> must NOT be reported removed.
+    const first = parse(await c.callTool({
+      name: "hypercrawl_crawl_site",
+      arguments: { url: "https://x.test/", intent: "data", maxPages: 10 },
+    }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hashOf = (u: string) => first.pages.find((p: any) => p.url === u)?.dataHash;
+    expect(hashOf("https://x.test/")).toMatch(/^[0-9a-f]{64}$/);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(first.pages.find((p: any) => p.url === "https://x.test/b").dataHash).toBeUndefined();
+
+    const out = parse(await c.callTool({
+      name: "hypercrawl_crawl_site",
+      arguments: {
+        url: "https://x.test/",
+        intent: "data",
+        maxPages: 10,
+        previousHashes: {
+          "https://x.test/": hashOf("https://x.test/"),   // same payload -> unchanged
+          "https://x.test/a": "0".repeat(64),             // different -> changed
+          "https://x.test/b": "1".repeat(64),             // seen but no data -> not removed, no change
+          "https://x.test/gone": "2".repeat(64),          // not seen -> removed
+        },
+      },
+    }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const page = (u: string) => out.pages.find((p: any) => p.url === u);
+    expect(page("https://x.test/").change).toBe("unchanged");
+    expect(page("https://x.test/a").change).toBe("changed");
+    expect(page("https://x.test/b").change).toBeUndefined();
+    expect(out.removed).toEqual(["https://x.test/gone"]);
+  });
+
+  describe("stateful change tracking (track/trackAs)", () => {
+    it("first run: all pages new, empty removed, snapshot saved under the default stream key", async () => {
+      const fake = fakeSnapshots();
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.stream).toBe("https://x.test/#markdown");
+      expect(out.tracking.firstRun).toBe(true);
+      expect(out.tracking.baselineAt).toBeUndefined();
+      expect(out.tracking.removed).toEqual([]);
+      expect(out.tracking.saved).toBe(true);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(out.pages.every((p: any) => !p.ok || p.change === "new")).toBe(true);
+      expect(out.tracking.changes.new).toBeGreaterThan(0);
+      expect(fake.savedCalls).toHaveLength(1);
+      expect(fake.savedCalls[0]!.streamKey).toBe("https://x.test/#markdown");
+      expect(fake.savedCalls[0]!.intent).toBe("markdown");
+      expect(fake.savedCalls[0]!.seedUrl).toBe("https://x.test/");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(Object.keys(fake.savedCalls[0]!.hashes).length).toBe(out.pages.filter((p: any) => p.ok).length);
+    });
+
+    it("second run: classifies against the stored baseline and reports removed + baselineAt", async () => {
+      // Build real hashes with an untracked first crawl.
+      const probe = parse(await (await connectTracked()).callTool({
+        name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 },
+      }));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const hashOf = (u: string) => probe.pages.find((p: any) => p.url === u).contentHash;
+      const when = new Date("2026-07-05T09:12:00Z");
+      const fake = fakeSnapshots({
+        baseline: {
+          streamKey: "https://x.test/#markdown", intent: "markdown", seedUrl: "https://x.test/",
+          updatedAt: when,
+          hashes: {
+            "https://x.test/": hashOf("https://x.test/"),   // unchanged
+            "https://x.test/a": "0".repeat(64),             // changed
+            "https://x.test/gone": "2".repeat(64),          // removed
+          },
+        },
+      });
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.firstRun).toBe(false);
+      expect(out.tracking.baselineAt).toBe(when.toISOString());
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const page = (u: string) => out.pages.find((p: any) => p.url === u);
+      expect(page("https://x.test/").change).toBe("unchanged");
+      expect(page("https://x.test/a").change).toBe("changed");
+      expect(page("https://x.test/b").change).toBe("new");
+      expect(out.tracking.removed).toEqual(["https://x.test/gone"]);
+      expect(out.tracking.changes).toEqual({ new: 2, changed: 1, unchanged: 1 }); // b + c new
+      expect(out.removed).toBeUndefined(); // stateless top-level removed only without track
+      expect(out.tracking.saved).toBe(true);
+    });
+
+    it("trackAs overrides the default stream key", async () => {
+      const fake = fakeSnapshots();
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true, trackAs: "docs-watch" },
+      }));
+      expect(out.tracking.stream).toBe("docs-watch");
+      expect(fake.loads).toEqual(["docs-watch"]);
+      expect(fake.savedCalls[0]!.streamKey).toBe("docs-watch");
+    });
+
+    it("track overrides previousHashes, loudly", async () => {
+      const fake = fakeSnapshots(); // empty store -> firstRun, everything new
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: {
+          url: "https://x.test/", maxPages: 10, track: true,
+          previousHashes: { "https://x.test/elsewhere": "f".repeat(64) },
+        },
+      }));
+      expect(out.tracking.note).toContain("previousHashes ignored");
+      expect(out.tracking.firstRun).toBe(true);       // store baseline (none) won, not previousHashes
+      expect(out.tracking.removed).toEqual([]);        // 'elsewhere' NOT reported removed
+      expect(out.removed).toBeUndefined();
+    });
+
+    it("load failure: no classification, loud error, save still attempted", async () => {
+      const fake = fakeSnapshots({ loadError: "db down" });
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.error).toContain("snapshot load failed");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(out.pages.every((p: any) => p.change === undefined)).toBe(true);
+      expect(out.tracking.changes).toBeUndefined();
+      expect(out.tracking.removed).toBeUndefined();
+      expect(out.tracking.saved).toBe(true);           // save still attempted (and here succeeded)
+      expect(fake.savedCalls).toHaveLength(1);
+    });
+
+    it("save failure: crawl + classification returned, saved:false, loud error", async () => {
+      const fake = fakeSnapshots({ saveError: "disk full" });
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.saved).toBe(false);
+      expect(out.tracking.error).toContain("snapshot save failed");
+      expect(out.tracking.firstRun).toBe(true);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(out.pages.some((p: any) => p.change === "new")).toBe(true);
+    });
+
+    it("track without a snapshot store (no DB): loud error, crawl unaffected", async () => {
+      const c = await connectTracked(undefined);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.error).toMatch(/database/i);
+      expect(out.tracking.saved).toBe(false);
+      expect(out.pages.length).toBeGreaterThan(0);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(out.pages.every((p: any) => p.change === undefined)).toBe(true);
+    });
+
+    it("baseline intent mismatch resets the stream (firstRun + note)", async () => {
+      const fake = fakeSnapshots({
+        baseline: {
+          streamKey: "https://x.test/#markdown", intent: "data", seedUrl: "https://x.test/",
+          hashes: { "https://x.test/": "d".repeat(64) },
+        },
+      });
+      const c = await connectTracked(fake.seam);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.firstRun).toBe(true);
+      expect(out.tracking.note).toContain("baseline reset");
+      expect(out.tracking.removed).toEqual([]);        // data baseline NOT diffed against markdown crawl
+      expect(out.tracking.saved).toBe(true);
+      expect(fake.savedCalls[0]!.intent).toBe("markdown");
+    });
+
+    it("intent=data + track: only extracted pages enter the snapshot", async () => {
+      const fake = fakeSnapshots();
+      const server = new McpServer({ name: "t", version: "0" });
+      registerSiteTools(server, {
+        fetchHtml: async (url) => SITE[url] ?? "",
+        registry: { recordRequest: async () => undefined },
+        tenantId: "t",
+        snapshots: fake.seam,
+        runAcquire: async (url) =>
+          url === "https://x.test/b" ? { blocked: true, reason: "no data" } : { data: { page: url }, via: "api" },
+      });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const c = new Client({ name: "c", version: "0" });
+      await Promise.all([server.connect(a), c.connect(b)]);
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", intent: "data", maxPages: 10, track: true },
+      }));
+      expect(out.tracking.stream).toBe("https://x.test/#data");
+      expect(fake.savedCalls[0]!.intent).toBe("data");
+      expect(fake.savedCalls[0]!.hashes["https://x.test/b"]).toBeUndefined();
+      expect(fake.savedCalls[0]!.hashes["https://x.test/a"]).toMatch(/^[0-9a-f]{64}$/);
+    });
   });
 });

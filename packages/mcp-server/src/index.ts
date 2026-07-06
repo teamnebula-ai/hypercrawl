@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { registerSiteTools } from "./site-tools.js";
+import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
@@ -50,7 +50,7 @@ import {
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
 import type { Page as PuppeteerPage } from "puppeteer";
-import { CapabilityMemory, type Registry } from "@hypercrawl/registry";
+import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
@@ -492,11 +492,22 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   const acquireRunner = buildAcquireRunner(deps);
+  // Stateful change tracking needs the DB; without one the seam stays absent and
+  // crawl_site's track flag degrades loud (same gating as CapabilityMemory above).
+  const snapshotStore = process.env.DATABASE_URL ? new SnapshotStore() : undefined;
   registerSiteTools(server, {
     fetchHtml: deps.fetchHtml,
     registry: deps.registry,
     tenantId: deps.tenantId,
     runAcquire: acquireRunner,
+    ...(snapshotStore
+      ? {
+          snapshots: {
+            load: (t: string, s: string) => snapshotStore.loadSnapshot(t, s),
+            save: (t: string, snap: CrawlSnapshotLike) => snapshotStore.saveSnapshot(t, snap),
+          },
+        }
+      : {}),
   });
 
   server.registerTool(

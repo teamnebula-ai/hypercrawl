@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, dataHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -16,6 +16,15 @@ export interface AcquireOutcomeLike {
   slotSeconds?: number;
 }
 
+/** Structural snapshot (matches @hypercrawl/registry's CrawlSnapshot without importing it). */
+export interface CrawlSnapshotLike {
+  streamKey: string;
+  intent: "markdown" | "data";
+  seedUrl: string;
+  hashes: Record<string, string>;
+  updatedAt?: Date;
+}
+
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
   fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
@@ -29,6 +38,12 @@ export interface SiteToolDeps {
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
   httpFetch?: (url: string) => Promise<string>;
+  /** DB-backed snapshot store for `track` (structural — keeps this module decoupled).
+   *  Absent when the server runs without a database; track then degrades loud. */
+  snapshots?: {
+    load: (tenantId: string, streamKey: string) => Promise<CrawlSnapshotLike | null>;
+    save: (tenantId: string, snap: CrawlSnapshotLike) => Promise<void>;
+  };
 }
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
@@ -68,6 +83,8 @@ const crawlShape = {
   maxUsd: z.number().positive().optional(),
   maxSlotSeconds: z.number().positive().optional(),
   previousHashes: z.record(z.string()).optional(),
+  track: z.boolean().optional(),
+  trackAs: z.string().min(1).optional(),
 };
 
 interface CrawlArgs extends ScopeArgs {
@@ -77,9 +94,15 @@ interface CrawlArgs extends ScopeArgs {
   maxUsd?: number;
   /** Aggregate agent slot-seconds budget across the whole crawl. */
   maxSlotSeconds?: number;
-  /** A prior crawl's { url: contentHash } map. When set (markdown intent), each page is
-   *  classified new/unchanged/changed and top-level `removed` lists dropped URLs. */
+  /** A prior crawl's { url: hash } map. When set, each page is classified
+   *  new/unchanged/changed and top-level `removed` lists dropped URLs. */
   previousHashes?: Record<string, string>;
+  /** Opt into DB-backed change tracking: load the stream's stored baseline,
+   *  classify each page against it, save this crawl as the new baseline.
+   *  Overrides previousHashes when both are passed (loud note in `tracking`). */
+  track?: boolean;
+  /** Stream name for track. Default: `${origin}${pathname}#${intent}` of the seed. */
+  trackAs?: string;
 }
 
 function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; headless?: boolean } {
@@ -87,6 +110,101 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; head
     ...(a.backend ? { backend: a.backend } : {}),
     ...(a.headless !== undefined ? { headless: a.headless } : {}),
   };
+}
+
+interface TrackingReport {
+  stream: string;
+  firstRun: boolean;
+  baselineAt?: string;
+  changes?: { new: number; changed: number; unchanged: number };
+  removed?: string[];
+  saved: boolean;
+  note?: string;
+  error?: string;
+}
+
+interface TrackingContext {
+  report: TrackingReport;
+  /** Map classifyChange runs against; undefined = classification is OFF
+   *  (load failed / no store). {} = first run (everything "new"). */
+  baseline?: Record<string, string>;
+}
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function appendNote(report: TrackingReport, key: "note" | "error", msg: string): void {
+  report[key] = report[key] ? `${report[key]}; ${msg}` : msg;
+}
+
+function defaultStreamKey(seedUrl: string, intent: "markdown" | "data"): string {
+  const u = new URL(seedUrl);
+  return `${u.origin}${u.pathname}#${intent}`;
+}
+
+/** Resolve the stream + baseline for a track:true crawl. undefined when track is off. */
+async function beginTracking(
+  deps: SiteToolDeps,
+  a: CrawlArgs,
+  intent: "markdown" | "data",
+): Promise<TrackingContext | undefined> {
+  if (!a.track) return undefined;
+  const stream = a.trackAs ?? defaultStreamKey(a.url, intent);
+  const report: TrackingReport = { stream, firstRun: true, saved: false };
+  if (a.previousHashes) {
+    appendNote(report, "note", "previousHashes ignored: track=true uses the stored snapshot");
+  }
+  if (!deps.snapshots) {
+    appendNote(report, "error", "tracking requires the database; this server is running without one");
+    return { report }; // baseline undefined -> classification off
+  }
+  try {
+    const snap = await deps.snapshots.load(deps.tenantId, stream);
+    if (!snap) return { report, baseline: {} }; // genuine first run -> all "new"
+    if (snap.intent !== intent) {
+      appendNote(report, "note", `baseline intent '${snap.intent}' != '${intent}': baseline reset`);
+      return { report, baseline: {} };
+    }
+    report.firstRun = false;
+    if (snap.updatedAt) report.baselineAt = new Date(snap.updatedAt).toISOString();
+    return { report, baseline: snap.hashes };
+  } catch (err) {
+    appendNote(report, "error", `snapshot load failed: ${errMsg(err)}`);
+    return { report }; // unknown baseline -> classification off (NOT all-"new")
+  }
+}
+
+/** Tally + removed + save. Mutates ctx.report; the crawl result is never blocked. */
+async function finishTracking(
+  deps: SiteToolDeps,
+  ctx: TrackingContext,
+  a: CrawlArgs,
+  intent: "markdown" | "data",
+  thisHashes: Record<string, string>,
+  seenUrls: string[],
+  changes: Array<string | undefined>,
+): Promise<void> {
+  if (ctx.baseline) {
+    const tally = { new: 0, changed: 0, unchanged: 0 };
+    for (const c of changes) {
+      if (c === "new" || c === "changed" || c === "unchanged") tally[c]++;
+    }
+    ctx.report.changes = tally;
+    ctx.report.removed = removedUrls(ctx.baseline, seenUrls);
+  }
+  if (!deps.snapshots) return; // saved stays false; error already set in beginTracking
+  try {
+    await deps.snapshots.save(deps.tenantId, {
+      streamKey: ctx.report.stream,
+      intent,
+      seedUrl: a.url,
+      hashes: thisHashes,
+    });
+    ctx.report.saved = true;
+  } catch (err) {
+    appendNote(ctx.report, "error", `snapshot save failed: ${errMsg(err)}`);
+  }
 }
 
 /**
@@ -196,10 +314,16 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
         "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
-        "failures are isolated (ok:false), never fatal. CHANGE TRACKING (markdown intent): pass " +
-        "`previousHashes` (a prior crawl's {url:contentHash} map) and each page is classified " +
+        "failures are isolated (ok:false), never fatal. CHANGE TRACKING (both intents): pass " +
+        "`previousHashes` (a prior crawl's {url:hash} map) and each page is classified " +
         "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +
-        "a `contentHash` to store for next time. Returns { pages, count, stoppedReason, removed? }.",
+        "a `contentHash` (markdown) or `dataHash` (data — canonical-JSON hash of its extracted " +
+        "data) to store for next time. STATEFUL TRACKING: pass track=true and the server keeps " +
+        "the hash map per stream (trackAs names the stream; default = seed origin+path+'#'+intent): " +
+        "the crawl auto-compares to the stored baseline, returns a `tracking` summary ({stream, " +
+        "firstRun, changes, removed, saved, note?, error?}), and saves the new baseline. track " +
+        "overrides previousHashes. Tracking failures never fail the crawl — they surface in " +
+        "tracking.error. Returns { pages, count, stoppedReason, removed?, tracking? }.",
       inputSchema: crawlShape,
     },
     async (a: CrawlArgs) => {
@@ -213,6 +337,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       // markdown intent: capture each page's HTML during traversal so we render markdown
       // from the pages we already crawled — no second fetch. Pages are the ones actually
       // visited (bounded by maxPages/maxDepth/time), not every discovered-but-uncrawled URL.
+      const tracking = await beginTracking(deps, a, "markdown");
+      // Classification source: managed baseline under track, else the caller's map.
+      const baseline = tracking ? tracking.baseline : a.previousHashes;
       const htmlByUrl = new Map<string, string>();
       const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
@@ -221,18 +348,31 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           if (!v.ok) return { url: v.url, ok: false, error: v.error };
           const markdown = htmlToMarkdown(htmlByUrl.get(v.url) ?? "");
           const hash = contentHash(markdown);
-          const change = classifyChange(v.url, hash, a.previousHashes);
+          const change = classifyChange(v.url, hash, baseline);
           return { url: v.url, markdown, ok: true, contentHash: hash, ...(change ? { change } : {}) };
         },
       );
-      const removed = removedUrls(a.previousHashes, r.visited.filter((v) => v.ok).map((v) => v.url));
+      const seen = r.visited.filter((v) => v.ok).map((v) => v.url);
+      if (tracking) {
+        const thisHashes = Object.fromEntries(
+          pages.filter((p) => p.ok && p.contentHash).map((p) => [p.url, p.contentHash!]),
+        );
+        await finishTracking(deps, tracking, a, "markdown", thisHashes, seen, pages.map((p) => p.change));
+      }
+      const removed = removedUrls(a.previousHashes, seen);
       await deps.registry.recordRequest(deps.tenantId, host, "ok");
       return {
         content: [
           {
             type: "text" as const,
             text: JSON.stringify(
-              { pages, count: pages.length, stoppedReason: r.stoppedReason, ...(a.previousHashes ? { removed } : {}) },
+              {
+                pages,
+                count: pages.length,
+                stoppedReason: r.stoppedReason,
+                ...(!a.track && a.previousHashes ? { removed } : {}),
+                ...(tracking ? { tracking: tracking.report } : {}),
+              },
               null,
               2,
             ),
@@ -318,6 +458,9 @@ interface DataPage {
   via: string;
   ok: boolean;
   error?: string;
+  /** sha256 of the canonical JSON of `data` (present only when data was extracted). */
+  dataHash?: string;
+  change?: string;
 }
 
 /**
@@ -326,7 +469,14 @@ interface DataPage {
  * and the crawl halts (loud stoppedReason) the moment a total is exhausted — so a big
  * site can't run the full escalating ladder unbounded. Requires deps.runAcquire.
  */
-async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter): Promise<{ pages: DataPage[]; count: number; stoppedReason: string }> {
+async function crawlData(
+  deps: SiteToolDeps,
+  a: CrawlArgs,
+  robots?: RobotsFilter,
+): Promise<{ pages: DataPage[]; count: number; stoppedReason: string; removed?: string[]; tracking?: TrackingReport }> {
+  const tracking = await beginTracking(deps, a, "data");
+  // Classification source: managed baseline under track, else the caller's map.
+  const baseline = tracking ? tracking.baseline : a.previousHashes;
   const runAcquire = deps.runAcquire!;
   const fetchOpts = fetchOptsOf(a);
   const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
@@ -346,6 +496,15 @@ async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter
     });
     spentUsd += o.costUsd ?? 0;
     spentSlot += o.slotSeconds ?? 0;
+    let hash: string | undefined;
+    if (!o.blocked && o.data !== undefined) {
+      try {
+        hash = dataHash(o.data);
+      } catch {
+        hash = undefined; // non-serializable payload -> untracked, not fatal
+      }
+    }
+    const change = hash ? classifyChange(url, hash, baseline) : undefined;
     pages.push({
       url,
       ...(o.data !== undefined ? { data: o.data } : {}),
@@ -353,7 +512,26 @@ async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter
       via: o.via ?? "none",
       ok: !o.blocked,
       ...(o.blocked && o.reason ? { error: o.reason } : {}),
+      ...(hash ? { dataHash: hash } : {}),
+      ...(change ? { change } : {}),
     });
   }
-  return { pages, count: pages.length, stoppedReason };
+  // Seen = every page the loop reached (ok or blocked — all were successfully
+  // crawled during traversal): a page whose extraction failed still exists, so
+  // it is seen, not removed.
+  const seen = pages.map((p) => p.url);
+  if (tracking) {
+    const thisHashes = Object.fromEntries(
+      pages.filter((p) => p.dataHash).map((p) => [p.url, p.dataHash!]),
+    );
+    await finishTracking(deps, tracking, a, "data", thisHashes, seen, pages.map((p) => p.change));
+  }
+  const removed = removedUrls(a.previousHashes, seen);
+  return {
+    pages,
+    count: pages.length,
+    stoppedReason,
+    ...(!a.track && a.previousHashes ? { removed } : {}),
+    ...(tracking ? { tracking: tracking.report } : {}),
+  };
 }
