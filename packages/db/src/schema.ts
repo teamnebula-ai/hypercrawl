@@ -1,7 +1,7 @@
 /**
  * HyperCrawl Multi-Tenant Schema
  *
- * Six tables forming the SaaS data foundation. Row-Level Security (RLS) is
+ * Seven tables forming the SaaS data foundation. Row-Level Security (RLS) is
  * enabled on every table; per-tenant isolation is enforced by policies that
  * compare `tenant_id` against `current_tenant_id()` — a SQL helper installed
  * by the RLS bootstrap that reads the `app.current_tenant_id` GUC set inside
@@ -299,6 +299,48 @@ export const capabilityMemory = pgTable(
 ).enableRLS();
 
 // =============================================================================
+// CRAWL SNAPSHOTS
+// =============================================================================
+
+/**
+ * Crawl snapshots — stateful change tracking for hypercrawl_crawl_site. One row
+ * = the LATEST {url: hash} baseline for one tracked stream (tenant + stream_key).
+ * The diff itself runs in code (@hypercrawl/core classifyChange/removedUrls);
+ * this table is storage only. `intent` rides on the row (not the key): a stream
+ * never mixes markdown and data hashes — an intent mismatch on load is treated
+ * as no-baseline and the save overwrites (see the 2026-07-06 design spec).
+ */
+export const crawlSnapshots = pgTable(
+  "crawl_snapshots",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    /** Caller's `trackAs`, or the default `${origin}${pathname}#${intent}` key. */
+    streamKey: text("stream_key").notNull(),
+    intent: text("intent").notNull(),
+    /** Observability: the seed URL of the crawl that produced this baseline. */
+    seedUrl: text("seed_url").notNull(),
+    hashes: jsonb("hashes").$type<Record<string, string>>().notNull(),
+    /** Object.keys(hashes).length — listings without loading the map. */
+    pageCount: integer("page_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_crawl_snapshots_tenant_stream").on(table.tenantId, table.streamKey),
+    pgPolicy("hc_crawl_snapshots", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
 // TYPE EXPORTS
 // =============================================================================
 
@@ -316,3 +358,5 @@ export type SessionRow = typeof sessions.$inferSelect;
 export type NewSessionRow = typeof sessions.$inferInsert;
 export type CapabilityMemoryRow = typeof capabilityMemory.$inferSelect;
 export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;
+export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
+export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
