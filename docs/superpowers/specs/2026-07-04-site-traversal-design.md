@@ -161,6 +161,10 @@ All three items originally listed as future are done:
 
 ## Out-of-scope / future
 
-- Stateful (DB-backed) change tracking that auto-compares to the last crawl (the current design
-  is stateless: the caller holds the hash map between crawls).
-- Change tracking for `intent=data` (currently markdown-intent only).
+Both items below shipped 2026-07-06 (`feat/be-stateful-change-tracking`; design:
+`docs/superpowers/specs/2026-07-06-hypercrawl-stateful-change-tracking-design.md`):
+
+- ~~Stateful (DB-backed) change tracking that auto-compares to the last crawl~~ — `track` /
+  `trackAs` on `crawl_site`, `crawl_snapshots` table + `SnapshotStore`.
+- ~~Change tracking for `intent=data`~~ — `dataHash` (canonical-JSON sha256) gives data crawls
+  the same classification model.
