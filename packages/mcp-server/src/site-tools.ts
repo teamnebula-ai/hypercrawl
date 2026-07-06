@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, dataHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -196,10 +196,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
         "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
-        "failures are isolated (ok:false), never fatal. CHANGE TRACKING (markdown intent): pass " +
-        "`previousHashes` (a prior crawl's {url:contentHash} map) and each page is classified " +
+        "failures are isolated (ok:false), never fatal. CHANGE TRACKING (both intents): pass " +
+        "`previousHashes` (a prior crawl's {url:hash} map) and each page is classified " +
         "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +
-        "a `contentHash` to store for next time. Returns { pages, count, stoppedReason, removed? }.",
+        "a `contentHash` (markdown) or `dataHash` (data — canonical-JSON hash of its extracted " +
+        "data) to store for next time. Returns { pages, count, stoppedReason, removed? }.",
       inputSchema: crawlShape,
     },
     async (a: CrawlArgs) => {
@@ -318,6 +319,9 @@ interface DataPage {
   via: string;
   ok: boolean;
   error?: string;
+  /** sha256 of the canonical JSON of `data` (present only when data was extracted). */
+  dataHash?: string;
+  change?: string;
 }
 
 /**
@@ -326,7 +330,11 @@ interface DataPage {
  * and the crawl halts (loud stoppedReason) the moment a total is exhausted — so a big
  * site can't run the full escalating ladder unbounded. Requires deps.runAcquire.
  */
-async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter): Promise<{ pages: DataPage[]; count: number; stoppedReason: string }> {
+async function crawlData(
+  deps: SiteToolDeps,
+  a: CrawlArgs,
+  robots?: RobotsFilter,
+): Promise<{ pages: DataPage[]; count: number; stoppedReason: string; removed?: string[] }> {
   const runAcquire = deps.runAcquire!;
   const fetchOpts = fetchOptsOf(a);
   const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
@@ -346,6 +354,15 @@ async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter
     });
     spentUsd += o.costUsd ?? 0;
     spentSlot += o.slotSeconds ?? 0;
+    let hash: string | undefined;
+    if (!o.blocked && o.data !== undefined) {
+      try {
+        hash = dataHash(o.data);
+      } catch {
+        hash = undefined; // non-serializable payload -> untracked, not fatal
+      }
+    }
+    const change = hash ? classifyChange(url, hash, a.previousHashes) : undefined;
     pages.push({
       url,
       ...(o.data !== undefined ? { data: o.data } : {}),
@@ -353,7 +370,13 @@ async function crawlData(deps: SiteToolDeps, a: CrawlArgs, robots?: RobotsFilter
       via: o.via ?? "none",
       ok: !o.blocked,
       ...(o.blocked && o.reason ? { error: o.reason } : {}),
+      ...(hash ? { dataHash: hash } : {}),
+      ...(change ? { change } : {}),
     });
   }
-  return { pages, count: pages.length, stoppedReason };
+  // Seen = every page the loop reached (ok or blocked — all were successfully
+  // crawled during traversal): a page whose extraction failed still exists, so
+  // it is seen, not removed.
+  const removed = removedUrls(a.previousHashes, pages.map((p) => p.url));
+  return { pages, count: pages.length, stoppedReason, ...(a.previousHashes ? { removed } : {}) };
 }

@@ -272,4 +272,53 @@ describe("site tools", () => {
     expect(out.urls).toContain("https://y.test/from-a");
     expect(out.urls).toContain("https://y.test/from-b");
   });
+
+  it("intent=data + previousHashes classifies via dataHash; extraction failures are neither removed nor classified", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      runAcquire: async (url) =>
+        url === "https://x.test/b"
+          ? { blocked: true, reason: "no data" }               // extraction fails
+          : { data: { page: url }, via: "api" },               // stable payload
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+
+    // Baseline: "/" unchanged, "/a" changed, "/gone" removed; "/b" was in the
+    // baseline but fails extraction this run -> must NOT be reported removed.
+    const first = parse(await c.callTool({
+      name: "hypercrawl_crawl_site",
+      arguments: { url: "https://x.test/", intent: "data", maxPages: 10 },
+    }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hashOf = (u: string) => first.pages.find((p: any) => p.url === u)?.dataHash;
+    expect(hashOf("https://x.test/")).toMatch(/^[0-9a-f]{64}$/);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(first.pages.find((p: any) => p.url === "https://x.test/b").dataHash).toBeUndefined();
+
+    const out = parse(await c.callTool({
+      name: "hypercrawl_crawl_site",
+      arguments: {
+        url: "https://x.test/",
+        intent: "data",
+        maxPages: 10,
+        previousHashes: {
+          "https://x.test/": hashOf("https://x.test/"),   // same payload -> unchanged
+          "https://x.test/a": "0".repeat(64),             // different -> changed
+          "https://x.test/b": "1".repeat(64),             // seen but no data -> not removed, no change
+          "https://x.test/gone": "2".repeat(64),          // not seen -> removed
+        },
+      },
+    }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const page = (u: string) => out.pages.find((p: any) => p.url === u);
+    expect(page("https://x.test/").change).toBe("unchanged");
+    expect(page("https://x.test/a").change).toBe("changed");
+    expect(page("https://x.test/b").change).toBeUndefined();
+    expect(out.removed).toEqual(["https://x.test/gone"]);
+  });
 });
