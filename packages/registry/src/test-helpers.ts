@@ -21,10 +21,14 @@ import { existsSync } from "node:fs";
 import { Client, Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
-import {
-  PostgreSqlContainer,
-  type StartedPostgreSqlContainer,
-} from "@testcontainers/postgresql";
+// Type-only import: erased at compile time so merely importing this module
+// (e.g. for hasContainerRuntime) does NOT load @testcontainers/postgresql. Its
+// bundled undici crashes at import on some Node versions (headless autoloop box:
+// `webidl.util.markAsUncloneable is not a function`), which would defeat the
+// describe.skipIf(!RUN) gate below by dying before the gate can skip. The value
+// (PostgreSqlContainer) is dynamically imported inside startRegistryTestDb,
+// which only runs when a container runtime is present (CI/dev).
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import * as schema from "@hypercrawl/db";
 import type { Db } from "@hypercrawl/db";
 
@@ -118,6 +122,11 @@ export interface RegistryTestEnv {
  */
 export async function startRegistryTestDb(tenants: string[] = ["local"]): Promise<RegistryTestEnv> {
   ensureDockerHost();
+  // Lazy value import (see the type-only import note at the top of this file):
+  // load @testcontainers/postgresql only here, on the container path that runs
+  // solely where a runtime is present, so an import-time crash can't defeat the
+  // env-gated skip in the Postgres-backed suites.
+  const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
   const container = await new PostgreSqlContainer("postgres:16").start();
   const uri = container.getConnectionUri();
 
