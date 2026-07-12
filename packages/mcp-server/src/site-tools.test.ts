@@ -212,6 +212,43 @@ describe("site tools", () => {
     expect(calls).toBe(1); // one page ran; the aggregate budget stopped the rest
   });
 
+  it("intent=data: pages the aggregate budget stopped us from extracting are NOT reported removed", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      // Each page costs $0.05; a $0.05 total budget extracts exactly ONE page, then halts.
+      runAcquire: async (url) => ({ data: { u: url }, via: "agent", blocked: false, costUsd: 0.05, slotSeconds: 0 }),
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({
+      name: "hypercrawl_crawl_site",
+      arguments: {
+        url: "https://x.test/",
+        intent: "data",
+        maxUsd: 0.05,
+        maxPages: 10,
+        // All four discovered site URLs were in the prior crawl, plus one that's truly gone.
+        previousHashes: {
+          "https://x.test/": "0".repeat(64),
+          "https://x.test/a": "0".repeat(64),
+          "https://x.test/b": "0".repeat(64),
+          "https://x.test/c": "0".repeat(64),
+          "https://x.test/gone": "0".repeat(64),
+        },
+      },
+    }));
+    expect(out.stoppedReason).toBe("max_usd");
+    // Traversal reached all four site pages; the budget only stopped us from EXTRACTING
+    // three of them. A discovered page still exists — only the genuinely-absent /gone
+    // is removed. (Regression: seen was derived from the budget-truncated pages array,
+    // so budget-skipped-but-discovered URLs were falsely reported removed.)
+    expect(out.removed.sort()).toEqual(["https://x.test/gone"]);
+  });
+
   it("hypercrawl_search returns parsed DDG results and honors maxResults", async () => {
     const DDG = `
       <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>

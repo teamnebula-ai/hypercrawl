@@ -516,10 +516,13 @@ async function crawlData(
       ...(change ? { change } : {}),
     });
   }
-  // Seen = every page the loop reached (ok or blocked — all were successfully
-  // crawled during traversal): a page whose extraction failed still exists, so
-  // it is seen, not removed.
-  const seen = pages.map((p) => p.url);
+  // Seen = every page TRAVERSAL reached (`crawled`), not just the subset the
+  // aggregate budget let us extract. A discovered page whose extraction failed —
+  // or that the maxUsd/maxSlotSeconds budget stopped us from extracting at all —
+  // still exists, so it is seen, not removed. (Deriving `seen` from `pages` would
+  // drop budget-skipped URLs and falsely report them removed.) Mirrors the
+  // markdown path, where `seen` is likewise the full ok-traversal set.
+  const seen = crawled;
   if (tracking) {
     const thisHashes = Object.fromEntries(
       pages.filter((p) => p.dataHash).map((p) => [p.url, p.dataHash!]),
