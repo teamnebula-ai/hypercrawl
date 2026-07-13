@@ -27,6 +27,18 @@ describe("parseDuckDuckGoHtml", () => {
       <a class="result__a" href="javascript:void(0)">bad</a>`;
     expect(parseDuckDuckGoHtml(html).map((r) => r.url)).toEqual(["https://a.test/"]);
   });
+  it("drops ad/tracking/internal links that resolve back to a duckduckgo.com host", () => {
+    // Organic external results always go through the /l/?uddg= redirect to a non-DDG
+    // host. An href with no uddg param (an ad's y.js tracking link, an internal
+    // settings/search link) resolves back to a duckduckgo.com host and must NOT
+    // surface as an organic result — mirrors the internal-host guard in parseBraveHtml.
+    const html = `
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Freal.test%2Fpage">Real Result</a>
+      <a class="result__a" href="//duckduckgo.com/y.js?ad_provider=x&amp;u3=https%3A%2F%2Fsponsor.test">Sponsored</a>
+      <a class="result__a" href="https://html.duckduckgo.com/html/?q=foo">Internal search</a>
+      <a class="result__a" href="https://duckduckgo.com/settings">Settings</a>`;
+    expect(parseDuckDuckGoHtml(html).map((r) => r.url)).toEqual(["https://real.test/page"]);
+  });
 });
 
 describe("parseBingHtml", () => {

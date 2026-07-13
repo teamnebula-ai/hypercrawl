@@ -28,6 +28,15 @@ export function parseDuckDuckGoHtml(html: string): SerpResult[] {
     }
     if (target.startsWith("//")) target = "https:" + target;
     if (!/^https?:\/\//i.test(target)) return; // skip javascript:, mailto:, etc.
+    // Organic external results always go through the /l/?uddg= redirect to a non-DDG
+    // host. An href that resolves back to a duckduckgo.com host (an ad's y.js tracking
+    // link, an internal settings/search link) is not an organic result — drop it
+    // (mirrors the internal-host guard in parseBraveHtml).
+    try {
+      if (/(^|\.)duckduckgo\.com$/i.test(new URL(target).hostname)) return;
+    } catch {
+      return;
+    }
     if (seen.has(target)) return;
     seen.add(target);
     const title = $a.text().trim();
