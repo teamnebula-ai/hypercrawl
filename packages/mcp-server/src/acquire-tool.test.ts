@@ -304,6 +304,32 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
     expect(outcome.slotSeconds).toBe(11); // agent 8 + vision 3
   });
 
+  it("forwards the REMAINING budget to the agent then vision rungs (no per-acquire overshoot)", async () => {
+    // The DOM agent defaults to a PAID model, so a paid agent rung followed by a paid
+    // vision rung would each spend up to the full maxUsd — blowing the per-acquire
+    // budget — unless each is told how much is LEFT. Assert vision sees maxUsd minus
+    // what the agent already spent.
+    const seen: Array<number | undefined> = [];
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "markdown", markdown: "floor" }),
+      runAgent: async (_u, remaining) => {
+        seen.push(remaining?.maxUsd); // full budget on first paid rung
+        return { via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0.6, slotSeconds: 2 };
+      },
+      runVision: async (_u, remaining) => {
+        seen.push(remaining?.maxUsd); // budget left after the agent's $0.6
+        return { via: "vision", data: "the answer", costUsd: 0.3, slotSeconds: 1 };
+      },
+      runSpecialist: async () => "<html>x</html>",
+      maxUsd: 1.0,
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(outcome.via).toBe("vision");
+    expect(seen[0]).toBeCloseTo(1.0, 5); // agent: full budget
+    expect(seen[1]).toBeCloseTo(0.4, 5); // vision: 1.0 - 0.6 (was the full 1.0 before the fix)
+    expect(outcome.costUsd).toBeCloseTo(0.9, 5); // agent 0.6 + vision 0.3, within maxUsd
+  });
+
   it("omitting the optional runners keeps the 2-rung [waterfall, specialist] ladder", async () => {
     const order: string[] = [];
     const deps: DataAcquireDeps = {

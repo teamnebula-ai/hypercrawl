@@ -18,6 +18,7 @@ import {
   type CrawlAction,
   type CapturedRequest,
   type RungResult,
+  type RemainingBudget,
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
@@ -401,7 +402,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const html = await deps.fetchHtml(u, captureOpts);
       return normalizeExtract(runExtractTool(tool, html));
     };
-    const runAgentRung = async (u: string): Promise<RungResult> => {
+    const runAgentRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: AgentRunConfig = {
         goal: dataGoal,
         startUrl: u,
@@ -409,7 +410,10 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           allowDomains: [host],
           allowActions: [...ALL_TOOL_TYPES],
           maxSteps: 20,
-          maxUsd: maxUsd ?? 1.0,
+          // Cap on the budget LEFT after cheaper rungs (acquire threads it), not the
+          // full per-acquire total — else agent + vision each spend up to maxUsd and
+          // overshoot it. Falls back to the standalone default when no budget was set.
+          maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
           timeoutMs: 300000,
         },
       };
@@ -422,12 +426,13 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           });
       return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
-    const runVisionRung = async (u: string): Promise<RungResult> => {
+    const runVisionRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: VisionLoopConfig = {
         goal: dataGoal,
         url: u,
         maxSteps: 25,
-        maxUsd: maxUsd ?? 1.0,
+        // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
+        maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: process.env.ANTHROPIC_API_KEY,
