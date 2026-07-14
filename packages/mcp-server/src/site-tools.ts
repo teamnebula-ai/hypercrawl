@@ -234,7 +234,12 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
   const robotsOk = (u: string): boolean => {
     if (!robots) return true;
     try {
-      return robots(new URL(u).pathname);
+      // Match against the path AND query string: the robots spec (and parseRobots's
+      // contract) matches the full URL path, so a `$`-anchored rule (`/*.pdf$`) must not
+      // match a `?query` URL and a query-targeting Disallow (`/*?`) must. Stripping the
+      // query would both over-block (`/x.pdf?v=1`) and under-block (query-only rules).
+      const parsed = new URL(u);
+      return robots(parsed.pathname + parsed.search);
     } catch {
       return true;
     }

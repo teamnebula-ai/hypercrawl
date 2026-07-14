@@ -20,13 +20,17 @@ function robotsPatternToRe(pattern: string): RegExp {
 }
 
 /**
- * Parse a robots.txt document into an `isAllowed(pathname)` predicate for the given
+ * Parse a robots.txt document into an `isAllowed(path)` predicate for the given
  * user-agent. Pure — no network. Honors User-agent groups (the longest group token that
  * prefixes the UA wins, else the `*` group), `Allow`/`Disallow` with longest-match
  * precedence (Allow wins ties), an empty `Disallow` as allow-all, and `*`/`$` wildcards.
  * A robots.txt with no applicable group allows everything.
+ *
+ * The predicate matches against the URL path INCLUDING its query string (per the robots
+ * spec), so callers must pass `pathname + search` — a `$`-anchored rule (`/*.pdf$`) then
+ * correctly does NOT match `/x.pdf?v=1`, and a query-targeting rule (`/*?`) does.
  */
-export function parseRobots(txt: string, userAgent = "*"): (pathname: string) => boolean {
+export function parseRobots(txt: string, userAgent = "*"): (path: string) => boolean {
   const groups: Group[] = [];
   let current: Group | null = null;
   let expectingAgent = false; // true while consecutive User-agent lines build one group
