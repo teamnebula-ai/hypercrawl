@@ -212,6 +212,53 @@ describe("acquire (ladder loop)", () => {
     expect(out.via).toBe("none");
   });
 
+  it("passes each rung the REMAINING budget (total minus what prior rungs spent)", async () => {
+    // A budget that only reports after the fact is not a budget: a rung must be told
+    // how much is LEFT so it can cap its own spend, not the full per-acquire total.
+    // Otherwise two expensive rungs each capped at the full maxUsd overshoot it.
+    const seen: Array<{ maxUsd?: number; maxSlotSeconds?: number }> = [];
+    const ladder: LadderRung[] = [
+      // rung 1: spends $0.6 + 4 slot-seconds, fails the data intent -> climb.
+      {
+        tier: 1,
+        run: async (_u, _i, remaining) => {
+          seen.push({ ...remaining });
+          return { via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0.6, slotSeconds: 4 };
+        },
+      },
+      // rung 5: records the remaining budget it was handed, then succeeds.
+      {
+        tier: 5,
+        run: async (_u, _i, remaining) => {
+          seen.push({ ...remaining });
+          return { via: "vision", data: { ok: true }, costUsd: 0.3, slotSeconds: 2 };
+        },
+      },
+    ];
+    const out = await acquire("https://x.test", { kind: "data" }, { ladder, maxUsd: 1.0, maxSlotSeconds: 10 });
+    expect(out.via).toBe("vision");
+    // First rung sees the full budget; the second sees the budget minus rung 1's spend.
+    expect(seen[0]!.maxUsd).toBeCloseTo(1.0, 5);
+    expect(seen[0]!.maxSlotSeconds).toBeCloseTo(10, 5);
+    expect(seen[1]!.maxUsd).toBeCloseTo(0.4, 5); // 1.0 - 0.6
+    expect(seen[1]!.maxSlotSeconds).toBeCloseTo(6, 5); // 10 - 4
+  });
+
+  it("omits a budget axis from `remaining` when it was not set", async () => {
+    let seen: { maxUsd?: number; maxSlotSeconds?: number } | undefined;
+    const ladder: LadderRung[] = [
+      {
+        tier: 0,
+        run: async (_u, _i, remaining) => {
+          seen = { ...remaining };
+          return { via: "hydration", data: { ok: true }, costUsd: 0 };
+        },
+      },
+    ];
+    await acquire("https://x.test", { kind: "data" }, { ladder }); // no budgets set
+    expect(seen).toEqual({}); // neither axis present -> the rung keeps its own default cap
+  });
+
   it("tracks slot-seconds per rung and totals them on the outcome (F2)", async () => {
     const ladder = [
       rung(0, { via: "markdown", markdown: "floor", costUsd: 0, slotSeconds: 0 }), // cheap, fails data
