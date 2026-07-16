@@ -38,4 +38,27 @@ describe("generateTemplate", () => {
       generateTemplate({ url: "https://x.com/", html: "<p>x</p>" }, fakeLlm("sorry I cannot")),
     ).rejects.toThrow();
   });
+  it("does not truncate a fenced payload that itself contains inline ``` (nested fences)", async () => {
+    // A field value the LLM copied from the page (e.g. a code sample) carries an
+    // inline ```-fence. The old first-closing-fence regex stopped at that inner
+    // ``` and truncated the JSON mid-parse; the closing fence is line-anchored now.
+    const withInlineFence = JSON.stringify({
+      tools: [{
+        name: "docs_extract",
+        description: "Extract. Example: ```js\\nconst x = 1;\\n```",
+        inputSchema: { type: "object", properties: {}, required: [] },
+        _ghost_meta: {
+          domain: "docs.example.com", url_pattern: "docs.example.com/{slug}/",
+          type: "extract", version: 1, generated_at: "2026-02-23T00:00:00.000Z",
+          selectors: { title: { primary: { method: "by_context", selector: "h1", confidence: 0.9 }, fallbacks: [] } },
+        },
+      }],
+    });
+    const t = await generateTemplate(
+      { url: "https://docs.example.com/guide/", html: "<main>x</main>" },
+      fakeLlm("```json\n" + withInlineFence + "\n```"),
+    );
+    expect(t.tools).toHaveLength(1);
+    expect(t.tools[0]!.description).toContain("```js");
+  });
 });

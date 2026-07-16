@@ -13,7 +13,13 @@ export interface GenerateInput {
 }
 
 function stripFences(s: string): string {
-  const m = s.match(/```(?:json)?\s*([\s\S]*?)```/);
+  // Anchor the CLOSING fence to a line boundary (`\n``` ` then whitespace/EOF)
+  // instead of matching the first ``` anywhere. A valid JSON body can never hold
+  // a real newline inside a string, so `\n``` ` can only be the closing delimiter
+  // — a payload that itself contains an inline ``` (e.g. a code sample the model
+  // copied into a field) is no longer truncated mid-parse. Mirrors the anchored
+  // fence-stripping already used in agent/{model-hermes,som-step}.ts.
+  const m = s.match(/```(?:json)?[^\n]*\n([\s\S]*?)\n```(?:\s|$)/);
   return (m ? m[1]! : s).trim();
 }
 
