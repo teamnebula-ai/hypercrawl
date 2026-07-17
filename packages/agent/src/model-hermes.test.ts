@@ -183,6 +183,37 @@ describe("parseHermesAction", () => {
     });
   });
 
+  it("strips a single-line code fence (no newline) instead of eating the whole payload", () => {
+    // A compact one-line fence `\`\`\`{...}\`\`\`` (no newline after the opening fence) —
+    // a habit of smaller/quantized models. The old opening-strip regex `^\`\`\`[^\n]*\n?`
+    // greedily consumed the entire line, leaving "" → JSON.parse failed → the whole
+    // action (including finish) was lost and the loop spun to max_steps (F6).
+    const raw = '```{"tool":"finish","input":{"data":42}}```';
+    expect(parseHermesAction(raw)).toEqual({
+      kind: "tool",
+      name: "finish",
+      input: { data: 42 },
+    });
+  });
+
+  it("strips a single-line code fence carrying a language tag", () => {
+    const raw = '```json {"tool":"click","input":{"ref":"e1"}}```';
+    expect(parseHermesAction(raw)).toEqual({
+      kind: "tool",
+      name: "click",
+      input: { ref: "e1" },
+    });
+  });
+
+  it("preserves an inline ``` inside a fenced JSON string value (closing fence anchored to the end)", () => {
+    const raw = '```json\n{"tool":"finish","input":{"data":"see ```code``` here"}}\n```';
+    expect(parseHermesAction(raw)).toEqual({
+      kind: "tool",
+      name: "finish",
+      input: { data: "see ```code``` here" },
+    });
+  });
+
   it("returns kind text for malformed JSON", () => {
     expect(parseHermesAction("nope")).toEqual({ kind: "text", text: "nope" });
   });
