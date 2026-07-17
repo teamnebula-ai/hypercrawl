@@ -160,9 +160,20 @@ function stripFences(raw: string): string {
   if (!trimmed.startsWith("```")) {
     return trimmed;
   }
-  // drop the opening fence line (``` or ```json) and any trailing fence
-  const withoutOpen = trimmed.replace(/^```[^\n]*\n?/, "");
-  return withoutOpen.replace(/\n?```\s*$/, "").trim();
+  // Multi-line fenced block: the opening fence's info string runs to the first
+  // newline and the body starts on the next line. Drop that info line, then a
+  // trailing fence anchored to the END — so an inline ``` inside a JSON string
+  // value is preserved (only a ``` at the very end can be the real closing
+  // delimiter).
+  if (trimmed.includes("\n")) {
+    const withoutOpen = trimmed.replace(/^```[^\n]*\n/, "");
+    return withoutOpen.replace(/\n?```\s*$/, "").trim();
+  }
+  // Compact single-line fence, e.g. ```{"tool":"finish"}``` (no newline). The old
+  // opening strip's `[^\n]*` greedily ate the whole line — body included — leaving
+  // "" so JSON.parse failed and the entire action was lost (F6). Drop only the
+  // leading ``` + optional alnum language tag and the trailing ```.
+  return trimmed.replace(/^```[a-zA-Z0-9]*/, "").replace(/```$/, "").trim();
 }
 
 /**
