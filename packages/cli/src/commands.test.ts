@@ -303,4 +303,24 @@ describe("buildServeOptions", () => {
   it("derives httpHost from HYPERCRAWL_HTTP_HOST env when set", () => {
     expect(buildServeOptions({ HYPERCRAWL_HTTP_HOST: "10.0.0.5" }).httpHost).toBe("10.0.0.5");
   });
+  it("falls back to the default port when HYPERCRAWL_HTTP_PORT is malformed (no NaN leak)", () => {
+    // A NaN port leaks into httpServer.listen, which Node coerces to a random
+    // ephemeral port — the server binds somewhere other than the logged URL.
+    for (const bad of ["5m", "8O8O", "abc", "Infinity", "NaN"]) {
+      const { httpPort } = buildServeOptions({ HYPERCRAWL_HTTP_PORT: bad });
+      expect(Number.isFinite(httpPort)).toBe(true);
+      expect(httpPort).toBe(9967);
+    }
+  });
+  it("treats an empty HYPERCRAWL_HTTP_PORT as unset (default, not port 0)", () => {
+    // Number("") === 0, which listen() also coerces to a random ephemeral port.
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "" }).httpPort).toBe(9967);
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "   " }).httpPort).toBe(9967);
+  });
+  it("accepts a whitespace-padded numeric env value", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: " 9000 " }).httpPort).toBe(9000);
+  });
+  it("a valid --http-port override wins over a malformed env value", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "abc" }, { httpPort: 8123 }).httpPort).toBe(8123);
+  });
 });
