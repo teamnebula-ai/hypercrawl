@@ -315,10 +315,27 @@ export interface ServeOverrides {
   httpPort?: number;
 }
 
+const DEFAULT_HTTP_PORT = 9967;
+
+// Resolve the HTTP listen port. An explicit --http-port override (already
+// finiteness-checked by index.ts's numericOption, so finite-or-undefined) wins;
+// otherwise HYPERCRAWL_HTTP_PORT is parsed with the SAME finiteness guard as
+// shared/config.ts's pickNum. A malformed env value (a typo, a trailing unit like
+// "5m", "Infinity") makes Number() return NaN, and an empty/unset one makes
+// Number("") === 0 — both of which httpServer.listen() silently coerces to a
+// RANDOM ephemeral port, so the server binds somewhere other than the logged URL.
+// Fall back to the default on any non-finite/empty value; a genuine number wins.
+function resolveHttpPort(override: number | undefined, raw: string | undefined): number {
+  if (override !== undefined) return override;
+  if (!raw || raw.trim() === "") return DEFAULT_HTTP_PORT;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : DEFAULT_HTTP_PORT;
+}
+
 export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): ServeOptions {
   return {
     transport: overrides.transport ?? "stdio",
     httpHost: overrides.httpHost ?? env.HYPERCRAWL_HTTP_HOST ?? "127.0.0.1",
-    httpPort: Number(overrides.httpPort ?? env.HYPERCRAWL_HTTP_PORT ?? 9967),
+    httpPort: resolveHttpPort(overrides.httpPort, env.HYPERCRAWL_HTTP_PORT),
   };
 }
