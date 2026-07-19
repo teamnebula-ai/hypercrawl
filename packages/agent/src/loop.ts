@@ -286,8 +286,14 @@ export async function runAgent(
     if (steps >= guardConfig.maxSteps) {
       return finalize(undefined, "max_steps");
     }
-    // Hard cap: spend budget.
-    if (usdSpent > guardConfig.maxUsd) {
+    // Hard cap: spend budget. Use `>=` (not `>`), matching the step cap above and
+    // the canonical guard policy (guard.ts): once the whole budget is spent the
+    // budget is exhausted, so we must stop BEFORE the next paid model.step() — the
+    // guard only gates tool calls, so this top-of-loop check is the sole thing that
+    // can prevent an over-budget model turn. A `>` let a run whose usdSpent landed
+    // exactly on maxUsd take one more paid turn ("a budget that only reports after
+    // the fact is not a budget").
+    if (usdSpent >= guardConfig.maxUsd) {
       return finalize(undefined, "max_usd");
     }
     // Hard cap: wall clock.

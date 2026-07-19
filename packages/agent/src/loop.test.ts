@@ -386,6 +386,29 @@ describe("runAgent", () => {
     expect(typeof result.finalMarkdown).toBe("string");
   });
 
+  it("stops with max_usd once the budget is exactly spent, without taking another paid turn", async () => {
+    // Each model turn costs $0.5; maxUsd is $1.0. After two turns usdSpent is
+    // EXACTLY $1.0 (0.5 + 0.5 is exact in IEEE754), i.e. the whole budget is spent.
+    // The loop must stop BEFORE a third (paid) model.step() — the top-of-loop cap is
+    // the only gate before model.step(), which is what actually spends the USD. With
+    // the pre-fix `>` cap the run took a third paid turn (steps 3, usdSpent 1.5),
+    // overshooting the budget; `>=` stops at the boundary like the step cap does.
+    const queue: AssistantTurn[] = [];
+    for (let i = 0; i < 10; i++) queue.push(turn([call("read_page", {})], { usdCost: 0.5 }));
+    const model = new FakeModel(queue);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { maxUsd: 1.0, maxSteps: 20 } });
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("max_usd");
+    expect(result.steps).toBe(2);
+    expect(result.usdSpent).toBe(1.0);
+    // exactly two paid model turns were taken (not a third)
+    expect(model.stepCount).toBe(2);
+  });
+
   it("denies an off-allowlist action and the next turn observes the error tool_result", async () => {
     const model = new FakeModel([
       // try to navigate off the allowlist
