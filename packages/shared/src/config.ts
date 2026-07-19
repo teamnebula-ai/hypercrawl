@@ -48,12 +48,36 @@ function pickNum(env: Env, fallback: number, ...keys: string[]): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+// A bindable TCP port is an INTEGER in [1, 65535]. The pickNum finiteness guard is
+// NECESSARY but INSUFFICIENT for a PORT: port 0 is the canonical "let the OS pick a
+// RANDOM ephemeral port" — the exact silent misbinding the NaN guard above exists to
+// prevent (it even names `new WebSocketServer({ port: NaN })`) — and negatives,
+// fractionals, and out-of-range values (>65535) are never bindable. All are FINITE,
+// so pickNum waves them straight through into the bridge's `new WebSocketServer({
+// port })`, which then binds a random port (0) or throws a raw RangeError (out of
+// range). Mirrors cli/commands.ts's isValidPort (that guards the HTTP listen port;
+// this guards the WS bridge port through the identical range check).
+function isValidPort(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+// Like pickNum but for a PORT: a missing OR non-numeric OR finite-but-invalid-port
+// value falls back to the default (env-var policy — a bad value must never silently
+// bind a random/out-of-range port), while a genuine in-range port wins. Number()
+// tolerates surrounding whitespace, so a padded " 9000 " still parses.
+function pickPort(env: Env, fallback: number, ...keys: string[]): number {
+  const raw = pick(env, ...keys);
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  return isValidPort(n) ? n : fallback;
+}
+
 export function loadConfig(env: Env = process.env): HyperCrawlConfig {
   const dataDir = pick(env, "HYPERCRAWL_DATA_DIR", "GHOST_DATA_DIR") ?? join(homedir(), ".hypercrawl");
   return {
     dataDir,
     dbPath: join(dataDir, "registry.db"),
-    wsPort: pickNum(env, 9867, "HYPERCRAWL_WS_PORT", "GHOST_WS_PORT"),
+    wsPort: pickPort(env, 9867, "HYPERCRAWL_WS_PORT", "GHOST_WS_PORT"),
     cookieSyncTtlMs: pickNum(env, 300000, "HYPERCRAWL_COOKIE_SYNC_TTL", "GHOST_COOKIE_SYNC_TTL"),
     hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
     logLevel: pick(env, "HYPERCRAWL_LOG_LEVEL", "GHOST_LOG_LEVEL") ?? "info",

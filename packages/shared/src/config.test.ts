@@ -27,6 +27,25 @@ describe("loadConfig", () => {
     // a genuine number still wins, even via the legacy key.
     expect(loadConfig({ GHOST_WS_PORT: "9100" }).wsPort).toBe(9100);
   });
+  it("falls back to the default wsPort on a finite-but-invalid port (0/negative/out-of-range/fractional)", () => {
+    // A finiteness-only guard is NOT enough for a PORT: a bindable TCP port is an
+    // INTEGER in [1, 65535]. Port 0 is the canonical "let the OS pick a RANDOM
+    // ephemeral port" — the SAME silent misbinding the NaN guard exists to prevent —
+    // and negatives / fractionals / out-of-range (>65535) are never bindable but ARE
+    // finite, so they used to sail through pickNum straight into
+    // `new WebSocketServer({ port })`, which binds a random port (0) or throws a raw
+    // RangeError (out of range). All must fall back to the documented default.
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "0" }).wsPort).toBe(9867);
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "-1" }).wsPort).toBe(9867);
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "65536" }).wsPort).toBe(9867);
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "70000" }).wsPort).toBe(9867);
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "80.5" }).wsPort).toBe(9867);
+    // boundaries are valid and kept.
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "1" }).wsPort).toBe(1);
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: "65535" }).wsPort).toBe(65535);
+    // a whitespace-padded genuine port still parses (Number(" 9000 ") === 9000).
+    expect(loadConfig({ HYPERCRAWL_WS_PORT: " 9000 " }).wsPort).toBe(9000);
+  });
   it("defaults and reads cookieSyncTtlMs, falling back on a non-numeric value", () => {
     expect(loadConfig({}).cookieSyncTtlMs).toBe(300000);
     expect(loadConfig({ HYPERCRAWL_COOKIE_SYNC_TTL: "60000" }).cookieSyncTtlMs).toBe(60000);
