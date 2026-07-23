@@ -23,6 +23,16 @@ describe("detectCaptcha", () => {
     expect(detectCaptcha(html)).toEqual({ type: "recaptcha-v3", sitekey: "6Lc_v3KEY_ccc" });
   });
 
+  it("handles a very long reCAPTCHA query structurally", () => {
+    const html = `<script src="https://www.google.com/recaptcha/api.js?noise=${"!".repeat(
+      100_000
+    )}&render=bounded-key"></script>`;
+    expect(detectCaptcha(html)).toEqual({
+      type: "recaptcha-v3",
+      sitekey: "bounded-key",
+    });
+  });
+
   it("treats render=explicit as v2 (the explicit-render sentinel, NOT a v3 sitekey)", () => {
     // reCAPTCHA v2 explicit rendering loads api.js?render=explicit; the value is a
     // sentinel, not a site key. The real key lives on the g-recaptcha widget.
