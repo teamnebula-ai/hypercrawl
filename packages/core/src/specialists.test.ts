@@ -159,6 +159,31 @@ describe("specialistFetch (LinkedIn -> Apify)", () => {
     });
   });
 
+  it("escapes link attributes and omits executable URL schemes", async () => {
+    const posts = [
+      {
+        text: "Quoted link",
+        url: 'https://example.test/path?value="quoted"&other=1',
+      },
+      {
+        text: "Executable link",
+        url: 'javascript:alert("owned")',
+      },
+    ];
+    const fetchImpl = vi.fn(async () => okJson(posts));
+
+    const html = await specialistFetch(
+      "https://www.linkedin.com/company/rivus/posts",
+      { apifyToken: "T", fetch: fetchImpl as unknown as typeof fetch },
+    );
+
+    expect(html).toContain(
+      'href="https://example.test/path?value=%22quoted%22&amp;other=1"',
+    );
+    expect(html).not.toContain("javascript:");
+    expect(html).toContain("Executable link");
+  });
+
   it("routes /in/<slug>/recent-activity to profile-posts with the BASE profile url", async () => {
     const posts = [{ commentary: "A note about regenerative design.", linkedinUrl: "https://x/3" }];
     const fetchImpl = vi.fn(async (_u: string, _init: RequestInit) => okJson(posts));
