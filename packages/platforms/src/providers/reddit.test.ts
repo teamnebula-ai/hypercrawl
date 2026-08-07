@@ -53,6 +53,30 @@ describe("mapListing", () => {
   it("skips children with no id", () => {
     expect(mapListing({ data: { children: [{ kind: "t3", data: {} }] } })).toEqual([]);
   });
+
+  it("maps the comments listing from a two-element array payload (post + comments)", () => {
+    const commentChild = {
+      kind: "t1",
+      data: {
+        id: "c1",
+        body: "nice post",
+        author: "someone",
+        score: 3,
+        created_utc: 1785940800,
+      },
+    };
+    const arrayPayload = [listing, { kind: "Listing", data: { children: [commentChild] } }];
+    const recs = mapListing(arrayPayload);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]!.id).toBe("c1");
+    expect(recs[0]!.fields.body).toBe("nice post");
+  });
+
+  it("returns an empty array when the last element of an array payload is malformed", () => {
+    expect(mapListing([listing, null])).toEqual([]);
+    expect(mapListing([listing, {}])).toEqual([]);
+    expect(mapListing([listing, { data: { children: "nope" } }])).toEqual([]);
+  });
 });
 
 describe("redditProvider.matches", () => {
@@ -77,6 +101,24 @@ describe("redditProvider.fetch", () => {
     expect(checkResultShape(r!)).toEqual([]);
     expect(r!.costUsd).toBe(0);
     expect(r!.engine).toBe("native");
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/test.json?limit=25");
+  });
+
+  it("strips a trailing slash before appending .json", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(listing));
+    await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/test/" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/test.json?limit=25");
+  });
+
+  it("does not double-suffix a URL that already ends in .json", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(listing));
+    await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/test.json" },
+      { fetch: f as unknown as typeof fetch },
+    );
     expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/test.json?limit=25");
   });
 

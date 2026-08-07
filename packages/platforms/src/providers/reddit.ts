@@ -22,9 +22,17 @@ interface RedditChild {
   data?: Record<string, unknown>;
 }
 
-/** Map a Reddit Listing payload to records. Never throws on a bad shape. */
+/**
+ * Map a Reddit Listing payload to records. Never throws on a bad shape.
+ *
+ * A submission permalink's `.json` returns a TWO-ELEMENT ARRAY —
+ * `[postListing, commentsListing]` — not a single `{data:{children:[…]}}`
+ * object; Reddit puts the comments listing second. A bare listing (posts,
+ * search) is a single object. Handle both.
+ */
 export function mapListing(json: unknown): PlatformRecord[] {
-  const children = (json as { data?: { children?: unknown } } | null)?.data?.children;
+  const listing = Array.isArray(json) ? json[json.length - 1] : json;
+  const children = (listing as { data?: { children?: unknown } } | null)?.data?.children;
   if (!Array.isArray(children)) return [];
 
   const out: PlatformRecord[] = [];
@@ -46,7 +54,8 @@ export function mapListing(json: unknown): PlatformRecord[] {
       id,
       url: permalink ? `https://www.reddit.com${permalink}` : undefined,
       fields,
-      createdAt: createdUtc ? new Date(createdUtc * 1000).toISOString() : undefined,
+      createdAt:
+        typeof createdUtc === "number" ? new Date(createdUtc * 1000).toISOString() : undefined,
     });
   }
   return out;
