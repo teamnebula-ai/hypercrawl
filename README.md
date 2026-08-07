@@ -30,6 +30,21 @@ own engines:
 
 Requires Postgres in production, which the current GCP deploy does not provision — see milestone 0.
 
+### Implementation plans
+
+The spec's nine milestones cover three independent subsystems, so they split into five plans. Each
+ships working software on its own:
+
+| Plan | Covers | Status | Blocked on |
+|---|---|---|---|
+| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | written | nothing — DB-free |
+| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache | written | nothing — DB-free |
+| 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
+| 3 — Identity isolation + account pool | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts` | not written | accounts + residential IPs sourced |
+| 4 — Medium/hard natives | TikTok, X, Instagram, LinkedIn, Facebook | not written | Plans 1 and 3 |
+
+Plans 1 and 5 are both database-free and mutually independent, so they can run in parallel.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
