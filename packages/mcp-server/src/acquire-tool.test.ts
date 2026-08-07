@@ -12,7 +12,23 @@
 
 import { describe, it, expect } from "vitest";
 import type { AcquireResult } from "@hypercrawl/core";
+import type { PlatformResult } from "@hypercrawl/platforms";
 import { runDataAcquire, type DataAcquireDeps, type DataAcquireMemory } from "./acquire-tool.js";
+
+/**
+ * A stand-in platform provider result (rung 6). `marker` is carried BOTH as the
+ * single record's field and as the optional html rendering, so a test can assert
+ * on the structured `data` the ladder now returns while the marker stays readable.
+ */
+function platformResult(marker: string): PlatformResult {
+  return {
+    kind: "profile",
+    records: [{ id: "rec-1", fields: { marker } }],
+    html: marker,
+    costUsd: 0,
+    engine: "test",
+  };
+}
 
 /**
  * Build injected deps around a fixed waterfall result + specialist behavior, and a
@@ -21,7 +37,7 @@ import { runDataAcquire, type DataAcquireDeps, type DataAcquireMemory } from "./
  */
 function makeDeps(opts: {
   waterfall: AcquireResult;
-  specialist: string | null;
+  specialist: PlatformResult | null;
   specialistCostUsd?: number;
 }): { deps: DataAcquireDeps; specialistCalled: () => boolean } {
   let called = false;
@@ -42,7 +58,7 @@ describe("runDataAcquire", () => {
     // at tier 1, so acquire() returns without ever climbing to the specialist.
     const { deps, specialistCalled } = makeDeps({
       waterfall: { source: "hydration", data: { price: 9 } },
-      specialist: "<html>should-not-be-used</html>",
+      specialist: platformResult("<html>should-not-be-used</html>"),
     });
 
     const outcome = await runDataAcquire("https://shop.example/item", {}, deps);
@@ -57,11 +73,11 @@ describe("runDataAcquire", () => {
 
   it("(b) markdown FLOOR fails the data intent (F5) -> climbs to the tier-6 specialist", async () => {
     // The waterfall returns only the boilerplate markdown floor. For a data intent
-    // succeeded() rejects the floor, so the loop climbs; the specialist returns HTML,
-    // which satisfies the data intent at tier 6.
+    // succeeded() rejects the floor, so the loop climbs; the platform provider
+    // returns structured records, which satisfy the data intent at tier 6.
     const { deps, specialistCalled } = makeDeps({
       waterfall: { source: "markdown", markdown: "boilerplate" },
-      specialist: "<html>x</html>",
+      specialist: platformResult("<html>x</html>"),
     });
 
     const outcome = await runDataAcquire("https://www.linkedin.com/in/x", {}, deps);
@@ -69,7 +85,7 @@ describe("runDataAcquire", () => {
     expect(outcome.blocked).toBe(false);
     expect(outcome.tier).toBe(6);
     expect(outcome.via).toBe("specialist");
-    expect(outcome.data).toBe("<html>x</html>");
+    expect(outcome.data).toEqual([{ id: "rec-1", fields: { marker: "<html>x</html>" } }]);
     expect(specialistCalled()).toBe(true);
   });
 
@@ -94,10 +110,10 @@ describe("runDataAcquire", () => {
   it("(d) needle absent from the waterfall data -> climbs to the specialist that has it", async () => {
     // The waterfall returns non-empty structured data, but it does NOT contain the
     // requested needle -> the intent is not satisfied and the loop climbs. The
-    // specialist HTML contains the needle, so it satisfies the intent at tier 6.
+    // provider's records contain the needle, so it satisfies the intent at tier 6.
     const { deps, specialistCalled } = makeDeps({
       waterfall: { source: "hydration", data: { price: 9 } },
-      specialist: "<html>sku-123</html>",
+      specialist: platformResult("<html>sku-123</html>"),
     });
 
     const outcome = await runDataAcquire(
@@ -124,7 +140,7 @@ describe("runDataAcquire — cold-start + capability memory (FU1)", () => {
       },
       runSpecialist: async () => {
         specialistCalled = true;
-        return "<html>x</html>";
+        return platformResult("<html>x</html>");
       },
       hasSpecialist: true, // cold-start -> rung 6 -> the waterfall is sliced out
     };
@@ -153,7 +169,7 @@ describe("runDataAcquire — cold-start + capability memory (FU1)", () => {
         waterfallCalled = true;
         return { source: "markdown", markdown: "floor" }; // fails the data intent
       },
-      runSpecialist: async () => "<html>x</html>",
+      runSpecialist: async () => platformResult("<html>x</html>"),
       memory: { store, tenantId: "t1", domain: "shop.example", pageType: "" },
     };
     const outcome = await runDataAcquire("https://shop.example/item", {}, deps);
@@ -225,7 +241,7 @@ describe("runDataAcquire — cold-start + capability memory (FU1)", () => {
         costUsd: 0,
         slotSeconds: 8,
       }),
-      runSpecialist: async () => "<html>x</html>", // success
+      runSpecialist: async () => platformResult("<html>x</html>"), // success
       memory: { store, tenantId: "t1", domain: "d", pageType: "" },
     };
     const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
@@ -293,7 +309,7 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
       },
       runSpecialist: async () => {
         order.push("specialist");
-        return "<html>x</html>";
+        return platformResult("<html>x</html>");
       },
     };
     const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
@@ -313,7 +329,7 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
       },
       runSpecialist: async () => {
         order.push("specialist");
-        return "<html>x</html>";
+        return platformResult("<html>x</html>");
       },
     };
     const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
@@ -342,7 +358,7 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
       },
       runSpecialist: async () => {
         order.push("specialist");
-        return "<html>x</html>";
+        return platformResult("<html>x</html>");
       },
     };
     const outcome = await runDataAcquire("https://shop.example/i", {}, deps);

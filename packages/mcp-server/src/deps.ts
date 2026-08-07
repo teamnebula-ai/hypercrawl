@@ -14,9 +14,9 @@ import { Registry } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   fetchWithEscalation,
-  specialistFetch as runSpecialist,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
+import { platformFetchHtml } from "@hypercrawl/platforms";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 
@@ -67,7 +67,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       const r = await fetchWithEscalation(u, {
         fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
         env,
-        specialistFetch: (uu) => runSpecialist(uu, { apifyToken }),
+        specialistFetch: (uu) => platformFetchHtml(uu, { apifyToken }),
         unblockerFetch: (uu) =>
           runUnblocker(uu, {
             provider: unblockerProvider,

@@ -7,8 +7,6 @@ import {
   extractPageData,
   withDrivablePage,
   acquireData,
-  specialistFetch,
-  resolveSpecialist,
   toApiTemplateMeta,
   replayApi as defaultReplayApi,
   makeSinglePassLearn,
@@ -22,6 +20,16 @@ import {
   type AcquireRecord,
   type AcquireOutcome,
 } from "@hypercrawl/core";
+// platformFetch/resolveProviderById/PROVIDERS are unused until Task 7 registers
+// the hypercrawl_platform tool; imported now so that task touches only the
+// registration block.
+import {
+  platformFetch,
+  platformFetchHtml,
+  resolveProviderById,
+  resolveProviderByUrl,
+  PROVIDERS,
+} from "@hypercrawl/platforms";
 import {
   ALL_TOOL_TYPES,
   createGuard,
@@ -469,13 +477,16 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
             },
           }),
         runSpecialist: (u) =>
-          specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
+          platformFetch(
+            { capability: "profile", url: u },
+            { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN },
+          ),
         runExtract,
         runAgent: runAgentRung,
         runSom: runSomRungRunner,
         runVision: runVisionRung,
         specialistCostUsd: 0.01,
-        hasSpecialist: resolveSpecialist(url) !== null,
+        hasSpecialist: resolveProviderByUrl(url) !== null,
         ...(maxUsd !== undefined ? { maxUsd } : {}),
         ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
         ...(acquireMemory ? { memory: acquireMemory } : {}),
