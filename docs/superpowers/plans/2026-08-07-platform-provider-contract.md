@@ -1731,31 +1731,40 @@ directly-addressed (search, which has no URL to match on)."
 
 - [ ] **Step 1: Write the failing test**
 
-Add to `packages/mcp-server/src/server.test.ts`, reusing whatever registration/call helpers that file already defines — do not introduce a new harness:
+Add to `packages/mcp-server/src/server.test.ts`, inside the existing `describe.skipIf(!RUN)` block and using that file's existing `connectedClient` helper. Do not introduce a new harness.
+
+Note this suite drives a real MCP client against a testcontainers Postgres, so it **skips entirely without a container runtime** (`hasContainerRuntime()`). Confirm Docker or colima is running before trusting a green result — a skipped suite reports as passing.
 
 ```ts
-describe("hypercrawl_platform", () => {
-  it("is registered and accepts platform + capability", async () => {
-    const names = await registeredToolNames();
-    expect(names).toContain("hypercrawl_platform");
+describe.skipIf(!RUN)("hypercrawl_platform", () => {
+  const deps = { fetchHtml: async () => "<html></html>", version: "0.0.0" };
+  const textOf = (res: Awaited<ReturnType<Client["callTool"]>>): string =>
+    (res.content as { type: string; text: string }[])[0]!.text;
+
+  it("is registered", async () => {
+    const client = await connectedClient(deps);
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toContain("hypercrawl_platform");
   });
 
   it("names the available providers when the platform is unknown", async () => {
-    const res = await callTool("hypercrawl_platform", {
-      platform: "nosuchplatform",
-      capability: "posts",
+    const client = await connectedClient(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: { platform: "nosuchplatform", capability: "posts" },
     });
-    expect(res.content[0]!.text).toContain("no provider");
-    expect(res.content[0]!.text).toContain("reddit");
+    expect(textOf(res)).toContain("no provider");
+    expect(textOf(res)).toContain("reddit");
   });
 
   it("names the supported capabilities when the capability is unsupported", async () => {
-    const res = await callTool("hypercrawl_platform", {
-      platform: "beehiiv",
-      capability: "followers",
+    const client = await connectedClient(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: { platform: "beehiiv", capability: "followers" },
     });
-    expect(res.content[0]!.text).toContain("does not support");
-    expect(res.content[0]!.text).toContain("posts");
+    expect(textOf(res)).toContain("does not support");
+    expect(textOf(res)).toContain("posts");
   });
 });
 ```
@@ -1763,6 +1772,7 @@ describe("hypercrawl_platform", () => {
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `npx vitest run packages/mcp-server/src/server.test.ts`
+(Requires Docker or colima running, or the suite skips.)
 Expected: FAIL — tool not registered
 
 - [ ] **Step 3: Register the tool**
