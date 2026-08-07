@@ -284,6 +284,16 @@ export const linkedinProvider: PlatformProvider = {
     return h === "linkedin.com" || (h?.endsWith(".linkedin.com") ?? false);
   },
 
+  // capabilities[0] ("profile") is only right for /in/<slug>. A URL-addressed
+  // fetch that guessed it asked /company/<slug> and /recent-activity for
+  // "profile", which fetch() correctly refused — and since this provider
+  // shortCircuits, that refusal is a hard failure with no rung to climb to.
+  // The route classifier already knows the answer, so hand it over.
+  capabilityForUrl(url: string): PlatformCapability | null {
+    const route = classifyLinkedin(url);
+    return route ? routeCapability(route) : null;
+  },
+
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
     if (!ctx.apifyToken) return null;
     const url = req.url;

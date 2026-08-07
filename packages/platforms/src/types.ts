@@ -75,6 +75,16 @@ export interface PlatformProvider {
    */
   shortCircuits?: boolean;
   /**
+   * Which capability a bare URL maps to, for URL-addressed fetches.
+   *
+   * A provider that routes by URL shape (LinkedIn: /in vs /company vs
+   * /recent-activity) knows this; the registry cannot guess it. Omit when
+   * capabilities[0] is always right for a URL (single-capability providers,
+   * or providers whose URLs all mean the same thing). Return null for a URL
+   * this provider cannot serve.
+   */
+  capabilityForUrl?(url: string): PlatformCapability | null;
+  /**
    * Run the request. Returns null when INAPPLICABLE (unsupported capability,
    * unroutable URL, missing credential) so the acquire() ladder records a skip
    * and climbs. Throws on transient failure so it is classified as a flake.

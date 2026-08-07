@@ -33,10 +33,26 @@ describe("linkedinProvider conformance", () => {
     expect(checkProviderShape(linkedinProvider)).toEqual([]);
   });
 
-  // Load-bearing order: registry.platformFetchHtml uses capabilities[0] as the
-  // proxy capability for a bare URL fetch, so a reorder changes behavior.
+  // Order is no longer what the registry reads for a URL-addressed fetch —
+  // capabilityForUrl answers that — but it is still this provider's declared
+  // lead capability, so pin it.
   it("pins profile as the first capability", () => {
     expect(linkedinProvider.capabilities[0]).toBe("profile");
+  });
+
+  // What makes the registry ask for the RIGHT capability instead of guessing
+  // capabilities[0] ("profile") for every linkedin.com URL.
+  it("maps each URL shape to the capability that shape actually produces", () => {
+    const cap = (u: string) => linkedinProvider.capabilityForUrl?.(u);
+    expect(cap("https://www.linkedin.com/in/ada")).toBe("profile");
+    expect(cap("https://www.linkedin.com/company/acme")).toBe("company");
+    expect(cap("https://www.linkedin.com/company/acme/posts")).toBe("posts");
+    expect(cap("https://www.linkedin.com/in/ada/recent-activity/all")).toBe("posts");
+  });
+
+  it("returns null from capabilityForUrl for an unroutable URL", () => {
+    expect(linkedinProvider.capabilityForUrl?.("https://www.linkedin.com/feed/update/123")).toBeNull();
+    expect(linkedinProvider.capabilityForUrl?.("not a url")).toBeNull();
   });
 
   // LinkedIn's authwall defeats every self-hosted browser, so it is the ONE

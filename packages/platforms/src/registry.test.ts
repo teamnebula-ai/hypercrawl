@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   resolveProviderByUrl,
   resolveProviderById,
@@ -7,6 +7,7 @@ import {
   platformFetchHtml,
   PROVIDERS,
 } from "./registry.js";
+import { linkedinProvider } from "./providers/linkedin.js";
 import type { PlatformProvider, PlatformCapability, PlatformRequest } from "./types.js";
 
 const fake = (id: string, host: string): PlatformProvider => ({
@@ -153,6 +154,94 @@ describe("platformFetchDefault", () => {
   it("returns null for an unmatched host (skip, not fail)", async () => {
     const p = [fakeWith({ capabilities: ["posts"] })];
     expect(await platformFetchDefault("https://other.com/a", {}, p)).toBeNull();
+  });
+});
+
+/**
+ * Regression: capabilities[0] is a GUESS about what a URL means, and for a
+ * provider that routes by URL shape the guess is wrong. LinkedIn leads with
+ * "profile", so a URL-addressed fetch asked EVERY linkedin.com URL for
+ * "profile" — and /company/<slug>, /company/<slug>/posts and
+ * /in/<slug>/recent-activity/* each route to a different capability, so the
+ * provider's own route guard returned null. Because linkedin declares
+ * shortCircuits, the acquire ladder is sliced to rung 6 alone, so that null is
+ * a HARD FAILURE with nothing left to climb to.
+ *
+ * These run the REAL linkedinProvider (network mocked via ctx.fetch) and assert
+ * on the capability its fetch actually RECEIVED — a non-null result alone would
+ * not prove the registry stopped guessing.
+ */
+describe("platformFetchDefault asks the real linkedinProvider which capability a URL means", () => {
+  const okJson = (items: unknown): Response =>
+    ({ ok: true, status: 200, json: async () => items }) as unknown as Response;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function runReal(url: string, items: unknown) {
+    const net = vi.fn().mockResolvedValue(okJson(items));
+    const asked = vi.spyOn(linkedinProvider, "fetch");
+    const result = await platformFetchDefault(
+      url,
+      { apifyToken: "T", fetch: net as unknown as typeof fetch },
+      [linkedinProvider],
+    );
+    return { result, net, capability: asked.mock.calls[0]?.[0].capability };
+  }
+
+  it("requests 'company' for /company/<slug>", async () => {
+    const url = "https://www.linkedin.com/company/acme";
+    const { result, capability } = await runReal(url, [{ name: "Acme", linkedinUrl: url }]);
+    expect(capability).toBe("company");
+    expect(result).not.toBeNull();
+    expect(result!.kind).toBe("company");
+    expect(result!.records).toHaveLength(1);
+  });
+
+  it("requests 'posts' for /company/<slug>/posts", async () => {
+    const url = "https://www.linkedin.com/company/acme/posts";
+    const { result, capability } = await runReal(url, [{ text: "hi", url: "https://p/1" }]);
+    expect(capability).toBe("posts");
+    expect(result).not.toBeNull();
+    expect(result!.kind).toBe("posts");
+    expect(result!.engine).toBe("apify:harvestapi~linkedin-company-posts");
+  });
+
+  it("requests 'posts' for /in/<slug>/recent-activity/all", async () => {
+    const url = "https://www.linkedin.com/in/ada/recent-activity/all";
+    const { result, capability } = await runReal(url, [{ text: "hi", url: "https://p/1" }]);
+    expect(capability).toBe("posts");
+    expect(result).not.toBeNull();
+    expect(result!.kind).toBe("posts");
+    expect(result!.engine).toBe("apify:harvestapi~linkedin-profile-posts");
+  });
+
+  it("still requests 'profile' for a bare /in/<slug>", async () => {
+    const url = "https://www.linkedin.com/in/ada";
+    const { result, capability } = await runReal(url, [{ firstName: "Ada", linkedinUrl: url }]);
+    expect(capability).toBe("profile");
+    expect(result).not.toBeNull();
+    expect(result!.kind).toBe("profile");
+  });
+
+  it("returns null for an unroutable LinkedIn URL, without billing an actor call", async () => {
+    const { result, net, capability } = await runReal("https://www.linkedin.com/feed/update/123", []);
+    expect(result).toBeNull();
+    // capabilityForUrl said null, so fetch was never even reached.
+    expect(capability).toBeUndefined();
+    expect(net).not.toHaveBeenCalled();
+  });
+
+  it("carries the same fix into platformFetchHtml (it delegates, not duplicates)", async () => {
+    const url = "https://www.linkedin.com/company/acme";
+    const net = vi.fn().mockResolvedValue(okJson([{ name: "Acme", linkedinUrl: url }]));
+    const html = await platformFetchHtml(
+      url,
+      { apifyToken: "T", fetch: net as unknown as typeof fetch },
+      [linkedinProvider],
+    );
+    expect(html).toContain("<h1>Acme</h1>");
   });
 });
 

@@ -63,11 +63,17 @@ export async function platformFetch(
 /**
  * Structured URL-addressed fetch for the acquire ladder's rung 6.
  *
- * Uses the provider's OWN first declared capability rather than a fixed one:
- * providers differ (linkedin leads with "profile", beehiiv with "posts"), and
- * a hardcoded capability makes every provider that does not declare it silently
- * unreachable by URL. Capability order is therefore load-bearing — the first
- * entry is a provider's default entry point for a bare URL.
+ * ASKS THE PROVIDER which capability the URL means, via the optional
+ * `capabilityForUrl`. `capabilities[0]` is only a guess about what a URL is,
+ * and for a provider that routes by URL shape the guess is wrong: LinkedIn
+ * leads with "profile", so a /company/<slug> URL was asked for "profile",
+ * failed its own route guard, and (because linkedin shortCircuits) HARD FAILED
+ * with no rung left to fall back to.
+ *
+ * Providers that omit the method keep the old behavior: their first declared
+ * capability is a provider's default entry point for a bare URL, which is right
+ * when one capability covers every URL they serve (beehiiv ["posts"], reddit
+ * leading with "posts"). Capability order stays load-bearing for those.
  */
 export async function platformFetchDefault(
   url: string,
@@ -76,7 +82,9 @@ export async function platformFetchDefault(
 ): Promise<PlatformResult | null> {
   const provider = resolveProviderByUrl(url, providers);
   if (!provider) return null;
-  const capability = provider.capabilities[0];
+  const capability = provider.capabilityForUrl
+    ? provider.capabilityForUrl(url)
+    : provider.capabilities[0];
   if (!capability) return null;
   return provider.fetch({ capability, url }, ctx);
 }
@@ -86,7 +94,7 @@ export async function platformFetchDefault(
  * is typed `(url) => Promise<string | null>`. Keeping that shape is what stops
  * @hypercrawl/core from ever importing @hypercrawl/platforms (no cycle).
  *
- * Delegates to platformFetchDefault so the `capabilities[0]` rule lives in
+ * Delegates to platformFetchDefault so the capability-for-a-URL rule lives in
  * exactly one place.
  */
 export async function platformFetchHtml(
