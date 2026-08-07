@@ -6,13 +6,18 @@ import type {
 } from "./types.js";
 import { linkedinProvider } from "./providers/linkedin.js";
 import { beehiivProvider } from "./providers/beehiiv.js";
+import { redditProvider } from "./providers/reddit.js";
 
 /**
  * The default provider list. Populated as providers land (linkedin, beehiiv,
  * reddit). Every resolver takes an optional override so tests inject fakes
  * without mutating module state.
  */
-export const PROVIDERS: PlatformProvider[] = [linkedinProvider, beehiivProvider];
+export const PROVIDERS: PlatformProvider[] = [
+  linkedinProvider,
+  beehiivProvider,
+  redditProvider,
+];
 
 /** The provider that handles this URL's domain, or null. Never throws. */
 export function resolveProviderByUrl(

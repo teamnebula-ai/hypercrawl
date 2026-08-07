@@ -1,0 +1,112 @@
+import { describe, it, expect, vi } from "vitest";
+import { redditProvider, mapListing } from "./reddit.js";
+import { checkProviderShape, checkResultShape } from "../conformance.js";
+
+const listing = {
+  kind: "Listing",
+  data: {
+    children: [
+      {
+        kind: "t3",
+        data: {
+          id: "abc123",
+          title: "Hello world",
+          permalink: "/r/test/comments/abc123/hello_world/",
+          author: "someone",
+          score: 42,
+          num_comments: 7,
+          created_utc: 1785940800,
+          selftext: "body text",
+          subreddit: "test",
+        },
+      },
+    ],
+  },
+};
+
+const okJson = (body: unknown): Response =>
+  ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+
+describe("redditProvider conformance", () => {
+  it("satisfies the provider shape", () => {
+    expect(checkProviderShape(redditProvider)).toEqual([]);
+  });
+});
+
+describe("mapListing", () => {
+  it("maps children to records with structured fields", () => {
+    const recs = mapListing(listing);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]!.id).toBe("abc123");
+    expect(recs[0]!.url).toBe("https://www.reddit.com/r/test/comments/abc123/hello_world/");
+    expect(recs[0]!.fields.score).toBe(42);
+    expect(recs[0]!.fields.num_comments).toBe(7);
+    expect(recs[0]!.createdAt).toBe("2026-08-05T14:40:00.000Z");
+  });
+
+  it("returns an empty array for a malformed payload", () => {
+    expect(mapListing(null)).toEqual([]);
+    expect(mapListing({})).toEqual([]);
+    expect(mapListing({ data: { children: "nope" } })).toEqual([]);
+  });
+
+  it("skips children with no id", () => {
+    expect(mapListing({ data: { children: [{ kind: "t3", data: {} }] } })).toEqual([]);
+  });
+});
+
+describe("redditProvider.matches", () => {
+  it("matches reddit hosts", () => {
+    expect(redditProvider.matches("https://www.reddit.com/r/test")).toBe(true);
+    expect(redditProvider.matches("https://old.reddit.com/r/test")).toBe(true);
+  });
+
+  it("rejects lookalike hosts and malformed URLs", () => {
+    expect(redditProvider.matches("https://reddit.com.evil.com/r/x")).toBe(false);
+    expect(redditProvider.matches("bad url")).toBe(false);
+  });
+});
+
+describe("redditProvider.fetch", () => {
+  it("appends .json to a URL request and returns records at zero cost", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(listing));
+    const r = await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/test" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(checkResultShape(r!)).toEqual([]);
+    expect(r!.costUsd).toBe(0);
+    expect(r!.engine).toBe("native");
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/test.json?limit=25");
+  });
+
+  it("builds a search URL for a direct search request", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(listing));
+    await redditProvider.fetch(
+      { capability: "search", input: { platform: "reddit", q: "hyper crawl" }, limit: 5 },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(f.mock.calls[0]![0]).toBe(
+      "https://www.reddit.com/search.json?q=hyper+crawl&limit=5",
+    );
+  });
+
+  it("returns null for a search with no query", async () => {
+    const f = vi.fn();
+    const r = await redditProvider.fetch(
+      { capability: "search", input: { platform: "reddit" } },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(r).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("returns null on a non-OK response", async () => {
+    const f = vi.fn().mockResolvedValue({ ok: false, status: 429 } as Response);
+    const r = await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/test" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(r).toBeNull();
+  });
+});
