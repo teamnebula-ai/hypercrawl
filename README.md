@@ -37,13 +37,34 @@ ships working software on its own:
 
 | Plan | Covers | Status | Blocked on |
 |---|---|---|---|
-| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | written | nothing — DB-free |
+| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
 | [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache | written | nothing — DB-free |
 | 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
 | 3 — Identity isolation + account pool | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts` | not written | accounts + residential IPs sourced |
 | 4 — Medium/hard natives | TikTok, X, Instagram, LinkedIn, Facebook | not written | Plans 1 and 3 |
 
 Plans 1 and 5 are both database-free and mutually independent, so they can run in parallel.
+
+### Platform providers (Plan 1, shipped)
+
+`packages/platforms/` replaces the old `core/specialists.ts`, whose `fetch()` returned HTML — which
+forced `rung-runners.ts` to set `data: html`, flattening structured records into prose. Providers now
+return `records[]` (the product) plus an optional `html` rendering (the markdown path).
+
+| Provider | Engine | Capabilities | Short-circuits the ladder |
+|---|---|---|---|
+| `linkedin` | Apify (`harvestapi~*`) until milestone 7 | profile, company, posts | **yes** — the authwall defeats normal crawling |
+| `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
+| `reddit` | **native** — public `.json` on any listing | posts, search, comments | no |
+
+Two entry points: URL-addressed through the `acquire()` ladder, and directly-addressed through the
+`hypercrawl_platform` MCP tool — needed because "search Reddit for X" has no URL to match on.
+
+`shortCircuits` is load-bearing. It marks a domain that WALLS normal crawling, which cold-starts the
+ladder at rung 6. Setting it on a publicly-fetchable provider makes a single provider miss a hard
+failure instead of falling back to the cheaper waterfall. A provider that routes by URL shape also
+implements `capabilityForUrl()`, so the registry asks it what a URL means rather than guessing
+`capabilities[0]`.
 
 ## Deploy to GCP
 
