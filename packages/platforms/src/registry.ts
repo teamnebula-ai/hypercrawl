@@ -55,19 +55,39 @@ export async function platformFetch(
 }
 
 /**
+ * Structured URL-addressed fetch for the acquire ladder's rung 6.
+ *
+ * Uses the provider's OWN first declared capability rather than a fixed one:
+ * providers differ (linkedin leads with "profile", beehiiv with "posts"), and
+ * a hardcoded capability makes every provider that does not declare it silently
+ * unreachable by URL. Capability order is therefore load-bearing — the first
+ * entry is a provider's default entry point for a bare URL.
+ */
+export async function platformFetchDefault(
+  url: string,
+  ctx: PlatformContext,
+  providers: PlatformProvider[] = PROVIDERS,
+): Promise<PlatformResult | null> {
+  const provider = resolveProviderByUrl(url, providers);
+  if (!provider) return null;
+  const capability = provider.capabilities[0];
+  if (!capability) return null;
+  return provider.fetch({ capability, url }, ctx);
+}
+
+/**
  * HTML-only adapter for core/escalate.ts, whose injected `specialistFetch` dep
  * is typed `(url) => Promise<string | null>`. Keeping that shape is what stops
  * @hypercrawl/core from ever importing @hypercrawl/platforms (no cycle).
+ *
+ * Delegates to platformFetchDefault so the `capabilities[0]` rule lives in
+ * exactly one place.
  */
 export async function platformFetchHtml(
   url: string,
   ctx: PlatformContext,
   providers: PlatformProvider[] = PROVIDERS,
 ): Promise<string | null> {
-  const provider = resolveProviderByUrl(url, providers);
-  if (!provider) return null;
-  const capability = provider.capabilities[0];
-  if (!capability) return null;
-  const result = await provider.fetch({ capability, url }, ctx);
-  return result?.html ?? null;
+  const r = await platformFetchDefault(url, ctx, providers);
+  return r?.html ?? null;
 }

@@ -3,9 +3,11 @@ import {
   resolveProviderByUrl,
   resolveProviderById,
   platformFetch,
+  platformFetchDefault,
+  platformFetchHtml,
   PROVIDERS,
 } from "./registry.js";
-import type { PlatformProvider } from "./types.js";
+import type { PlatformProvider, PlatformCapability, PlatformRequest } from "./types.js";
 
 const fake = (id: string, host: string): PlatformProvider => ({
   id,
@@ -24,6 +26,43 @@ const fake = (id: string, host: string): PlatformProvider => ({
     engine: "native",
   }),
 });
+
+/**
+ * A fake with CONFIGURABLE capabilities that records every request it received,
+ * so a test can prove which capability the URL-addressed entry point asked for.
+ * `fake` above always leads with "profile"; the point here is a provider that
+ * does not declare "profile" at all (beehiiv is ["posts"], reddit leads "posts").
+ */
+function fakeWith(opts: {
+  id?: string;
+  host?: string;
+  capabilities: PlatformCapability[];
+  html?: string;
+  seen?: PlatformRequest[];
+}): PlatformProvider {
+  const host = opts.host ?? "demo.com";
+  return {
+    id: opts.id ?? "demo",
+    capabilities: opts.capabilities,
+    matches: (url) => {
+      try {
+        return new URL(url).hostname.replace(/^www\./, "") === host;
+      } catch {
+        return false;
+      }
+    },
+    fetch: async (req) => {
+      opts.seen?.push(req);
+      return {
+        kind: req.capability,
+        records: [{ id: "r1", fields: { ok: true } }],
+        html: opts.html,
+        costUsd: 0,
+        engine: "native",
+      };
+    },
+  };
+}
 
 describe("registry resolution", () => {
   it("resolves a provider by URL host, ignoring www", () => {
@@ -88,5 +127,48 @@ describe("platformFetch", () => {
     );
     expect(r).toBeNull();
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("platformFetchDefault", () => {
+  it("asks for the provider's OWN first capability, so a non-'profile' provider is reachable by URL", async () => {
+    // Regression guard: rung 6 used to hardcode capability "profile", which made
+    // every provider that does not declare it (beehiiv ["posts"], reddit
+    // ["posts","search","comments"]) silently return null and be skipped.
+    const seen: PlatformRequest[] = [];
+    const p = [fakeWith({ id: "postsy", capabilities: ["posts"], seen })];
+    const r = await platformFetchDefault("https://demo.com/a", {}, p);
+    expect(seen[0]?.capability).toBe("posts");
+    expect(r?.kind).toBe("posts");
+    expect(r?.records).toHaveLength(1);
+  });
+
+  it("uses the FIRST capability when a provider declares several", async () => {
+    const seen: PlatformRequest[] = [];
+    const p = [fakeWith({ capabilities: ["posts", "search", "comments"], seen })];
+    await platformFetchDefault("https://demo.com/a", {}, p);
+    expect(seen[0]?.capability).toBe("posts");
+  });
+
+  it("returns null for an unmatched host (skip, not fail)", async () => {
+    const p = [fakeWith({ capabilities: ["posts"] })];
+    expect(await platformFetchDefault("https://other.com/a", {}, p)).toBeNull();
+  });
+});
+
+describe("platformFetchHtml", () => {
+  it("returns the provider's html rendering", async () => {
+    const p = [fakeWith({ capabilities: ["posts"], html: "<h1>hi</h1>" })];
+    expect(await platformFetchHtml("https://demo.com/a", {}, p)).toBe("<h1>hi</h1>");
+  });
+
+  it("returns null when the provider supplies no html", async () => {
+    const p = [fakeWith({ capabilities: ["posts"] })];
+    expect(await platformFetchHtml("https://demo.com/a", {}, p)).toBeNull();
+  });
+
+  it("returns null for an unmatched host", async () => {
+    const p = [fakeWith({ capabilities: ["posts"] })];
+    expect(await platformFetchHtml("https://other.com/a", {}, p)).toBeNull();
   });
 });

@@ -25,6 +25,7 @@ import {
 // registration block.
 import {
   platformFetch,
+  platformFetchDefault,
   platformFetchHtml,
   resolveProviderById,
   resolveProviderByUrl,
@@ -477,10 +478,9 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
             },
           }),
         runSpecialist: (u) =>
-          platformFetch(
-            { capability: "profile", url: u },
-            { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN },
-          ),
+          platformFetchDefault(u, {
+            apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
+          }),
         runExtract,
         runAgent: runAgentRung,
         runSom: runSomRungRunner,
