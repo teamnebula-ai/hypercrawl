@@ -1,50 +1,28 @@
-/**
- * Tier-3 per-domain specialists — the deepest escalation.
- *
- * Some sites wall EVERY self-hosted browser no matter the IP, stealth, or session,
- * because beating them is a dedicated, continuously-maintained anti-detection
- * operation (rotating residential/mobile IP pools + reverse-engineered internal APIs
- * + per-request fingerprint rotation). LinkedIn is the canonical example: a direct
- * crawl hits the authwall every time. Rather than rebuild that arms race inside
- * HyperCrawl, we DELEGATE those domains to a provider that already runs it (Apify's
- * harvestapi LinkedIn actors).
- *
- * A matching specialist SHORT-CIRCUITS the browser for its domain — there's no point
- * spending a doomed browser+proxy attempt first. With no provider token the specialist
- * is INERT (returns null) and the normal cascade proceeds (and walls, exactly as
- * before), so nothing regresses.
- */
+import type {
+  PlatformProvider,
+  PlatformRecord,
+  PlatformResult,
+  PlatformRequest,
+  PlatformContext,
+} from "../types.js";
 
-export interface SpecialistContext {
-  /** Apify token (HYPERCRAWL_APIFY_TOKEN || APIFY_TOKEN). Absent -> specialist inert. */
-  apifyToken?: string;
-  /** Injected fetch (tests). */
-  fetch?: typeof fetch;
-}
+// ---------------------------------------------------------------------------
+// VERBATIM from core/specialists.ts — do not rewrite. The html parity gate in
+// this task's Step 5 asserts byte-identical output against the original.
+//   esc, LinkedinRoute, classifyLinkedin,
+//   LinkedinProfileItem, profileToHtml,
+//   LinkedinCompanyItem, companyToHtml,
+//   LinkedinPostItem,    postsToHtml
+// Export profileToHtml / companyToHtml / postsToHtml (they were module-private
+// in specialists.ts; the gate needs them reachable).
+// ---------------------------------------------------------------------------
 
-export interface Specialist {
-  name: string;
-  /** Does this specialist handle the given URL's domain? */
-  matches(url: string): boolean;
-  /** Fetch the URL via the specialist provider. HTML on success, null if unavailable. */
-  fetch(url: string, ctx: SpecialistContext): Promise<string | null>;
-}
-
-const LINKEDIN_PROFILE_ACTOR = "harvestapi~linkedin-profile-scraper";
-const LINKEDIN_COMPANY_ACTOR = "harvestapi~linkedin-company";
-const LINKEDIN_COMPANY_POSTS_ACTOR = "harvestapi~linkedin-company-posts";
-const LINKEDIN_PROFILE_POSTS_ACTOR = "harvestapi~linkedin-profile-posts";
-
-function hostOf(url: string): string | null {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-  } catch {
-    return null;
-  }
+function esc(s: unknown): string {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /** LinkedIn URL shapes we route to a dedicated actor; anything else -> null (normal cascade). */
-type LinkedinRoute =
+export type LinkedinRoute =
   | { kind: "profile" }
   | { kind: "company" }
   | { kind: "company-posts" }
@@ -55,7 +33,7 @@ type LinkedinRoute =
  * harvestapi actor. Returns null for paths we don't have a handler for (search, feed
  * updates, bare /posts/ permalinks, unknown) so the normal cascade runs unchanged.
  */
-function classifyLinkedin(url: string): LinkedinRoute | null {
+export function classifyLinkedin(url: string): LinkedinRoute | null {
   let path: string;
   try {
     path = new URL(url).pathname.replace(/\/+$/, "");
@@ -80,61 +58,6 @@ function classifyLinkedin(url: string): LinkedinRoute | null {
   return null;
 }
 
-/** LinkedIn -> Apify harvestapi actors. Dispatches by URL shape (profile/company/posts). */
-const linkedinSpecialist: Specialist = {
-  name: "linkedin-apify",
-  matches(url) {
-    const h = hostOf(url);
-    return h === "linkedin.com" || (h?.endsWith(".linkedin.com") ?? false);
-  },
-  async fetch(url, ctx) {
-    if (!ctx.apifyToken) return null;
-    const route = classifyLinkedin(url);
-    if (!route) return null;
-    try {
-      switch (route.kind) {
-        case "profile":
-          return await linkedinProfileHtml(url, ctx.apifyToken, ctx.fetch);
-        case "company":
-          return await linkedinCompanyHtml(url, ctx.apifyToken, ctx.fetch);
-        case "company-posts":
-          return await linkedinPostsHtml(
-            LINKEDIN_COMPANY_POSTS_ACTOR,
-            { targetUrls: [url], maxPosts: 20 },
-            ctx.apifyToken,
-            ctx.fetch,
-          );
-        case "profile-posts":
-          return await linkedinPostsHtml(
-            LINKEDIN_PROFILE_POSTS_ACTOR,
-            { targetUrls: [route.baseProfileUrl], maxPosts: 20 },
-            ctx.apifyToken,
-            ctx.fetch,
-          );
-      }
-    } catch {
-      return null;
-    }
-  },
-};
-
-export const SPECIALISTS: Specialist[] = [linkedinSpecialist];
-
-/** The specialist that handles this URL's domain, or null if none does. */
-export function resolveSpecialist(url: string): Specialist | null {
-  return SPECIALISTS.find((s) => s.matches(url)) ?? null;
-}
-
-/**
- * Fetch a URL via its domain specialist when one matches AND is configured. Returns
- * HTML, or null when no specialist handles the domain or the provider is unavailable.
- */
-export async function specialistFetch(url: string, ctx: SpecialistContext): Promise<string | null> {
-  const sp = resolveSpecialist(url);
-  if (!sp) return null;
-  return sp.fetch(url, ctx);
-}
-
 interface LinkedinProfileItem {
   firstName?: string;
   lastName?: string;
@@ -148,39 +71,12 @@ interface LinkedinProfileItem {
   education?: Array<{ degree?: string; schoolName?: string }>;
 }
 
-/** Run the Apify LinkedIn profile actor for one URL and render it as semantic HTML. */
-async function linkedinProfileHtml(
-  url: string,
-  token: string,
-  fetchImpl?: typeof fetch,
-): Promise<string | null> {
-  const f = fetchImpl ?? fetch;
-  const endpoint = `https://api.apify.com/v2/acts/${LINKEDIN_PROFILE_ACTOR}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`;
-  const res = await f(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      profileScraperMode: "Profile details no email ($4 per 1k)",
-      queries: [url],
-    }),
-  });
-  if (!res.ok) return null;
-  const items = (await res.json()) as LinkedinProfileItem[];
-  const p = Array.isArray(items) ? items[0] : null;
-  if (!p) return null;
-  return profileToHtml(p, url);
-}
-
-function esc(s: unknown): string {
-  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
 /**
  * Render a LinkedIn profile item as minimal semantic HTML so it flows through the
  * normal crawl pipeline (htmlToMarkdown / raw-html / data) identically to a browser
  * fetch — the caller never has to special-case specialist output.
  */
-function profileToHtml(p: LinkedinProfileItem, url: string): string {
+export function profileToHtml(p: LinkedinProfileItem, url: string): string {
   const name = [p.firstName, p.lastName].filter(Boolean).join(" ") || p.name || "LinkedIn profile";
   const parts: string[] = [`<h1>${esc(name)}</h1>`];
   if (p.headline) parts.push(`<p><strong>${esc(p.headline)}</strong></p>`);
@@ -230,28 +126,8 @@ interface LinkedinCompanyItem {
   linkedinUrl?: string;
 }
 
-/** Run the Apify LinkedIn company actor for one URL and render it as semantic HTML. */
-async function linkedinCompanyHtml(
-  url: string,
-  token: string,
-  fetchImpl?: typeof fetch,
-): Promise<string | null> {
-  const f = fetchImpl ?? fetch;
-  const endpoint = `https://api.apify.com/v2/acts/${LINKEDIN_COMPANY_ACTOR}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`;
-  const res = await f(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ companies: [url] }),
-  });
-  if (!res.ok) return null;
-  const items = (await res.json()) as LinkedinCompanyItem[];
-  const c = Array.isArray(items) ? items[0] : null;
-  if (!c) return null;
-  return companyToHtml(c, url);
-}
-
 /** Render a LinkedIn company item as minimal semantic HTML (mirrors profileToHtml). */
-function companyToHtml(c: LinkedinCompanyItem, url: string): string {
+export function companyToHtml(c: LinkedinCompanyItem, url: string): string {
   const name = c.name || "LinkedIn company";
   const parts: string[] = [`<h1>${esc(name)}</h1>`];
   if (c.tagline) parts.push(`<p><strong>${esc(c.tagline)}</strong></p>`);
@@ -292,31 +168,8 @@ interface LinkedinPostItem {
   commentsCount?: number;
 }
 
-/**
- * Run a harvestapi posts actor (company-posts or profile-posts) and render the result
- * as a semantic list. Fields vary across actors, so every field is read defensively.
- */
-async function linkedinPostsHtml(
-  actor: string,
-  body: { targetUrls: string[]; maxPosts: number },
-  token: string,
-  fetchImpl?: typeof fetch,
-): Promise<string | null> {
-  const f = fetchImpl ?? fetch;
-  const endpoint = `https://api.apify.com/v2/acts/${actor}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`;
-  const res = await f(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) return null;
-  const items = (await res.json()) as LinkedinPostItem[];
-  if (!Array.isArray(items) || items.length === 0) return null;
-  return postsToHtml(items);
-}
-
 /** Render an array of LinkedIn post items as a semantic list (truncate bodies, add links/counts). */
-function postsToHtml(items: LinkedinPostItem[]): string {
+export function postsToHtml(items: LinkedinPostItem[]): string {
   const lis = items
     .slice(0, 20)
     .map((post) => {
@@ -337,3 +190,155 @@ function postsToHtml(items: LinkedinPostItem[]): string {
   const parts = [`<h1>Posts</h1>`, `<ul>${lis}</ul>`];
   return `<!doctype html><html><head><title>Posts</title></head><body><article>${parts.join("")}</article></body></html>`;
 }
+
+// ---------------------------------------------------------------------------
+// End verbatim block.
+// ---------------------------------------------------------------------------
+
+const LINKEDIN_PROFILE_ACTOR = "harvestapi~linkedin-profile-scraper";
+const LINKEDIN_COMPANY_ACTOR = "harvestapi~linkedin-company";
+const LINKEDIN_COMPANY_POSTS_ACTOR = "harvestapi~linkedin-company-posts";
+const LINKEDIN_PROFILE_POSTS_ACTOR = "harvestapi~linkedin-profile-posts";
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POST to an Apify actor and return its dataset items.
+ *
+ * A non-OK response is INAPPLICABLE (null) — the actor had nothing for this
+ * input. A transport error THROWS, so classifyOutcome marks it a flake instead
+ * of demoting the rung in capability memory. The old specialists.ts wrapped
+ * everything in try/catch and returned null, which hid real breakage.
+ */
+async function runActor(
+  actor: string,
+  body: unknown,
+  token: string,
+  fetchImpl?: typeof fetch,
+): Promise<unknown[] | null> {
+  const f = fetchImpl ?? fetch;
+  const endpoint =
+    `https://api.apify.com/v2/acts/${actor}/run-sync-get-dataset-items` +
+    `?token=${encodeURIComponent(token)}`;
+  const res = await f(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) return null;
+  const items = (await res.json()) as unknown[];
+  return Array.isArray(items) ? items : null;
+}
+
+/** Every own key with a defined value — the structured payload. */
+function toFields(item: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(item)) {
+    if (v !== undefined && v !== null) out[k] = v;
+  }
+  return out;
+}
+
+function postRecord(post: LinkedinPostItem, i: number): PlatformRecord {
+  const link = post.url || post.postUrl || post.linkedinUrl;
+  return {
+    id: link ?? `post-${i}`,
+    url: link,
+    fields: toFields(post as unknown as Record<string, unknown>),
+  };
+}
+
+export const linkedinProvider: PlatformProvider = {
+  id: "linkedin",
+  capabilities: ["profile", "company", "posts"],
+
+  matches(url) {
+    const h = hostOf(url);
+    return h === "linkedin.com" || (h?.endsWith(".linkedin.com") ?? false);
+  },
+
+  async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
+    if (!ctx.apifyToken) return null;
+    const url = req.url;
+    if (!url) return null;
+    const route = classifyLinkedin(url);
+    if (!route) return null;
+
+    switch (route.kind) {
+      case "profile": {
+        const items = await runActor(
+          LINKEDIN_PROFILE_ACTOR,
+          { profileScraperMode: "Profile details no email ($4 per 1k)", queries: [url] },
+          ctx.apifyToken,
+          ctx.fetch,
+        );
+        const p = items?.[0] as LinkedinProfileItem | undefined;
+        if (!p) return null;
+        return {
+          kind: "profile",
+          records: [
+            {
+              id: p.linkedinUrl ?? url,
+              url: p.linkedinUrl ?? url,
+              fields: toFields(p as unknown as Record<string, unknown>),
+            },
+          ],
+          html: profileToHtml(p, url),
+          costUsd: 0.004,
+          engine: `apify:${LINKEDIN_PROFILE_ACTOR}`,
+        };
+      }
+      case "company": {
+        const items = await runActor(
+          LINKEDIN_COMPANY_ACTOR,
+          { companies: [url] },
+          ctx.apifyToken,
+          ctx.fetch,
+        );
+        const c = items?.[0] as LinkedinCompanyItem | undefined;
+        if (!c) return null;
+        return {
+          kind: "company",
+          records: [
+            {
+              id: c.linkedinUrl ?? url,
+              url: c.linkedinUrl ?? url,
+              fields: toFields(c as unknown as Record<string, unknown>),
+            },
+          ],
+          html: companyToHtml(c, url),
+          costUsd: 0.004,
+          engine: `apify:${LINKEDIN_COMPANY_ACTOR}`,
+        };
+      }
+      case "company-posts":
+      case "profile-posts": {
+        const actor =
+          route.kind === "company-posts"
+            ? LINKEDIN_COMPANY_POSTS_ACTOR
+            : LINKEDIN_PROFILE_POSTS_ACTOR;
+        const targets = route.kind === "company-posts" ? [url] : [route.baseProfileUrl];
+        const items = (await runActor(
+          actor,
+          { targetUrls: targets, maxPosts: req.limit ?? 20 },
+          ctx.apifyToken,
+          ctx.fetch,
+        )) as LinkedinPostItem[] | null;
+        if (!items || items.length === 0) return null;
+        return {
+          kind: "posts",
+          records: items.map(postRecord),
+          html: postsToHtml(items),
+          costUsd: 0.004 * items.length,
+          engine: `apify:${actor}`,
+        };
+      }
+    }
+  },
+};
