@@ -38,6 +38,12 @@ describe("linkedinProvider conformance", () => {
   it("pins profile as the first capability", () => {
     expect(linkedinProvider.capabilities[0]).toBe("profile");
   });
+
+  // LinkedIn's authwall defeats every self-hosted browser, so it is the ONE
+  // provider whose domain justifies short-circuiting the ladder to rung 6.
+  it("declares shortCircuits (the domain walls normal crawling)", () => {
+    expect(linkedinProvider.shortCircuits).toBe(true);
+  });
 });
 
 describe("classifyLinkedin", () => {
@@ -91,6 +97,26 @@ describe("linkedinProvider.fetch", () => {
       { apifyToken: "T", fetch: f as unknown as typeof fetch },
     );
     expect(r).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  // The tool schema promises "which capability to invoke", so a URL whose route
+  // produces something else is INAPPLICABLE (null), not mislabeled data.
+  it("returns null when the URL's route does not produce the requested capability", async () => {
+    const f = vi.fn();
+    // /in/<slug> is a profile route; asking it for "posts" must not return a profile.
+    const posts = await linkedinProvider.fetch(
+      { capability: "posts", url: "https://www.linkedin.com/in/ada" },
+      ctx(f),
+    );
+    expect(posts).toBeNull();
+    // /company/<slug> is a company route; asking it for "profile" must be null too.
+    const profile = await linkedinProvider.fetch(
+      { capability: "profile", url: "https://www.linkedin.com/company/acme" },
+      ctx(f),
+    );
+    expect(profile).toBeNull();
+    // No actor call is billed for an inapplicable request.
     expect(f).not.toHaveBeenCalled();
   });
 

@@ -31,6 +31,13 @@ describe("redditProvider conformance", () => {
   it("satisfies the provider shape", () => {
     expect(checkProviderShape(redditProvider)).toEqual([]);
   });
+
+  // Reddit's public pages and `.json` endpoints need no auth, so the ladder must
+  // keep climbing rungs 0-5 for them instead of short-circuiting to rung 6 —
+  // this provider returns null on any non-OK response (404/429/5xx).
+  it("does not declare shortCircuits (publicly fetchable, no authwall)", () => {
+    expect(redditProvider.shortCircuits === true).toBe(false);
+  });
 });
 
 describe("mapListing", () => {
@@ -76,6 +83,16 @@ describe("mapListing", () => {
     expect(mapListing([listing, null])).toEqual([]);
     expect(mapListing([listing, {}])).toEqual([]);
     expect(mapListing([listing, { data: { children: "nope" } }])).toEqual([]);
+  });
+
+  // Same guards must hold on the FIRST-element path taken for non-"comments".
+  it("keeps every guard when selecting the first element for a non-comments capability", () => {
+    expect(mapListing([], "posts")).toEqual([]);
+    expect(mapListing([null, listing], "posts")).toEqual([]);
+    expect(mapListing([{}, listing], "posts")).toEqual([]);
+    expect(mapListing([{ data: { children: "nope" } }, listing], "posts")).toEqual([]);
+    expect(mapListing([{ data: { children: [{ kind: "t3", data: {} }] } }], "posts")).toEqual([]);
+    expect(mapListing([], "comments")).toEqual([]);
   });
 });
 
@@ -141,6 +158,40 @@ describe("redditProvider.fetch", () => {
     );
     expect(r).toBeNull();
     expect(f).not.toHaveBeenCalled();
+  });
+
+  // A submission permalink returns [postListing, commentsListing]. Which element
+  // is right depends on the capability, and `posts` is capabilities[0] — exactly
+  // what platformFetchDefault sends for a bare URL — so taking the last element
+  // unconditionally dropped the post and returned comments labelled "posts".
+  const commentChild = {
+    kind: "t1",
+    data: { id: "c1", body: "nice post", author: "someone", score: 3 },
+  };
+  const permalinkPayload = [listing, { kind: "Listing", data: { children: [commentChild] } }];
+
+  it("returns the POST record for capability 'posts' on a permalink payload", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(permalinkPayload));
+    const r = await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/test/comments/abc123/hello_world" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(r!.kind).toBe("posts");
+    expect(r!.records).toHaveLength(1);
+    expect(r!.records[0]!.id).toBe("abc123");
+    expect(r!.records[0]!.fields.title).toBe("Hello world");
+  });
+
+  it("returns the COMMENT records for capability 'comments' on the same payload", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(permalinkPayload));
+    const r = await redditProvider.fetch(
+      { capability: "comments", url: "https://www.reddit.com/r/test/comments/abc123/hello_world" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(r!.kind).toBe("comments");
+    expect(r!.records).toHaveLength(1);
+    expect(r!.records[0]!.id).toBe("c1");
+    expect(r!.records[0]!.fields.body).toBe("nice post");
   });
 
   it("returns null on a non-OK response", async () => {

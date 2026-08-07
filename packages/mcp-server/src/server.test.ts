@@ -9,7 +9,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
-import { createServer, buildApplyConfig } from "./index.js";
+import { createServer, buildApplyConfig, platformUrlMismatch } from "./index.js";
 
 const T = "local";
 // The suite drives the server against a real registry (Postgres/testcontainers);
@@ -692,6 +692,50 @@ describe.skipIf(!RUN)("hypercrawl_platform", () => {
     });
     expect(textOf(res)).toContain("does not support");
     expect(textOf(res)).toContain("posts");
+  });
+
+  it("refuses a url/platform pair that would execute a provider other than the one validated", async () => {
+    const client = await connectedClient(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: {
+        platform: "reddit",
+        capability: "posts",
+        url: "https://x.beehiiv.com/p/a",
+      },
+    });
+    expect(textOf(res)).toContain("conflicting request");
+    expect(textOf(res)).toContain("beehiiv");
+    expect(textOf(res)).toContain("reddit");
+  });
+});
+
+// platformUrlMismatch — hypercrawl_platform validates `capability` against the provider
+// named by `platform`, but platformFetch() routes on `url` FIRST. Without this guard a
+// mismatched pair validates one provider and silently executes another. Pure; always runs.
+describe("platformUrlMismatch — two-key addressing guard", () => {
+  it("rejects a url whose provider is not the requested platform, naming BOTH", () => {
+    const msg = platformUrlMismatch("reddit", "https://x.beehiiv.com/p/a");
+    expect(msg).toBeTruthy();
+    expect(msg!).toContain("beehiiv"); // the url's provider — the one that WOULD run
+    expect(msg!).toContain("reddit"); // the platform that was requested + validated
+    expect(msg!).toContain("https://x.beehiiv.com/p/a");
+  });
+
+  it("allows a url on the requested platform's own domain", () => {
+    expect(platformUrlMismatch("reddit", "https://www.reddit.com/r/test")).toBeNull();
+    expect(platformUrlMismatch("linkedin", "https://www.linkedin.com/in/ada")).toBeNull();
+  });
+
+  it("allows a url-less (directly-addressed) request", () => {
+    expect(platformUrlMismatch("reddit", undefined)).toBeNull();
+  });
+
+  it("rejects a url no provider handles rather than running the named platform on it", () => {
+    const msg = platformUrlMismatch("reddit", "https://example.com/a");
+    expect(msg).toBeTruthy();
+    expect(msg!).toContain("NO provider");
+    expect(msg!).toContain("reddit");
   });
 });
 

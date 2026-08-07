@@ -1,4 +1,5 @@
 import type {
+  PlatformCapability,
   PlatformProvider,
   PlatformRecord,
   PlatformResult,
@@ -7,14 +8,16 @@ import type {
 } from "../types.js";
 
 // ---------------------------------------------------------------------------
-// VERBATIM from core/specialists.ts — do not rewrite. The html parity gate in
-// this task's Step 5 asserts byte-identical output against the original.
+// MOVED VERBATIM from core/specialists.ts (deleted on this branch) — do not
+// reformat. These functions define the EXACT rendered HTML that downstream
+// markdown consumers already depend on, so any reflow changes their output.
 //   esc, LinkedinRoute, classifyLinkedin,
 //   LinkedinProfileItem, profileToHtml,
 //   LinkedinCompanyItem, companyToHtml,
 //   LinkedinPostItem,    postsToHtml
-// Export profileToHtml / companyToHtml / postsToHtml (they were module-private
-// in specialists.ts; the gate needs them reachable).
+// profileToHtml / companyToHtml / postsToHtml were module-private in
+// specialists.ts. They are exported here for direct testing/reuse; as of this
+// branch their only callers are inside this module.
 // ---------------------------------------------------------------------------
 
 function esc(s: unknown): string {
@@ -247,6 +250,19 @@ function toFields(item: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** The capability a classified route actually produces. */
+function routeCapability(route: LinkedinRoute): PlatformCapability {
+  switch (route.kind) {
+    case "profile":
+      return "profile";
+    case "company":
+      return "company";
+    case "company-posts":
+    case "profile-posts":
+      return "posts";
+  }
+}
+
 function postRecord(post: LinkedinPostItem, i: number): PlatformRecord {
   const link = post.url || post.postUrl || post.linkedinUrl;
   return {
@@ -259,6 +275,9 @@ function postRecord(post: LinkedinPostItem, i: number): PlatformRecord {
 export const linkedinProvider: PlatformProvider = {
   id: "linkedin",
   capabilities: ["profile", "company", "posts"],
+  // LinkedIn's authwall defeats every self-hosted browser, so climbing the
+  // waterfall on a linkedin.com URL only burns rungs that cannot succeed.
+  shortCircuits: true,
 
   matches(url) {
     const h = hostOf(url);
@@ -271,6 +290,13 @@ export const linkedinProvider: PlatformProvider = {
     if (!url) return null;
     const route = classifyLinkedin(url);
     if (!route) return null;
+
+    // The URL's shape decides what this provider can produce; the caller asked
+    // for a specific capability. When they disagree the honest answer is
+    // INAPPLICABLE (null) — the ladder skips and climbs, and the tool reports
+    // "no result" — instead of returning, say, a profile labelled "posts".
+    // No cross-route fetching: a bare /in/<slug> has no post source to read.
+    if (routeCapability(route) !== req.capability) return null;
 
     switch (route.kind) {
       case "profile": {

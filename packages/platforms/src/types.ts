@@ -67,6 +67,14 @@ export interface PlatformProvider {
   /** Capabilities this provider can serve. */
   capabilities: PlatformCapability[];
   /**
+   * This provider's domain WALLS normal crawling (authwall/anti-bot), so the
+   * acquire ladder should short-circuit to the specialist rung instead of
+   * climbing. Providers whose sources are publicly fetchable leave this false —
+   * forcing rung 6 for them makes a provider miss a hard failure instead of
+   * falling back to the cheaper waterfall.
+   */
+  shortCircuits?: boolean;
+  /**
    * Run the request. Returns null when INAPPLICABLE (unsupported capability,
    * unroutable URL, missing credential) so the acquire() ladder records a skip
    * and climbs. Throws on transient failure so it is classified as a flake.

@@ -487,7 +487,11 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         runSom: runSomRungRunner,
         runVision: runVisionRung,
         specialistCostUsd: 0.01,
-        hasSpecialist: resolveProviderByUrl(url) !== null,
+        // Only a WALLED domain short-circuits the ladder to rung 6. Merely having
+        // a provider is not enough: reddit/beehiiv are publicly fetchable, so
+        // skipping rungs 0-5 for them turns any 404/429/non-listing path into a
+        // hard failure instead of a cheaper waterfall success.
+        hasSpecialist: resolveProviderByUrl(url)?.shortCircuits === true,
         ...(maxUsd !== undefined ? { maxUsd } : {}),
         ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
         ...(acquireMemory ? { memory: acquireMemory } : {}),
@@ -499,6 +503,33 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
     emitMetric(toAcquireRecord(url, outcome));
     return outcome;
   };
+}
+
+/**
+ * Guard for hypercrawl_platform's two-key addressing. The tool validates
+ * `capability` against `resolveProviderById(platform)`, but platformFetch()
+ * resolves on `url` FIRST and ignores `platform` — so a mismatched pair
+ * validates one provider and then executes another
+ * (e.g. {platform:"reddit", url:"https://x.beehiiv.com/p/a"}).
+ *
+ * Returns a message naming BOTH sides when they disagree, or null when the
+ * request is unambiguous (no url given, or the url's provider IS `platform`).
+ */
+export function platformUrlMismatch(platform: string, url?: string): string | null {
+  if (!url) return null;
+  const byUrl = resolveProviderByUrl(url);
+  if (byUrl && byUrl.id === platform) return null;
+  const urlSide = byUrl
+    ? `provider "${byUrl.id}"`
+    : "NO provider (its host is not handled by any provider)";
+  return (
+    `hypercrawl_platform: conflicting request — url "${url}" resolves to ${urlSide}, ` +
+    `but platform "${platform}" was requested. The url decides which provider runs, so this ` +
+    `would execute a provider other than the one validated. ` +
+    (byUrl
+      ? `Call it with platform:"${byUrl.id}", or drop the url to address "${platform}" directly.`
+      : `Drop the url to address "${platform}" directly, or pass a url on "${platform}"'s domain.`)
+  );
 }
 
 export function createServer(deps: ServerDeps): McpServer {
@@ -581,6 +612,10 @@ export function createServer(deps: ServerDeps): McpServer {
             },
           ],
         };
+      }
+      const mismatch = platformUrlMismatch(platform, url);
+      if (mismatch) {
+        return { content: [{ type: "text" as const, text: mismatch }] };
       }
 
       const result = await platformFetch(

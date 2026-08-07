@@ -28,6 +28,13 @@ describe("beehiivProvider conformance", () => {
   it("satisfies the provider shape", () => {
     expect(checkProviderShape(beehiivProvider)).toEqual([]);
   });
+
+  // beehiiv pages are publicly fetchable, so the acquire ladder must NOT
+  // short-circuit to rung 6 for them: a 404/non-listing path would become a hard
+  // failure where the normal (cheaper) waterfall succeeds.
+  it("does not declare shortCircuits (publicly fetchable, no authwall)", () => {
+    expect(beehiivProvider.shortCircuits === true).toBe(false);
+  });
 });
 
 describe("parseRssItems", () => {

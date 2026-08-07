@@ -75,6 +75,9 @@ function hostOf(url: string): string | null {
 export const beehiivProvider: PlatformProvider = {
   id: "beehiiv",
   capabilities: ["posts"],
+  // Publication pages and /feed are publicly fetchable, so the normal waterfall
+  // handles them (and handles a non-listing path this provider cannot).
+  shortCircuits: false,
 
   matches(url) {
     const h = hostOf(url);

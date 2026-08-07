@@ -1,4 +1,5 @@
 import type {
+  PlatformCapability,
   PlatformProvider,
   PlatformRecord,
   PlatformResult,
@@ -29,9 +30,23 @@ interface RedditChild {
  * `[postListing, commentsListing]` — not a single `{data:{children:[…]}}`
  * object; Reddit puts the comments listing second. A bare listing (posts,
  * search) is a single object. Handle both.
+ *
+ * Which element of an array payload to take is CAPABILITY-dependent: the LAST
+ * is the comments listing, the FIRST is the post itself. Taking the last
+ * unconditionally made a `posts` acquire on a permalink return comments
+ * labelled `kind:"posts"` and drop the post. `capability` defaults to
+ * "comments" so existing direct callers keep the behavior they were written
+ * against.
  */
-export function mapListing(json: unknown): PlatformRecord[] {
-  const listing = Array.isArray(json) ? json[json.length - 1] : json;
+export function mapListing(
+  json: unknown,
+  capability: PlatformCapability = "comments",
+): PlatformRecord[] {
+  const listing = Array.isArray(json)
+    ? capability === "comments"
+      ? json[json.length - 1]
+      : json[0]
+    : json;
   const children = (listing as { data?: { children?: unknown } } | null)?.data?.children;
   if (!Array.isArray(children)) return [];
 
@@ -72,6 +87,9 @@ function hostOf(url: string): string | null {
 export const redditProvider: PlatformProvider = {
   id: "reddit",
   capabilities: ["posts", "search", "comments"],
+  // Reddit's public pages and `.json` endpoints need no auth, so the normal
+  // waterfall works — and covers the 404/429/5xx cases this provider nulls on.
+  shortCircuits: false,
 
   matches(url) {
     const h = hostOf(url);
@@ -99,7 +117,7 @@ export const redditProvider: PlatformProvider = {
     });
     if (!res.ok) return null;
 
-    const records = mapListing(await res.json());
+    const records = mapListing(await res.json(), req.capability);
     return { kind: req.capability, records, costUsd: 0, engine: "native" };
   },
 };
