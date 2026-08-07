@@ -212,9 +212,11 @@ function hostOf(url: string): string | null {
  * POST to an Apify actor and return its dataset items.
  *
  * A non-OK response is INAPPLICABLE (null) — the actor had nothing for this
- * input. A transport error THROWS, so classifyOutcome marks it a flake instead
- * of demoting the rung in capability memory. The old specialists.ts wrapped
- * everything in try/catch and returned null, which hid real breakage.
+ * input, so the caller skips this rung and climbs. A transport error THROWS:
+ * acquire() records a thrown rung as a skip, and the capability-memory recorder
+ * ignores skips, so a network blip cannot demote a rung that normally works.
+ * The old specialists.ts wrapped everything in try/catch and returned null,
+ * which hid real breakage.
  */
 async function runActor(
   actor: string,
