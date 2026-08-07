@@ -5,9 +5,38 @@ import { checkProviderShape, checkResultShape } from "../conformance.js";
 const okJson = (items: unknown): Response =>
   ({ ok: true, status: 200, json: async () => items }) as unknown as Response;
 
+const notOk = (status: number): Response =>
+  ({ ok: false, status, json: async () => [] }) as unknown as Response;
+
+/**
+ * The endpoint and parsed JSON body of a mocked fetch call. Asserting on these
+ * is what stops a wrong actor or a swapped request target (e.g. the activity
+ * URL instead of the bare profile URL) from passing silently.
+ */
+const callOf = (
+  f: { mock: { calls: unknown[][] } },
+  i = 0,
+): { endpoint: string; body: Record<string, unknown> } => {
+  const call = f.mock.calls[i];
+  if (!call) throw new Error(`fetch was not called ${i + 1} time(s)`);
+  const init = call[1] as RequestInit;
+  return {
+    endpoint: String(call[0]),
+    body: JSON.parse(String(init.body)) as Record<string, unknown>,
+  };
+};
+
+const ctx = (f: unknown) => ({ apifyToken: "T", fetch: f as typeof fetch });
+
 describe("linkedinProvider conformance", () => {
   it("satisfies the provider shape", () => {
     expect(checkProviderShape(linkedinProvider)).toEqual([]);
+  });
+
+  // Load-bearing order: registry.platformFetchHtml uses capabilities[0] as the
+  // proxy capability for a bare URL fetch, so a reorder changes behavior.
+  it("pins profile as the first capability", () => {
+    expect(linkedinProvider.capabilities[0]).toBe("profile");
   });
 });
 
@@ -18,9 +47,11 @@ describe("classifyLinkedin", () => {
     expect(classifyLinkedin("https://www.linkedin.com/company/acme/posts")?.kind).toBe(
       "company-posts",
     );
-    expect(
-      classifyLinkedin("https://www.linkedin.com/in/abrivus/recent-activity/all")?.kind,
-    ).toBe("profile-posts");
+    const activity = classifyLinkedin("https://www.linkedin.com/in/abrivus/recent-activity/all");
+    expect(activity?.kind).toBe("profile-posts");
+    expect(activity && activity.kind === "profile-posts" ? activity.baseProfileUrl : null).toBe(
+      "https://www.linkedin.com/in/abrivus",
+    );
   });
 
   it("does not over-match a hyphen-suffixed lookalike", () => {
@@ -100,5 +131,74 @@ describe("linkedinProvider.fetch", () => {
         { apifyToken: "T", fetch: f as unknown as typeof fetch },
       ),
     ).rejects.toThrow("ECONNRESET");
+  });
+
+  it("returns null (not a throw) when the actor responds non-OK", async () => {
+    const f = vi.fn().mockResolvedValue(notOk(500));
+    const r = await linkedinProvider.fetch(
+      { capability: "profile", url: "https://www.linkedin.com/in/ada" },
+      ctx(f),
+    );
+    expect(r).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to the request url when the actor returns an empty linkedinUrl", async () => {
+    const url = "https://www.linkedin.com/in/ada";
+    const f = vi.fn().mockResolvedValue(okJson([{ firstName: "Ada", linkedinUrl: "" }]));
+    const r = await linkedinProvider.fetch({ capability: "profile", url }, ctx(f));
+    expect(r!.records[0]!.id).toBe(url);
+    expect(checkResultShape(r!)).toEqual([]);
+  });
+});
+
+describe("linkedinProvider.fetch request bodies", () => {
+  it("posts {companies:[url]} to the company actor", async () => {
+    const url = "https://www.linkedin.com/company/acme";
+    const f = vi.fn().mockResolvedValue(okJson([{ name: "Acme", linkedinUrl: url }]));
+    const r = await linkedinProvider.fetch({ capability: "company", url }, ctx(f));
+
+    const { endpoint, body } = callOf(f);
+    expect(endpoint).toContain("/acts/harvestapi~linkedin-company/run-sync-get-dataset-items");
+    expect(body).toEqual({ companies: [url] });
+    expect(r!.kind).toBe("company");
+    expect(r!.engine).toBe("apify:harvestapi~linkedin-company");
+  });
+
+  it("posts {targetUrls:[url], maxPosts:20} to the company-posts actor", async () => {
+    const url = "https://www.linkedin.com/company/acme/posts";
+    const f = vi.fn().mockResolvedValue(okJson([{ text: "hello", url: "https://p/1" }]));
+    const r = await linkedinProvider.fetch({ capability: "posts", url }, ctx(f));
+
+    const { endpoint, body } = callOf(f);
+    expect(endpoint).toContain(
+      "/acts/harvestapi~linkedin-company-posts/run-sync-get-dataset-items",
+    );
+    expect(body).toEqual({ targetUrls: [url], maxPosts: 20 });
+    expect(r!.kind).toBe("posts");
+    expect(r!.engine).toBe("apify:harvestapi~linkedin-company-posts");
+  });
+
+  it("honors req.limit as maxPosts", async () => {
+    const url = "https://www.linkedin.com/company/acme/posts";
+    const f = vi.fn().mockResolvedValue(okJson([{ text: "hello", url: "https://p/1" }]));
+    await linkedinProvider.fetch({ capability: "posts", url, limit: 5 }, ctx(f));
+
+    expect(callOf(f).body).toEqual({ targetUrls: [url], maxPosts: 5 });
+  });
+
+  it("sends the BARE profile url to the profile-posts actor, not the activity url", async () => {
+    const activityUrl = "https://www.linkedin.com/in/ada/recent-activity/all";
+    const f = vi.fn().mockResolvedValue(okJson([{ text: "hello", url: "https://p/1" }]));
+    const r = await linkedinProvider.fetch({ capability: "posts", url: activityUrl }, ctx(f));
+
+    const { endpoint, body } = callOf(f);
+    expect(endpoint).toContain(
+      "/acts/harvestapi~linkedin-profile-posts/run-sync-get-dataset-items",
+    );
+    // The substitution a typo would silently break: baseProfileUrl, NOT req.url.
+    expect(body).toEqual({ targetUrls: ["https://www.linkedin.com/in/ada"], maxPosts: 20 });
+    expect(body.targetUrls).not.toContain(activityUrl);
+    expect(r!.engine).toBe("apify:harvestapi~linkedin-profile-posts");
   });
 });

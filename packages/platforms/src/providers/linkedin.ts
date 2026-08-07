@@ -284,8 +284,8 @@ export const linkedinProvider: PlatformProvider = {
           kind: "profile",
           records: [
             {
-              id: p.linkedinUrl ?? url,
-              url: p.linkedinUrl ?? url,
+              id: p.linkedinUrl || url,
+              url: p.linkedinUrl || url,
               fields: toFields(p as unknown as Record<string, unknown>),
             },
           ],
@@ -307,8 +307,8 @@ export const linkedinProvider: PlatformProvider = {
           kind: "company",
           records: [
             {
-              id: c.linkedinUrl ?? url,
-              url: c.linkedinUrl ?? url,
+              id: c.linkedinUrl || url,
+              url: c.linkedinUrl || url,
               fields: toFields(c as unknown as Record<string, unknown>),
             },
           ],
