@@ -20,9 +20,10 @@ import {
   type AcquireRecord,
   type AcquireOutcome,
 } from "@hypercrawl/core";
-// platformFetch/resolveProviderById/PROVIDERS are unused until Task 7 registers
-// the hypercrawl_platform tool; imported now so that task touches only the
-// registration block.
+// platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
+// (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
+// the URL-addressed acquire() ladder. They are NOT interchangeable: platformFetch
+// gates on an EXPLICIT caller capability, platformFetchDefault picks capabilities[0].
 import {
   platformFetch,
   platformFetchDefault,
@@ -527,6 +528,78 @@ export function createServer(deps: ServerDeps): McpServer {
     async () => {
       const count = (await deps.registry.listAll(deps.tenantId)).length;
       return { content: [{ type: "text" as const, text: `HyperCrawl ${deps.version} — ${count} site templates in registry.` }] };
+    },
+  );
+
+  // The DIRECTLY-ADDRESSED platform entry point. acquire() can only reach a provider
+  // through a URL, so URL-less capabilities (search, hashtags, handles) had no caller.
+  // Both failure paths name what IS available — a wrong call teaches the right one.
+  server.registerTool(
+    "hypercrawl_platform",
+    {
+      description:
+        "Extract STRUCTURED records from a supported platform by capability, without needing a URL. " +
+        "Use this for requests the acquire() ladder cannot route — searches, hashtags, handles — " +
+        "e.g. {platform:'reddit', capability:'search', input:{q:'...'}}. Returns " +
+        "{kind, records[], costUsd, engine}; `records` carries the platform's own structured " +
+        "fields (scores, engagement, timestamps), not rendered prose. Pass `url` instead of " +
+        "`input` to address a specific page.",
+      inputSchema: {
+        platform: z.string().describe("Provider id, e.g. 'reddit' | 'beehiiv' | 'linkedin'."),
+        capability: z
+          .enum(["profile", "posts", "search", "comments", "company", "followers"])
+          .describe("Which capability to invoke. Must be one the provider declares."),
+        input: z
+          .record(z.unknown())
+          .optional()
+          .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
+        url: z.string().url().optional().describe("Address a specific page instead of `input`."),
+        limit: z.number().int().positive().optional(),
+      },
+    },
+    async ({ platform, capability, input, url, limit }) => {
+      const provider = resolveProviderById(platform);
+      if (!provider) {
+        const available = PROVIDERS.map((p) => p.id).sort().join(", ");
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `hypercrawl_platform: no provider with id "${platform}". Available: ${available}.`,
+            },
+          ],
+        };
+      }
+      if (!provider.capabilities.includes(capability)) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `hypercrawl_platform: provider "${platform}" does not support "${capability}". ` +
+                `Supports: ${provider.capabilities.join(", ")}.`,
+            },
+          ],
+        };
+      }
+
+      const result = await platformFetch(
+        { capability, url, input: { ...input, platform }, limit },
+        { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN },
+      );
+      if (!result) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `hypercrawl_platform: "${platform}" returned no result for this request ` +
+                `(inapplicable input or unavailable credential).`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
 

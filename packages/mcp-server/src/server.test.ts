@@ -659,6 +659,42 @@ describe.skipIf(!RUN)("createServer", () => {
   });
 });
 
+// hypercrawl_platform — the DIRECTLY-ADDRESSED entry point. The acquire() ladder only
+// reaches a provider when handed a URL, so capabilities like `search` ("search Reddit for X"
+// has no URL) were unreachable. These assert the tool is registered and that BOTH failure
+// paths name what IS available, so a wrong call teaches the caller the right one.
+describe.skipIf(!RUN)("hypercrawl_platform", () => {
+  const deps = { fetchHtml: async () => "<html></html>", version: "0.0.0" };
+  const textOf = (res: Awaited<ReturnType<Client["callTool"]>>): string =>
+    (res.content as { type: string; text: string }[])[0]!.text;
+
+  it("is registered", async () => {
+    const client = await connectedClient(deps);
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toContain("hypercrawl_platform");
+  });
+
+  it("names the available providers when the platform is unknown", async () => {
+    const client = await connectedClient(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: { platform: "nosuchplatform", capability: "posts" },
+    });
+    expect(textOf(res)).toContain("no provider");
+    expect(textOf(res)).toContain("reddit");
+  });
+
+  it("names the supported capabilities when the capability is unsupported", async () => {
+    const client = await connectedClient(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: { platform: "beehiiv", capability: "followers" },
+    });
+    expect(textOf(res)).toContain("does not support");
+    expect(textOf(res)).toContain("posts");
+  });
+});
+
 // buildApplyConfig — the shared confirm-threading helper used by BOTH the hypercrawl_apply
 // MCP tool and the REST `POST /apply` route (Batch 5). Pure; no registry/container needed.
 // This is the load-bearing safety unit at the config-build layer: no caller surface may default
