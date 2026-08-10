@@ -54,6 +54,7 @@ import type { Page as PlaywrightPage } from "playwright";
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools } from "./browser-tools.js";
+import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -529,6 +530,16 @@ export function createServer(deps: ServerDeps): McpServer {
     maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
   });
   registerBrowserTools(server, browserSessions);
+
+  registerAnalyzeTools(server, {
+    fetchHtml: (u) => deps.fetchHtml(u),
+    // Registry exposes findByDomain (not the plan's listByDomain), returning
+    // Template[] whose `tools` is a direct field — there is no `.data` wrapper.
+    listTools: async (domain) => {
+      const templates = await deps.registry.findByDomain(deps.tenantId, domain);
+      return templates.flatMap((t) => t.tools ?? []) as unknown as StoredTool[];
+    },
+  });
 
   const sweepTimer = setInterval(() => {
     void browserSessions.sweep();
