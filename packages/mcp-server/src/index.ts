@@ -108,6 +108,15 @@ export interface ServerDeps {
   generate?: (input: { url: string; html: string }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
   /**
+   * Capture / inspect stored authenticated sessions. INJECTED rather than
+   * imported: the implementations live in `@hypercrawl/cli`'s session module,
+   * and the CLI already depends on this package — importing them here would
+   * close a dependency cycle. The CLI wires both at its createServer call,
+   * exactly as it wires getCookies. Unwired, the tools say so.
+   */
+  authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
+  authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /**
    * Run the autonomous browse-AND-act agent. Injectable for tests (a fake avoids
    * any network/browser); when omitted, a real model + Playwright driver + guard
    * are constructed and a chromium page is launched + torn down per call.
@@ -520,6 +529,27 @@ async function openBrowserSession(
   return { drivable, driver: createDriver(createPlaywrightDriverPage(raw)) };
 }
 
+/**
+ * Every open session pins a Chromium context, so they must be released when the
+ * process winds down.
+ *
+ * Tracked in ONE module-level set behind ONE beforeExit listener rather than a
+ * listener per server: a process hosts one server in production, but the test
+ * suite builds many, and a per-server listener trips Node's max-listeners
+ * warning at eleven — an unbounded accumulation on a process-global emitter.
+ */
+const shutdownStores = new Set<BrowserSessionStore>();
+let shutdownHookInstalled = false;
+
+function registerForShutdown(store: BrowserSessionStore): void {
+  shutdownStores.add(store);
+  if (shutdownHookInstalled) return;
+  shutdownHookInstalled = true;
+  process.once("beforeExit", () => {
+    for (const s of shutdownStores) void s.closeAll();
+  });
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
 
@@ -530,6 +560,54 @@ export function createServer(deps: ServerDeps): McpServer {
     maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
   });
   registerBrowserTools(server, browserSessions);
+
+  const AUTH_UNWIRED =
+    "auth is not wired on this server. The session store lives in the CLI, so this tool " +
+    "is available when the server is started via `hypercrawl serve`. Reporting this rather " +
+    "than an empty list, which would read as “no saved sessions”.";
+
+  server.registerTool(
+    "hypercrawl_auth_save",
+    {
+      description:
+        "Capture the current logged-in browser session for a domain and store it encrypted, " +
+        "so later headless crawls of that domain run authenticated. Requires the Chrome " +
+        "Collector extension to be connected.",
+      inputSchema: { domain: z.string().describe("Bare domain, e.g. linkedin.com") },
+    },
+    async ({ domain }) => {
+      if (!deps.authSave) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const result = await deps.authSave(domain);
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            { type: "text" as const, text: `hypercrawl_auth_save failed: ${(err as Error).message}` },
+          ],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_list",
+    {
+      description:
+        "List the domains with a stored authenticated session, and when each was saved.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!deps.authList) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      const entries = await deps.authList();
+      return { content: [{ type: "text" as const, text: JSON.stringify(entries, null, 2) }] };
+    },
+  );
 
   registerAnalyzeTools(server, {
     fetchHtml: (u) => deps.fetchHtml(u),
@@ -546,9 +624,7 @@ export function createServer(deps: ServerDeps): McpServer {
   }, 60_000);
   // unref so the sweep timer never keeps the process alive on its own.
   sweepTimer.unref();
-  process.once("beforeExit", () => {
-    void browserSessions.closeAll();
-  });
+  registerForShutdown(browserSessions);
   const acquireRunner = buildAcquireRunner(deps);
   // Stateful change tracking needs the DB; without one the seam stays absent and
   // crawl_site's track flag degrades loud (same gating as CapabilityMemory above).

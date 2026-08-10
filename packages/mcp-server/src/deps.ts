@@ -38,6 +38,8 @@ export interface BuildServerDepsOptions {
   generate?: ServerDeps["generate"];
   /** Provide a cookie source (the published server omits this; `serve` wires a bridge). */
   getCookies?: ServerDeps["getCookies"];
+  authSave?: ServerDeps["authSave"];
+  authList?: ServerDeps["authList"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
 }
@@ -92,6 +94,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     version: opts.version,
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
+    ...(opts.authSave ? { authSave: opts.authSave } : {}),
+    ...(opts.authList ? { authList: opts.authList } : {}),
     ...(opts.runAgent ? { runAgent: opts.runAgent } : {}),
   };
 }
