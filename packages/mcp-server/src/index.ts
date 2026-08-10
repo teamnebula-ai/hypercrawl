@@ -55,6 +55,7 @@ import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
+import { EventRing, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -116,6 +117,12 @@ export interface ServerDeps {
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /**
+   * Capability report backing hypercrawl_setup. Injected for the same reason as
+   * the auth pair: the report is built in @hypercrawl/cli, which depends on this
+   * package.
+   */
+  doctor?: () => Promise<string[]>;
   /**
    * Run the autonomous browse-AND-act agent. Injectable for tests (a fake avoids
    * any network/browser); when omitted, a real model + Playwright driver + guard
@@ -625,7 +632,25 @@ export function createServer(deps: ServerDeps): McpServer {
   // unref so the sweep timer never keeps the process alive on its own.
   sweepTimer.unref();
   registerForShutdown(browserSessions);
-  const acquireRunner = buildAcquireRunner(deps);
+  // Retain acquisition records so metrics/events/speed can report on them. The
+  // ring is fed by tapping the metric emission the acquire runner already does,
+  // so there is exactly one place records are produced.
+  const eventRing = new EventRing(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  const baseEmit =
+    deps.emitAcquireMetric ??
+    ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
+  const acquireRunner = buildAcquireRunner({
+    ...deps,
+    emitAcquireMetric: (r: AcquireRecord) => {
+      eventRing.push(r);
+      baseEmit(r);
+    },
+  });
+  registerOpsTools(server, {
+    ring: eventRing,
+    version: deps.version,
+    ...(deps.doctor ? { doctor: deps.doctor } : {}),
+  });
   // Stateful change tracking needs the DB; without one the seam stays absent and
   // crawl_site's track flag degrades loud (same gating as CapabilityMemory above).
   const snapshotStore = process.env.DATABASE_URL ? new SnapshotStore() : undefined;

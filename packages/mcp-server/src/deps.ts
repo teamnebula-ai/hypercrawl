@@ -40,6 +40,7 @@ export interface BuildServerDepsOptions {
   getCookies?: ServerDeps["getCookies"];
   authSave?: ServerDeps["authSave"];
   authList?: ServerDeps["authList"];
+  doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
 }
@@ -96,6 +97,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
     ...(opts.authSave ? { authSave: opts.authSave } : {}),
     ...(opts.authList ? { authList: opts.authList } : {}),
+    ...(opts.doctor ? { doctor: opts.doctor } : {}),
     ...(opts.runAgent ? { runAgent: opts.runAgent } : {}),
   };
 }

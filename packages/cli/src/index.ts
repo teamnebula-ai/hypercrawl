@@ -236,6 +236,8 @@ async function main(): Promise<void> {
           // depends on mcp-server, so the import would be a cycle).
           authSave: (domain: string) => authSave(process.env, domain),
           authList: () => authList(process.env),
+          // doctor() returns one blob; ops-tools wants lines.
+          doctor: async () => (await doctor(process.env)).split("\n"),
         }),
       );
       const serveOpts = buildServeOptions(process.env, {
