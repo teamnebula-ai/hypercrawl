@@ -23,6 +23,7 @@ import type {
   ToolCall,
   ToolSpec,
 } from "./types.js";
+import type { TabInfo } from "@hypercrawl/core";
 import { ALL_TOOL_TYPES, type ToolType } from "./tools.js";
 import { createHermesAgentModel } from "./model-hermes.js";
 
@@ -143,6 +144,22 @@ class FakeDriver implements PageDriver {
   async solveCaptcha(): Promise<DriverResult> {
     this.calls.push({ method: "solveCaptcha" });
     return { text: "no solvable captcha detected on this page" };
+  }
+  async select(): Promise<DriverResult> {
+    this.calls.push({ method: "select" });
+    return { ok: false, error: "not implemented in fake" };
+  }
+  async download(): Promise<DriverResult> {
+    this.calls.push({ method: "download" });
+    return { ok: false, error: "not implemented in fake" };
+  }
+  async listTabs(): Promise<TabInfo[]> {
+    this.calls.push({ method: "listTabs" });
+    return [];
+  }
+  async closeTab(): Promise<DriverResult> {
+    this.calls.push({ method: "closeTab" });
+    return { ok: false, error: "not implemented in fake" };
   }
   currentUrl(): string {
     return this.url;

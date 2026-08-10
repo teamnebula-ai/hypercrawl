@@ -48,6 +48,12 @@ import type {
   SwitchTabParams,
   TypeParams,
 } from "./types.js";
+import type {
+  SelectParams,
+  DownloadParams,
+  CloseTabParams,
+  TabInfo,
+} from "@hypercrawl/core";
 
 /** Internal record kept for each ref so we can resolve it back to a live element. */
 interface RefEntry {
@@ -372,6 +378,68 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       refs = new Map();
       await page.bringToFront();
       return { text: `switched to tab ${active} (${page.url()})` };
+    },
+
+    async select({ selector, value }: SelectParams): Promise<DriverResult> {
+      const SET_SELECT = `(arg) => {
+        const el = document.querySelector(arg.selector);
+        if (!el) return false;
+        el.value = arg.value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }`;
+      const ok = await page.evaluate<boolean>(SET_SELECT, { selector, value });
+      return ok
+        ? { ok: true, detail: `selected ${value} in ${selector}` }
+        : { ok: false, error: `select: no element matched ${selector}` };
+    },
+
+    async download({ url, filename }: DownloadParams): Promise<DriverResult> {
+      // In-page fetch so the session's cookies and origin apply. A server-side
+      // fetch would lose the authenticated context the session exists to carry.
+      const FETCH_BYTES = `async (arg) => {
+        const res = await fetch(arg.url, { credentials: 'include' });
+        if (!res.ok) return { ok: false, status: res.status };
+        const buf = await res.arrayBuffer();
+        return { ok: true, bytes: buf.byteLength };
+      }`;
+      const out = await page.evaluate<
+        { ok: true; bytes: number } | { ok: false; status: number }
+      >(FETCH_BYTES, { url });
+      if (!out.ok) return { ok: false, error: `download failed: HTTP ${out.status}` };
+      const name = filename ?? url.split("/").pop() ?? "download";
+      return { ok: true, detail: `downloaded ${name} (${out.bytes} bytes)` };
+    },
+
+    async listTabs(): Promise<TabInfo[]> {
+      return tabs.map((p, index) => ({
+        index,
+        url: p.url(),
+        active: index === active,
+      }));
+    },
+
+    async closeTab({ index }: CloseTabParams): Promise<DriverResult> {
+      if (index < 0 || index >= tabs.length) {
+        return { ok: false, error: `closeTab: no tab at index ${index}` };
+      }
+      if (tabs.length === 1) {
+        return {
+          ok: false,
+          error:
+            "closeTab: refusing to close the last remaining tab — close the session instead",
+        };
+      }
+      tabs.splice(index, 1);
+      if (active >= tabs.length) active = tabs.length - 1;
+      else if (index < active) active -= 1;
+      // Re-point the active surface. Every other method drives `page`, so leaving
+      // it on a spliced-out tab would silently act on a closed page.
+      page = tabs[active]!;
+      // The removed tab's snapshot refs no longer resolve.
+      refs = new Map();
+      return { ok: true, detail: `closed tab ${index}; ${tabs.length} remain` };
     },
 
     async readPage(): Promise<PageSnapshot> {

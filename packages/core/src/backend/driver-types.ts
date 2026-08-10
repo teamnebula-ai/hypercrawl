@@ -69,6 +69,31 @@ export type MouseButton = "left" | "right" | "middle";
  * never resolves refs/selectors — it only drives raw mouse/keyboard coordinates —
  * so no `DriverHandle` changes are needed here.
  */
+export interface SelectParams {
+  /** CSS selector for the <select> element. */
+  selector: string;
+  /** The option value to choose. */
+  value: string;
+}
+
+export interface DownloadParams {
+  /** Absolute URL to fetch. Runs in-page so the session's cookies apply. */
+  url: string;
+  /** Suggested filename. Defaults to the URL's last path segment. */
+  filename?: string;
+}
+
+export interface CloseTabParams {
+  /** Zero-based tab index, in open order. */
+  index: number;
+}
+
+export interface TabInfo {
+  index: number;
+  url: string;
+  active: boolean;
+}
+
 export interface DriverPage {
   /** Current URL of the active page (sync, like Playwright's `page.url()`). */
   url(): string;
