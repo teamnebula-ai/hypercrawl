@@ -15,6 +15,7 @@ import {
   openRecordingSession,
   type BackendId,
   type DrivablePageOptions,
+  type DrivablePage,
   type CrawlAction,
   type CapturedRequest,
   type RungResult,
@@ -51,6 +52,8 @@ import {
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
 import type { Page as PuppeteerPage } from "puppeteer";
+import { BrowserSessionStore } from "./browser-sessions.js";
+import { registerBrowserTools } from "./browser-tools.js";
 import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -494,8 +497,47 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   };
 }
 
+/**
+ * Open a live page and wrap it in the backend-neutral driver.
+ *
+ * The `DrivablePage.page` field is the ENGINE surface, not a `DriverPage` — it has
+ * no `resolve`/`evaluate`/`mouseClick`. So it must go through the matching
+ * `create*DriverPage` adapter before `createDriver`, exactly as the agent and
+ * execute-application paths above do. Handing `drivable.page` straight to
+ * `createDriver` typechecks only behind a cast and then fails on the first
+ * primitive at runtime.
+ */
+async function openBrowserSession(
+  opts: DrivablePageOptions,
+): Promise<{ drivable: DrivablePage; driver: PageDriver }> {
+  const drivable = await withDrivablePage(opts);
+  if (opts.backend === "puppeteer") {
+    const raw = drivable.page as unknown as PuppeteerPage;
+    return { drivable, driver: createDriver(createPuppeteerDriverPage(raw)) };
+  }
+  const raw = drivable.page as unknown as PlaywrightPage;
+  return { drivable, driver: createDriver(createPlaywrightDriverPage(raw)) };
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
+
+  // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
+  // idle-swept so an abandoned session cannot hold a Chromium context forever.
+  const browserSessions = new BrowserSessionStore({
+    open: openBrowserSession,
+    maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
+  });
+  registerBrowserTools(server, browserSessions);
+
+  const sweepTimer = setInterval(() => {
+    void browserSessions.sweep();
+  }, 60_000);
+  // unref so the sweep timer never keeps the process alive on its own.
+  sweepTimer.unref();
+  process.once("beforeExit", () => {
+    void browserSessions.closeAll();
+  });
   const acquireRunner = buildAcquireRunner(deps);
   // Stateful change tracking needs the DB; without one the seam stays absent and
   // crawl_site's track flag degrades loud (same gating as CapabilityMemory above).
