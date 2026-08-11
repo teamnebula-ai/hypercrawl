@@ -6,6 +6,19 @@ auth cookies on-demand from a real logged-in browser. Internal NEB tool — work
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+### Which capabilities need a database
+
+Three capabilities are gated on `DATABASE_URL` and degrade to "not configured" without it: the
+learned-template registry, capability memory (the `acquire()` ladder's per-domain tier stats), and
+stateful change tracking (`track=true`). Everything else — one-shot acquisition, discovery, search,
+stateless `previousHashes` tracking, and the browser session tools — runs with no database at all.
+
+Provisioning that database for the GCP deploy is specified in
+[`docs/superpowers/specs/2026-08-11-hypercrawl-postgres-provisioning-design.md`](docs/superpowers/specs/2026-08-11-hypercrawl-postgres-provisioning-design.md).
+Note that a fresh database needs `rls_bootstrap.sql` applied **before** the generated migration (the
+migration's `CREATE POLICY` statements reference a role the bootstrap creates) and again after it;
+the order printed by `apply-rls.ts` predates that finding.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
