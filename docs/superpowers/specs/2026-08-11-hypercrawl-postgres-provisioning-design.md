@@ -70,13 +70,17 @@ early because its target columns do not exist yet; the second pass applies the c
 **Resolution:** make the double pass the documented, scripted order, and say why in
 `apply-rls.ts` and the runbook.
 
-### 2. `BYPASSRLS` is not grantable on Cloud SQL
+### 2. `BYPASSRLS` is expected to be refused on Cloud SQL
 
 `rls_bootstrap.sql` creates `hypercrawl_service` with `NOLOGIN BYPASSRLS`. Setting that attribute
 requires a true superuser. Cloud SQL's `postgres` user is a member of `cloudsqlsuperuser` and is
-not a true superuser, so the statement is expected to fail. The test suite never caught this
-because testcontainers hands out a real superuser — `test-helpers.ts` says so directly: *"BYPASSRLS
-== superuser here."*
+not a true superuser, so the statement is expected to fail — **expected, not yet measured**; the
+instance to test against does not exist yet, and confirming it is an open item below. The design
+holds either way, because the resolution removes the dependency on the attribute rather than
+working around a specific error.
+
+The test suite could not have caught this in any case, because testcontainers hands out a real
+superuser — `test-helpers.ts` says so directly: *"BYPASSRLS == superuser here."*
 
 The schema makes the attribute unnecessary. RLS is `ENABLE`, never `FORCE`, and every policy targets
 `hypercrawl_app` alone. A table **owner** therefore bypasses RLS for free. Connecting the service as
