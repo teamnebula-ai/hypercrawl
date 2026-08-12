@@ -1,0 +1,27 @@
+# Scraped output NEVER belongs in the repo — it is third-party contact data.
+output/
+data/
+*.csv
+*.jsonl
+scraped/
+members/
+contacts/
+
+# Credentials
+.env
+.env.local
+*credentials*.json
+*client_secret*.json
+token.json
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# OS / editor
+.DS_Store
