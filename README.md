@@ -37,6 +37,7 @@ if result:
 - **Local fallback** - If Drive fails, saves to `/tmp/hypercrawl_*.txt`
 - **Smart email filtering** - Filters out asset files, junk domains, noreply addresses
 - **Pagination support** - Scrapes multiple pages of member data
+<<<<<<< HEAD
 - **Respects robots.txt** - Checked before every request, on by default
 - **Configurable rate limiting** - Default 2s between requests; a site's own `Crawl-delay` wins when it is longer
 
@@ -73,6 +74,9 @@ configured 1s, you get 7s. If you configured 20s, you keep 20s.
 
 A refused URL raises `RobotsDisallowed`, which is a distinct exception type so a
 crawl summary can count "the site said no" separately from "the request failed".
+=======
+- **Rate limiting built-in** - 2 second delays between requests
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 
 ## Installation
 
@@ -109,12 +113,20 @@ LOG_LEVEL=INFO
 
 ## How It Works
 
+<<<<<<< HEAD
 1. **Check robots.txt** - Fetched once per origin and cached; a disallowed URL is never requested
 2. **Fetch Members Page** - Gets public `/community/members` page from target site, throttled
 3. **Extract Emails** - Uses smart regex to find valid emails (filters out assets/junk)
 4. **Pagination** - Scrapes multiple pages (configurable, default: 5)
 5. **Google Drive Save** - Auto-syncs to shawn@teamnebula.ai's Drive in `hypercrawl` folder
 6. **Local Fallback** - If Drive fails, saves to `/tmp/hypercrawl_*.txt`
+=======
+1. **Fetch Members Page** - Gets public `/community/members` page from target site
+2. **Extract Emails** - Uses smart regex to find valid emails (filters out assets/junk)
+3. **Pagination** - Scrapes multiple pages (configurable, default: 5)
+4. **Google Drive Save** - Auto-syncs to shawn@teamnebula.ai's Drive in `hypercrawl` folder
+5. **Local Fallback** - If Drive fails, saves to `/tmp/hypercrawl_*.txt`
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 
 ## Output Files
 
@@ -180,6 +192,7 @@ If not set up, configure via Composio or create manually.
 
 ```python
 CommunityScraper(
+<<<<<<< HEAD
     domain: str = "lumatech.com",        # Target site
     name: str = "hypercrawl",            # Scraper name
     user_agent: str = None,              # Custom user agent
@@ -192,6 +205,14 @@ Inherited from `BaseScraper`:
 - `polite_get(client, url, **kwargs)` - robots check, then throttle, then fetch. Use this rather than calling `client.get` directly, or a new call site silently skips both.
 - `ensure_allowed(url)` - raises `RobotsDisallowed` if robots.txt forbids the URL
 
+=======
+    domain: str = "lumatech.com",      # Target site
+    name: str = "hypercrawl",          # Scraper name
+    user_agent: str = None,            # Custom user agent
+)
+```
+
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 **Methods:**
 - `scrape(page=1)` - Scrape a single page (returns ScrapedItem)
 - `scrape_with_drive_save(max_pages=5)` - Full scrape with Drive sync
@@ -212,6 +233,7 @@ GoogleDriveStorage(
 ## Testing
 
 ```bash
+<<<<<<< HEAD
 pytest                      # whole suite
 pytest tests/test_robots.py # robots.txt + rate limiting
 ```
@@ -228,6 +250,20 @@ directory and break from the other.
 ## Notes
 
 - **Rate Limiting**: 2s default between requests, configurable per scraper; a longer `Crawl-delay` from the site overrides it
+=======
+# Test import and initialization
+python3 -c "
+from services.hypercrawl_scraper import CommunityScraper
+scraper = CommunityScraper(domain='lumatech.com')
+print(f'Initialized for: {scraper.domain}')
+print(f'Drive account: {scraper.drive_storage.account_email}')
+"
+```
+
+## Notes
+
+- **Rate Limiting**: 2-second delays between requests to respect site limits
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 - **No Authentication Required**: Works with public pages only
 - **Smart Email Filtering**: Filters out assets, junk domains, noreply addresses  
 - **Pagination Safety**: Stops at first empty page to avoid infinite loops

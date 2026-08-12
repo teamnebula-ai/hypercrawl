@@ -9,7 +9,11 @@ from pathlib import Path
 
 import httpx
 
+<<<<<<< HEAD
 from .base import BaseScraper, ScrapedItem
+=======
+from hypercrawl.services.base import BaseScraper, ScrapedItem
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +34,7 @@ class CommunityScraper(BaseScraper):
         name: str = "community",
         api_key: Optional[str] = None,
         user_agent: str = None,
+<<<<<<< HEAD
         rate_limit_seconds: float = 2.0,
         respect_robots: bool = True,
     ):
@@ -41,6 +46,17 @@ class CommunityScraper(BaseScraper):
         )
         self.domain = domain
         self.api_key = api_key
+=======
+    ):
+        super().__init__(name=name)
+        self.domain = domain
+        self.api_key = api_key
+        self.user_agent = user_agent or self._get_default_user_agent()
+
+        # Rate limiting
+        self.last_request_time = 0
+        self.RATE_LIMIT_DELAY = 2  # seconds between requests
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
         
     def _get_default_user_agent(self) -> str:
         """Get a default user agent that won't trigger blocks."""
@@ -50,6 +66,16 @@ class CommunityScraper(BaseScraper):
             "Safari/537.36"
         )
     
+<<<<<<< HEAD
+=======
+    def _rate_limit(self):
+        """Enforce delay between requests."""
+        elapsed = time.time() - self.last_request_time
+        if elapsed < self.RATE_LIMIT_DELAY:
+            time.sleep(self.RATE_LIMIT_DELAY - elapsed)
+        self.last_request_time = time.time()
+    
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     def _extract_emails(self, text: str) -> list[str]:
         """Extract email addresses from text using multiple patterns."""
         emails = []
@@ -70,13 +96,23 @@ class CommunityScraper(BaseScraper):
     
     def scrape(self) -> ScrapedItem | list[ScrapedItem]:
         """Scrape community members and extract emails."""
+<<<<<<< HEAD
+=======
+        self._rate_limit()
+        
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
         url = f"https://{self.domain}/community/members"
         session = httpx.Client(headers={"User-Agent": self.user_agent})
         
         try:
+<<<<<<< HEAD
             # polite_get checks robots.txt, honours any Crawl-delay, then throttles.
             response = self.polite_get(
                 session,
+=======
+            # Attempt to fetch the page
+            response = session.get(
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
                 url,
                 timeout=30,
                 follow_redirects=True,
@@ -88,6 +124,11 @@ class CommunityScraper(BaseScraper):
                 }
             )
             
+<<<<<<< HEAD
+=======
+            self._rate_limit()
+            
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
             if response.status_code == 200:
                 # Save HTML for debugging/inspection
                 html_path = Path("/tmp/community_scrape_" + str(time.time()) + ".html")

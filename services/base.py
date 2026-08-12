@@ -6,19 +6,25 @@ from abc import ABC, abstractmethod
 from typing import Generic, TypeVar
 from dataclasses import dataclass, field
 
+<<<<<<< HEAD
 from .email_utils import RateLimiter
 from .robots import RobotsDisallowed, RobotsPolicy
 
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 T = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
+<<<<<<< HEAD
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 DEFAULT_RATE_LIMIT_SECONDS = 2.0
 
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 
 @dataclass
 class ScrapedItem(Generic[T]):
@@ -29,6 +35,7 @@ class ScrapedItem(Generic[T]):
 
 
 class BaseScraper(ABC):
+<<<<<<< HEAD
     """Base class for all scrapers in Hypercrawl.
 
     Carries the two politeness capabilities every scraper needs, so a new site
@@ -94,11 +101,22 @@ class BaseScraper(ABC):
 
     # -- contract ----------------------------------------------------------
 
+=======
+    """Base class for all scrapers in Hypercrawl."""
+    
+    def __init__(self, name: str = "base"):
+        self.name = name
+    
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     @abstractmethod
     def scrape(self) -> ScrapedItem | list[ScrapedItem]:
         """Perform scraping and return content."""
         pass
+<<<<<<< HEAD
 
+=======
+    
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     def __call__(self) -> ScrapedItem | list[ScrapedItem]:
         """Convenience method to call the scrape function."""
         return self.scrape()

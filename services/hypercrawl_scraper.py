@@ -8,8 +8,13 @@ from datetime import datetime
 
 import httpx
 
+<<<<<<< HEAD
 from .base import ScrapedItem, BaseScraper
 from .google_drive import GoogleDriveStorage
+=======
+from services.base import ScrapedItem, BaseScraper
+from services.google_drive import GoogleDriveStorage
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +33,18 @@ class CommunitySite:
 class CommunityScraper(BaseScraper):
     """Scrapes public community sites for member emails and saves to Google Drive."""
 
+<<<<<<< HEAD
     def __init__(self, domain: str, name: str = "hypercrawl", user_agent: str = None,
                  rate_limit_seconds: float = 2.0, respect_robots: bool = True):
         super().__init__(name=name, rate_limit_seconds=rate_limit_seconds,
                          respect_robots=respect_robots,
                          user_agent=user_agent or self._get_default_user_agent())
+=======
+    def __init__(self, domain: str, name: str = "hypercrawl", user_agent: str = None):
+        super().__init__(name=name)
+        self.domain = domain
+        self.user_agent = user_agent
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
         self.site = CommunitySite(domain=domain)
         self.drive_storage = GoogleDriveStorage(
             account_email=os.environ.get("GOOGLE_ACCOUNT", 
@@ -45,6 +57,13 @@ class CommunityScraper(BaseScraper):
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/131.0.0.0 Safari/537.36")
 
+<<<<<<< HEAD
+=======
+    def _rate_limit(self):
+        """Enforce delay between requests."""
+        time.sleep(2)
+
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     def extract_emails_from_text(self, text: str) -> list[str]:
         """Extract valid emails from text using smart filtering."""
         EMAIL_RE = regex.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -70,6 +89,10 @@ class CommunityScraper(BaseScraper):
 
     def scrape(self, page: int = 1) -> ScrapedItem | None:
         """Scrape a single page of public community sites for member emails."""
+<<<<<<< HEAD
+=======
+        self._rate_limit()
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
         url = f"https://{self.domain}/community/members"
         params = {"page": page} if page > 1 else None
         
@@ -81,9 +104,14 @@ class CommunityScraper(BaseScraper):
         })
 
         try:
+<<<<<<< HEAD
             # polite_get checks robots.txt, honours any Crawl-delay, then throttles.
             response = self.polite_get(session, url, params=params, timeout=30,
                                        follow_redirects=True)
+=======
+            response = session.get(url, params=params, timeout=30, follow_redirects=True)
+            self._rate_limit()
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 
             if response.status_code == 200:
                 html_path = Path(f"/tmp/hypercrawl_scrape_{self.domain}_{page}.html")
