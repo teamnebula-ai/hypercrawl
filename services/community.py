@@ -10,7 +10,11 @@ from pathlib import Path
 import httpx
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 from .base import BaseScraper, ScrapedItem
+=======
+from hypercrawl.services.base import BaseScraper, ScrapedItem
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 from hypercrawl.services.base import BaseScraper, ScrapedItem
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
@@ -35,6 +39,7 @@ class CommunityScraper(BaseScraper):
         api_key: Optional[str] = None,
         user_agent: str = None,
 <<<<<<< HEAD
+<<<<<<< HEAD
         rate_limit_seconds: float = 2.0,
         respect_robots: bool = True,
     ):
@@ -47,6 +52,8 @@ class CommunityScraper(BaseScraper):
         self.domain = domain
         self.api_key = api_key
 =======
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     ):
         super().__init__(name=name)
         self.domain = domain
@@ -56,6 +63,9 @@ class CommunityScraper(BaseScraper):
         # Rate limiting
         self.last_request_time = 0
         self.RATE_LIMIT_DELAY = 2  # seconds between requests
+<<<<<<< HEAD
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
         
     def _get_default_user_agent(self) -> str:
@@ -67,7 +77,10 @@ class CommunityScraper(BaseScraper):
         )
     
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     def _rate_limit(self):
         """Enforce delay between requests."""
         elapsed = time.time() - self.last_request_time
@@ -75,6 +88,9 @@ class CommunityScraper(BaseScraper):
             time.sleep(self.RATE_LIMIT_DELAY - elapsed)
         self.last_request_time = time.time()
     
+<<<<<<< HEAD
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
     def _extract_emails(self, text: str) -> list[str]:
         """Extract email addresses from text using multiple patterns."""
@@ -97,6 +113,11 @@ class CommunityScraper(BaseScraper):
     def scrape(self) -> ScrapedItem | list[ScrapedItem]:
         """Scrape community members and extract emails."""
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+        self._rate_limit()
+        
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
         self._rate_limit()
         
@@ -106,9 +127,14 @@ class CommunityScraper(BaseScraper):
         
         try:
 <<<<<<< HEAD
+<<<<<<< HEAD
             # polite_get checks robots.txt, honours any Crawl-delay, then throttles.
             response = self.polite_get(
                 session,
+=======
+            # Attempt to fetch the page
+            response = session.get(
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
             # Attempt to fetch the page
             response = session.get(
@@ -125,6 +151,11 @@ class CommunityScraper(BaseScraper):
             )
             
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+            self._rate_limit()
+            
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
             self._rate_limit()
             

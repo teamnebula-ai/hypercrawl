@@ -26,6 +26,7 @@ venv/
 # OS / editor
 .DS_Store
 <<<<<<< HEAD
+<<<<<<< HEAD
 # Claude Harness - Ephemeral/Per-Session State
 .claude-harness/sessions/
 .claude-harness/memory/compaction-backups/
@@ -35,5 +36,7 @@ venv/
 
 # Claude Harness (session scratch)
 .claude-harness/
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
