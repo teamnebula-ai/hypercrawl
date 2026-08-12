@@ -8,9 +8,12 @@ from dataclasses import dataclass, field
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from .email_utils import RateLimiter
 from .robots import RobotsDisallowed, RobotsPolicy
 
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
@@ -21,12 +24,15 @@ logger = logging.getLogger(__name__)
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 DEFAULT_RATE_LIMIT_SECONDS = 2.0
 
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
@@ -41,6 +47,7 @@ class ScrapedItem(Generic[T]):
 
 
 class BaseScraper(ABC):
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
     """Base class for all scrapers in Hypercrawl.
@@ -111,12 +118,17 @@ class BaseScraper(ABC):
 =======
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     """Base class for all scrapers in Hypercrawl."""
     
     def __init__(self, name: str = "base"):
         self.name = name
     
 <<<<<<< HEAD
+<<<<<<< HEAD
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
@@ -126,7 +138,11 @@ class BaseScraper(ABC):
         pass
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 
+=======
+    
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
     
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)

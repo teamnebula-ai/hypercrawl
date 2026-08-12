@@ -11,7 +11,11 @@ import httpx
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from .base import BaseScraper, ScrapedItem
+=======
+from hypercrawl.services.base import BaseScraper, ScrapedItem
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 from hypercrawl.services.base import BaseScraper, ScrapedItem
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
@@ -40,6 +44,7 @@ class CommunityScraper(BaseScraper):
         user_agent: str = None,
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         rate_limit_seconds: float = 2.0,
         respect_robots: bool = True,
     ):
@@ -54,6 +59,8 @@ class CommunityScraper(BaseScraper):
 =======
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
     ):
         super().__init__(name=name)
         self.domain = domain
@@ -64,6 +71,9 @@ class CommunityScraper(BaseScraper):
         self.last_request_time = 0
         self.RATE_LIMIT_DELAY = 2  # seconds between requests
 <<<<<<< HEAD
+<<<<<<< HEAD
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
@@ -78,7 +88,10 @@ class CommunityScraper(BaseScraper):
     
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
     def _rate_limit(self):
@@ -89,6 +102,9 @@ class CommunityScraper(BaseScraper):
         self.last_request_time = time.time()
     
 <<<<<<< HEAD
+<<<<<<< HEAD
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
+=======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
 >>>>>>> c9c4f08 (chore: put the community scraper under version control)
@@ -114,6 +130,11 @@ class CommunityScraper(BaseScraper):
         """Scrape community members and extract emails."""
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+        self._rate_limit()
+        
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
         self._rate_limit()
         
@@ -128,9 +149,14 @@ class CommunityScraper(BaseScraper):
         try:
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             # polite_get checks robots.txt, honours any Crawl-delay, then throttles.
             response = self.polite_get(
                 session,
+=======
+            # Attempt to fetch the page
+            response = session.get(
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
             # Attempt to fetch the page
             response = session.get(
@@ -152,6 +178,11 @@ class CommunityScraper(BaseScraper):
             
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+            self._rate_limit()
+            
+>>>>>>> c9c4f08 (chore: put the community scraper under version control)
 =======
             self._rate_limit()
             
