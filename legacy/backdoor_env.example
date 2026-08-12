@@ -1,0 +1,35 @@
+# ========================================
+# Backdoor Provider Configuration
+# ========================================
+PROVIDER_BASE_URL=https://api.deepseek.com/v1
+PROVIDER_API_KEY=your-api-key-here
+PROVIDER_MODEL=deepseek-chat
+
+# ========================================
+# Hypercrawl - Community Site Scraping
+# ========================================
+
+# Enable community site scraping
+LUMA_SITE_ENABLED=true
+
+# Target community site domain (any site with a /community/members page)
+COMMUNITY_SITE=lumatech.com
+
+# Google Drive Integration for storing scraped emails
+GOOGLE_ACCOUNT=shawn@teamnebula.ai
+TMN_GOOGLE_ACCOUNT=shawn@teamnebula.ai
+
+# Optional: Specify paths if they differ from defaults
+# GOOGLE_TOKEN_PATH=~/.local/share/hermes/google_token.json
+# HERMES_HOME=~/.local/share/hermes
+
+# ========================================
+# Logging
+# ========================================
+LOG_LEVEL=INFO
+
+# ========================================
+# Backdoor Settings
+# ========================================
+PROXY_HOST=127.0.0.1
+PROXY_PORT=8082
