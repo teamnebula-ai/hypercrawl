@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from hypercrawl.services.base import BaseScraper, ScrapedItem
+from .base import BaseScraper, ScrapedItem
 
 logger = logging.getLogger(__name__)
 
@@ -30,15 +30,17 @@ class CommunityScraper(BaseScraper):
         name: str = "community",
         api_key: Optional[str] = None,
         user_agent: str = None,
+        rate_limit_seconds: float = 2.0,
+        respect_robots: bool = True,
     ):
-        super().__init__(name=name)
+        super().__init__(
+            name=name,
+            rate_limit_seconds=rate_limit_seconds,
+            respect_robots=respect_robots,
+            user_agent=user_agent or self._get_default_user_agent(),
+        )
         self.domain = domain
         self.api_key = api_key
-        self.user_agent = user_agent or self._get_default_user_agent()
-
-        # Rate limiting
-        self.last_request_time = 0
-        self.RATE_LIMIT_DELAY = 2  # seconds between requests
         
     def _get_default_user_agent(self) -> str:
         """Get a default user agent that won't trigger blocks."""
@@ -47,13 +49,6 @@ class CommunityScraper(BaseScraper):
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 "
             "Safari/537.36"
         )
-    
-    def _rate_limit(self):
-        """Enforce delay between requests."""
-        elapsed = time.time() - self.last_request_time
-        if elapsed < self.RATE_LIMIT_DELAY:
-            time.sleep(self.RATE_LIMIT_DELAY - elapsed)
-        self.last_request_time = time.time()
     
     def _extract_emails(self, text: str) -> list[str]:
         """Extract email addresses from text using multiple patterns."""
@@ -75,14 +70,13 @@ class CommunityScraper(BaseScraper):
     
     def scrape(self) -> ScrapedItem | list[ScrapedItem]:
         """Scrape community members and extract emails."""
-        self._rate_limit()
-        
         url = f"https://{self.domain}/community/members"
         session = httpx.Client(headers={"User-Agent": self.user_agent})
         
         try:
-            # Attempt to fetch the page
-            response = session.get(
+            # polite_get checks robots.txt, honours any Crawl-delay, then throttles.
+            response = self.polite_get(
+                session,
                 url,
                 timeout=30,
                 follow_redirects=True,
@@ -93,8 +87,6 @@ class CommunityScraper(BaseScraper):
                     "Pragma": "no-cache",
                 }
             )
-            
-            self._rate_limit()
             
             if response.status_code == 200:
                 # Save HTML for debugging/inspection

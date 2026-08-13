@@ -37,7 +37,42 @@ if result:
 - **Local fallback** - If Drive fails, saves to `/tmp/hypercrawl_*.txt`
 - **Smart email filtering** - Filters out asset files, junk domains, noreply addresses
 - **Pagination support** - Scrapes multiple pages of member data
-- **Rate limiting built-in** - 2 second delays between requests
+- **Respects robots.txt** - Checked before every request, on by default
+- **Configurable rate limiting** - Default 2s between requests; a site's own `Crawl-delay` wins when it is longer
+
+## Crawling politely
+
+Both behaviours live on `BaseScraper`, so every scraper inherits them rather than
+reimplementing them:
+
+| Argument | Default | Effect |
+|---|---|---|
+| `respect_robots` | `True` | Check `robots.txt` before each fetch |
+| `rate_limit_seconds` | `2.0` | Minimum gap between requests |
+
+```python
+# The defaults are the polite configuration — you get them for free.
+CommunityScraper(domain="example.com")
+
+# Slow down for a fragile site.
+CommunityScraper(domain="example.com", rate_limit_seconds=10)
+
+# Skip robots.txt. Only for sites you control; it logs a warning.
+CommunityScraper(domain="example.com", respect_robots=False)
+```
+
+Two rules worth knowing before you rely on this:
+
+**Unreadable `robots.txt` fails closed.** A 404 means the site published no rules,
+so everything is allowed. A 500, a timeout, or a DNS failure means we do not *know*
+the rules, and the safe reading of "I could not ask" is "do not crawl". Pausing
+costs a missed run; guessing wrong means hammering a site that told you not to.
+
+**`Crawl-delay` raises the floor, never lowers it.** If a site asks for 7s and you
+configured 1s, you get 7s. If you configured 20s, you keep 20s.
+
+A refused URL raises `RobotsDisallowed`, which is a distinct exception type so a
+crawl summary can count "the site said no" separately from "the request failed".
 
 ## Installation
 
@@ -74,11 +109,12 @@ LOG_LEVEL=INFO
 
 ## How It Works
 
-1. **Fetch Members Page** - Gets public `/community/members` page from target site
-2. **Extract Emails** - Uses smart regex to find valid emails (filters out assets/junk)
-3. **Pagination** - Scrapes multiple pages (configurable, default: 5)
-4. **Google Drive Save** - Auto-syncs to shawn@teamnebula.ai's Drive in `hypercrawl` folder
-5. **Local Fallback** - If Drive fails, saves to `/tmp/hypercrawl_*.txt`
+1. **Check robots.txt** - Fetched once per origin and cached; a disallowed URL is never requested
+2. **Fetch Members Page** - Gets public `/community/members` page from target site, throttled
+3. **Extract Emails** - Uses smart regex to find valid emails (filters out assets/junk)
+4. **Pagination** - Scrapes multiple pages (configurable, default: 5)
+5. **Google Drive Save** - Auto-syncs to shawn@teamnebula.ai's Drive in `hypercrawl` folder
+6. **Local Fallback** - If Drive fails, saves to `/tmp/hypercrawl_*.txt`
 
 ## Output Files
 
@@ -144,11 +180,17 @@ If not set up, configure via Composio or create manually.
 
 ```python
 CommunityScraper(
-    domain: str = "lumatech.com",      # Target site
-    name: str = "hypercrawl",          # Scraper name
-    user_agent: str = None,            # Custom user agent
+    domain: str = "lumatech.com",        # Target site
+    name: str = "hypercrawl",            # Scraper name
+    user_agent: str = None,              # Custom user agent
+    rate_limit_seconds: float = 2.0,     # Minimum gap between requests
+    respect_robots: bool = True,         # Check robots.txt before each fetch
 )
 ```
+
+Inherited from `BaseScraper`:
+- `polite_get(client, url, **kwargs)` - robots check, then throttle, then fetch. Use this rather than calling `client.get` directly, or a new call site silently skips both.
+- `ensure_allowed(url)` - raises `RobotsDisallowed` if robots.txt forbids the URL
 
 **Methods:**
 - `scrape(page=1)` - Scrape a single page (returns ScrapedItem)
@@ -170,18 +212,22 @@ GoogleDriveStorage(
 ## Testing
 
 ```bash
-# Test import and initialization
-python3 -c "
-from services.hypercrawl_scraper import CommunityScraper
-scraper = CommunityScraper(domain='lumatech.com')
-print(f'Initialized for: {scraper.domain}')
-print(f'Drive account: {scraper.drive_storage.account_email}')
-"
+pytest                      # whole suite
+pytest tests/test_robots.py # robots.txt + rate limiting
 ```
+
+Works from either the repo directory or its parent.
+
+One wrinkle to know when adding modules: this repo mixes two import styles —
+most files use `hypercrawl.services.*` (absolute, needs the parent on `sys.path`),
+while a few use bare `services.*`. Modules inside `services/` therefore import
+their siblings **relatively** (`from .base import ...`), which resolves under
+either style. Adding an absolute intra-package import will work from one
+directory and break from the other.
 
 ## Notes
 
-- **Rate Limiting**: 2-second delays between requests to respect site limits
+- **Rate Limiting**: 2s default between requests, configurable per scraper; a longer `Crawl-delay` from the site overrides it
 - **No Authentication Required**: Works with public pages only
 - **Smart Email Filtering**: Filters out assets, junk domains, noreply addresses  
 - **Pagination Safety**: Stops at first empty page to avoid infinite loops
