@@ -14,8 +14,8 @@ import time
 # Add to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hypercrawl.services.luma import LumaScraper
-from hypercrawl.config.settings import LOG_LEVEL, LUMA_SITE_ENABLED
+from services.luma import LumaScraper
+from settings import LOG_LEVEL, LUMA_SITE_ENABLED
 
 # Configure logging
 logging.basicConfig(
