@@ -706,3 +706,49 @@ describe("buildApplyConfig — shared apply config (verbatim confirm threading)"
     expect("storageState" in cfg).toBe(false);
   });
 });
+
+describe.skipIf(!RUN)("auth tools", () => {
+  const base = { fetchHtml: async () => "<html></html>", version: "1.0.0" };
+  const textOf = (res: Awaited<ReturnType<Client["callTool"]>>): string =>
+    (res.content as { type: string; text: string }[])[0]!.text;
+
+  it("registers auth_save and auth_list", async () => {
+    const client = await connectedClient(base);
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    expect(names).toContain("hypercrawl_auth_save");
+    expect(names).toContain("hypercrawl_auth_list");
+  });
+
+  it("auth_list returns a string payload without throwing", async () => {
+    const client = await connectedClient({
+      ...base,
+      authList: async () => [{ domain: "linkedin.com", cookieCount: 4, savedAt: "2026-01-01" }],
+    });
+    const res = await client.callTool({ name: "hypercrawl_auth_list", arguments: {} });
+    expect(textOf(res)).toBeTypeOf("string");
+    expect(textOf(res)).toContain("linkedin.com");
+  });
+
+  // The auth capabilities are INJECTED (mcp-server cannot import them from the CLI —
+  // the CLI already depends on mcp-server, so that would be a cycle). Unwired, they
+  // must say so rather than look like a domain with no saved session.
+  it("says auth is unwired rather than reporting zero saved sessions", async () => {
+    const client = await connectedClient(base);
+    const res = await client.callTool({ name: "hypercrawl_auth_list", arguments: {} });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toMatch(/not wired|unavailable/i);
+  });
+
+  it("auth_save reports the captured cookie count", async () => {
+    const client = await connectedClient({
+      ...base,
+      authSave: async (domain: string) => ({ domain, cookieCount: 7 }),
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_auth_save",
+      arguments: { domain: "linkedin.com" },
+    });
+    expect(textOf(res)).toContain("7");
+  });
+});
