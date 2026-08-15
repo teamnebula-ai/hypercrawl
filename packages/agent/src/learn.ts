@@ -31,10 +31,24 @@ const TOOL_TYPE_MAP: Partial<Record<ToolType, SelectorsMeta["type"]>> = {
 
 /** Hosts (and goals) reduce to a deterministic, filesystem/url-safe slug. */
 function slugify(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const lower = s.toLowerCase();
+  let slug = "";
+  let pendingSeparator = false;
+
+  for (const char of lower) {
+    const code = char.charCodeAt(0);
+    const isLetter = code >= 97 && code <= 122;
+    const isDigit = code >= 48 && code <= 57;
+    if (isLetter || isDigit) {
+      if (pendingSeparator && slug) slug += "-";
+      slug += char;
+      pendingSeparator = false;
+    } else if (slug) {
+      pendingSeparator = true;
+    }
+  }
+
+  return slug;
 }
 
 /** Resolve the run's host from its final URL (falls back to the first navigate). */

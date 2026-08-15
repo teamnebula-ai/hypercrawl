@@ -99,6 +99,10 @@ describe("parseMarkReply", () => {
     expect(parseMarkReply("`5`")).toBe(5);
   });
 
+  it("handles long unmatched backtick runs without backtracking", () => {
+    expect(parseMarkReply(`${"`".repeat(100_000)}not-a-mark`)).toBeNull();
+  });
+
   it("parses a JSON object", () => {
     expect(parseMarkReply('{"mark":1}')).toBe(1);
   });

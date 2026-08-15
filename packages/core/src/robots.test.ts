@@ -34,4 +34,11 @@ describe("parseRobots", () => {
     const isAllowed = parseRobots("User-agent: *\nDisallow:");
     expect(isAllowed("/anything")).toBe(true);
   });
+
+  it("strips a very long comment without regex backtracking", () => {
+    const isAllowed = parseRobots(
+      `User-agent: *\nDisallow: /private #${"#".repeat(100_000)}`
+    );
+    expect(isAllowed("/private/data")).toBe(false);
+  });
 });
