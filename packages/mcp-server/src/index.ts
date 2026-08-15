@@ -737,7 +737,7 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: {
         platform: z.string().describe("Provider id, e.g. 'reddit' | 'beehiiv' | 'linkedin'."),
         capability: z
-          .enum(["profile", "posts", "search", "comments", "company", "followers"])
+          .enum(["profile", "posts", "events", "guests", "search", "comments", "company", "followers"])
           .describe("Which capability to invoke. Must be one the provider declares."),
         input: z
           .record(z.unknown())
@@ -777,9 +777,17 @@ export function createServer(deps: ServerDeps): McpServer {
         return { content: [{ type: "text" as const, text: mismatch }] };
       }
 
+      const platformCookies =
+        platform === "luma" && capability === "guests" && deps.getCookies
+          ? await deps.getCookies("lu.ma")
+          : undefined;
       const result = await platformFetch(
         { capability, url, input: { ...input, platform }, limit },
-        { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN },
+        {
+          apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
+          cookies: platformCookies,
+          cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
+        },
       );
       if (!result) {
         return {
