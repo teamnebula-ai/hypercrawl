@@ -14,20 +14,21 @@ const JSON_LD_EVENT = `<!doctype html>
   "endDate": "2026-08-21T01:00:00.000Z",
   "url": "https://lu.ma/founder-dinner",
   "location": {"@type":"Place","name":"NYC"},
-  "organizer": {"@type":"Person","name":"Ada"}
+  "organizer": {"@type":"Person","name":"Ada", "email":"ada@example.com"}
 }
 </script>
 </head><body></body></html>`;
 
 const NEXT_DATA_EVENT = `<!doctype html>
 <html><head><script id="__NEXT_DATA__" type="application/json">
-{"props":{"pageProps":{"event":{"api_id":"evt_123","name":"AI Builders","start_at":"2026-09-01T18:30:00-04:00","guest_count":42,"geo_address_json":{"city":"New York"}}}}}
+{"props":{"pageProps":{"event":{"api_id":"evt_123","name":"AI Builders","start_at":"2026-09-01T18:30:00-04:00","guest_count":42,"geo_address_json":{"city":"New York","private_phone":"212-555-0100"},"hosts":[{"name":"Grace Hopper","title":"Host","company":"Navy","email":"grace@example.com","avatar_url":"https://cdn.example/grace.png"}],"visible_guests":[{"name":"Linus","company":"Linux Foundation","phone":"555"},{"displayName":"Ada","profileUrl":"https://lu.ma/u/ada","emailAddress":"ada@example.com"}]}}}}
 </script></head></html>`;
 
 const META_EVENT = `<!doctype html>
 <html><head>
 <meta property="og:title" content="Launch Night &amp; Demo">
 <meta name="description" content="Public page summary.">
+<meta property="og:image" content="https://images.example/demo.png">
 </head></html>`;
 
 const okText = (body: string): Response =>
@@ -57,23 +58,30 @@ describe("lumaProvider.matches", () => {
 });
 
 describe("parseLumaPublicEvent", () => {
-  it("extracts public event metadata from JSON-LD", () => {
+  it("extracts public event metadata from JSON-LD and strips contact fields", () => {
     const record = parseLumaPublicEvent(JSON_LD_EVENT, "https://lu.ma/founder-dinner")!;
     expect(record.id).toBe("https://lu.ma/founder-dinner");
     expect(record.fields.title).toBe("Founder Dinner");
     expect(record.fields.description).toBe("Private operators dinner.");
     expect(record.fields.startAt).toBe("2026-08-20T22:00:00.000Z");
     expect(record.fields.location).toEqual({ "@type": "Place", name: "NYC" });
-    expect(record.fields.organizer).toEqual({ "@type": "Person", name: "Ada" });
+    expect(record.fields.publicPeople).toEqual([{ name: "Ada" }]);
+    expect(JSON.stringify(record.fields)).not.toContain("ada@example.com");
   });
 
-  it("extracts public event metadata from Next.js page data", () => {
+  it("extracts public event metadata, people, counts, and locations from Next.js page data", () => {
     const record = parseLumaPublicEvent(NEXT_DATA_EVENT, "https://lu.ma/ai-builders")!;
     expect(record.id).toBe("evt_123");
     expect(record.fields.title).toBe("AI Builders");
     expect(record.fields.attendeeCount).toBe(42);
     expect(record.fields.startAt).toBe("2026-09-01T22:30:00.000Z");
     expect(record.fields.location).toEqual({ city: "New York" });
+    expect(record.fields.publicPeople).toEqual([
+      { name: "Grace Hopper", title: "Host", company: "Navy", avatarUrl: "https://cdn.example/grace.png" },
+      { name: "Linus", company: "Linux Foundation" },
+      { name: "Ada", profileUrl: "https://lu.ma/u/ada" },
+    ]);
+    expect(JSON.stringify(record.fields)).not.toMatch(/email|phone|example\.com/i);
   });
 
   it("falls back to public meta tags", () => {
@@ -81,6 +89,7 @@ describe("parseLumaPublicEvent", () => {
     expect(record.id).toBe("https://lu.ma/demo");
     expect(record.fields.title).toBe("Launch Night & Demo");
     expect(record.fields.description).toBe("Public page summary.");
+    expect(record.fields.image).toBe("https://images.example/demo.png");
   });
 
   it("returns null when no event metadata is public", () => {
@@ -89,7 +98,7 @@ describe("parseLumaPublicEvent", () => {
 });
 
 describe("lumaProvider.fetch", () => {
-  it("returns structured public event metadata at zero cost", async () => {
+  it("returns structured public event metadata at zero cost with browser-like headers", async () => {
     const f = vi.fn().mockResolvedValue(okText(JSON_LD_EVENT));
     const r = await lumaProvider.fetch(
       { capability: "events", url: "https://lu.ma/founder-dinner" },
@@ -100,16 +109,24 @@ describe("lumaProvider.fetch", () => {
     expect(r!.engine).toBe("native");
     expect(r!.costUsd).toBe(0);
     expect(r!.records[0]!.fields.title).toBe("Founder Dinner");
+    expect(f.mock.calls[0]![1].headers.accept).toContain("text/html");
+    expect(f.mock.calls[0]![1].headers["accept-language"]).toBe("en-US,en;q=0.9");
   });
 
-  it("supports direct addressing through input.eventUrl", async () => {
+  it("supports direct addressing through input.eventUrl and input.url", async () => {
     const f = vi.fn().mockResolvedValue(okText(JSON_LD_EVENT));
-    const r = await lumaProvider.fetch(
+    const byEventUrl = await lumaProvider.fetch(
       { capability: "events", input: { eventUrl: "https://lu.ma/founder-dinner" } },
       { fetch: f as unknown as typeof fetch },
     );
-    expect(r!.records).toHaveLength(1);
+    const byUrl = await lumaProvider.fetch(
+      { capability: "events", input: { url: "https://lu.ma/founder-dinner" } },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(byEventUrl!.records).toHaveLength(1);
+    expect(byUrl!.records).toHaveLength(1);
     expect(f.mock.calls[0]![0]).toBe("https://lu.ma/founder-dinner");
+    expect(f.mock.calls[1]![0]).toBe("https://lu.ma/founder-dinner");
   });
 
   it("returns null for unsupported capabilities or non-OK responses", async () => {

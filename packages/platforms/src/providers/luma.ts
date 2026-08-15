@@ -10,13 +10,29 @@ import type {
  * Luma — NATIVE, public event metadata only.
  *
  * This intentionally does NOT scrape private community members or guest emails.
- * It reads public event pages and extracts event-level metadata that the page
- * itself exposes for unauthenticated viewers (JSON-LD, Next.js data, and meta
- * tags). Owned guest exports belong behind an explicit authenticated export
- * flow, not the public provider ladder.
+ * It preserves the useful pieces from the old Luma experiment — realistic
+ * headers, JSON/HTML fallbacks, public attendee counts, host/organizer fields,
+ * and direct addressing — while refusing contact/private fields by construction.
+ * Owned guest exports belong behind an explicit authenticated export flow, not
+ * the public provider ladder.
  */
 
 const LUMA_HOSTS = new Set(["lu.ma", "luma.com", "www.luma.com"]);
+const PRIVATE_FIELD_RE = /email|phone|token|secret|cookie|authorization|password/i;
+const PERSON_KEYS = [
+  "host",
+  "hosts",
+  "cohosts",
+  "organizer",
+  "organizers",
+  "speaker",
+  "speakers",
+  "guest",
+  "guests",
+  "visible_guests",
+  "featured_guests",
+  "public_guests",
+];
 
 function hostOf(url: string): string | null {
   try {
@@ -121,6 +137,68 @@ function iso(value: unknown): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
+function sanitizePublicValue(value: unknown, depth = 0): unknown {
+  if (depth > 4) return undefined;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizePublicValue(item, depth + 1))
+      .filter((item) => item !== undefined);
+  }
+  if (!isRecord(value)) return value;
+
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (PRIVATE_FIELD_RE.test(key)) continue;
+    const cleaned = sanitizePublicValue(child, depth + 1);
+    if (cleaned !== undefined) out[key] = cleaned;
+  }
+  return out;
+}
+
+function publicPerson(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  const fields: Record<string, unknown> = {};
+  const name = firstString(value, ["name", "full_name", "fullName", "display_name", "displayName"]);
+  const firstName = firstString(value, ["first_name", "firstName"]);
+  const lastName = firstString(value, ["last_name", "lastName"]);
+  const title = firstString(value, ["title", "job_title", "jobTitle", "role"]);
+  const company = firstString(value, ["company", "organization", "affiliation"]);
+  const avatarUrl = firstString(value, ["avatar_url", "avatarUrl", "image", "imageUrl", "profile_image"]);
+  const profileUrl = firstString(value, ["url", "profile_url", "profileUrl"]);
+
+  if (name) fields.name = name;
+  if (firstName) fields.firstName = firstName;
+  if (lastName) fields.lastName = lastName;
+  if (title) fields.title = title;
+  if (company) fields.company = company;
+  if (avatarUrl) fields.avatarUrl = avatarUrl;
+  if (profileUrl) fields.profileUrl = profileUrl;
+
+  return Object.keys(fields).length > 0 ? fields : null;
+}
+
+function publicPeople(value: unknown): Record<string, unknown>[] {
+  const raw = Array.isArray(value) ? value : [value];
+  const people: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    const person = publicPerson(item);
+    if (person) people.push(person);
+  }
+  return people;
+}
+
+function collectPublicPeople(obj: Record<string, unknown>): Record<string, unknown>[] {
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const key of PERSON_KEYS) {
+    const people = publicPeople(obj[key]);
+    for (const person of people) {
+      const stable = String(person.name ?? person.profileUrl ?? JSON.stringify(person));
+      byName.set(stable, person);
+    }
+  }
+  return [...byName.values()];
+}
+
 function eventish(obj: Record<string, unknown>): boolean {
   const type = obj["@type"];
   if (type === "Event") return true;
@@ -145,6 +223,7 @@ function compactEvent(obj: Record<string, unknown>, fallbackUrl: string): Platfo
     "attendees_count",
     "public_guest_count",
   ]);
+  const publicPeopleList = collectPublicPeople(obj);
 
   const fields: Record<string, unknown> = {};
   if (name) fields.title = name;
@@ -152,41 +231,57 @@ function compactEvent(obj: Record<string, unknown>, fallbackUrl: string): Platfo
   if (start) fields.startAt = start;
   if (end) fields.endAt = end;
   if (attendeeCount !== undefined) fields.attendeeCount = attendeeCount;
-  if (obj.location) fields.location = obj.location;
-  if (obj.venue) fields.venue = obj.venue;
-  if (obj.geo_address_json) fields.location = obj.geo_address_json;
-  if (obj.host) fields.host = obj.host;
-  if (obj.organizer) fields.organizer = obj.organizer;
+  if (obj.location) fields.location = sanitizePublicValue(obj.location);
+  if (obj.venue) fields.venue = sanitizePublicValue(obj.venue);
+  if (obj.geo_address_json) fields.location = sanitizePublicValue(obj.geo_address_json);
+  if (publicPeopleList.length > 0) fields.publicPeople = publicPeopleList;
 
-  if (!name && !start && attendeeCount === undefined) return null;
+  if (!name && !start && attendeeCount === undefined && publicPeopleList.length === 0) return null;
   return { id, url, fields, createdAt: start };
 }
 
+function mergeEventFields(base: PlatformRecord, extra: PlatformRecord): PlatformRecord {
+  return {
+    ...base,
+    id: base.id || extra.id,
+    url: base.url ?? extra.url,
+    createdAt: base.createdAt ?? extra.createdAt,
+    fields: { ...extra.fields, ...base.fields },
+  };
+}
+
 export function parseLumaPublicEvent(html: string, url: string): PlatformRecord | null {
+  let record: PlatformRecord | null = null;
   for (const item of jsonLd(html)) {
     if (!eventish(item)) continue;
-    const record = compactEvent(item, url);
-    if (record) return record;
+    const parsed = compactEvent(item, url);
+    if (parsed) {
+      record = record ? mergeEventFields(record, parsed) : parsed;
+      break;
+    }
   }
 
-  let found: PlatformRecord | null = null;
   walk(scriptJson(html, "__NEXT_DATA__"), (obj) => {
-    if (found || !eventish(obj)) return found !== null;
-    found = compactEvent(obj, url);
-    return found !== null;
+    if (!eventish(obj)) return false;
+    const parsed = compactEvent(obj, url);
+    if (!parsed) return false;
+    record = record ? mergeEventFields(record, parsed) : parsed;
+    return true;
   });
-  if (found) return found;
+  if (record) return record;
 
   const title = attr(html, "property", "og:title") ?? attr(html, "name", "twitter:title");
   const description =
     attr(html, "property", "og:description") ?? attr(html, "name", "description");
-  if (!title && !description) return null;
+  const image = attr(html, "property", "og:image") ?? attr(html, "name", "twitter:image");
+  if (!title && !description && !image) return null;
   return {
     id: url,
     url,
     fields: {
       ...(title ? { title } : {}),
       ...(description ? { description } : {}),
+      ...(image ? { image } : {}),
     },
   };
 }
@@ -203,13 +298,18 @@ export const lumaProvider: PlatformProvider = {
 
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
     if (req.capability !== "events") return null;
-    const target = req.url ?? (typeof req.input?.eventUrl === "string" ? req.input.eventUrl : undefined);
+    const target = req.url
+      ?? (typeof req.input?.eventUrl === "string" ? req.input.eventUrl : undefined)
+      ?? (typeof req.input?.url === "string" ? req.input.url : undefined);
     if (!target || !this.matches(target)) return null;
 
     const f = ctx.fetch ?? fetch;
     const res = await f(target, {
       headers: {
-        accept: "text/html,application/xhtml+xml",
+        accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+        "accept-language": "en-US,en;q=0.9",
+        "cache-control": "no-cache",
+        pragma: "no-cache",
         "user-agent": "hypercrawl/0.0 (+https://teamnebula.ai)",
       },
     });
