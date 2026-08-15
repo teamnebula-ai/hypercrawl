@@ -10,6 +10,7 @@
 export type PlatformCapability =
   | "profile"
   | "posts"
+  | "events"
   | "search"
   | "comments"
   | "company"

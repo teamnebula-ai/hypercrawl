@@ -56,6 +56,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 | `linkedin` | Apify (`harvestapi~*`) until milestone 7 | profile, company, posts | **yes** — the authwall defeats normal crawling |
 | `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
 | `reddit` | **native** — public `.json` on any listing | posts, search, comments | no |
+| `luma` | **native** — public event-page metadata only | events | no |
 
 Two entry points: URL-addressed through the `acquire()` ladder, and directly-addressed through the
 `hypercrawl_platform` MCP tool — needed because "search Reddit for X" has no URL to match on.

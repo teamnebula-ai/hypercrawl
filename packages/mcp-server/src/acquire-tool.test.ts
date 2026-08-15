@@ -336,7 +336,7 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
         seen.push(remaining?.maxUsd); // budget left after the agent's $0.6
         return { via: "vision", data: "the answer", costUsd: 0.3, slotSeconds: 1 };
       },
-      runSpecialist: async () => "<html>x</html>",
+      runSpecialist: async () => platformResult("<html>x</html>"),
       maxUsd: 1.0,
     };
     const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
