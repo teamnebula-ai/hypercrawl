@@ -144,4 +144,95 @@ describe("lumaProvider.fetch", () => {
       ),
     ).toBeNull();
   });
+
+  it("fails closed for owned guest export without explicit owned confirmation", async () => {
+    const f = vi.fn();
+    const r = await lumaProvider.fetch(
+      { capability: "guests", input: { eventApiId: "evt_123" } },
+      { cookieHeader: "luma_session=s", fetch: f as unknown as typeof fetch },
+    );
+    expect(r).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("fails closed for owned guest export without session cookies", async () => {
+    const f = vi.fn();
+    const r = await lumaProvider.fetch(
+      { capability: "guests", input: { eventApiId: "evt_123", owned: true } },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(r).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("exports authenticated owned guests with emails when ownership is confirmed", async () => {
+    const f = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        guests: [
+          {
+            guest_api_id: "g1",
+            name: "Ada Lovelace",
+            email: "ada@example.com",
+            company: "Analytical Engines",
+            approval_status: "approved",
+            checked_in: true,
+            registered_at: "2026-08-20T20:00:00Z",
+            answers: { linkedin: "https://linkedin.com/in/ada", secret_token: "nope" },
+          },
+        ],
+      }),
+    } as Response);
+    const r = await lumaProvider.fetch(
+      { capability: "guests", input: { eventApiId: "evt_123", owned: true } },
+      { cookieHeader: "luma_session=s", fetch: f as unknown as typeof fetch },
+    );
+    expect(r!.kind).toBe("guests");
+    expect(r!.engine).toBe("native:authenticated");
+    expect(r!.records).toHaveLength(1);
+    expect(r!.records[0]).toEqual({
+      id: "g1",
+      createdAt: "2026-08-20T20:00:00.000Z",
+      fields: {
+        name: "Ada Lovelace",
+        email: "ada@example.com",
+        company: "Analytical Engines",
+        approvalStatus: "approved",
+        checkedIn: true,
+        registeredAt: "2026-08-20T20:00:00.000Z",
+        answers: { linkedin: "https://linkedin.com/in/ada" },
+      },
+    });
+    expect(f.mock.calls[0]![0]).toContain("event_api_id=evt_123");
+    expect(f.mock.calls[0]![1].headers.cookie).toBe("luma_session=s");
+  });
+
+  it("supports owned guest export through captured cookies, explicit guest URL, and limit", async () => {
+    const f = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: { guests: [{ id: "1", email: "a@x.io" }, { id: "2", email: "b@x.io" }] } }),
+    } as Response);
+    const r = await lumaProvider.fetch(
+      {
+        capability: "guests",
+        input: { guestsUrl: "https://api.lu.ma/event/get-guests?event_api_id=evt_123", confirmOwned: true },
+        limit: 1,
+      },
+      { cookies: [{ name: "luma_session", value: "s" }], fetch: f as unknown as typeof fetch },
+    );
+    expect(r!.records).toHaveLength(1);
+    expect(r!.records[0]!.fields.email).toBe("a@x.io");
+    expect(f.mock.calls[0]![1].headers.cookie).toBe("luma_session=s");
+  });
+
+  it("returns null on authenticated guest export 401/403", async () => {
+    const f = vi.fn().mockResolvedValue({ ok: false, status: 403 } as Response);
+    const r = await lumaProvider.fetch(
+      { capability: "guests", input: { eventApiId: "evt_123", owned: true } },
+      { cookieHeader: "luma_session=s", fetch: f as unknown as typeof fetch },
+    );
+    expect(r).toBeNull();
+  });
 });

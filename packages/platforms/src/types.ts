@@ -11,6 +11,7 @@ export type PlatformCapability =
   | "profile"
   | "posts"
   | "events"
+  | "guests"
   | "search"
   | "comments"
   | "company"
@@ -56,6 +57,10 @@ export interface PlatformContext {
    * LinkedIn goes native. Absent -> the LinkedIn provider is inert.
    */
   apifyToken?: string;
+  /** Authenticated browser/session cookies for owned-data platform exports. */
+  cookies?: Array<{ name: string; value: string; domain?: string; path?: string }>;
+  /** Prebuilt Cookie header for owned-data platform exports. */
+  cookieHeader?: string;
   /** Injected for tests. */
   fetch?: typeof fetch;
 }
