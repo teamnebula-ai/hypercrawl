@@ -35,7 +35,7 @@ Tool count after this plan: 13 existing + 1 from Plan 1 + 23 here = **37**. Plan
 - **Typecheck** with `npx tsc -p tsconfig.json`, clean before every commit.
 - **Commits:** Conventional Commits. `--no-verify` prohibited.
 - **Branch:** `feat/be-ghost-browser-surface`, cut from `main`. Independent of Plan 1's branch.
-- **Avoid `exec` immediately followed by an open paren.** The repo's security hook (`security_reminder_hook.py`) substring-matches that sequence and flags it as a `child_process` shell call, blocking the write once per `(file, rule)` per session. Prefer `String.match()` over the `RegExp` equivalent — identical behavior for a non-global regex. Note this rule is self-referential: a doc that spells the pattern out literally trips it too, so describe it rather than quoting it.
+- **No shell execution in browser-session code.** Do not use `child_process.exec`; if security tooling produces a false positive on inert string parsing, fix the hook instead of working around it in product code or docs.
 - **Every browser session must be releasable.** A tool that opens a page with no path to `close()` is a leak on a single-VM deployment. Session TTL and the max-session cap are correctness requirements, not polish.
 - **Backend-agnostic.** New driver behavior goes through `DriverPage.evaluate()` or existing `DriverPage` methods. Do not import Playwright or Puppeteer types into `mcp-server`.
 

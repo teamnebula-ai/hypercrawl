@@ -26,7 +26,7 @@ Implements milestones 1–2 of
 - **No behavior change to LinkedIn output.** Task 3 has a byte-identical HTML gate. Apify stays wired for LinkedIn until milestone 7 — this plan does not remove it.
 - **Structured records are never flattened to prose.** A provider that returns only HTML fails the conformance suite.
 - **Transient errors surface; they are not swallowed.** The current `specialists.ts` catches every error and returns `null`, which disguises real breakage as "inapplicable". New providers must let transient errors throw so `classifyOutcome` can mark them flakes.
-- **Prefer `String.match()` over the `RegExp` equivalent.** The repo's security hook (`security_reminder_hook.py`) substring-matches `exec` immediately followed by an open paren and flags it as a `child_process` shell call, blocking the write once per `(file, rule)` per session. `.match()` with a non-global regex behaves identically. Note this rule is self-referential: a doc that spells the pattern out literally trips it too.
+- **No shell execution in platform-provider code.** Do not use `child_process.exec`; if security tooling produces a false positive on inert string parsing, fix the hook instead of working around it in product code or docs.
 
 ---
 
