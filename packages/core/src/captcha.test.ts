@@ -79,6 +79,21 @@ describe("detectCaptcha", () => {
     const html = `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>`;
     expect(detectCaptcha(html)).toEqual({ type: "turnstile" });
   });
+
+  it("requires an exact HTTPS hCaptcha script hostname", () => {
+    expect(
+      detectCaptcha(`<script src="https://js.hcaptcha.com.evil.example/1/api.js"></script>`)
+    ).toBeNull();
+    expect(
+      detectCaptcha(`<script src="https://js.hcaptcha.com@evil.example/1/api.js"></script>`)
+    ).toBeNull();
+    expect(
+      detectCaptcha(`<script src="http://js.hcaptcha.com/1/api.js"></script>`)
+    ).toBeNull();
+    expect(
+      detectCaptcha(`<script src="//js.hcaptcha.com/1/api.js"></script>`)
+    ).toEqual({ type: "hcaptcha" });
+  });
 });
 
 describe("createCapSolver", () => {
