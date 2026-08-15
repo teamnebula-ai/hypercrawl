@@ -26,6 +26,24 @@ function sitekeyNear(html: string, anchorIdx: number): string | undefined {
   return /data-sitekey=["']([^"']+)["']/.exec(slice)?.[1];
 }
 
+function hasScriptFromHost(html: string, expectedHost: string): boolean {
+  const sourcePattern = /\bsrc\s*=\s*["']([^"']+)["']/gi;
+  for (const match of html.matchAll(sourcePattern)) {
+    try {
+      const url = new URL(match[1]!, "https://invalid.example");
+      if (
+        url.protocol === "https:" &&
+        url.hostname.toLowerCase().replace(/\.$/, "") === expectedHost
+      ) {
+        return true;
+      }
+    } catch {
+      // Invalid source attributes are not trusted provider signals.
+    }
+  }
+  return false;
+}
+
 /**
  * Identify a visible captcha in rendered HTML and extract its sitekey. Checks the
  * distinctive widget classes / script srcs in priority order. Returns null when none.
@@ -69,7 +87,7 @@ export function detectCaptcha(html: string): CaptchaChallenge | null {
 
   // Script-src-only signals (no widget present) — weakest, in the same provider priority.
   if (html.includes("challenges.cloudflare.com/turnstile")) return { type: "turnstile" };
-  if (html.includes("js.hcaptcha.com")) return { type: "hcaptcha" };
+  if (hasScriptFromHost(html, "js.hcaptcha.com")) return { type: "hcaptcha" };
   if (/recaptcha\/api\.js/.test(html)) return { type: "recaptcha-v2" };
 
   return null;

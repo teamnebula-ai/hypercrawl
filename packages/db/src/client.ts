@@ -29,6 +29,7 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema";
+import { isSupabaseConnectionString } from "./connection";
 
 type Schema = typeof schema;
 
@@ -46,10 +47,6 @@ export type Db = NodePgDatabase<Schema>;
 let _db: Db | null = null;
 
 /** True when the connection string points at a managed/pooled Postgres needing SSL. */
-function needsSsl(connStr: string): boolean {
-  return connStr.includes("supabase.com") || connStr.includes("pooler.supabase");
-}
-
 /**
  * Service-role Drizzle client (BYPASSRLS), created on first use and memoized.
  *
@@ -65,7 +62,9 @@ export function getDb(): Db {
   }
   _pool = new Pool({
     connectionString,
-    ssl: needsSsl(connectionString) ? { rejectUnauthorized: false } : undefined,
+    ssl: isSupabaseConnectionString(connectionString)
+      ? { rejectUnauthorized: false }
+      : undefined,
   });
   _db = drizzle({ client: _pool, schema });
   return _db;
