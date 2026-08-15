@@ -10,6 +10,7 @@ import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
 import { authToken } from "./token.js";
+import { numericOption } from "./options.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 
@@ -69,8 +70,8 @@ async function main(): Promise<void> {
       const paginate = values["paginate-next"]
         ? {
             nextSelector: values["paginate-next"],
-            maxPages: values["max-pages"] ? Number(values["max-pages"]) : undefined,
-            waitMs: values["page-wait"] ? Number(values["page-wait"]) : undefined,
+            maxPages: numericOption("--max-pages", values["max-pages"]),
+            waitMs: numericOption("--page-wait", values["page-wait"]),
           }
         : undefined;
       console.log(
@@ -177,8 +178,8 @@ async function main(): Promise<void> {
           schema,
           allowDomains,
           allowActions,
-          maxSteps: values["max-steps"] ? Number(values["max-steps"]) : undefined,
-          maxUsd: values["max-usd"] ? Number(values["max-usd"]) : undefined,
+          maxSteps: numericOption("--max-steps", values["max-steps"]),
+          maxUsd: numericOption("--max-usd", values["max-usd"]),
           model: values.model,
         }),
       );
@@ -230,12 +231,19 @@ async function main(): Promise<void> {
             const raw = await bridge.callExtension({ type: "cookies.pull", domain });
             return CookieSchema.array().parse(raw);
           },
+          // The session store lives here in the CLI; mcp-server takes these as
+          // injected deps because it cannot import from this package (the CLI
+          // depends on mcp-server, so the import would be a cycle).
+          authSave: (domain: string) => authSave(process.env, domain),
+          authList: () => authList(process.env),
+          // doctor() returns one blob; ops-tools wants lines.
+          doctor: async () => (await doctor(process.env)).split("\n"),
         }),
       );
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
         httpHost: values["http-host"],
-        httpPort: values["http-port"] ? Number(values["http-port"]) : undefined,
+        httpPort: numericOption("--http-port", values["http-port"]),
       });
       if (serveOpts.transport === "http") {
         const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");

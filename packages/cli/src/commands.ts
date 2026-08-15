@@ -315,10 +315,44 @@ export interface ServeOverrides {
   httpPort?: number;
 }
 
+const DEFAULT_HTTP_PORT = 9967;
+
+// A bindable TCP port is an INTEGER in [1, 65535]. A finiteness-only guard is not
+// enough: port 0 is the canonical "let the OS pick a RANDOM ephemeral port" — the
+// exact silent misbinding this resolver exists to prevent — and negatives,
+// fractionals, and out-of-range values (>65535) are never bindable. All are finite,
+// so `Number.isFinite` would wave them through to httpServer.listen(), which then
+// either binds a random port (0) or throws a raw RangeError (out of range).
+function isValidPort(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+// Resolve the HTTP listen port. An explicit --http-port override (already
+// finiteness-checked by index.ts's numericOption, so finite-or-undefined) wins,
+// but is still range-checked here: a valid-number-but-invalid-port arg (0,
+// negative, out-of-range) is an explicit user mistake, so it THROWS a clear usage
+// error (mirroring numericOption's throw-on-bad-arg policy). Otherwise
+// HYPERCRAWL_HTTP_PORT is parsed and validated as a real port; a malformed value
+// (a typo, "5m", "Infinity"), an empty/unset one (Number("") === 0), or a
+// finite-but-invalid one (0, negative, >65535, fractional) FALLS BACK to the
+// default — the env-var policy of shared/config.ts's pickNum — so the server never
+// silently binds a random ephemeral port or crashes on an out-of-range value.
+function resolveHttpPort(override: number | undefined, raw: string | undefined): number {
+  if (override !== undefined) {
+    if (!isValidPort(override)) {
+      throw new Error(`--http-port must be an integer between 1 and 65535 (got ${override})`);
+    }
+    return override;
+  }
+  if (!raw || raw.trim() === "") return DEFAULT_HTTP_PORT;
+  const n = Number(raw);
+  return isValidPort(n) ? n : DEFAULT_HTTP_PORT;
+}
+
 export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): ServeOptions {
   return {
     transport: overrides.transport ?? "stdio",
     httpHost: overrides.httpHost ?? env.HYPERCRAWL_HTTP_HOST ?? "127.0.0.1",
-    httpPort: Number(overrides.httpPort ?? env.HYPERCRAWL_HTTP_PORT ?? 9967),
+    httpPort: resolveHttpPort(overrides.httpPort, env.HYPERCRAWL_HTTP_PORT),
   };
 }

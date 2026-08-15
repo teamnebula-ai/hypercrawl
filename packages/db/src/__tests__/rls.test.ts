@@ -25,10 +25,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
-import {
-  PostgreSqlContainer,
-  type StartedPostgreSqlContainer,
-} from "@testcontainers/postgresql";
+// Type-only import: erased at compile time so loading this suite does NOT import
+// @testcontainers/postgresql. Its bundled undici crashes at import on some Node
+// versions (headless autoloop box: `webidl.util.markAsUncloneable is not a
+// function`), which would defeat the describe.skipIf(!RUN) gate by dying before
+// the gate can skip. The value (PostgreSqlContainer) is dynamically imported in
+// the RUN-guarded beforeAll, which only fires where a container runtime exists.
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 
 // --- Docker runtime discovery (best effort) -------------------------------
 // testcontainers needs DOCKER_HOST. On macOS the daemon is often Colima or
@@ -87,6 +90,10 @@ function splitStatements(sql: string): string[] {
 }
 
 if (RUN) beforeAll(async () => {
+  // Lazy value import (see the type-only import note at the top): load
+  // @testcontainers/postgresql only here, guarded by RUN, so an import-time
+  // crash can't defeat the env-gated skip.
+  const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
   container = await new PostgreSqlContainer("postgres:16").start();
   const uri = container.getConnectionUri();
   process.env.DATABASE_URL = uri;

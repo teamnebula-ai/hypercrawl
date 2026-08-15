@@ -38,7 +38,14 @@ export function makeSignIn(fetchImpl: typeof fetch) {
       const reason = body.error?.message ?? `HTTP ${res.status}`;
       throw new Error(`firebase_signin_failed: ${reason}`);
     }
-    return { idToken: body.idToken, expiresInSec: Number(body.expiresIn ?? "3600") };
+    // `expiresIn` is an untrusted upstream string. `Number()` returns NaN for a
+    // non-numeric value and 0 for "" — either would violate the `expiresInSec:
+    // number` contract (a token can't have a NaN/zero/negative lifetime) and leak
+    // into the "expires in ~Ns" report. Fall back to the 3600s default unless the
+    // parsed value is a finite POSITIVE number; a genuine expiry still wins.
+    const parsed = Number(body.expiresIn);
+    const expiresInSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 3600;
+    return { idToken: body.idToken, expiresInSec };
   };
 }
 

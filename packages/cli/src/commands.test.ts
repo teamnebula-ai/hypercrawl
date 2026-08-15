@@ -221,6 +221,10 @@ describe.skipIf(!RUN)("agentCmd", () => {
       async readPage() { return { ...snap, url }; },
       async screenshot() { return ""; },
       async solveCaptcha() { return { text: "no solvable captcha detected on this page" }; },
+      async select() { return { ok: false, error: "not implemented in fake" }; },
+      async download() { return { ok: false, error: "not implemented in fake" }; },
+      async listTabs() { return []; },
+      async closeTab() { return { ok: false, error: "not implemented in fake" }; },
       currentUrl() { return url; },
     };
     return { driver, get navigations() { return navigations; }, get url() { return url; } };
@@ -302,5 +306,45 @@ describe("buildServeOptions", () => {
   });
   it("derives httpHost from HYPERCRAWL_HTTP_HOST env when set", () => {
     expect(buildServeOptions({ HYPERCRAWL_HTTP_HOST: "10.0.0.5" }).httpHost).toBe("10.0.0.5");
+  });
+  it("falls back to the default port when HYPERCRAWL_HTTP_PORT is malformed (no NaN leak)", () => {
+    // A NaN port leaks into httpServer.listen, which Node coerces to a random
+    // ephemeral port — the server binds somewhere other than the logged URL.
+    for (const bad of ["5m", "8O8O", "abc", "Infinity", "NaN"]) {
+      const { httpPort } = buildServeOptions({ HYPERCRAWL_HTTP_PORT: bad });
+      expect(Number.isFinite(httpPort)).toBe(true);
+      expect(httpPort).toBe(9967);
+    }
+  });
+  it("treats an empty HYPERCRAWL_HTTP_PORT as unset (default, not port 0)", () => {
+    // Number("") === 0, which listen() also coerces to a random ephemeral port.
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "" }).httpPort).toBe(9967);
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "   " }).httpPort).toBe(9967);
+  });
+  it("accepts a whitespace-padded numeric env value", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: " 9000 " }).httpPort).toBe(9000);
+  });
+  it("a valid --http-port override wins over a malformed env value", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "abc" }, { httpPort: 8123 }).httpPort).toBe(8123);
+  });
+  it("rejects a finite-but-invalid HYPERCRAWL_HTTP_PORT env, falling back to the default (not port 0)", () => {
+    // A finiteness-only guard lets 0 / negatives / out-of-range / fractionals
+    // through. Port 0 is the canonical "OS picks a RANDOM ephemeral port" — the
+    // exact silent misbinding the guard exists to prevent — and the others are not
+    // bindable ports, so every one must fall back to the default.
+    for (const bad of ["0", "-1", "70000", "65536", "80.5", "1e6"]) {
+      expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: bad }).httpPort).toBe(9967);
+    }
+  });
+  it("keeps in-range boundary env ports (1 and 65535)", () => {
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "1" }).httpPort).toBe(1);
+    expect(buildServeOptions({ HYPERCRAWL_HTTP_PORT: "65535" }).httpPort).toBe(65535);
+  });
+  it("throws on a zero / out-of-range --http-port override (explicit arg = hard error)", () => {
+    // An explicit CLI arg that is a valid number but an invalid port is a user
+    // mistake, not a fall-back case — surface it loudly (mirrors numericOption).
+    for (const bad of [0, -1, 70000, 80.5]) {
+      expect(() => buildServeOptions({}, { httpPort: bad })).toThrow(/http-port/);
+    }
   });
 });

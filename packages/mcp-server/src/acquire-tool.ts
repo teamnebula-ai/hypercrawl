@@ -21,7 +21,7 @@
  */
 
 import { acquire } from "@hypercrawl/core";
-import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult } from "@hypercrawl/core";
+import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult, RemainingBudget } from "@hypercrawl/core";
 import { coldStartRung } from "@hypercrawl/registry";
 import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
 import type { PlatformResult } from "@hypercrawl/platforms";
@@ -53,12 +53,17 @@ export interface DataAcquireDeps {
    * the handler wires it.
    */
   runExtract?: (url: string) => Promise<RungResult | null>;
-  /** Optional rung 3: drive the DOM agent to extract the data (normalized RungResult). */
-  runAgent?: (url: string) => Promise<RungResult>;
+  /**
+   * Optional rung 3: drive the DOM agent to extract the data (normalized RungResult).
+   * `remaining` is the budget left after cheaper rungs — the agent caps its own
+   * spend by it so two $-priced rungs can't each spend the full per-acquire total.
+   */
+  runAgent?: (url: string, remaining?: RemainingBudget) => Promise<RungResult>;
   /** Optional rung 4: the set-of-marks agent; null = fallthrough to vision (rung 5). */
   runSom?: (url: string) => Promise<RungResult | null>;
-  /** Optional rung 5: drive the computer-use vision loop (normalized RungResult). */
-  runVision?: (url: string) => Promise<RungResult>;
+  /** Optional rung 5: drive the computer-use vision loop (normalized RungResult).
+   *  `remaining` is the budget left after cheaper rungs (see runAgent). */
+  runVision?: (url: string, remaining?: RemainingBudget) => Promise<RungResult>;
   /** Apify per-call cost estimate for the specialist rung (USD). Default 0. */
   specialistCostUsd?: number;
   /** Per-acquire USD budget (short-circuits the climb). */
@@ -102,9 +107,9 @@ export async function runDataAcquire(
     },
   ];
   if (deps.runExtract) fullLadder.push({ tier: 2, run: (u) => deps.runExtract!(u) });
-  if (deps.runAgent) fullLadder.push({ tier: 3, run: (u) => deps.runAgent!(u) });
+  if (deps.runAgent) fullLadder.push({ tier: 3, run: (u, _i, rem) => deps.runAgent!(u, rem) });
   if (deps.runSom) fullLadder.push({ tier: 4, run: (u) => deps.runSom!(u) });
-  if (deps.runVision) fullLadder.push({ tier: 5, run: (u) => deps.runVision!(u) });
+  if (deps.runVision) fullLadder.push({ tier: 5, run: (u, _i, rem) => deps.runVision!(u, rem) });
   fullLadder.push({
     tier: 6,
     run: async (u) => normalizePlatform(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),

@@ -81,8 +81,27 @@ export interface RungResult {
   reason?: string;
 }
 
-/** Run one rung. Returns null when the rung is INAPPLICABLE (skip, not fail). */
-export type RungRunner = (url: string, intent: Intent) => Promise<RungResult | null>;
+/**
+ * The budget still available when a rung is about to run: the per-acquire total
+ * MINUS what the prior rungs already spent. A rung that enforces its own internal
+ * cap (a $-priced agent/vision loop) must cap on THIS, not the full per-acquire
+ * total — otherwise two expensive rungs each capped at the full maxUsd overshoot
+ * it (the climb short-circuit alone stops the NEXT rung, never the current one, so
+ * "a budget that only reports after the fact is not a budget"). An axis is absent
+ * here exactly when the caller set no budget for it (the rung keeps its own default).
+ */
+export interface RemainingBudget {
+  maxUsd?: number;
+  maxSlotSeconds?: number;
+}
+
+/**
+ * Run one rung. Returns null when the rung is INAPPLICABLE (skip, not fail).
+ * `remaining` is the budget left after prior rungs — a self-capping rung should
+ * bound its own spend by it (see RemainingBudget); rungs with no internal cost cap
+ * ignore it.
+ */
+export type RungRunner = (url: string, intent: Intent, remaining: RemainingBudget) => Promise<RungResult | null>;
 
 /** A rung in the ladder: its cost tier + how to run it. */
 export interface LadderRung {
@@ -261,9 +280,20 @@ export async function acquire(
 
     highestTier = rung.tier;
 
+    // Hand the rung the budget still LEFT (total minus prior spend) so a $-priced
+    // rung caps its own spend by it, not by the full per-acquire total. An axis is
+    // included only when the caller set it. Both are > 0 here: the short-circuit
+    // above already returned when either axis was exhausted.
+    const remaining: RemainingBudget = {
+      ...(deps.maxUsd !== undefined ? { maxUsd: Math.max(0, deps.maxUsd - totalUsd) } : {}),
+      ...(deps.maxSlotSeconds !== undefined
+        ? { maxSlotSeconds: Math.max(0, deps.maxSlotSeconds - totalSlotSeconds) }
+        : {}),
+    };
+
     let r: RungResult | null;
     try {
-      r = await rung.run(url, intent);
+      r = await rung.run(url, intent, remaining);
     } catch (err) {
       const reason = `error: ${err instanceof Error ? err.message : String(err)}`;
       attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason });

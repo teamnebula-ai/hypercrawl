@@ -139,6 +139,36 @@ describe("site tools", () => {
     expect(ungated.urls).toContain("https://r.test/private/x"); // default posture ignores robots
   });
 
+  it("hypercrawl_map respectRobots matches the URL path INCLUDING its query string", async () => {
+    // Per the robots spec (and parseRobots's own contract, robots.test.ts), matching is
+    // against the path AND query: a `$`-anchored extension rule must NOT match a URL that
+    // carries a query, and a query-targeting Disallow must match one that does. Stripping
+    // the query before matching both over-blocks (`/x.pdf?v=1`) and under-blocks (`/a?b=1`).
+    const ROB: Record<string, string> = {
+      "https://q.test/": `<a href="/report.pdf?v=1">a</a><a href="/report.pdf">b</a>` +
+        `<a href="/admin?ref=1">c</a><a href="/keep">d</a>`,
+      "https://q.test/robots.txt": "User-agent: *\nDisallow: /*.pdf$\nDisallow: /admin?",
+      "https://q.test/sitemap.xml": "",
+    };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => ROB[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_map", arguments: { url: "https://q.test/", respectRobots: true } }));
+    // `/*.pdf$` anchors the end → a `.pdf?v=1` URL does NOT match, so it is kept.
+    expect(out.urls).toContain("https://q.test/report.pdf?v=1");
+    expect(out.urls).toContain("https://q.test/keep");
+    // The bare `.pdf` (no query) is genuinely disallowed.
+    expect(out.urls).not.toContain("https://q.test/report.pdf");
+    // `/admin?` only matches when a query is present → the query URL must be dropped.
+    expect(out.urls).not.toContain("https://q.test/admin?ref=1");
+  });
+
   it("hypercrawl_map honors maxPages with a stopped reason", async () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
     expect(out.stoppedReason).toBe("max_pages");
@@ -210,6 +240,43 @@ describe("site tools", () => {
     const out = parse(await c.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", intent: "data", maxUsd: 0.05, maxPages: 10 } }));
     expect(out.stoppedReason).toBe("max_usd");
     expect(calls).toBe(1); // one page ran; the aggregate budget stopped the rest
+  });
+
+  it("intent=data: pages the aggregate budget stopped us from extracting are NOT reported removed", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      // Each page costs $0.05; a $0.05 total budget extracts exactly ONE page, then halts.
+      runAcquire: async (url) => ({ data: { u: url }, via: "agent", blocked: false, costUsd: 0.05, slotSeconds: 0 }),
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({
+      name: "hypercrawl_crawl_site",
+      arguments: {
+        url: "https://x.test/",
+        intent: "data",
+        maxUsd: 0.05,
+        maxPages: 10,
+        // All four discovered site URLs were in the prior crawl, plus one that's truly gone.
+        previousHashes: {
+          "https://x.test/": "0".repeat(64),
+          "https://x.test/a": "0".repeat(64),
+          "https://x.test/b": "0".repeat(64),
+          "https://x.test/c": "0".repeat(64),
+          "https://x.test/gone": "0".repeat(64),
+        },
+      },
+    }));
+    expect(out.stoppedReason).toBe("max_usd");
+    // Traversal reached all four site pages; the budget only stopped us from EXTRACTING
+    // three of them. A discovered page still exists — only the genuinely-absent /gone
+    // is removed. (Regression: seen was derived from the budget-truncated pages array,
+    // so budget-skipped-but-discovered URLs were falsely reported removed.)
+    expect(out.removed.sort()).toEqual(["https://x.test/gone"]);
   });
 
   it("hypercrawl_search returns parsed DDG results and honors maxResults", async () => {

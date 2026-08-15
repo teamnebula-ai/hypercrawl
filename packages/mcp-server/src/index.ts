@@ -13,9 +13,11 @@ import {
   openRecordingSession,
   type BackendId,
   type DrivablePageOptions,
+  type DrivablePage,
   type CrawlAction,
   type CapturedRequest,
   type RungResult,
+  type RemainingBudget,
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
@@ -60,6 +62,10 @@ import {
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
 import type { Page as PuppeteerPage } from "puppeteer";
+import { BrowserSessionStore } from "./browser-sessions.js";
+import { registerBrowserTools } from "./browser-tools.js";
+import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
+import { EventRing, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -112,6 +118,21 @@ export interface ServerDeps {
   version: string;
   generate?: (input: { url: string; html: string }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
+  /**
+   * Capture / inspect stored authenticated sessions. INJECTED rather than
+   * imported: the implementations live in `@hypercrawl/cli`'s session module,
+   * and the CLI already depends on this package — importing them here would
+   * close a dependency cycle. The CLI wires both at its createServer call,
+   * exactly as it wires getCookies. Unwired, the tools say so.
+   */
+  authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
+  authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /**
+   * Capability report backing hypercrawl_setup. Injected for the same reason as
+   * the auth pair: the report is built in @hypercrawl/cli, which depends on this
+   * package.
+   */
+  doctor?: () => Promise<string[]>;
   /**
    * Run the autonomous browse-AND-act agent. Injectable for tests (a fake avoids
    * any network/browser); when omitted, a real model + Playwright driver + guard
@@ -411,7 +432,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const html = await deps.fetchHtml(u, captureOpts);
       return normalizeExtract(runExtractTool(tool, html));
     };
-    const runAgentRung = async (u: string): Promise<RungResult> => {
+    const runAgentRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: AgentRunConfig = {
         goal: dataGoal,
         startUrl: u,
@@ -419,7 +440,10 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           allowDomains: [host],
           allowActions: [...ALL_TOOL_TYPES],
           maxSteps: 20,
-          maxUsd: maxUsd ?? 1.0,
+          // Cap on the budget LEFT after cheaper rungs (acquire threads it), not the
+          // full per-acquire total — else agent + vision each spend up to maxUsd and
+          // overshoot it. Falls back to the standalone default when no budget was set.
+          maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
           timeoutMs: 300000,
         },
       };
@@ -432,12 +456,13 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           });
       return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
-    const runVisionRung = async (u: string): Promise<RungResult> => {
+    const runVisionRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: VisionLoopConfig = {
         goal: dataGoal,
         url: u,
         maxSteps: 25,
-        maxUsd: maxUsd ?? 1.0,
+        // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
+        maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: process.env.ANTHROPIC_API_KEY,
@@ -532,9 +557,143 @@ export function platformUrlMismatch(platform: string, url?: string): string | nu
   );
 }
 
+/**
+ * Open a live page and wrap it in the backend-neutral driver.
+ *
+ * The `DrivablePage.page` field is the ENGINE surface, not a `DriverPage` — it has
+ * no `resolve`/`evaluate`/`mouseClick`. So it must go through the matching
+ * `create*DriverPage` adapter before `createDriver`, exactly as the agent and
+ * execute-application paths above do. Handing `drivable.page` straight to
+ * `createDriver` typechecks only behind a cast and then fails on the first
+ * primitive at runtime.
+ */
+async function openBrowserSession(
+  opts: DrivablePageOptions,
+): Promise<{ drivable: DrivablePage; driver: PageDriver }> {
+  const drivable = await withDrivablePage(opts);
+  if (opts.backend === "puppeteer") {
+    const raw = drivable.page as unknown as PuppeteerPage;
+    return { drivable, driver: createDriver(createPuppeteerDriverPage(raw)) };
+  }
+  const raw = drivable.page as unknown as PlaywrightPage;
+  return { drivable, driver: createDriver(createPlaywrightDriverPage(raw)) };
+}
+
+/**
+ * Every open session pins a Chromium context, so they must be released when the
+ * process winds down.
+ *
+ * Tracked in ONE module-level set behind ONE beforeExit listener rather than a
+ * listener per server: a process hosts one server in production, but the test
+ * suite builds many, and a per-server listener trips Node's max-listeners
+ * warning at eleven — an unbounded accumulation on a process-global emitter.
+ */
+const shutdownStores = new Set<BrowserSessionStore>();
+let shutdownHookInstalled = false;
+
+function registerForShutdown(store: BrowserSessionStore): void {
+  shutdownStores.add(store);
+  if (shutdownHookInstalled) return;
+  shutdownHookInstalled = true;
+  process.once("beforeExit", () => {
+    for (const s of shutdownStores) void s.closeAll();
+  });
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
-  const acquireRunner = buildAcquireRunner(deps);
+
+  // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
+  // idle-swept so an abandoned session cannot hold a Chromium context forever.
+  const browserSessions = new BrowserSessionStore({
+    open: openBrowserSession,
+    maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
+  });
+  registerBrowserTools(server, browserSessions);
+
+  const AUTH_UNWIRED =
+    "auth is not wired on this server. The session store lives in the CLI, so this tool " +
+    "is available when the server is started via `hypercrawl serve`. Reporting this rather " +
+    "than an empty list, which would read as “no saved sessions”.";
+
+  server.registerTool(
+    "hypercrawl_auth_save",
+    {
+      description:
+        "Capture the current logged-in browser session for a domain and store it encrypted, " +
+        "so later headless crawls of that domain run authenticated. Requires the Chrome " +
+        "Collector extension to be connected.",
+      inputSchema: { domain: z.string().describe("Bare domain, e.g. linkedin.com") },
+    },
+    async ({ domain }) => {
+      if (!deps.authSave) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const result = await deps.authSave(domain);
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            { type: "text" as const, text: `hypercrawl_auth_save failed: ${(err as Error).message}` },
+          ],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_list",
+    {
+      description:
+        "List the domains with a stored authenticated session, and when each was saved.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!deps.authList) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      const entries = await deps.authList();
+      return { content: [{ type: "text" as const, text: JSON.stringify(entries, null, 2) }] };
+    },
+  );
+
+  registerAnalyzeTools(server, {
+    fetchHtml: (u) => deps.fetchHtml(u),
+    // Registry exposes findByDomain (not the plan's listByDomain), returning
+    // Template[] whose `tools` is a direct field — there is no `.data` wrapper.
+    listTools: async (domain) => {
+      const templates = await deps.registry.findByDomain(deps.tenantId, domain);
+      return templates.flatMap((t) => t.tools ?? []) as unknown as StoredTool[];
+    },
+  });
+
+  const sweepTimer = setInterval(() => {
+    void browserSessions.sweep();
+  }, 60_000);
+  // unref so the sweep timer never keeps the process alive on its own.
+  sweepTimer.unref();
+  registerForShutdown(browserSessions);
+  // Retain acquisition records so metrics/events/speed can report on them. The
+  // ring is fed by tapping the metric emission the acquire runner already does,
+  // so there is exactly one place records are produced.
+  const eventRing = new EventRing(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  const baseEmit =
+    deps.emitAcquireMetric ??
+    ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
+  const acquireRunner = buildAcquireRunner({
+    ...deps,
+    emitAcquireMetric: (r: AcquireRecord) => {
+      eventRing.push(r);
+      baseEmit(r);
+    },
+  });
+  registerOpsTools(server, {
+    ring: eventRing,
+    version: deps.version,
+    ...(deps.doctor ? { doctor: deps.doctor } : {}),
+  });
   // Stateful change tracking needs the DB; without one the seam stays absent and
   // crawl_site's track flag degrades loud (same gating as CapabilityMemory above).
   const snapshotStore = process.env.DATABASE_URL ? new SnapshotStore() : undefined;

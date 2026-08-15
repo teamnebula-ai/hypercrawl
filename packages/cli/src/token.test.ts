@@ -57,6 +57,33 @@ describe("makeSignIn", () => {
     });
   });
 
+  it("defaults expiresInSec to 3600 when Firebase omits expiresIn", async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ idToken: "ID" }), // no expiresIn field
+    })) as unknown as typeof fetch;
+
+    const out = await makeSignIn(fetchImpl)("KEY", "a@b.com", "pw");
+    expect(out.expiresInSec).toBe(3600);
+  });
+
+  it("never leaks a non-finite or non-positive expiresInSec (guards the number contract)", async () => {
+    // Firebase should return a positive integer string; a malformed/empty value must
+    // fall back to the default, not surface NaN (garbage) or 0 (Number("") === 0).
+    for (const bad of ["", "abc", "NaN", "0", "-100"]) {
+      const fetchImpl = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ idToken: "ID", expiresIn: bad }),
+      })) as unknown as typeof fetch;
+
+      const out = await makeSignIn(fetchImpl)("KEY", "a@b.com", "pw");
+      expect(Number.isFinite(out.expiresInSec)).toBe(true);
+      expect(out.expiresInSec).toBe(3600);
+    }
+  });
+
   it("throws a typed error carrying the Firebase reason on failure (never silently empty)", async () => {
     const fetchImpl = vi.fn(async () => ({
       ok: false,

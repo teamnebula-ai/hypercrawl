@@ -38,4 +38,45 @@ describe("generateTemplate", () => {
       generateTemplate({ url: "https://x.com/", html: "<p>x</p>" }, fakeLlm("sorry I cannot")),
     ).rejects.toThrow();
   });
+  it("tolerates a COMPACT single-line ```json fence (no newline — small/quantized models)", async () => {
+    // A model that emits its whole reply on one line: ```json{...}``` with no
+    // newline anywhere. The line-anchored multi-line regex can't match it, so the
+    // old code returned the string WITH fences and JSON.parse threw, losing the
+    // whole generation (the F6 failure #115 fixed in the Hermes parser).
+    const t = await generateTemplate(
+      { url: "https://x.com/", html: "<main>x</main>" },
+      fakeLlm("```json" + cannedTools + "```"),
+    );
+    expect(t.tools).toHaveLength(1);
+  });
+  it("tolerates a compact single-line ``` fence with no language tag", async () => {
+    const t = await generateTemplate(
+      { url: "https://x.com/", html: "<main>x</main>" },
+      fakeLlm("```" + cannedTools + "```"),
+    );
+    expect(t.tools).toHaveLength(1);
+  });
+  it("does not truncate a fenced payload that itself contains inline ``` (nested fences)", async () => {
+    // A field value the LLM copied from the page (e.g. a code sample) carries an
+    // inline ```-fence. The old first-closing-fence regex stopped at that inner
+    // ``` and truncated the JSON mid-parse; the closing fence is line-anchored now.
+    const withInlineFence = JSON.stringify({
+      tools: [{
+        name: "docs_extract",
+        description: "Extract. Example: ```js\\nconst x = 1;\\n```",
+        inputSchema: { type: "object", properties: {}, required: [] },
+        _ghost_meta: {
+          domain: "docs.example.com", url_pattern: "docs.example.com/{slug}/",
+          type: "extract", version: 1, generated_at: "2026-02-23T00:00:00.000Z",
+          selectors: { title: { primary: { method: "by_context", selector: "h1", confidence: 0.9 }, fallbacks: [] } },
+        },
+      }],
+    });
+    const t = await generateTemplate(
+      { url: "https://docs.example.com/guide/", html: "<main>x</main>" },
+      fakeLlm("```json\n" + withInlineFence + "\n```"),
+    );
+    expect(t.tools).toHaveLength(1);
+    expect(t.tools[0]!.description).toContain("```js");
+  });
 });

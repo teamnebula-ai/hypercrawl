@@ -18,6 +18,12 @@
  */
 
 import type { ToolType } from "./tools.js";
+import type {
+  SelectParams,
+  DownloadParams,
+  CloseTabParams,
+  TabInfo,
+} from "@hypercrawl/core";
 
 // ---------------------------------------------------------------------------
 // Conversation / message model (Anthropic-shaped, transport-agnostic)
@@ -263,6 +269,18 @@ export interface DriverResult {
   text?: string;
   /** Fresh PNG screenshot (base64, no prefix) if the action produced one. */
   screenshotBase64?: string;
+  /**
+   * Explicit success flag. Set by the primitives added for the Ghost surface
+   * (select/download/closeTab), which have a real failure mode a caller must
+   * branch on — "no element matched", "HTTP 404", "no tab at index 7". The ten
+   * older methods signal failure by throwing or by `text`, so they leave this
+   * undefined and are unaffected.
+   */
+  ok?: boolean;
+  /** Human-readable failure reason. Present only when `ok` is false. */
+  error?: string;
+  /** Human-readable success detail. Present only when `ok` is true. */
+  detail?: string;
 }
 
 /**
@@ -283,6 +301,14 @@ export interface PageDriver {
   openTab(params: OpenTabParams): Promise<DriverResult>;
   /** Make an already-open tab active by zero-based index (in open order). */
   switchTab(params: SwitchTabParams): Promise<DriverResult>;
+  /** Choose an option in a <select>. Backend-agnostic (runs via evaluate). */
+  select(params: SelectParams): Promise<DriverResult>;
+  /** Fetch a URL in-page (session cookies apply) and return its byte count. */
+  download(params: DownloadParams): Promise<DriverResult>;
+  /** Every open tab, in open order, with the active one flagged. */
+  listTabs(): Promise<TabInfo[]>;
+  /** Close a tab by index. Refuses to close the last remaining tab. */
+  closeTab(params: CloseTabParams): Promise<DriverResult>;
   /** Build a compact interactive-element snapshot with stable refs. */
   readPage(): Promise<PageSnapshot>;
   /** Capture a PNG of the current viewport (base64, no data: prefix). */

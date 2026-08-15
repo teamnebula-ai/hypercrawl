@@ -394,8 +394,42 @@ export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): P
   return withBackendPage(url, opts, (page) => page.content());
 }
 
+/**
+ * Resource types to abort before they load, and the shared env default.
+ *
+ * Playwright only: the Puppeteer backend needs setRequestInterception, which is
+ * deliberately out of scope — leaving it unblocked is honest, half-implementing
+ * it would make the option silently mean different things per backend.
+ */
+export function resolveBlockedResources(
+  explicit: string[] | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (explicit) return explicit;
+  const raw = env.HYPERCRAWL_BLOCK_RESOURCES;
+  if (!raw) return [];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/** Abort the listed resource types on a Playwright page. No-op for an empty list. */
+async function applyResourceBlocking(page: Page, blocked: string[]): Promise<void> {
+  if (blocked.length === 0) return;
+  await page.route("**/*", (route) =>
+    blocked.includes(route.request().resourceType()) ? route.abort() : route.continue(),
+  );
+}
+
 /** Options for {@link withDrivablePage}. */
 export interface DrivablePageOptions {
+  /**
+   * Resource types to abort before they load: "image" | "font" | "media" |
+   * "stylesheet". Defaults from HYPERCRAWL_BLOCK_RESOURCES (comma-separated).
+   * Cuts page weight sharply, which matters on metered residential bandwidth.
+   * Do NOT block "stylesheet" when the caller needs a screenshot.
+   *
+   * Playwright only — see resolveBlockedResources.
+   */
+  blockResources?: string[];
   /** Inject a Browser (e.g. a fake in tests). When omitted, a real chromium browser is launched. */
   browser?: Browser;
   /** Launch options used only when `browser` is omitted. */
@@ -478,6 +512,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       // (required under tsx in production; e.g. the agent's read_page snapshot).
       await applyEvalShim(context as unknown as InitScriptTarget);
       const page = await context.newPage();
+      await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       const close = async (): Promise<void> => {
         // Only the context is torn down; the injected browser is the caller's to close.
         await context.close();
@@ -507,11 +542,18 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
     ...(opts.storageState !== undefined ? { storageState: opts.storageState as StorageState } : {}),
     ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
   };
-  const backend = getBackend(resolveBackend(opts.backend));
+  const backendId = resolveBackend(opts.backend);
+  const backend = getBackend(backendId);
   const { rawPage, close } = await backend.openDrivable(spec);
   // The playwright path returns a Playwright Page; cast at the seam so DrivablePage.page
   // keeps its `Page` type for today's consumers (mcp-server/cli createPlaywrightDriver).
-  return { page: rawPage as Page, close };
+  const page = rawPage as Page;
+  // Playwright only: page.route does not exist on a Puppeteer page, so gating on the
+  // backend is what keeps this from throwing rather than silently doing nothing.
+  if (backendId === "playwright") {
+    await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+  }
+  return { page, close };
 }
 
 /** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */
