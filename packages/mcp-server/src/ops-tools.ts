@@ -1,0 +1,169 @@
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { rollup, type AcquireRecord } from "@hypercrawl/core";
+
+/**
+ * Bounded in-memory record buffer.
+ *
+ * observability.ts can roll records up, but nothing retained them between
+ * calls, so the numbers were unreachable. This makes metrics/events/speed real
+ * with no database; the durable version lands in Plan 6 over the `runs` table.
+ */
+export class EventRing {
+  private readonly buf: AcquireRecord[] = [];
+  constructor(private readonly capacity = 500) {}
+
+  push(r: AcquireRecord): void {
+    this.buf.push(r);
+    if (this.buf.length > this.capacity) {
+      this.buf.splice(0, this.buf.length - this.capacity);
+    }
+  }
+
+  /** The newest `n` records, oldest first. */
+  recent(n: number): AcquireRecord[] {
+    return this.buf.slice(Math.max(0, this.buf.length - n));
+  }
+
+  all(): AcquireRecord[] {
+    return [...this.buf];
+  }
+}
+
+/** p-th percentile of a numeric sample; 0 for an empty sample. */
+function percentile(xs: number[], p: number): number {
+  if (xs.length === 0) return 0;
+  const sorted = [...xs].sort((a, b) => a - b);
+  const i = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+  return sorted[i]!;
+}
+
+export interface OpsDeps {
+  ring: EventRing;
+  version: string;
+  /**
+   * One line per configured/missing capability. INJECTED: the capability report
+   * lives in @hypercrawl/cli, which already depends on this package, so importing
+   * it would close a dependency cycle. Absent, hypercrawl_setup says so.
+   */
+  doctor?: () => Promise<string[]>;
+}
+
+export function registerOpsTools(server: McpServer, deps: OpsDeps): void {
+  server.registerTool(
+    "hypercrawl_metrics",
+    {
+      description:
+        "Aggregate acquisition metrics for this process: per-rung success rate, cost, and " +
+        "latency. Use it to see which ladder rung is actually carrying traffic and what it costs.",
+      inputSchema: {},
+    },
+    async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify(rollup(deps.ring.all()), null, 2) }],
+    }),
+  );
+
+  server.registerTool(
+    "hypercrawl_events",
+    {
+      description:
+        "The most recent individual acquisition records (URL, rung, outcome, cost, duration). " +
+        "Use this when a rollup looks wrong and you need the raw attempts behind it.",
+      inputSchema: { limit: z.number().int().positive().max(500).optional() },
+    },
+    async ({ limit }) => ({
+      content: [
+        { type: "text" as const, text: JSON.stringify(deps.ring.recent(limit ?? 50), null, 2) },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    "hypercrawl_speed",
+    {
+      description:
+        "Cost-of-time percentiles (p50/p90/p99) across retained acquisitions, overall and per " +
+        "rung, measured in Hermes/agent SLOT-SECONDS. AcquireRecord carries no wall-clock " +
+        "duration, so this is not request latency — it is how much agent time each rung spends.",
+      inputSchema: {},
+    },
+    async () => {
+      const all = deps.ring.all();
+      // slotSeconds is the only duration AcquireRecord actually carries. Reporting a
+      // wall-clock `ms` field here (as the plan did) would emit p50/p90/p99 of 0 for
+      // every rung while looking authoritative — confident numbers over absent data.
+      const secsOf = (r: AcquireRecord) => r.slotSeconds;
+
+      const byTier = new Map<number, number[]>();
+      for (const r of all) {
+        byTier.set(r.tier, [...(byTier.get(r.tier) ?? []), secsOf(r)]);
+      }
+      const secs = all.map(secsOf);
+
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(
+              {
+                count: all.length,
+                unit: "slotSeconds",
+                overall: {
+                  p50: percentile(secs, 50),
+                  p90: percentile(secs, 90),
+                  p99: percentile(secs, 99),
+                },
+                perTier: [...byTier.entries()]
+                  .sort(([a], [b]) => a - b)
+                  .map(([tier, xs]) => ({
+                    tier,
+                    count: xs.length,
+                    p50: percentile(xs, 50),
+                    p90: percentile(xs, 90),
+                  })),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_setup",
+    {
+      description:
+        "Report which capabilities are configured and which are inert for want of a credential " +
+        "(unblocker, captcha solver, proxies, database, LLM key). Every tier degrades silently " +
+        "when unconfigured, so this is how you tell 'not applicable' from 'never wired up'.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!deps.doctor) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `HyperCrawl ${deps.version}\n` +
+                "capability report is not wired on this server; it is available when started " +
+                "via `hypercrawl serve`. Reporting this rather than an empty list, which would " +
+                "read as “nothing configured”.",
+            },
+          ],
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: [`HyperCrawl ${deps.version}`, ...(await deps.doctor())].join("\n"),
+          },
+        ],
+      };
+    },
+  );
+}

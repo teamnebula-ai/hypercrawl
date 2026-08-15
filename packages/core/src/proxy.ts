@@ -21,8 +21,11 @@ export class ProxyPool {
   private readonly now: () => number;
 
   constructor(private urls: string[], opts: ProxyPoolOptions = {}) {
-    this.threshold = opts.failureThreshold ?? 3;
-    this.resetMs = opts.resetMs ?? 60_000;
+    // Env exposes the breaker thresholds for operators (Ghost has the same knobs);
+    // an explicit option still wins, so every caller that passes options is unaffected.
+    this.threshold =
+      opts.failureThreshold ?? Number(process.env.HYPERCRAWL_CB_FAILURE_THRESHOLD ?? 3);
+    this.resetMs = opts.resetMs ?? Number(process.env.HYPERCRAWL_CB_RESET_MS ?? 60_000);
     this.now = opts.now ?? Date.now;
     for (const u of urls) this.state.set(u, { failures: 0, trippedAt: null, halfOpen: false });
   }

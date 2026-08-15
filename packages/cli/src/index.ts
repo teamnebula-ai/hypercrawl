@@ -231,6 +231,13 @@ async function main(): Promise<void> {
             const raw = await bridge.callExtension({ type: "cookies.pull", domain });
             return CookieSchema.array().parse(raw);
           },
+          // The session store lives here in the CLI; mcp-server takes these as
+          // injected deps because it cannot import from this package (the CLI
+          // depends on mcp-server, so the import would be a cycle).
+          authSave: (domain: string) => authSave(process.env, domain),
+          authList: () => authList(process.env),
+          // doctor() returns one blob; ops-tools wants lines.
+          doctor: async () => (await doctor(process.env)).split("\n"),
         }),
       );
       const serveOpts = buildServeOptions(process.env, {
