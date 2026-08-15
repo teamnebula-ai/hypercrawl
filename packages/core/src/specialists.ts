@@ -175,6 +175,20 @@ function esc(s: unknown): string {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function safeLink(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function escAttribute(s: string): string {
+  return esc(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
 /**
  * Render a LinkedIn profile item as minimal semantic HTML so it flows through the
  * normal crawl pipeline (htmlToMarkdown / raw-html / data) identically to a browser
@@ -322,11 +336,11 @@ function postsToHtml(items: LinkedinPostItem[]): string {
     .map((post) => {
       const raw = post.text || post.content || post.commentary || "";
       const bodyText = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
-      const link = post.url || post.postUrl || post.linkedinUrl;
+      const link = safeLink(post.url || post.postUrl || post.linkedinUrl);
       const reactions = post.reactionsCount ?? post.likesCount;
       const bits: string[] = [];
       if (bodyText) bits.push(esc(bodyText));
-      if (link) bits.push(`<a href="${esc(link)}">${esc(link)}</a>`);
+      if (link) bits.push(`<a href="${escAttribute(link)}">${esc(link)}</a>`);
       const counts: string[] = [];
       if (reactions != null) counts.push(`${esc(reactions)} reactions`);
       if (post.commentsCount != null) counts.push(`${esc(post.commentsCount)} comments`);
