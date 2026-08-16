@@ -5,7 +5,7 @@ Self-hosted, cookie-aware web-automation engine. Turns any website into callable
 auth cookies on-demand from a real logged-in browser. Internal NEB tool — today it delegates
 LinkedIn to Apify actors and otherwise runs on its own engine.
 
-Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
+Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
 ## Roadmap: native platform providers
 
@@ -66,6 +66,47 @@ ladder at rung 6. Setting it on a publicly-fetchable provider makes a single pro
 failure instead of falling back to the cheaper waterfall. A provider that routes by URL shape also
 implements `capabilityForUrl()`, so the registry asks it what a URL means rather than guessing
 `capabilities[0]`.
+
+## Search at volume: proxy rotation
+
+Search engines rate-limit by **exit IP**, not by query. From one address a run dies after
+roughly fifteen queries, and it dies *quietly*: the interstitial Brave serves is ~73KB of
+app shell, so the generic "tiny contentless stub" block heuristic never fires, the page
+parses cleanly to zero organic results, and `hypercrawl_search` used to report
+`{results: [], count: 0}` — a rate-limited run looking exactly like an exhaustive one.
+
+`hypercrawl_search` now separates the two. A challenge page is only called blocked when a
+challenge marker appears **and** nothing parsed (a results page may legitimately mention
+"captcha"), so a genuine zero-hit query is never retried. A blocked SERP is retried from
+the next exit in the rotation pool, and a run that stays blocked returns
+`{blocked: true, attempts, error}` instead of a bare empty list.
+
+Configure a pool one of two ways:
+
+```bash
+# Explicit list
+HYPERCRAWL_PROXIES="http://user:pass@exit-a:80,http://user:pass@exit-b:80"
+
+# Or a session template — residential vendors vary a session id inside the username
+# to hand out distinct exits, so one credential becomes N of them.
+HYPERCRAWL_PROXY_TEMPLATE="http://user-US-{session}:pass@p.webshare.io:80"
+HYPERCRAWL_PROXY_POOL_SIZE=12   # default 10
+```
+
+`{session}` is substituted with 1..N. The template stays vendor-neutral — it covers
+Webshare (`user-US-7`), Bright Data (`user-session-7`), and Apify
+(`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template *missing*
+`{session}` expands to `[]` rather than N identical entries, which would look like a pool
+while sharing one IP and burning it as a unit.
+
+Retries cap at the pool size, and stay at 1 when no pool is configured, since same-IP
+retries only waste time. Members rotate round-robin through the existing `ProxyPool`
+circuit breaker, so an exit that starts failing is dropped and retried after a cooldown.
+
+Measured on `site:instagram.com "<name>"` against a live engine: **0 results direct**
+(captcha) vs **10/10 through a 12-exit US residential pool**. Note that residential
+vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
+with `provider: brave` or a self-hosted SearXNG rather than Google.
 
 ## Browser sessions
 
