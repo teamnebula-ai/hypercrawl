@@ -107,6 +107,19 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /**
+   * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
+   * body: whether the final result still looks blocked, and which tier produced it.
+   *
+   * Tools that can act on a block need this — search retries a blocked SERP on the next
+   * proxy exit, which is impossible once the flag is flattened away. Optional so existing
+   * dep bundles (and tests that stub only fetchHtml) keep working; callers fall back to
+   * fetchHtml and treat the result as unblocked.
+   */
+  fetchPage?: (
+    url: string,
+    opts?: FetchOpts,
+  ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: Registry;
   /**
    * Tenant the server operates on. P0: a single tenant for the whole process,

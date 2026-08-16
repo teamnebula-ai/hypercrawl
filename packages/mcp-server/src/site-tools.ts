@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, contentHash, dataHash, classifyChange, removedUrls, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -28,6 +28,13 @@ export interface CrawlSnapshotLike {
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
   fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
+  /** Like fetchHtml but keeps the escalation verdict, so search can tell a challenge page
+   *  apart from a genuinely empty result set and retry the former on the next proxy exit.
+   *  Optional: callers that only supply fetchHtml lose retries, not correctness. */
+  fetchPage?: (
+    url: string,
+    opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean },
+  ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: { recordRequest: (tenantId: string, host: string, status: string) => Promise<unknown> };
   tenantId: string;
   /** Run the acquire() ladder on one URL (buildAcquireRunner). Enables crawl_site's data intent. */
@@ -396,12 +403,19 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "brave, and searxng — searxng needs `searxngBaseUrl` or HYPERCRAWL_SEARXNG_URL). Pass " +
         "scrape=true to also render each result page to LLM-ready markdown (per-result failures " +
         "isolated as {error}). maxResults caps the count (default 10). Self-hosted — no search API " +
-        "key (HTML engines scrape via our own fetch; searxng calls its JSON API). Returns { results, count }.",
+        "key (HTML engines scrape via our own fetch; searxng calls its JSON API). Engines rate-limit " +
+        "by exit IP: when a rotation pool is configured (HYPERCRAWL_PROXIES, or " +
+        "HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) a blocked SERP is retried from the " +
+        "next exit, up to maxAttempts (default 3, capped at the pool size). Returns " +
+        "{ results, count }, plus { blocked, attempts, error } when the engine served a challenge " +
+        "instead of results — an empty `results` with no `blocked` flag means the query genuinely " +
+        "had no hits.",
       inputSchema: {
         query: z.string().min(1),
         provider: z.enum(["duckduckgo", "bing", "brave", "searxng"]).optional(),
         searxngBaseUrl: z.string().url().optional(),
         maxResults: z.number().int().positive().optional(),
+        maxAttempts: z.number().int().positive().optional(),
         scrape: z.boolean().optional(),
         backend: z.enum(["playwright", "puppeteer"]).optional(),
         headless: z.boolean().optional(),
@@ -412,6 +426,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       provider?: "duckduckgo" | "bing" | "brave" | "searxng";
       searxngBaseUrl?: string;
       maxResults?: number;
+      maxAttempts?: number;
       scrape?: boolean;
       backend?: "playwright" | "puppeteer";
       headless?: boolean;
@@ -432,11 +447,37 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         // e.g. searxng with no configured base URL
         return { content: [{ type: "text" as const, text: JSON.stringify({ results: [], count: 0, error: err instanceof Error ? err.message : String(err) }, null, 2) }] };
       }
-      // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
-      const body = provider.json
-        ? await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl)
-        : await deps.fetchHtml(searchUrl, fetchOpts);
-      const hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
+      // Engines rate-limit by exit IP, so a block is usually not a property of the query —
+      // the same query succeeds from a different exit. Each retry re-enters fetchRenderedHtml,
+      // which pulls the next member of the HYPERCRAWL_PROXIES / HYPERCRAWL_PROXY_TEMPLATE
+      // rotation pool, so attempt N+1 leaves from a different IP than attempt N. Without a
+      // pool configured the retries are same-IP and mostly futile, so cap attempts at 1.
+      const poolSize = envProxyPoolUrls(process.env).length;
+      const maxAttempts = poolSize > 1 ? Math.min(s.maxAttempts ?? 3, poolSize) : 1;
+      let body = "";
+      let hits: SerpResult[] = [];
+      let blocked = false;
+      let attempts = 0;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        attempts = attempt + 1;
+        // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
+        let fetchBlocked = false;
+        if (provider.json) {
+          body = await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl);
+        } else if (deps.fetchPage) {
+          const page = await deps.fetchPage(searchUrl, fetchOpts);
+          body = page.html;
+          fetchBlocked = page.blocked;
+        } else {
+          body = await deps.fetchHtml(searchUrl, fetchOpts);
+        }
+        hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
+        // Retry only on a real block. A parsed-empty page with no challenge marker is a
+        // genuine zero-hit query; retrying it would burn every exit in the pool to
+        // rediscover the same nothing.
+        blocked = hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits));
+        if (!blocked) break;
+      }
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
       for (const hit of hits) {
         if (!s.scrape) {
@@ -450,8 +491,36 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
         }
       }
-      await deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, "ok");
-      return { content: [{ type: "text" as const, text: JSON.stringify({ results, count: results.length }, null, 2) }] };
+      await deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, blocked ? "blocked" : "ok");
+      // Surface the block instead of returning a bare empty list: an interstitial and a
+      // zero-hit query are the same `{results: [], count: 0}` to a caller, and silently
+      // conflating them makes a rate-limited run look like an exhaustively-searched one.
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(
+              {
+                results,
+                count: results.length,
+                ...(blocked
+                  ? {
+                      blocked: true,
+                      attempts,
+                      error:
+                        `${provider.id} returned a challenge/interstitial instead of results after ` +
+                        `${attempts} attempt(s). Configure a rotation pool ` +
+                        `(HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) ` +
+                        `or try another provider.`,
+                    }
+                  : {}),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
     },
   );
 }

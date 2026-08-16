@@ -14,6 +14,7 @@ import { Registry } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   fetchWithEscalation,
+  looksBlocked,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
 import { platformFetchHtml } from "@hypercrawl/platforms";
@@ -64,22 +65,39 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const unblockerProvider = env.HYPERCRAWL_UNBLOCKER_PROVIDER;
   const unblockerApiKey = env.HYPERCRAWL_UNBLOCKER_API_KEY ?? env.UNBLOCKER_API_KEY;
   const unblockerEndpoint = env.HYPERCRAWL_UNBLOCKER_ENDPOINT;
-  const fetchHtml: ServerDeps["fetchHtml"] =
-    opts.fetchHtml ??
-    (async (u, fopts) => {
-      const r = await fetchWithEscalation(u, {
-        fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
-        env,
-        specialistFetch: (uu) => platformFetchHtml(uu, { apifyToken }),
-        unblockerFetch: (uu) =>
-          runUnblocker(uu, {
-            provider: unblockerProvider,
-            apiKey: unblockerApiKey,
-            endpoint: unblockerEndpoint,
-          }),
-      });
-      return r.html;
+  // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
+  // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
+  // rest of the server already uses. Callers that must distinguish "the engine blocked
+  // us" from "there is genuinely nothing here" — search above all — need the verdict:
+  // discarding it turns a captcha interstitial into an empty-but-successful result.
+  const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+    const r = await fetchWithEscalation(u, {
+      fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
+      env,
+      specialistFetch: (uu) => platformFetchHtml(uu, { apifyToken }),
+      unblockerFetch: (uu) =>
+        runUnblocker(uu, {
+          provider: unblockerProvider,
+          apiKey: unblockerApiKey,
+          endpoint: unblockerEndpoint,
+        }),
     });
+    return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
+  };
+
+  // An injected fetchHtml (tests, session-seeded fetchers) is used verbatim, and must
+  // also back fetchPage so the two never disagree about what a given URL returns. The
+  // injected path has no escalation ladder to report, so its verdict comes from the same
+  // block heuristic the ladder itself gates on.
+  const injected = opts.fetchHtml;
+  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = injected
+    ? async (u, fopts) => {
+        const html = await injected(u, fopts);
+        return { html, blocked: looksBlocked(html), via: "direct" as const };
+      }
+    : escalatePage;
+  const fetchHtml: ServerDeps["fetchHtml"] =
+    injected ?? (async (u, fopts) => (await fetchPage(u, fopts)).html);
 
   // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
   // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
@@ -90,6 +108,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
 
   return {
     fetchHtml,
+    fetchPage,
     registry,
     tenantId,
     version: opts.version,
