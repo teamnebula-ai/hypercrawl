@@ -35,7 +35,8 @@ export function parseRobots(txt: string, userAgent = "*"): (path: string) => boo
   let current: Group | null = null;
   let expectingAgent = false; // true while consecutive User-agent lines build one group
   for (const rawLine of txt.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, "").trim();
+    const commentStart = rawLine.indexOf("#");
+    const line = (commentStart === -1 ? rawLine : rawLine.slice(0, commentStart)).trim();
     if (!line) continue;
     const idx = line.indexOf(":");
     if (idx === -1) continue;

@@ -85,12 +85,24 @@ export interface MarkDrawInstruction {
  */
 function stripFences(raw: string): string {
   const trimmed = raw.trim();
-  // Triple-fence, optional language tag, multi-line body.
-  const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n?```$/);
-  if (fenced) return fenced[1]!.trim();
-  // Inline single/backtick-wrapped value, e.g. `2`.
-  const inline = trimmed.match(/^`+([\s\S]*?)`+$/);
-  if (inline) return inline[1]!.trim();
+  if (trimmed.startsWith("```") && trimmed.endsWith("```")) {
+    const bodyStart = trimmed.indexOf("\n", 3);
+    if (bodyStart !== -1) {
+      return trimmed.slice(bodyStart + 1, -3).trim();
+    }
+  }
+
+  let leadingTicks = 0;
+  while (trimmed[leadingTicks] === "`") leadingTicks += 1;
+  if (leadingTicks > 0) {
+    let trailingStart = trimmed.length;
+    while (trailingStart > leadingTicks && trimmed[trailingStart - 1] === "`") {
+      trailingStart -= 1;
+    }
+    if (trimmed.length - trailingStart === leadingTicks) {
+      return trimmed.slice(leadingTicks, trailingStart).trim();
+    }
+  }
   return trimmed;
 }
 

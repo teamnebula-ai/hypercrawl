@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
+import { isSupabaseConnectionString } from "../src/connection";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 
@@ -42,12 +43,11 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const isManagedPg =
-    DATABASE_URL!.includes("supabase.com") || DATABASE_URL!.includes("pooler.supabase");
-
   const client = new Client({
     connectionString: DATABASE_URL,
-    ssl: isManagedPg ? { rejectUnauthorized: false } : undefined,
+    ssl: isSupabaseConnectionString(DATABASE_URL)
+      ? { rejectUnauthorized: false }
+      : undefined,
   });
 
   try {
