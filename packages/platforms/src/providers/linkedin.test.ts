@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { linkedinProvider, classifyLinkedin } from "./linkedin.js";
+import { linkedinProvider, classifyLinkedin, postsToHtml } from "./linkedin.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 
 const okJson = (items: unknown): Response =>
@@ -242,5 +242,42 @@ describe("linkedinProvider.fetch request bodies", () => {
     expect(body).toEqual({ targetUrls: ["https://www.linkedin.com/in/ada"], maxPosts: 20 });
     expect(body.targetUrls).not.toContain(activityUrl);
     expect(r!.engine).toBe("apify:harvestapi~linkedin-profile-posts");
+  });
+});
+
+/**
+ * Ported from the specialist hardening in #122 / #126, which lived in
+ * packages/core/src/specialists.ts — the file this provider replaced. Moving LinkedIn off the
+ * HTML-only specialist deleted the guards along with it, so these pin them against the new
+ * render site instead. `post.url` comes from the Apify actor response, which is
+ * attacker-influenceable via post content, and `PlatformResult.html` feeds the markdown path.
+ */
+describe("postsToHtml link hardening", () => {
+  it("escapes link attributes and omits executable URL schemes", () => {
+    const html = postsToHtml([
+      { text: "Quoted link", url: 'https://example.test/path?value="quoted"&other=1' },
+      { text: "Executable link", url: "javascript:alert(1)" },
+      { text: "Data link", url: "data:text/html;base64,PHNjcmlwdD4=" },
+    ]);
+
+    // An attribute-breaking quote must not survive into href="...". Two layers stop it and the
+    // first one wins here: safeLink runs the value through `new URL()`, whose normalisation
+    // percent-encodes the quote, so escAttribute never sees a raw one on this path. Assert the
+    // property (no raw quote inside the attribute) rather than either mechanism, so the test
+    // still holds if the normalisation order changes.
+    const href = html.match(/href="([^"]*)"/)?.[1] ?? "";
+    expect(href).not.toBe("");
+    expect(href).not.toContain('"');
+    expect(href).toContain("%22");
+
+    // Non-http(s) schemes are dropped entirely rather than rendered as a link.
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("data:text/html");
+    expect(html).toContain("Executable link");
+  });
+
+  it("still renders ordinary http and https links", () => {
+    const html = postsToHtml([{ text: "Normal", url: "https://www.linkedin.com/posts/abc" }]);
+    expect(html).toContain('<a href="https://www.linkedin.com/posts/abc">');
   });
 });

@@ -24,6 +24,33 @@ function esc(s: unknown): string {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/**
+ * `esc` for an ATTRIBUTE value. `esc` alone covers text content, where a quote is harmless;
+ * inside `href="..."` an unescaped quote closes the attribute and everything after it becomes
+ * markup. Ported from packages/core/src/specialists.ts, which this provider replaced.
+ */
+function escAttribute(s: unknown): string {
+  return esc(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/**
+ * A URL we are willing to put in an href, or null.
+ *
+ * Only http(s) survive. `javascript:` and `data:` URLs are executable in an anchor, and post
+ * URLs reach us from the Apify actor response, so they are attacker-influenceable via post
+ * content. Anything unparseable is dropped rather than guessed at. Also ported from the
+ * specialist this provider replaced — see #122 / #126.
+ */
+function safeLink(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** LinkedIn URL shapes we route to a dedicated actor; anything else -> null (normal cascade). */
 export type LinkedinRoute =
   | { kind: "profile" }
@@ -178,11 +205,11 @@ export function postsToHtml(items: LinkedinPostItem[]): string {
     .map((post) => {
       const raw = post.text || post.content || post.commentary || "";
       const bodyText = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
-      const link = post.url || post.postUrl || post.linkedinUrl;
+      const link = safeLink(post.url || post.postUrl || post.linkedinUrl);
       const reactions = post.reactionsCount ?? post.likesCount;
       const bits: string[] = [];
       if (bodyText) bits.push(esc(bodyText));
-      if (link) bits.push(`<a href="${esc(link)}">${esc(link)}</a>`);
+      if (link) bits.push(`<a href="${escAttribute(link)}">${esc(link)}</a>`);
       const counts: string[] = [];
       if (reactions != null) counts.push(`${esc(reactions)} reactions`);
       if (post.commentsCount != null) counts.push(`${esc(post.commentsCount)} comments`);
