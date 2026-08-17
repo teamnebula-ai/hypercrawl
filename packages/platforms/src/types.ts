@@ -15,7 +15,9 @@ export type PlatformCapability =
   | "search"
   | "comments"
   | "company"
-  | "followers";
+  | "followers"
+  | "contact";
+
 
 /** One extracted item. `fields` is mapper-owned and documented per provider. */
 export interface PlatformRecord {

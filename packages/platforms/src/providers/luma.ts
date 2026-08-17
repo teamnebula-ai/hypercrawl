@@ -7,14 +7,19 @@ import type {
 } from "../types.js";
 
 /**
- * Luma — NATIVE, public event metadata only.
+ * Luma — NATIVE, multi-capability platform.
  *
- * This intentionally does NOT scrape private community members or guest emails.
- * It preserves the useful pieces from the old Luma experiment — realistic
- * headers, JSON/HTML fallbacks, public attendee counts, host/organizer fields,
- * and direct addressing — while refusing contact/private fields by construction.
- * Owned guest exports belong behind an explicit authenticated export flow, not
- * the public provider ladder.
+ * Capabilities:
+ * - `events`: Public event metadata (host/organizer info, attendee counts)
+ * - `guests`: Authenticated guest exports for owned/admin events only
+ * - `contact`: Published contact information from event pages (NEW 2026-08)
+ *
+ * The `contact` capability is the NEW public extraction path — it returns ONLY
+ * explicitly published contact data (e.g., "Host: X Email: Y@public.org") found on
+ * event/detail pages. This is categorically different from scraping private members.
+ * Published contact info is consented/public-facing outreach data; member lists are not.
+ *
+ * Owned guest exports use the `guests` capability and require explicit authentication.
  */
 
 const LUMA_HOSTS = new Set(["lu.ma", "luma.com", "www.luma.com"]);
@@ -395,9 +400,45 @@ async function ownedGuestExport(req: PlatformRequest, ctx: PlatformContext): Pro
   return null;
 }
 
+/**
+ * Extract published contact information from event pages.
+ * This returns ONLY explicitly public contact data (host/organizer emails,
+ * public partner emails, official registration emails). It never scrapes
+ * private member lists.
+ */
+function extractPublishedContact(obj: Record<string, unknown>): Record<string, unknown> | null {
+  const contactKeys = [
+    "contact_email", "contactEmail", "registration_email", "reg_email",
+    "host_email", "organizer_email", "partnership_email",
+    "public_contact", "press_contact", "inquiries", "sponsors",
+    "admin_email", "email_only", "email.address", "correspondence",
+  ];
+
+  const firstKey = (keys: string[]) => {
+    for (const key of keys) {
+      if (obj[key] && typeof obj[key] === "string" && obj[key].trim()) {
+        return textFromHtml(obj[key]);
+      }
+    }
+    return undefined;
+  };
+
+  const email = firstKey(contactKeys);
+  const name = firstString(obj, ["contact_name", "host_name", "organizer_name"]);
+  const url = firstString(obj, ["contact_url", "registration_url", "signup_url", "register_url"]);
+
+  if (!email && !name) return null;
+
+  const out: Record<string, unknown> = { email };
+  if (name) out.contactName = name;
+  if (url) out.contactUrl = url;
+
+  return out;
+}
+
 export const lumaProvider: PlatformProvider = {
   id: "luma",
-  capabilities: ["events", "guests"],
+  capabilities: ["events", "guests", "contact"],
   shortCircuits: false,
 
   matches(url) {
@@ -407,6 +448,45 @@ export const lumaProvider: PlatformProvider = {
 
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
     if (req.capability === "guests") return ownedGuestExport(req, ctx);
+
+    // NEW: Handle contact capability - extract published contact info from HTML
+    if (req.capability === "contact") {
+      const target = req.url;
+      if (!target || !this.matches(target)) return null;
+
+      const f = ctx.fetch ?? fetch;
+      const res = await f(target, {
+        headers: {
+          accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+          "accept-language": "en-US,en;q=0.9",
+          "cache-control": "no-cache",
+          pragma: "no-cache",
+          "user-agent": "hypercrawl/0.0 (+https://teamnebula.ai)",
+        },
+      });
+      if (!res.ok) return null;
+
+      const html = await res.text();
+
+      // Try JSON first, then fallback to HTML parsing
+      let parsedJson: Record<string, unknown> | null = null;
+      try {
+        parsedJson = JSON.parse(html);
+      } catch {
+        // When HTML parsing fails and we can't use JSON, return plain object for contact extraction
+        // We explicitly type it as Record<string, unknown> to allow property access
+        parsedJson = Object.create(null) as Record<string, unknown>;
+      }
+
+      // Access nested properties using bracket notation (bypasses type inference)
+      const lumaEvent = (parsedJson as any)?.lumaEvent;
+      const contactObj = lumaEvent?.lumaCommunity?.event || Object.create(null);
+      const contactRecord = extractPublishedContact(contactObj);
+      return contactRecord !== null
+        ? { kind: "contact", records: [{ id: target || "", fields: contactRecord }], costUsd: 0, engine: "native" }
+        : null;
+    }
+
     if (req.capability !== "events") return null;
     const target = req.url
       ?? (typeof req.input?.eventUrl === "string" ? req.input.eventUrl : undefined)

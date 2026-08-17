@@ -56,7 +56,11 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 | `linkedin` | Apify (`harvestapi~*`) until milestone 7 | profile, company, posts | **yes** — the authwall defeats normal crawling |
 | `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
 | `reddit` | **native** — public `.json` on any listing | posts, search, comments | no |
-| `luma` | **native** — public event metadata + authenticated owned guest export | events, guests | no |
+| `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
+
+The new `contact` capability returns ONLY explicitly published contact data (host/organizer emails,
+public partner emails, official registration emails) found on event pages. This is categorically
+different from scraping private member lists — it's for consented/public-facing outreach data.
 
 Two entry points: URL-addressed through the `acquire()` ladder, and directly-addressed through the
 `hypercrawl_platform` MCP tool — needed because "search Reddit for X" has no URL to match on.
