@@ -27,7 +27,7 @@
     "@hypercrawl/registry": "*",
     "@hypercrawl/shared": "*",
     "@hypercrawl/toolgen": "*",
-    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "tsup": "^8.3.0"
   }
 }
