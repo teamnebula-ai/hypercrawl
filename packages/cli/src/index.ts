@@ -13,6 +13,7 @@ import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
+import { formatCliFailure } from "./errors.js";
 
 const VERSION = "0.2.0";
 
@@ -444,6 +445,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(String(err instanceof Error ? err.message : err));
+  console.error(formatCliFailure(err));
   process.exitCode = 1;
 });

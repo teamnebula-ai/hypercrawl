@@ -25,15 +25,12 @@ import { Pool } from "pg";
 import { sql } from "drizzle-orm";
 import * as schema from "./schema";
 import type { Db } from "./client";
+import { isSupabaseConnectionString } from "./connection";
 
 type Schema = typeof schema;
 
 let _appDb: NodePgDatabase<Schema> | null = null;
 let _appPool: Pool | null = null;
-
-function needsSsl(connStr: string): boolean {
-  return connStr.includes("supabase.com") || connStr.includes("pooler.supabase");
-}
 
 function getAppDb(): NodePgDatabase<Schema> {
   if (_appDb) return _appDb;
@@ -43,7 +40,9 @@ function getAppDb(): NodePgDatabase<Schema> {
   }
   _appPool = new Pool({
     connectionString: connStr,
-    ssl: needsSsl(connStr) ? { rejectUnauthorized: false } : undefined,
+    ssl: isSupabaseConnectionString(connStr)
+      ? { rejectUnauthorized: false }
+      : undefined,
   });
   _appDb = drizzle({ client: _appPool, schema });
   return _appDb;

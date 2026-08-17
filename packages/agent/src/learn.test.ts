@@ -203,6 +203,15 @@ describe("deriveTemplate", () => {
     expect(a.url_pattern).not.toBe(b.url_pattern);
   });
 
+  it("slugifies a long punctuation-heavy goal in one pass", () => {
+    const template = deriveTemplate(
+      fixtureResult(),
+      `${"-".repeat(100_000)}find widgets${"-".repeat(100_000)}`,
+      now
+    );
+    expect(template.url_pattern).toContain("find-widgets");
+  });
+
   it("throws when the run did not finish successfully", () => {
     const r = fixtureResult();
     r.stoppedReason = "max_steps";

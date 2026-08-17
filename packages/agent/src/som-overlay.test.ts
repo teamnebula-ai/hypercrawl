@@ -9,9 +9,9 @@
 
 import { describe, it, expect } from "vitest";
 import {
-  buildSomOverlayScript,
-  removeSomOverlayScript,
   captureWithMarks,
+  drawSomOverlay,
+  removeSomOverlay,
   SOM_OVERLAY_ID,
   type OverlayPage,
 } from "./som-overlay.js";
@@ -27,49 +27,25 @@ function mark(n: number, over: Partial<Mark> = {}): Mark {
   };
 }
 
-describe("buildSomOverlayScript", () => {
-  it("builds the overlay via createElement + textContent (never innerHTML)", () => {
-    const s = buildSomOverlayScript([mark(1)]);
-    expect(s).toContain("createElement('div')");
-    expect(s).toContain("textContent = String(m.mark)");
-    expect(s).toContain(`id = ${JSON.stringify(SOM_OVERLAY_ID)}`);
-    expect(s).toContain("box.title = m.label"); // accessible name via a property, not markup
-    expect(s).not.toContain("innerHTML");
-  });
-
-  it("embeds each mark's number, position, size, and label as JSON data", () => {
-    const s = buildSomOverlayScript([
-      mark(2, { box: { left: 5, top: 6, width: 7, height: 8 }, label: "link: Home" }),
-    ]);
-    expect(s).toContain('"mark":2');
-    expect(s).toContain('"left":5');
-    expect(s).toContain('"width":7');
-    expect(s).toContain('"label":"link: Home"');
-  });
-
-  it("still builds a (empty) container for zero marks", () => {
-    const s = buildSomOverlayScript([]);
-    expect(s).toContain("const marks = [];");
-    expect(s).toContain(JSON.stringify(SOM_OVERLAY_ID));
-  });
-});
-
-describe("removeSomOverlayScript", () => {
-  it("removes the overlay by its stable id", () => {
-    const s = removeSomOverlayScript();
-    expect(s).toContain("getElementById");
-    expect(s).toContain(JSON.stringify(SOM_OVERLAY_ID));
-    expect(s).toContain("el.remove()");
+describe("page-side overlay functions", () => {
+  it("are functions receiving structured data, not generated source strings", () => {
+    expect(typeof drawSomOverlay).toBe("function");
+    expect(typeof removeSomOverlay).toBe("function");
+    expect(drawSomOverlay.toString()).not.toContain("JSON.stringify");
+    expect(drawSomOverlay.toString()).not.toContain("innerHTML");
   });
 });
 
 class FakePage implements OverlayPage {
   public calls: string[] = [];
-  public evals: string[] = [];
+  public evals: Array<{ fn: string | ((arg: unknown) => unknown); arg: unknown }> = [];
   constructor(private readonly onShot: () => Buffer = () => Buffer.from("PNG")) {}
-  async evaluate(fn: string): Promise<unknown> {
+  async evaluate(
+    fn: string | ((arg: unknown) => unknown),
+    arg?: unknown,
+  ): Promise<unknown> {
     this.calls.push("evaluate");
-    this.evals.push(fn);
+    this.evals.push({ fn, arg });
     return undefined;
   }
   async screenshotPng(): Promise<Buffer> {
@@ -90,8 +66,12 @@ describe("captureWithMarks", () => {
     const page = new FakePage();
     await captureWithMarks(page, [mark(1)]);
     expect(page.calls).toEqual(["evaluate", "screenshot", "evaluate"]);
-    expect(page.evals[0]).toContain("appendChild"); // the inject script
-    expect(page.evals[1]).toContain("getElementById"); // the remove script
+    expect(page.evals[0]!.fn).toBe(drawSomOverlay);
+    expect(page.evals[0]!.arg).toMatchObject({
+      id: SOM_OVERLAY_ID,
+      marks: [{ mark: 1, label: "button: Go 1" }],
+    });
+    expect(page.evals[1]).toEqual({ fn: removeSomOverlay, arg: SOM_OVERLAY_ID });
   });
 
   it("removes the overlay even when the screenshot throws (finally)", async () => {
