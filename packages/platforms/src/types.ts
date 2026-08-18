@@ -1,0 +1,101 @@
+/**
+ * The platform provider contract.
+ *
+ * Replaces core/specialists.ts, whose `fetch` returned HTML — which forced
+ * rung-runners.ts to set `data: html`, flattening structured platform records
+ * (follower counts, engagement, timestamps) into prose. Here `records` is the
+ * product and `html` is an optional rendering for the markdown path.
+ */
+
+export type PlatformCapability =
+  | "profile"
+  | "posts"
+  | "events"
+  | "guests"
+  | "search"
+  | "comments"
+  | "company"
+  | "followers"
+  | "contact";
+
+
+/** One extracted item. `fields` is mapper-owned and documented per provider. */
+export interface PlatformRecord {
+  /** Stable id within the platform (post id, profile slug). */
+  id: string;
+  /** Canonical URL for this record, when one exists. */
+  url?: string;
+  /** Structured platform fields. Never prose. */
+  fields: Record<string, unknown>;
+  /** Platform-reported creation time, ISO 8601. */
+  createdAt?: string;
+}
+
+export interface PlatformResult {
+  kind: PlatformCapability;
+  /** The product. Never flattened to prose. */
+  records: PlatformRecord[];
+  /** Optional rendering so the existing markdown path keeps working. */
+  html?: string;
+  /** USD attributable to this call. 0 for native providers with no metered call. */
+  costUsd: number;
+  /** Which engine produced this: "native" | "apify:<actor>" | "native:degraded-unblocker". */
+  engine: string;
+}
+
+export interface PlatformRequest {
+  capability: PlatformCapability;
+  /** URL-addressed entry. Mutually exclusive with `input` in practice. */
+  url?: string;
+  /** Directly-addressed entry (search terms, hashtags, handles). */
+  input?: Record<string, unknown>;
+  /** Caller's cap on returned records. Providers SHOULD honor it. */
+  limit?: number;
+}
+
+export interface PlatformContext {
+  /**
+   * Transitional: LinkedIn's Apify engine only. Removed at milestone 7 when
+   * LinkedIn goes native. Absent -> the LinkedIn provider is inert.
+   */
+  apifyToken?: string;
+  /** Authenticated browser/session cookies for owned-data platform exports. */
+  cookies?: Array<{ name: string; value: string; domain?: string; path?: string }>;
+  /** Prebuilt Cookie header for owned-data platform exports. */
+  cookieHeader?: string;
+  /** Injected for tests. */
+  fetch?: typeof fetch;
+}
+
+export interface PlatformProvider {
+  /** Stable id, used for direct addressing: "linkedin" | "reddit" | "beehiiv". */
+  id: string;
+  /** Does this provider handle the URL's domain? */
+  matches(url: string): boolean;
+  /** Capabilities this provider can serve. */
+  capabilities: PlatformCapability[];
+  /**
+   * This provider's domain WALLS normal crawling (authwall/anti-bot), so the
+   * acquire ladder should short-circuit to the specialist rung instead of
+   * climbing. Providers whose sources are publicly fetchable leave this false —
+   * forcing rung 6 for them makes a provider miss a hard failure instead of
+   * falling back to the cheaper waterfall.
+   */
+  shortCircuits?: boolean;
+  /**
+   * Which capability a bare URL maps to, for URL-addressed fetches.
+   *
+   * A provider that routes by URL shape (LinkedIn: /in vs /company vs
+   * /recent-activity) knows this; the registry cannot guess it. Omit when
+   * capabilities[0] is always right for a URL (single-capability providers,
+   * or providers whose URLs all mean the same thing). Return null for a URL
+   * this provider cannot serve.
+   */
+  capabilityForUrl?(url: string): PlatformCapability | null;
+  /**
+   * Run the request. Returns null when INAPPLICABLE (unsupported capability,
+   * unroutable URL, missing credential) so the acquire() ladder records a skip
+   * and climbs. Throws on transient failure so it is classified as a flake.
+   */
+  fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null>;
+}

@@ -7,8 +7,6 @@ import {
   extractPageData,
   withDrivablePage,
   acquireData,
-  specialistFetch,
-  resolveSpecialist,
   toApiTemplateMeta,
   replayApi as defaultReplayApi,
   makeSinglePassLearn,
@@ -24,6 +22,18 @@ import {
   type AcquireRecord,
   type AcquireOutcome,
 } from "@hypercrawl/core";
+// platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
+// (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
+// the URL-addressed acquire() ladder. They are NOT interchangeable: platformFetch
+// gates on an EXPLICIT caller capability, platformFetchDefault picks capabilities[0].
+import {
+  platformFetch,
+  platformFetchDefault,
+  platformFetchHtml,
+  resolveProviderById,
+  resolveProviderByUrl,
+  PROVIDERS,
+} from "@hypercrawl/platforms";
 import {
   ALL_TOOL_TYPES,
   createGuard,
@@ -97,6 +107,19 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /**
+   * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
+   * body: whether the final result still looks blocked, and which tier produced it.
+   *
+   * Tools that can act on a block need this — search retries a blocked SERP on the next
+   * proxy exit, which is impossible once the flag is flattened away. Optional so existing
+   * dep bundles (and tests that stub only fetchHtml) keep working; callers fall back to
+   * fetchHtml and treat the result as unblocked.
+   */
+  fetchPage?: (
+    url: string,
+    opts?: FetchOpts,
+  ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: Registry;
   /**
    * Tenant the server operates on. P0: a single tenant for the whole process,
@@ -494,13 +517,19 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
             },
           }),
         runSpecialist: (u) =>
-          specialistFetch(u, { apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN }),
+          platformFetchDefault(u, {
+            apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
+          }),
         runExtract,
         runAgent: runAgentRung,
         runSom: runSomRungRunner,
         runVision: runVisionRung,
         specialistCostUsd: 0.01,
-        hasSpecialist: resolveSpecialist(url) !== null,
+        // Only a WALLED domain short-circuits the ladder to rung 6. Merely having
+        // a provider is not enough: reddit/beehiiv are publicly fetchable, so
+        // skipping rungs 0-5 for them turns any 404/429/non-listing path into a
+        // hard failure instead of a cheaper waterfall success.
+        hasSpecialist: resolveProviderByUrl(url)?.shortCircuits === true,
         ...(maxUsd !== undefined ? { maxUsd } : {}),
         ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
         ...(acquireMemory ? { memory: acquireMemory } : {}),
@@ -512,6 +541,33 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
     emitMetric(toAcquireRecord(url, outcome));
     return outcome;
   };
+}
+
+/**
+ * Guard for hypercrawl_platform's two-key addressing. The tool validates
+ * `capability` against `resolveProviderById(platform)`, but platformFetch()
+ * resolves on `url` FIRST and ignores `platform` — so a mismatched pair
+ * validates one provider and then executes another
+ * (e.g. {platform:"reddit", url:"https://x.beehiiv.com/p/a"}).
+ *
+ * Returns a message naming BOTH sides when they disagree, or null when the
+ * request is unambiguous (no url given, or the url's provider IS `platform`).
+ */
+export function platformUrlMismatch(platform: string, url?: string): string | null {
+  if (!url) return null;
+  const byUrl = resolveProviderByUrl(url);
+  if (byUrl && byUrl.id === platform) return null;
+  const urlSide = byUrl
+    ? `provider "${byUrl.id}"`
+    : "NO provider (its host is not handled by any provider)";
+  return (
+    `hypercrawl_platform: conflicting request — url "${url}" resolves to ${urlSide}, ` +
+    `but platform "${platform}" was requested. The url decides which provider runs, so this ` +
+    `would execute a provider other than the one validated. ` +
+    (byUrl
+      ? `Call it with platform:"${byUrl.id}", or drop the url to address "${platform}" directly.`
+      : `Drop the url to address "${platform}" directly, or pass a url on "${platform}"'s domain.`)
+  );
 }
 
 /**
@@ -675,6 +731,90 @@ export function createServer(deps: ServerDeps): McpServer {
     async () => {
       const count = (await deps.registry.listAll(deps.tenantId)).length;
       return { content: [{ type: "text" as const, text: `HyperCrawl ${deps.version} — ${count} site templates in registry.` }] };
+    },
+  );
+
+  // The DIRECTLY-ADDRESSED platform entry point. acquire() can only reach a provider
+  // through a URL, so URL-less capabilities (search, hashtags, handles) had no caller.
+  // Both failure paths name what IS available — a wrong call teaches the right one.
+  server.registerTool(
+    "hypercrawl_platform",
+    {
+      description:
+        "Extract STRUCTURED records from a supported platform by capability, without needing a URL. " +
+        "Use this for requests the acquire() ladder cannot route — searches, hashtags, handles — " +
+        "e.g. {platform:'reddit', capability:'search', input:{q:'...'}}. Returns " +
+        "{kind, records[], costUsd, engine}; `records` carries the platform's own structured " +
+        "fields (scores, engagement, timestamps), not rendered prose. Pass `url` instead of " +
+        "`input` to address a specific page.",
+      inputSchema: {
+        platform: z.string().describe("Provider id, e.g. 'reddit' | 'beehiiv' | 'linkedin'."),
+        capability: z
+          .enum(["profile", "posts", "events", "guests", "search", "comments", "company", "followers"])
+          .describe("Which capability to invoke. Must be one the provider declares."),
+        input: z
+          .record(z.unknown())
+          .optional()
+          .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
+        url: z.string().url().optional().describe("Address a specific page instead of `input`."),
+        limit: z.number().int().positive().optional(),
+      },
+    },
+    async ({ platform, capability, input, url, limit }) => {
+      const provider = resolveProviderById(platform);
+      if (!provider) {
+        const available = PROVIDERS.map((p) => p.id).sort().join(", ");
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `hypercrawl_platform: no provider with id "${platform}". Available: ${available}.`,
+            },
+          ],
+        };
+      }
+      if (!provider.capabilities.includes(capability)) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `hypercrawl_platform: provider "${platform}" does not support "${capability}". ` +
+                `Supports: ${provider.capabilities.join(", ")}.`,
+            },
+          ],
+        };
+      }
+      const mismatch = platformUrlMismatch(platform, url);
+      if (mismatch) {
+        return { content: [{ type: "text" as const, text: mismatch }] };
+      }
+
+      const platformCookies =
+        platform === "luma" && capability === "guests" && deps.getCookies
+          ? await deps.getCookies("lu.ma")
+          : undefined;
+      const result = await platformFetch(
+        { capability, url, input: { ...input, platform }, limit },
+        {
+          apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
+          cookies: platformCookies,
+          cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
+        },
+      );
+      if (!result) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `hypercrawl_platform: "${platform}" returned no result for this request ` +
+                `(inapplicable input or unavailable credential).`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
 

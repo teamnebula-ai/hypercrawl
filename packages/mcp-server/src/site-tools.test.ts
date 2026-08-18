@@ -604,3 +604,133 @@ describe("site tools", () => {
     });
   });
 });
+
+describe("hypercrawl_search block handling", () => {
+  const CHALLENGE = "<html><body>Please complete the captcha to continue</body></html>";
+  const DDG_HIT = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>`;
+
+  async function connect(deps: Parameters<typeof registerSiteTools>[1]) {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, deps);
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    return c;
+  }
+
+  it("reports blocked:true instead of a silently-empty result set", async () => {
+    // The bug this guards: a captcha interstitial parses to zero organic results, so a
+    // rate-limited run used to be indistinguishable from an exhaustive one.
+    const c = await connect({
+      fetchHtml: async () => CHALLENGE,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+    expect(out.count).toBe(0);
+    expect(out.blocked).toBe(true);
+    expect(out.error).toContain("challenge");
+  });
+
+  it("leaves a genuine zero-hit query unflagged", async () => {
+    const c = await connect({
+      fetchHtml: async () => "<html><body>nothing here</body></html>",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+    expect(out.count).toBe(0);
+    expect(out.blocked).toBeUndefined();
+  });
+
+  it("retries a blocked SERP on the next exit and succeeds, when a pool is configured", async () => {
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    process.env.HYPERCRAWL_PROXIES = "http://x:1,http://y:2,http://z:3";
+    try {
+      let calls = 0;
+      const c = await connect({
+        fetchHtml: async () => "",
+        // Two blocked exits, then a good one — the shape of a partially rate-limited pool.
+        fetchPage: async () => {
+          calls += 1;
+          return calls < 3
+            ? { html: CHALLENGE, blocked: true }
+            : { html: DDG_HIT, blocked: false };
+        },
+        registry: { recordRequest: async () => undefined },
+        tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+      expect(calls).toBe(3);
+      expect(out.blocked).toBeUndefined();
+      expect(out.count).toBe(1);
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+      else process.env.HYPERCRAWL_PROXIES = prev;
+    }
+  });
+
+  it("does not retry when no rotation pool is configured (same IP, futile)", async () => {
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    delete process.env.HYPERCRAWL_PROXIES;
+    try {
+      let calls = 0;
+      const c = await connect({
+        fetchHtml: async () => "",
+        fetchPage: async () => {
+          calls += 1;
+          return { html: CHALLENGE, blocked: true };
+        },
+        registry: { recordRequest: async () => undefined },
+        tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+      expect(calls).toBe(1);
+      expect(out.blocked).toBe(true);
+      expect(out.attempts).toBe(1);
+    } finally {
+      if (prev !== undefined) process.env.HYPERCRAWL_PROXIES = prev;
+    }
+  });
+
+  it("caps attempts at the pool size", async () => {
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    process.env.HYPERCRAWL_PROXIES = "http://x:1,http://y:2";
+    try {
+      let calls = 0;
+      const c = await connect({
+        fetchHtml: async () => "",
+        fetchPage: async () => {
+          calls += 1;
+          return { html: CHALLENGE, blocked: true };
+        },
+        registry: { recordRequest: async () => undefined },
+        tenantId: "t",
+      });
+      const out = parse(
+        await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", maxAttempts: 10 } }),
+      );
+      expect(calls).toBe(2);
+      expect(out.attempts).toBe(2);
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+      else process.env.HYPERCRAWL_PROXIES = prev;
+    }
+  });
+
+  it("records the blocked outcome to the registry rather than logging it as ok", async () => {
+    const statuses: string[] = [];
+    const c = await connect({
+      fetchHtml: async () => CHALLENGE,
+      registry: {
+        recordRequest: async (_t: string, _h: string, status: string) => {
+          statuses.push(status);
+          return undefined;
+        },
+      },
+      tenantId: "t",
+    });
+    await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } });
+    expect(statuses).toEqual(["blocked"]);
+  });
+});

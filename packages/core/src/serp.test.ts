@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml, parseBingHtml, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider } from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked } from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
@@ -98,5 +98,33 @@ describe("provider registry", () => {
     expect(SERP_PROVIDERS.bing.searchUrl("a b")).toBe("https://www.bing.com/search?q=a%20b");
     expect(() => SERP_PROVIDERS.searxng.searchUrl("x", {})).toThrow(/base/i);
     expect(SERP_PROVIDERS.searxng.searchUrl("x", { searxngBaseUrl: "https://sx.test" })).toBe("https://sx.test/search?q=x&format=json");
+  });
+});
+
+describe("serpLooksBlocked", () => {
+  const CHALLENGE = "<html><body>Please complete the CAPTCHA to continue</body></html>";
+
+  it("flags a challenge page that parsed to zero results", () => {
+    expect(serpLooksBlocked(CHALLENGE, [])).toBe(true);
+  });
+
+  it("does not flag a genuine zero-hit query with no challenge marker", () => {
+    // The distinction that matters: retrying this would burn every exit in the pool
+    // to rediscover the same nothing.
+    expect(serpLooksBlocked("<html><body>No results found for that query.</body></html>", [])).toBe(false);
+  });
+
+  it("does not flag a working page that merely mentions a marker word", () => {
+    // A results page about captchas is not a captcha page — results present wins.
+    const hits = [{ url: "https://a.test/", title: "How CAPTCHA works" }];
+    expect(serpLooksBlocked(CHALLENGE, hits)).toBe(false);
+  });
+
+  it("detects Google's interstitial wording", () => {
+    expect(serpLooksBlocked("Our systems have detected unusual traffic from your network", [])).toBe(true);
+  });
+
+  it("detects the SearXNG/Anubis browser check", () => {
+    expect(serpLooksBlocked("<title>Verifying your browser…</title>", [])).toBe(true);
   });
 });

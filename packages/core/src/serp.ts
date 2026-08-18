@@ -124,6 +124,46 @@ export function parseSearxngJson(body: string): SerpResult[] {
   return out;
 }
 
+/**
+ * Challenge/interstitial markers specific to search front ends (lowercased).
+ *
+ * Distinct from core's generic `looksBlocked` markers: a SERP block is usually a
+ * *well-formed, content-rich* page (Brave's captcha interstitial is ~73KB of SvelteKit
+ * app shell), so the generic "tiny contentless stub" heuristic never fires and the page
+ * parses cleanly to zero organic results. Without this list a rate-limited engine is
+ * indistinguishable from a query that genuinely has no hits.
+ */
+const SERP_BLOCK_MARKERS = [
+  "unusual traffic", // Google
+  "our systems have detected", // Google
+  "/sorry/index", // Google redirect target
+  "verifying your browser", // SearXNG / Anubis
+  "antibot/captcha", // SearXNG
+  "captcha",
+  "are you a robot",
+  "before you continue to", // consent interstitial
+  "detected unusual activity",
+];
+
+/**
+ * Heuristic: does this SERP response look like a block/challenge rather than real results?
+ *
+ * A challenge marker alone is not enough — a legitimate results page can mention
+ * "captcha" (a query about captchas, a result title, an inline help link). The signal is
+ * a marker **combined with** zero parsed organic results, which is the shape of every
+ * interstitial: engine chrome present, result list absent. Callers pass the results they
+ * already parsed so this stays pure and allocation-free.
+ *
+ * Returns false when results were parsed (the page worked, whatever else it mentions) and
+ * false for a genuinely empty result set with no marker (a real zero-hit query), so
+ * callers can retry only the former and avoid burning exits on the latter.
+ */
+export function serpLooksBlocked(body: string, results: readonly SerpResult[]): boolean {
+  if (results.length > 0) return false;
+  const lower = body.toLowerCase();
+  return SERP_BLOCK_MARKERS.some((m) => lower.includes(m));
+}
+
 /** Extra config a provider may need (e.g. a self-hosted SearXNG instance URL). */
 export interface SerpProviderOpts {
   searxngBaseUrl?: string;

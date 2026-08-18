@@ -24,7 +24,8 @@ import { acquire } from "@hypercrawl/core";
 import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult, RemainingBudget } from "@hypercrawl/core";
 import { coldStartRung } from "@hypercrawl/registry";
 import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
-import { normalizeWaterfall, normalizeSpecialist, isTransientAgentStop } from "./rung-runners.js";
+import type { PlatformResult } from "@hypercrawl/platforms";
+import { normalizeWaterfall, normalizePlatform, isTransientAgentStop } from "./rung-runners.js";
 
 /**
  * The slice of @hypercrawl/registry's CapabilityMemory the data front door uses.
@@ -44,8 +45,8 @@ export interface DataAcquireMemory {
 export interface DataAcquireDeps {
   /** Run the data waterfall (rungs 0/1) for url+needle. Real: core.acquireData. */
   runWaterfall: (url: string, needle: string) => Promise<AcquireResult>;
-  /** Run the per-domain specialist (rung 6); null when inapplicable. Real: specialistFetch. */
-  runSpecialist: (url: string) => Promise<string | null>;
+  /** Run the platform provider (rung 6); null when inapplicable. Real: platformFetch. */
+  runSpecialist: (url: string) => Promise<PlatformResult | null>;
   /**
    * Optional rung 2: run a learned extract tool (registry selectors). Returns a
    * normalized RungResult, or null when no tool applies (skip). Present only when
@@ -111,7 +112,7 @@ export async function runDataAcquire(
   if (deps.runVision) fullLadder.push({ tier: 5, run: (u, _i, rem) => deps.runVision!(u, rem) });
   fullLadder.push({
     tier: 6,
-    run: async (u) => normalizeSpecialist(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),
+    run: async (u) => normalizePlatform(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),
   });
   // hasRegistryTool is false here: this ladder has no extract rung, so the
   // heuristic only chooses between waterfall (0/1) and the specialist (6).

@@ -113,23 +113,68 @@ export function __resetEnvProxyPool(): void {
   envPoolKey = "";
 }
 
+/** Placeholder replaced with the 1-based session number in a proxy template. */
+const SESSION_TOKEN = "{session}";
+
+/**
+ * Expand a session-templated proxy URL into a fixed rotation pool.
+ *
+ * Residential vendors hand out distinct exit IPs by varying a *session id* inside the
+ * proxy username (Webshare `user-US-7`, Bright Data `user-session-7`, Apify
+ * `groups-RESIDENTIAL,session-7`), so one credential yields N sticky exits. Rather than
+ * teach the pool about any vendor, callers supply a template containing `{session}` and
+ * a size; each slot becomes an ordinary pool member that {@link ProxyPool} rotates and
+ * circuit-breaks like any other.
+ *
+ * Returns [] when the template is empty, has no `{session}` placeholder, or size < 1 —
+ * a malformed template must not silently collapse into N identical exits, which would
+ * look like a pool while sharing one IP and burning it as a unit.
+ */
+export function expandProxyTemplate(template: string | undefined, size: number): string[] {
+  const t = template?.trim();
+  if (!t || !t.includes(SESSION_TOKEN)) return [];
+  const n = Math.floor(size);
+  if (!Number.isFinite(n) || n < 1) return [];
+  return Array.from({ length: n }, (_, i) => t.split(SESSION_TOKEN).join(String(i + 1)));
+}
+
+/**
+ * Resolve the configured rotation pool members from the environment, in precedence
+ * order: an explicit comma-separated `HYPERCRAWL_PROXIES` list wins, else a
+ * `HYPERCRAWL_PROXY_TEMPLATE` + `HYPERCRAWL_PROXY_POOL_SIZE` (default 10) expansion.
+ * Returns [] when neither is configured.
+ */
+export function envProxyPoolUrls(env: NodeJS.ProcessEnv = process.env): string[] {
+  const list = env.HYPERCRAWL_PROXIES?.trim();
+  if (list) {
+    return list
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return expandProxyTemplate(
+    env.HYPERCRAWL_PROXY_TEMPLATE,
+    Number(env.HYPERCRAWL_PROXY_POOL_SIZE ?? 10),
+  );
+}
+
 /**
  * Pick the next proxy URL from the environment: a single `HYPERCRAWL_PROXY`, or the
- * next entry of a comma-separated `HYPERCRAWL_PROXIES` rotation pool (round-robin with
- * the same circuit-breaking as {@link ProxyPool}). Returns undefined when neither is set.
+ * next entry of the rotation pool (a comma-separated `HYPERCRAWL_PROXIES` list, or a
+ * `HYPERCRAWL_PROXY_TEMPLATE` expansion) — round-robin with the same circuit-breaking
+ * as {@link ProxyPool}. Returns undefined when none is set.
  */
 export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const single = env.HYPERCRAWL_PROXY?.trim();
   if (single) return single;
-  const list = env.HYPERCRAWL_PROXIES?.trim();
-  if (!list) return undefined;
+  const members = envProxyPoolUrls(env);
+  if (members.length === 0) return undefined;
+  // Key the cached pool on the resolved members so a template change (or a switch
+  // between list and template config) rebuilds it, while a stable config keeps its
+  // round-robin cursor and breaker state across fetches.
+  const list = members.join(",");
   if (envPoolKey !== list) {
-    envPool = new ProxyPool(
-      list
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
+    envPool = new ProxyPool(members);
     envPoolKey = list;
   }
   return envPool?.next();

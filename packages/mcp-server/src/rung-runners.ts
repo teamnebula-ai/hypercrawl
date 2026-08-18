@@ -18,6 +18,7 @@ import { succeeded } from "@hypercrawl/core";
 import type { RungResult, Intent, AcquireResult, ExtractResult } from "@hypercrawl/core";
 import type { CapabilityOutcome } from "@hypercrawl/registry";
 import type { AgentResult, VisionLoopResult, SomRungResult } from "@hypercrawl/agent";
+import type { PlatformResult } from "@hypercrawl/platforms";
 
 /**
  * Map waterfall.acquireData's result (rungs 0/1) into a RungResult. `source`
@@ -107,14 +108,26 @@ export function normalizeSomRung(
 }
 
 /**
- * Map a specialist fetch (rung 6): null means the specialist is INAPPLICABLE for
- * this URL (no handler / no token) → return null so acquire() records a skip and
- * climbs. Otherwise the returned HTML is both the data and the markdown; costUsd
- * (Apify per-call) is supplied by the runner.
+ * Map a platform provider result (rung 6). null means INAPPLICABLE for this URL
+ * (no provider / no capability / no credential) -> return null so acquire()
+ * records a skip and climbs.
+ *
+ * Unlike the HTML-only predecessor, `data` carries the STRUCTURED records and
+ * `markdown` carries the optional rendering. The `via` tag stays "specialist"
+ * so capability-memory rows written before this change keep matching.
  */
-export function normalizeSpecialist(html: string | null, costUsd: number): RungResult | null {
-  if (html === null) return null;
-  return { via: "specialist", data: html, markdown: html, costUsd, slotSeconds: 0 };
+export function normalizePlatform(
+  result: PlatformResult | null,
+  costUsd = 0,
+): RungResult | null {
+  if (result === null) return null;
+  return {
+    via: "specialist",
+    data: result.records,
+    markdown: result.html,
+    costUsd: result.costUsd || costUsd,
+    slotSeconds: 0,
+  };
 }
 
 /**
