@@ -9,6 +9,7 @@ import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractC
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
+import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
@@ -33,6 +34,8 @@ async function main(): Promise<void> {
       "max-pages": { type: "string" },
       "page-wait": { type: "string" },
       goal: { type: "string" },
+      "from-browser": { type: "string" },
+      profile: { type: "string" },
       schema: { type: "string" },
       "allow-domains": { type: "string" },
       "allow-actions": { type: "string" },
@@ -112,9 +115,19 @@ async function main(): Promise<void> {
       const sub = arg;
       if (sub === "save") {
         const domain = positionals[2];
-        if (!domain) throw new Error("usage: hypercrawl auth save <domain>");
-        const result = await authSave(process.env, domain);
-        console.log(`Saved session for ${result.domain}: ${result.cookieCount} cookies (encrypted, per-tenant)`);
+        if (!domain) throw new Error("usage: hypercrawl auth save <domain> [--from-browser <name>] [--profile <name>]");
+        // --from-browser reads the profile's own cookie database instead of
+        // waiting on the Collector extension, which is the only route in when
+        // the extension is not installed or the browser is not one it loads
+        // into. Everything downstream of the pull is the shared path.
+        const fromBrowser = values["from-browser"];
+        const result = fromBrowser
+          ? await authSave(process.env, domain, {
+              pullCookies: async (d) => readBrowserCookies(fromBrowser, d, { profile: values.profile ?? "Default" }),
+            })
+          : await authSave(process.env, domain);
+        const via = fromBrowser ? ` from ${fromBrowser}` : "";
+        console.log(`Saved session for ${result.domain}${via}: ${result.cookieCount} cookies (encrypted, per-tenant)`);
         return;
       }
       if (sub === "list") {
