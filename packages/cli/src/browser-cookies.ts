@@ -27,6 +27,7 @@ import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { existsSync, copyFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir, platform } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Cookie } from "@hypercrawl/bridge";
 
 /** A Chromium-family browser we know how to read. */
@@ -223,10 +224,6 @@ export function rowToCookie(row: RawCookieRow, key: Buffer): Cookie {
  * reading it while the browser is open either fails or returns a torn page.
  */
 export function readRows(dbPath: string, domain: string): RawCookieRow[] {
-  // Required lazily so importing this module does not pull sqlite into the
-  // server process, which never reads a local browser profile.
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
   const copy = join(tmpdir(), `hypercrawl-cookies-${process.pid}-${Date.now()}.db`);
   copyFileSync(dbPath, copy);
   try {
