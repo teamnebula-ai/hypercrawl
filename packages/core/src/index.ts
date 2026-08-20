@@ -31,3 +31,4 @@ export * from "./backend/registry.js";
 export * from "./backend/playwright.js";
 export * from "./backend/puppeteer.js";
 export * from "./cache.js";
+export * from "./throttle.js";

@@ -112,6 +112,26 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+## Crawl politeness
+
+A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
+concurrency cap and a page budget — no delay between requests to the same host. A per-host
+throttle now spaces same-host requests, so a crawl never hammers one target regardless of wave
+concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
+the cadence from looking mechanical.
+
+Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
+would slow every caller, including the async run executor). Turn it on in the deployment:
+
+```bash
+HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (0/unset = off)
+HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (so 250–500ms)
+```
+
+The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
+injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
+ignores that field.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
