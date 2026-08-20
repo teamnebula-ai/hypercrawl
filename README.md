@@ -28,7 +28,8 @@ own engines:
    rather than cosmetic: without them, every pooled account leaks the same host IP and burns as a
    unit.
 
-Requires Postgres in production, which the current GCP deploy does not provision — see milestone 0.
+Requires Postgres in production. The GCP deploy now provisions it (milestone 0) — see
+[Run primitives](#run-primitives-async-runs-datasets-schedules-webhooks) and `deploy/gcp/README.md`.
 
 ### Implementation plans
 
@@ -39,7 +40,7 @@ ships working software on its own:
 |---|---|---|---|
 | [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
 | [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache | written | nothing — DB-free |
-| 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
+| 2 — Run primitives | Runs, schedules, datasets, webhooks | **implemented** (milestones 0, 3, 4) | — |
 | 3 — Identity isolation + account pool | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts` | not written | accounts + residential IPs sourced |
 | 4 — Medium/hard natives | TikTok, X, Instagram, LinkedIn, Facebook | not written | Plans 1 and 3 |
 
@@ -70,6 +71,49 @@ ladder at rung 6. Setting it on a publicly-fetchable provider makes a single pro
 failure instead of falling back to the cheaper waterfall. A provider that routes by URL shape also
 implements `capabilityForUrl()`, so the registry asks it what a URL means rather than guessing
 `capabilities[0]`.
+
+## Run primitives: async runs, datasets, schedules, webhooks
+
+Crawls no longer vanish the moment an MCP call returns. A **run** executes
+asynchronously, lands its results in a **dataset**, and can be scheduled on a
+cron and announced over a **webhook**. This is the platform layer HyperCrawl
+lacked against Apify: a run store, result datasets, a scheduler, and webhooks.
+
+Everything here is gated on `DATABASE_URL`. Without a database the tools are
+absent and the engine works exactly as before, so this is additive.
+
+**The async model.** `hypercrawl_run` enqueues a run and returns a `runId`
+immediately. An in-process executor claims queued runs off a Postgres queue
+(`FOR UPDATE SKIP LOCKED`, so splitting into a separate worker later needs no
+code change), dispatches by kind, appends the output to a fresh dataset, and
+marks the run terminal. A throwing run is retried twice before it fails. Poll
+`hypercrawl_run_get` for status and the dataset id, then read the results with
+`hypercrawl_dataset_get` (paginated by a stable per-item `seq`).
+
+**Scheduling.** `hypercrawl_schedule_create` stores a cron expression in an IANA
+timezone. A tick turns each due schedule into a run and re-arms it from the cron,
+so DST is handled at the wall-clock level rather than by a fixed offset.
+
+**Webhooks.** `hypercrawl_webhook_create` subscribes a URL to `run.succeeded` or
+`run.failed`. On a terminal run the delivery worker POSTs a JSON payload signed
+with your secret (HMAC-SHA256, `X-HyperCrawl-Signature`), retrying on a fixed
+backoff (1m, 5m, 25m, 2h, 10h) before marking the delivery failed. Deliveries are
+recorded, not fire-and-forget, so a missed alert is diagnosable. The secret is
+never echoed back by any tool.
+
+| Tool | Does |
+|---|---|
+| `hypercrawl_run` | Enqueue a run of a given kind; returns a `runId` |
+| `hypercrawl_run_get` | Status, dataset id, cost, and any error for a run |
+| `hypercrawl_dataset_get` | Read a dataset's items (paginated) and item count |
+| `hypercrawl_schedule_create` / `_list` | Create and list cron schedules |
+| `hypercrawl_webhook_create` / `_list` | Subscribe to and list run-lifecycle webhooks |
+
+Run kinds today are `crawl` (one URL to markdown) and `acquire` (the ladder, to
+structured records). The background loops run only in the hosted process
+(`HYPERCRAWL_RUN_WORKERS=1`, set by the systemd unit), so an ephemeral stdio
+client never drains the shared queue. Deploy provisions the database
+automatically — see [`deploy/gcp/README.md`](deploy/gcp/README.md).
 
 ## Search at volume: proxy rotation
 
