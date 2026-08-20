@@ -20,6 +20,7 @@ import {
 import { platformFetchHtml } from "@hypercrawl/platforms";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
+import { currentTenant } from "./tenant-context.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -52,9 +53,15 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // service db (DATABASE_URL is only required when the registry is actually
   // touched, not at construction).
   const registry = opts.registry ?? new Registry();
-  // P0: a single tenant for the whole process, defaulted at the boundary.
-  // TODO P1 — derive tenant from the authed api-key / Firebase context per request.
-  const tenantId = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
+  // P1: tenant is resolved per-request. The process default (injected override,
+  // HYPERCRAWL_TENANT_ID, or "local") applies whenever no request context is
+  // active; a surface that authenticates a caller (the REST façade) resolves the
+  // tenant from its API key and runs the handler inside runWithTenant, and the
+  // `tenantId` getter below reads that first. `tenantId` is a GETTER, not a
+  // frozen string, so every read (including inside the acquire runner) reflects
+  // the current request — see createServer's Object.create for the one spread
+  // site that must preserve it.
+  const defaultTenant = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
 
   // Tiered fetcher: a per-domain specialist short-circuits the browser (LinkedIn ->
   // Apify); otherwise direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
@@ -110,7 +117,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     fetchHtml,
     fetchPage,
     registry,
-    tenantId,
+    // Live getter: resolves the current request's tenant, else the process
+    // default. Reading deps.tenantId in a handler running inside runWithTenant
+    // yields that request's tenant.
+    get tenantId() {
+      return currentTenant() ?? defaultTenant;
+    },
     version: opts.version,
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),

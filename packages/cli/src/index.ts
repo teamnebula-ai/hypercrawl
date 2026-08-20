@@ -3,7 +3,8 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps } from "@hypercrawl/mcp-server";
+import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
@@ -39,9 +40,12 @@ async function main(): Promise<void> {
       "max-steps": { type: "string" },
       "max-usd": { type: "string" },
       model: { type: "string" },
+      tenant: { type: "string" },
+      user: { type: "string" },
+      name: { type: "string" },
     },
   });
-  const [cmd, arg] = positionals;
+  const [cmd, arg, arg2] = positionals;
 
   switch (cmd) {
     case "doctor":
@@ -186,6 +190,49 @@ async function main(): Promise<void> {
       );
       return;
     }
+    case "apikey": {
+      // Mint / list / revoke API keys for the REST façade. Needs a database.
+      if (!process.env.DATABASE_URL) {
+        throw new Error("apikey requires DATABASE_URL (the api_keys table lives in Postgres).");
+      }
+      const store = new ApiKeyStore();
+      if (arg === "create") {
+        const tenant = values.tenant;
+        const user = values.user;
+        const name = values.name;
+        if (!tenant || !user || !name) {
+          throw new Error("usage: hypercrawl apikey create --tenant <id> --user <id> --name <label>");
+        }
+        const { apiKey, id } = await store.create(tenant, { userId: user, name });
+        console.log(`API key created (id ${id}) for tenant '${tenant}'.`);
+        console.log("Store it now — it is shown ONCE and only its hash is kept:");
+        console.log(`  ${apiKey}`);
+      } else if (arg === "list") {
+        const tenant = values.tenant;
+        if (!tenant) throw new Error("usage: hypercrawl apikey list --tenant <id>");
+        const keys = await store.list(tenant);
+        if (keys.length === 0) {
+          console.log(`No API keys for tenant '${tenant}'.`);
+        } else {
+          console.log(
+            keys
+              .map(
+                (k) =>
+                  `${k.id}\t${k.name}\t${k.isActive ? "active" : "revoked"}\tlast_used=${k.lastUsedAt?.toISOString() ?? "never"}`,
+              )
+              .join("\n"),
+          );
+        }
+      } else if (arg === "revoke") {
+        const tenant = values.tenant;
+        if (!tenant || !arg2) throw new Error("usage: hypercrawl apikey revoke <id> --tenant <id>");
+        await store.revoke(tenant, arg2);
+        console.log(`Revoked API key ${arg2} for tenant '${tenant}'.`);
+      } else {
+        throw new Error("usage: hypercrawl apikey <create|list|revoke> ...");
+      }
+      return;
+    }
     case "serve": {
       const cfg = loadConfig();
       const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
@@ -224,23 +271,22 @@ async function main(): Promise<void> {
       // Shared base wiring (registry + generate gated on the key) comes from
       // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
       // fetcher above and adds a bridge-backed cookie source.
-      const server = createServer(
-        buildServerDeps(process.env, {
-          version: VERSION,
-          fetchHtml,
-          getCookies: async (domain: string): Promise<Cookie[]> => {
-            const raw = await bridge.callExtension({ type: "cookies.pull", domain });
-            return CookieSchema.array().parse(raw);
-          },
-          // The session store lives here in the CLI; mcp-server takes these as
-          // injected deps because it cannot import from this package (the CLI
-          // depends on mcp-server, so the import would be a cycle).
-          authSave: (domain: string) => authSave(process.env, domain),
-          authList: () => authList(process.env),
-          // doctor() returns one blob; ops-tools wants lines.
-          doctor: async () => (await doctor(process.env)).split("\n"),
-        }),
-      );
+      const serveDeps = buildServerDeps(process.env, {
+        version: VERSION,
+        fetchHtml,
+        getCookies: async (domain: string): Promise<Cookie[]> => {
+          const raw = await bridge.callExtension({ type: "cookies.pull", domain });
+          return CookieSchema.array().parse(raw);
+        },
+        // The session store lives here in the CLI; mcp-server takes these as
+        // injected deps because it cannot import from this package (the CLI
+        // depends on mcp-server, so the import would be a cycle).
+        authSave: (domain: string) => authSave(process.env, domain),
+        authList: () => authList(process.env),
+        // doctor() returns one blob; ops-tools wants lines.
+        doctor: async () => (await doctor(process.env)).split("\n"),
+      });
+      const server = createServer(serveDeps);
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
         httpHost: values["http-host"],
@@ -274,7 +320,28 @@ async function main(): Promise<void> {
         // require `Authorization: Bearer <token>`; when unset, the loopback/local
         // dev case is open (same spirit as HYPERCRAWL_AUTH_DISABLED).
         const restToken = process.env.HYPERCRAWL_REST_TOKEN ?? "";
+        // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
+        // database; without one, authed routes fail closed (no key can resolve).
+        const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        const restFacade = createRestFacade(
+          buildRestFacadeDeps(serveDeps, {
+            ...(authDisabled ? { authDisabled: true } : {}),
+            ...(apiKeyStore
+              ? {
+                  resolveTenant: async (key: string) => {
+                    const r = await apiKeyStore.resolveTenant(key);
+                    return r ? { tenantId: r.tenantId } : null;
+                  },
+                }
+              : {}),
+          }),
+        );
         const httpServer = http.createServer((req, res) => {
+          // Tenant-aware REST façade — API-key auth, per-request tenant.
+          if ((req.url ?? "").split("?")[0]?.startsWith("/v1/")) {
+            restFacade(req, res);
+            return;
+          }
           // Lightweight health probe (readiness for the apply driver / ops).
           if (req.method === "GET" && (req.url === "/health" || req.url === "/healthz")) {
             res.statusCode = 200;
@@ -437,8 +504,11 @@ async function main(): Promise<void> {
           "  auth list                               list saved sessions (domain, cookies, mtime)",
           "  auth push <domain>                      upload a saved session to Secret Manager",
           "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
-          "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp",
+          "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",
           "         [--http-port N] [--http-host H]",
+          "  apikey create --tenant <id> --user <id> --name <label>   mint a REST API key (shown once)",
+          "  apikey list --tenant <id>               list a tenant's API keys",
+          "  apikey revoke <id> --tenant <id>        revoke an API key",
         ].join("\n"),
       );
   }

@@ -122,10 +122,12 @@ export interface ServerDeps {
   ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: Registry;
   /**
-   * Tenant the server operates on. P0: a single tenant for the whole process,
-   * defaulted at the boundary (HYPERCRAWL_TENANT_ID || 'local').
-   * TODO P1 — derive tenant per-request from the authed api-key / Firebase
-   * context instead of a process-wide constant.
+   * Tenant the server operates on. P1: resolved PER REQUEST — buildServerDeps
+   * exposes this as a live getter that returns the current request's tenant (set
+   * by the REST façade after it resolves the API key, via runWithTenant) and
+   * falls back to the process default (HYPERCRAWL_TENANT_ID || 'local') outside a
+   * request. Read it at request time; do not snapshot it into a spread (see
+   * createServer's Object.create for the acquire runner).
    */
   tenantId: string;
   version: string;
@@ -695,13 +697,17 @@ export function createServer(deps: ServerDeps): McpServer {
   const baseEmit =
     deps.emitAcquireMetric ??
     ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
-  const acquireRunner = buildAcquireRunner({
-    ...deps,
-    emitAcquireMetric: (r: AcquireRecord) => {
-      eventRing.push(r);
-      baseEmit(r);
-    },
-  });
+  // Object.create (not a spread) so the live `tenantId` getter on `deps` is
+  // INHERITED rather than evaluated once: spreading `{ ...deps }` would read the
+  // getter now and freeze the process-default tenant into the acquire runner,
+  // defeating per-request tenancy. The prototype chain keeps the read live, and
+  // emitAcquireMetric is set as an own property over it.
+  const acquireDeps: ServerDeps = Object.create(deps);
+  acquireDeps.emitAcquireMetric = (r: AcquireRecord) => {
+    eventRing.push(r);
+    baseEmit(r);
+  };
+  const acquireRunner = buildAcquireRunner(acquireDeps);
   registerOpsTools(server, {
     ring: eventRing,
     version: deps.version,
@@ -1263,3 +1269,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
   return server;
 }
+
+export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
+export { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+export { runWithTenant, currentTenant } from "./tenant-context.js";

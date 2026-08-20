@@ -112,6 +112,41 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+## REST façade + per-request tenancy
+
+Non-MCP callers (NEBOS, Trigger.dev, scripts) can drive HyperCrawl over plain HTTP at `/v1/*`,
+served alongside the MCP endpoint by `hypercrawl serve --transport http`:
+
+```
+POST /v1/crawl    { url, format? }        -> { url, markdown | html }
+POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, blocked }
+POST /v1/search   { query, provider? }    -> { results }
+GET  /v1/health                           -> { ok: true }
+GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
+```
+
+**Auth is per-request, by API key.** The bearer key resolves to a tenant, and the operation runs
+under *that* tenant — so the same handlers serve many tenants from one process. This closes the old
+`TODO P1`: tenant was a process-wide constant; it is now a live per-request value carried in an
+`AsyncLocalStorage` and read through `deps.tenantId`. Resolution **fails closed** — an absent or
+unknown key on an authed route is `401`, never a fallback tenant. Only the API key's sha256 hash is
+stored; the raw key is shown once at creation.
+
+```bash
+# mint a key (needs DATABASE_URL — the api_keys table lives in Postgres)
+hypercrawl apikey create --tenant acme --user user-acme --name nebos
+hypercrawl apikey list   --tenant acme
+hypercrawl apikey revoke <id> --tenant acme
+
+# call the façade
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
+```
+
+`HYPERCRAWL_AUTH_DISABLED=1` skips auth for loopback/local dev only (the operation then runs on the
+process-default tenant). Runs/datasets endpoints are additive once the run-primitives work lands; the
+MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
