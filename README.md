@@ -112,6 +112,21 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+## CAPTCHA as an escalation rung
+
+The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
+has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
+`detectCaptcha`), the page is re-fetched with solving enabled on the *current* IP before any
+residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
+is both cheaper and more likely to work.
+
+The rung is gated on a solver being configured — set `HYPERCRAWL_CAPTCHA_API_KEY` (CapSolver). With
+no key the rung stays absent and the waterfall is unchanged, so the paid solver never fires by
+accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
+Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
+automatic step in the fetch path.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
