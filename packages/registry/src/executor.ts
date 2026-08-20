@@ -41,6 +41,13 @@ export interface RunExecutorOptions {
   maxAttempts?: number;
   /** Observability hook for a failed attempt (does not affect control flow). */
   onError?: (err: unknown, run: RunRow) => void;
+  /**
+   * Fired when a run reaches a terminal state — "run.succeeded" on completion,
+   * "run.failed" once retries are exhausted. NOT fired on a requeue. This is the
+   * seam the webhook fan-out hooks into; a throw here is swallowed so it can
+   * never wedge the executor loop.
+   */
+  onFinish?: (event: "run.succeeded" | "run.failed", run: RunRow) => void | Promise<void>;
 }
 
 export class RunExecutor {
@@ -49,6 +56,10 @@ export class RunExecutor {
   private readonly handlers: Record<string, RunHandler>;
   private readonly maxAttempts: number;
   private readonly onError?: (err: unknown, run: RunRow) => void;
+  private readonly onFinish?: (
+    event: "run.succeeded" | "run.failed",
+    run: RunRow
+  ) => void | Promise<void>;
 
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
@@ -60,6 +71,17 @@ export class RunExecutor {
     this.handlers = opts.handlers;
     this.maxAttempts = opts.maxAttempts ?? 3;
     this.onError = opts.onError;
+    this.onFinish = opts.onFinish;
+  }
+
+  /** Fire onFinish, swallowing any error so a bad hook can't wedge the loop. */
+  private async emit(event: "run.succeeded" | "run.failed", run: RunRow): Promise<void> {
+    if (!this.onFinish) return;
+    try {
+      await this.onFinish(event, run);
+    } catch {
+      /* a webhook-enqueue failure must not fail the run */
+    }
   }
 
   /**
@@ -85,14 +107,17 @@ export class RunExecutor {
         datasetId: dataset.id,
         costUsd: result.costUsd,
       });
+      await this.emit("run.succeeded", run);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (run.attempt >= this.maxAttempts) {
         await this.runStore.fail(run.id, message);
+        this.onError?.(err, run);
+        await this.emit("run.failed", run);
       } else {
         await this.runStore.requeue(run.id);
+        this.onError?.(err, run);
       }
-      this.onError?.(err, run);
     }
     return "ran";
   }

@@ -98,4 +98,41 @@ describe.skipIf(!RUN)("RunExecutor", () => {
     expect(ran).toBe(2);
     expect(await exec.runOnce()).toBe("idle");
   });
+
+  it("emits run.succeeded on completion (for webhook fan-out)", async () => {
+    const events: Array<{ event: string; runId: string }> = [];
+    const exec = new RunExecutor({
+      runStore,
+      datasetStore,
+      handlers: { crawl: async () => ({ items: [] }) },
+      onFinish: (event, run) => {
+        events.push({ event, runId: run.id });
+      },
+    });
+    const run = await runStore.enqueue("local", "crawl", {});
+    await exec.runOnce();
+    expect(events).toEqual([{ event: "run.succeeded", runId: run.id }]);
+  });
+
+  it("emits run.failed only on terminal failure, not on a retry", async () => {
+    const events: string[] = [];
+    const throwing: RunHandler = async () => {
+      throw new Error("x");
+    };
+    // maxAttempts 2: first failure requeues (no event), second is terminal.
+    const exec = new RunExecutor({
+      runStore,
+      datasetStore,
+      handlers: { crawl: throwing },
+      maxAttempts: 2,
+      onFinish: (event) => {
+        events.push(event);
+      },
+    });
+    await runStore.enqueue("local", "crawl", {});
+    await exec.runOnce(); // attempt 1 -> requeue, no emit
+    expect(events).toEqual([]);
+    await exec.runOnce(); // attempt 2 -> terminal fail, emit
+    expect(events).toEqual(["run.failed"]);
+  });
 });
