@@ -144,6 +144,47 @@ sudo journalctl -u caddy -f
 sudo systemctl restart hypercrawl.service
 ```
 
+## Database (milestone 0 — run primitives)
+
+`vm-startup.sh` provisions Postgres and applies the schema automatically, so the
+registry, capability memory, change tracking, and the run primitives
+(runs/datasets/schedules/webhooks) work instead of degrading silently. Two modes:
+
+- **Local (default)** — installs Postgres on the VM and creates a `hypercrawl`
+  database owned by a `hypercrawl` role, reachable over the loopback unix socket
+  with peer auth (the service runs as the `hypercrawl` OS user), so **no password
+  is stored**. `DATABASE_URL=postgresql://hypercrawl@/hypercrawl?host=/var/run/postgresql`.
+- **External** — set instance metadata `HYPERCRAWL_DATABASE_URL` to a Neon or
+  Cloud SQL connection string and the startup uses it verbatim, provisioning
+  nothing locally. This is the off-box escape hatch; no code change needed.
+
+  ```bash
+  gcloud compute instances add-metadata hypercrawl-vm --zone <zone> \
+    --metadata HYPERCRAWL_DATABASE_URL='postgresql://user:pass@host/db?sslmode=require'
+  # then re-run startup (recreate the VM) or run the provision + migrate steps by hand.
+  ```
+
+The systemd unit gets `DATABASE_URL`, `APP_DATABASE_URL`, and
+`HYPERCRAWL_RUN_WORKERS=1` (the last starts the executor, scheduler, and webhook
+delivery loops in this hosted process).
+
+**Provisioning the already-running VM** (the scripts are idempotent):
+
+```bash
+# on the VM, as ROOT (installs Postgres, creates role + db):
+sudo env HYPERCRAWL_USER=hypercrawl bash ~hypercrawl/hypercrawl/deploy/gcp/provision-db.sh
+# then as the hypercrawl user (apply schema + seed the 'local' tenant):
+sudo -u hypercrawl env REPO_DIR=~hypercrawl/hypercrawl \
+  DATABASE_URL='postgresql://hypercrawl@/hypercrawl?host=/var/run/postgresql' \
+  bash ~hypercrawl/hypercrawl/deploy/gcp/db-migrate.sh
+# add the DB env to the unit and restart (or recreate the VM to re-run startup):
+sudo systemctl restart hypercrawl.service
+```
+
+The migrate step is idempotent (drizzle tracks applied migrations; the RLS
+bootstrap and tenant seed are guarded), so run it on every deploy that ships a
+new migration.
+
 ## Update the deployed code
 
 ```bash
@@ -153,6 +194,8 @@ git fetch && git reset --hard origin/main   # robust vs a diverged working tree
 npm install                                  # REQUIRED when deps/lockfile changed
 npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
                                              #   else scraping fails with "Executable doesn't exist"
+DATABASE_URL='postgresql://hypercrawl@/hypercrawl?host=/var/run/postgresql' \
+  bash deploy/gcp/db-migrate.sh              # REQUIRED when a new migration shipped
 sudo systemctl restart hypercrawl.service
 # verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
 curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 401)
@@ -161,3 +204,5 @@ curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 4
 Skipping `npm install` leaves the running service on stale dependencies; skipping
 `npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
 so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime even though `/health` is 200.
+Skipping `db-migrate.sh` after a schema change leaves the service running against an
+out-of-date database (a new run-primitive table missing, etc.).

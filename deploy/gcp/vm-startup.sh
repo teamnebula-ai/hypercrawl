@@ -115,6 +115,23 @@ sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npx playwright instal
 ( cd "${REPO_DIR}" && npx playwright install-deps chromium )
 
 # ----------------------------------------------------------------------------
+# 5.5) Postgres + schema (milestone 0). Provision a database (local by default,
+#      or an operator-supplied HYPERCRAWL_DATABASE_URL), then apply the schema.
+#      Without this, every DB-backed feature — registry, capability memory,
+#      change tracking, and the run primitives — degrades silently. Idempotent.
+# ----------------------------------------------------------------------------
+echo "==> [5.5/7] Postgres + schema"
+HYPERCRAWL_DATABASE_URL="${HYPERCRAWL_DATABASE_URL:-$(metadata HYPERCRAWL_DATABASE_URL)}"
+export HYPERCRAWL_DATABASE_URL
+DATABASE_URL="$(HYPERCRAWL_USER="${HYPERCRAWL_USER}" bash "${REPO_DIR}/deploy/gcp/provision-db.sh" | tail -1)"
+echo "    DATABASE_URL resolved (${DATABASE_URL%%\?*}...)"
+# Apply migrations + RLS bootstrap + tenant seed as the service user (peer auth
+# over the loopback socket for the local DB; a URL with credentials for external).
+sudo -u "${HYPERCRAWL_USER}" \
+  env REPO_DIR="${REPO_DIR}" DATABASE_URL="${DATABASE_URL}" \
+  bash "${REPO_DIR}/deploy/gcp/db-migrate.sh"
+
+# ----------------------------------------------------------------------------
 # 6) Caddy (official apt repo) — reverse proxy :443 -> 127.0.0.1:9967 with
 #    automatic TLS for HYPERCRAWL_DOMAIN. Caddy handles ACME (HTTP-01 on :80).
 # ----------------------------------------------------------------------------
@@ -164,6 +181,14 @@ Environment=HYPERCRAWL_GCP_PROJECT=${HYPERCRAWL_GCP_PROJECT}
 # Bind loopback only — Caddy terminates TLS and proxies to us.
 Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
+# Database (milestone 0). Both the service and app clients read these; today the
+# process is single-tenant so both point at the same connection. Setting them
+# lights up the registry, capability memory, change tracking, and run primitives.
+Environment=DATABASE_URL=${DATABASE_URL}
+Environment=APP_DATABASE_URL=${DATABASE_URL}
+# Run the background loops (executor, scheduler, webhook delivery) in THIS hosted
+# process. Left unset elsewhere so an ephemeral stdio client never drains the queue.
+Environment=HYPERCRAWL_RUN_WORKERS=1
 # xvfb-run gives headful Chromium a virtual display on a headless VM.
 ExecStart=/usr/bin/xvfb-run -a /usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
 Restart=on-failure
