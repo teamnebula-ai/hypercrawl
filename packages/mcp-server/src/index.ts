@@ -67,6 +67,9 @@ import { registerBrowserTools } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { EventRing, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
+import { registerRunTools } from "./run-tools.js";
+import { buildRunHandlers } from "./run-handlers.js";
+import { buildRunStores, buildRunSeams, startRunWorkers, envFlag } from "./run-wiring.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
@@ -725,6 +728,32 @@ export function createServer(deps: ServerDeps): McpServer {
       : {}),
   });
 
+  // Run primitives (runs, datasets, schedules, webhooks) — persistence-backed, so
+  // registered only when a database is configured, same gating as the snapshot
+  // store above. The MCP tools are available wherever a DB is; the background
+  // loops (executor, scheduler, delivery worker) start only in the hosted process
+  // (HYPERCRAWL_RUN_WORKERS) so an ephemeral stdio client never drains the queue.
+  if (process.env.DATABASE_URL) {
+    const runStores = buildRunStores();
+    const runHandlers = buildRunHandlers({
+      fetchHtml: (u) => deps.fetchHtml(u),
+      runAcquire: async (u) => {
+        const outcome = await acquireRunner(u);
+        return {
+          ...(outcome.data !== undefined ? { data: outcome.data } : {}),
+          ...(outcome.markdown !== undefined ? { markdown: outcome.markdown } : {}),
+          blocked: outcome.blocked,
+          ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+          costUsd: outcome.costUsd,
+        };
+      },
+    });
+    registerRunTools(server, buildRunSeams(runStores, deps.tenantId, runHandlers));
+    if (envFlag(process.env.HYPERCRAWL_RUN_WORKERS)) {
+      startRunWorkers(runStores, runHandlers);
+    }
+  }
+
   server.registerTool(
     "hypercrawl_status",
     { description: "Report HyperCrawl version and registry tool count.", inputSchema: {} },
@@ -1263,3 +1292,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
   return server;
 }
+
+export { registerRunTools, type RunToolsDeps } from "./run-tools.js";
+export { buildRunHandlers } from "./run-handlers.js";
+export { buildRunStores, buildRunSeams, startRunWorkers, envFlag } from "./run-wiring.js";
