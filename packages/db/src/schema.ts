@@ -341,6 +341,241 @@ export const crawlSnapshots = pgTable(
 ).enableRLS();
 
 // =============================================================================
+// RUNS
+// =============================================================================
+
+/**
+ * Runs — the async job lifecycle. A run is enqueued (`queued`), claimed by the
+ * executor via a `FOR UPDATE SKIP LOCKED` scan (`running`), and finishes
+ * `succeeded` / `failed` / `aborted`. `dataset_id` points at the dataset the run
+ * produced (a plain pointer, not an FK, to avoid a runs<->datasets cycle;
+ * datasets.run_id is the enforced side). Retried at most twice (`attempt`); a
+ * third failure is terminal.
+ */
+export const runs = pgTable(
+  "runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    /** What to run: "crawl" | "crawl_site" | "acquire" | "platform" | ... */
+    kind: text("kind").notNull(),
+    input: jsonb("input").notNull().default({}),
+    /** queued | running | succeeded | failed | aborted */
+    status: text("status").notNull().default("queued"),
+    /** The dataset this run produced; null until the executor creates it. */
+    datasetId: uuid("dataset_id"),
+    costUsd: doublePrecision("cost_usd").notNull().default(0),
+    /** Completed attempts. 0 while queued; a run is terminal after attempt 3. */
+    attempt: integer("attempt").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The claim scan is `WHERE status='queued' ORDER BY created_at` across all
+    // tenants (service role), so this index is intentionally NOT tenant-first.
+    index("idx_runs_status_created").on(table.status, table.createdAt),
+    index("idx_runs_tenant_created").on(table.tenantId, table.createdAt.desc()),
+    pgPolicy("hc_runs", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// DATASETS
+// =============================================================================
+
+/**
+ * Datasets — the result container. One per run (`run_id`), holding an
+ * append-only sequence of `dataset_items`. `item_count` is a denormalized
+ * counter bumped on append so a listing needs no aggregate.
+ */
+export const datasets = pgTable(
+  "datasets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    itemCount: integer("item_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_datasets_tenant_created").on(table.tenantId, table.createdAt.desc()),
+    index("idx_datasets_run").on(table.runId),
+    pgPolicy("hc_datasets", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// DATASET ITEMS
+// =============================================================================
+
+/**
+ * Dataset items — append-only results within a dataset. `seq` is a per-dataset
+ * monotonic index (1..N) assigned on append, unique within the dataset, so
+ * pagination is a stable `ORDER BY seq`.
+ */
+export const datasetItems = pgTable(
+  "dataset_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    datasetId: uuid("dataset_id")
+      .notNull()
+      .references(() => datasets.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    data: jsonb("data").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_dataset_items_dataset_seq").on(table.datasetId, table.seq),
+    index("idx_dataset_items_dataset_seq").on(table.datasetId, table.seq),
+    pgPolicy("hc_dataset_items", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// SCHEDULES
+// =============================================================================
+
+/**
+ * Schedules — cron → run. A tick claims schedules where `next_run_at <= now()`,
+ * creates a `runs` row of `run_kind` / `run_input`, and advances `next_run_at`
+ * from the cron expression in the stored `timezone`.
+ */
+export const schedules = pgTable(
+  "schedules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    cron: text("cron").notNull(),
+    timezone: text("timezone").notNull().default("UTC"),
+    runKind: text("run_kind").notNull(),
+    runInput: jsonb("run_input").notNull().default({}),
+    enabled: boolean("enabled").notNull().default(true),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Tick scans enabled schedules due now, across tenants (service role).
+    index("idx_schedules_enabled_next").on(table.enabled, table.nextRunAt),
+    pgPolicy("hc_schedules", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// WEBHOOKS
+// =============================================================================
+
+/**
+ * Webhooks — subscriptions to run-lifecycle events. On a matching event the
+ * delivery worker enqueues a `webhook_deliveries` row and POSTs the payload
+ * signed with `secret` (HMAC-SHA256).
+ */
+export const webhooks = pgTable(
+  "webhooks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    /** run.succeeded | run.failed | ... */
+    event: text("event").notNull(),
+    url: text("url").notNull(),
+    secret: text("secret").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_webhooks_tenant_event").on(table.tenantId, table.event),
+    pgPolicy("hc_webhooks", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
+// WEBHOOK DELIVERIES
+// =============================================================================
+
+/**
+ * Webhook deliveries — one row per delivery attempt lifecycle. Recorded rather
+ * than fire-and-forget so a missed alert is diagnosable. The worker claims
+ * `pending` rows due (`next_attempt_at <= now()`), POSTs, and on failure backs
+ * off (1m, 5m, 25m, 2h, 10h — five attempts) before `failed`.
+ */
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    webhookId: uuid("webhook_id")
+      .notNull()
+      .references(() => webhooks.id, { onDelete: "cascade" }),
+    runId: uuid("run_id").references(() => runs.id, { onDelete: "cascade" }),
+    /** pending | delivered | failed */
+    status: text("status").notNull().default("pending"),
+    attempt: integer("attempt").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    responseStatus: integer("response_status"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Worker scans pending deliveries due now, across tenants (service role).
+    index("idx_webhook_deliveries_status_next").on(table.status, table.nextAttemptAt),
+    pgPolicy("hc_webhook_deliveries", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
 // TYPE EXPORTS
 // =============================================================================
 
@@ -360,3 +595,15 @@ export type CapabilityMemoryRow = typeof capabilityMemory.$inferSelect;
 export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;
 export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
+export type RunRow = typeof runs.$inferSelect;
+export type NewRunRow = typeof runs.$inferInsert;
+export type DatasetRow = typeof datasets.$inferSelect;
+export type NewDatasetRow = typeof datasets.$inferInsert;
+export type DatasetItemRow = typeof datasetItems.$inferSelect;
+export type NewDatasetItemRow = typeof datasetItems.$inferInsert;
+export type ScheduleRow = typeof schedules.$inferSelect;
+export type NewScheduleRow = typeof schedules.$inferInsert;
+export type WebhookRow = typeof webhooks.$inferSelect;
+export type NewWebhookRow = typeof webhooks.$inferInsert;
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
+export type NewWebhookDeliveryRow = typeof webhookDeliveries.$inferInsert;

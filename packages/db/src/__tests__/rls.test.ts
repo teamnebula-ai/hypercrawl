@@ -252,4 +252,42 @@ describe.skipIf(!RUN)("RLS cross-tenant isolation", () => {
     expect(rows[0]!.tenant_id).toBe("A");
     expect(rows[0]!.stream_key).toBe("https://a.com/#markdown");
   });
+
+  it("tenant A sees only its own runs (B invisible)", async () => {
+    await admin.query(
+      `INSERT INTO runs (tenant_id, kind, input, status)
+       VALUES ('A', 'crawl', '{"url":"https://a.com/"}', 'queued'),
+              ('B', 'crawl', '{"url":"https://b.com/"}', 'queued')`
+    );
+    const rows = await asTenant("A", async (c) => {
+      const r = await c.query<{ tenant_id: string; kind: string }>(
+        "SELECT tenant_id, kind FROM runs"
+      );
+      return r.rows;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.tenant_id).toBe("A");
+    expect(rows[0]!.kind).toBe("crawl");
+  });
+
+  it("tenant A sees only its own webhook_deliveries (B invisible)", async () => {
+    await admin.query(
+      `INSERT INTO webhooks (id, tenant_id, event, url, secret)
+       VALUES ('11111111-1111-1111-1111-111111111111', 'A', 'run.succeeded', 'https://a.example/hook', 's'),
+              ('22222222-2222-2222-2222-222222222222', 'B', 'run.succeeded', 'https://b.example/hook', 's')`
+    );
+    await admin.query(
+      `INSERT INTO webhook_deliveries (tenant_id, webhook_id, status)
+       VALUES ('A', '11111111-1111-1111-1111-111111111111', 'pending'),
+              ('B', '22222222-2222-2222-2222-222222222222', 'pending')`
+    );
+    const rows = await asTenant("A", async (c) => {
+      const r = await c.query<{ tenant_id: string }>(
+        "SELECT tenant_id FROM webhook_deliveries"
+      );
+      return r.rows;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.tenant_id).toBe("A");
+  });
 });
