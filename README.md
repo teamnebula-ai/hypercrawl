@@ -40,7 +40,7 @@ ships working software on its own:
 | [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
 | [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache | written | nothing — DB-free |
 | 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
-| [3 — Identity isolation + account pool](docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md) | WebRTC/WebGL isolation + per-account fingerprint pinning (spoof + [rotation](#fingerprint-rotation) shipped), sticky-per-account proxies, `platform_accounts`, pool selection/ban/cooldown | **written** (rotation shipped) | accounts + residential IPs sourced |
+| [3 — Identity isolation + account pool](docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md) | WebRTC/WebGL isolation + per-account fingerprint pinning (spoof + [rotation](#fingerprint-rotation) shipped), sticky-per-account proxies, `platform_accounts`, pool selection/ban/cooldown | **in progress** (rotation + pure `AccountPool` selection/ban/cooldown shipped; `platform_accounts` store + wiring next) | accounts + residential IPs sourced |
 | [4 — Medium/hard natives](docs/superpowers/plans/2026-08-22-medium-hard-natives.md) | TikTok, X, Instagram, LinkedIn, Facebook natives behind a strangler bridge (native-first, Apify/Bright Data fallback until parity) | **written** | Plans 1 and 3 |
 
 Plans 1 and 5 are both database-free and mutually independent, so they can run in parallel.
