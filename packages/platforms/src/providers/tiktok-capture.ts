@@ -35,6 +35,13 @@ export interface CaptureOptions {
    * scroll here. Errors are swallowed. Omitted -> no nudging (navigation alone).
    */
   nudge?: () => Promise<void>;
+  /**
+   * CONTENT gate. When the URL matches, the response's JSON is accepted only if
+   * this returns true — the way to pick the right response among several that
+   * share a URL (Instagram/Facebook fire many `/api/graphql` calls; only one
+   * carries the profile/media payload). Default: accept any parseable JSON.
+   */
+  accept?: (json: unknown) => boolean;
 }
 
 /**
@@ -67,7 +74,9 @@ export async function captureJsonAfterNavigate(
     void res
       .json()
       .then((j) => {
-        if (captured === null) captured = j;
+        if (captured !== null) return;
+        if (opts.accept && !opts.accept(j)) return; // content gate — skip non-payload responses
+        captured = j;
       })
       .catch(() => {});
   });

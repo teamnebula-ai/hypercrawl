@@ -27,6 +27,19 @@ describe("captureJsonAfterNavigate", () => {
     expect(r).toEqual({ itemList: [{ id: "1" }] });
   });
 
+  it("with a content gate, picks the payload response among same-URL responses", async () => {
+    const page = fakePage([
+      { url: "https://ig/api/graphql", json: { data: {} } }, // no payload -> rejected
+      { url: "https://ig/api/graphql", json: { data: { user: { id: "1" } } } }, // payload -> accepted
+    ]);
+    const r = await captureJsonAfterNavigate(page, "https://ig/x", "/api/graphql", {
+      tries: 3,
+      intervalMs: 0,
+      accept: (j) => !!(j as { data?: { user?: unknown } })?.data?.user,
+    });
+    expect(r).toEqual({ data: { user: { id: "1" } } });
+  });
+
   it("returns null when no response matches the marker", async () => {
     const page = fakePage([{ url: "https://www.tiktok.com/api/other/", json: { nope: true } }]);
     const r = await captureJsonAfterNavigate(page, "https://www.tiktok.com/@u", "/api/post/item_list/", {
