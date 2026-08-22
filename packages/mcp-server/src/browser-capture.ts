@@ -1,0 +1,63 @@
+/**
+ * PlatformContext.browserCapture wiring for native Path-B providers (TikTok now;
+ * Instagram/X/Facebook as they land). Opens HyperCrawl's OWN puppeteer-extra-
+ * stealth browser through a sticky residential/mobile proxy, drives the page
+ * (scrolling to trigger the lazy data XHR), captures the first non-empty JSON
+ * whose URL matches, and tears the page down.
+ *
+ * Two requirements proven against TikTok LIVE, encoded here so every native
+ * provider inherits them:
+ *  - `backend:"puppeteer"` (extra-stealth). Plain Playwright is detected and the
+ *    platform answers the data XHR with an EMPTY 200 body; puppeteer-stealth
+ *    returns the full payload.
+ *  - a STICKY residential IP per capture. When the proxy URL carries a
+ *    `{session}` placeholder we mint a fresh session id per capture, so captures
+ *    spread across IPs while each page load stays on ONE IP (a plain rotating
+ *    endpoint hops IPs per connection, which the platform rejects).
+ *
+ * Gated on a proxy being configured (`HYPERCRAWL_NATIVE_PROXY`, else
+ * `HYPERCRAWL_PROXY`): with none, returns undefined so a native provider falls
+ * back to its bridge/signed path rather than launching a doomed datacenter browser.
+ */
+
+import { withDrivablePage } from "@hypercrawl/core";
+import { captureJsonAfterNavigate, type CaptureablePage } from "@hypercrawl/platforms";
+
+type Env = Record<string, string | undefined>;
+
+/** Substitute a fresh sticky-session id into a `{session}` proxy template. */
+export function withSession(proxy: string, rng: () => number = Math.random): string {
+  if (!proxy.includes("{session}")) return proxy;
+  const id = rng().toString(36).slice(2, 10) || "s0";
+  return proxy.split("{session}").join(id);
+}
+
+export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
+
+export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
+  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
+  if (!base) return undefined;
+  return async (navigateUrl, matchUrlSubstring) => {
+    const proxy = withSession(base);
+    const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    try {
+      return await captureJsonAfterNavigate(
+        page as unknown as CaptureablePage,
+        navigateUrl,
+        matchUrlSubstring,
+        {
+          tries: 24,
+          intervalMs: 2000,
+          // Puppeteer's mouse.wheel takes an object (unlike Playwright's).
+          nudge: async () => {
+            await (
+              page as unknown as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }
+            ).mouse.wheel({ deltaY: 3000 });
+          },
+        },
+      );
+    } finally {
+      await close();
+    }
+  };
+}

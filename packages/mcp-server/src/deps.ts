@@ -19,6 +19,7 @@ import {
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
 import { platformFetchHtml } from "@hypercrawl/platforms";
+import { buildBrowserCapture } from "./browser-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
@@ -74,6 +75,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const unblockerApiKey = env.HYPERCRAWL_UNBLOCKER_API_KEY ?? env.UNBLOCKER_API_KEY;
   const unblockerEndpoint = env.HYPERCRAWL_UNBLOCKER_ENDPOINT;
   const unblockerZone = env.HYPERCRAWL_UNBLOCKER_ZONE;
+  // Path-B native capture seam (puppeteer-stealth browser through a residential
+  // proxy). Undefined when no proxy is configured, so native providers stay inert.
+  const browserCapture = buildBrowserCapture(env);
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -88,7 +92,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     const r = await fetchWithEscalation(u, {
       fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
       env,
-      specialistFetch: (uu) => platformFetchHtml(uu, { apifyToken }),
+      specialistFetch: (uu) =>
+        platformFetchHtml(uu, { apifyToken, ...(browserCapture ? { browserCapture } : {}) }),
       unblockerFetch: (uu) =>
         runUnblocker(uu, {
           provider: unblockerProvider,

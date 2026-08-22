@@ -187,7 +187,11 @@ export const tiktokProvider: PlatformProvider = {
   capabilityForUrl(url: string): PlatformCapability | null {
     const route = classifyTiktok(url);
     if (!route) return null;
-    return route.kind === "video" ? "posts" : "profile";
+    // Both a /@user profile URL and a /@user/video URL resolve to the creator's
+    // POSTS — the videos are the product, and that is what the URL-addressed
+    // acquire ladder returns for a tiktok.com/@user page. The `profile`
+    // (user-detail) capability is reached via directly-addressed hypercrawl_platform.
+    return "posts";
   },
 
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {

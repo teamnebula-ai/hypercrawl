@@ -91,7 +91,7 @@ describe("tiktokProvider", () => {
     expect(tiktokProvider.matches("https://www.tiktok.com/@alice")).toBe(true);
     expect(tiktokProvider.matches("https://reddit.com/r/x")).toBe(false);
     expect(tiktokProvider.capabilityForUrl!("https://www.tiktok.com/@alice/video/7300000000000000001")).toBe("posts");
-    expect(tiktokProvider.capabilityForUrl!("https://www.tiktok.com/@alice")).toBe("profile");
+    expect(tiktokProvider.capabilityForUrl!("https://www.tiktok.com/@alice")).toBe("posts");
   });
 
   it("returns null (INAPPLICABLE) when no signer is configured", async () => {
