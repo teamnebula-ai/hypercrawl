@@ -61,3 +61,33 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
     }
   };
 }
+
+export type BrowserRenderHtml = (navigateUrl: string) => Promise<string | null>;
+
+/**
+ * PlatformContext.browserRenderHtml wiring — the HTML variant of the capture
+ * above, for providers (Instagram) that EMBED their data as JSON in the rendered
+ * document rather than only fetching it over XHR. Opens the same stealth browser
+ * through a sticky residential IP, navigates, and returns `page.content()` — the
+ * fully-rendered HTML, whose `<script type="application/json">` blob the provider
+ * parses. Same proxy gating as buildBrowserCapture; undefined when no proxy is set.
+ */
+export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined {
+  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
+  if (!base) return undefined;
+  return async (navigateUrl) => {
+    const proxy = withSession(base);
+    const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    try {
+      const p = page as unknown as {
+        goto: (u: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
+        content: () => Promise<string>;
+      };
+      await p.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(() => {});
+      const html = await p.content().catch(() => null);
+      return typeof html === "string" && html.length > 0 ? html : null;
+    } finally {
+      await close();
+    }
+  };
+}

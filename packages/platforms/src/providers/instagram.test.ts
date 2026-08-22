@@ -1,0 +1,247 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  classifyInstagram,
+  normalizePost,
+  mapUserTimeline,
+  mapProfile,
+  findUserObject,
+  extractEmbeddedUser,
+  instagramProvider,
+} from "./instagram.js";
+import { checkProviderShape, checkResultShape } from "../conformance.js";
+import type { PlatformContext } from "../types.js";
+
+/** Classic GraphQL / web_profile_info `user` shape. */
+const CLASSIC_USER = {
+  id: "12345",
+  username: "alice",
+  full_name: "Alice A",
+  biography: "hi there",
+  is_verified: true,
+  is_private: false,
+  external_url: "https://alice.example",
+  profile_pic_url: "https://cdn/pp.jpg",
+  edge_followed_by: { count: 500 },
+  edge_follow: { count: 42 },
+  edge_owner_to_timeline_media: {
+    count: 2,
+    edges: [
+      {
+        node: {
+          id: "post_1",
+          shortcode: "ABC123",
+          taken_at_timestamp: 1_700_000_000,
+          is_video: false,
+          display_url: "https://cdn/1.jpg",
+          edge_media_to_caption: { edges: [{ node: { text: "first post #hi" } }] },
+          edge_liked_by: { count: 100 },
+          edge_media_to_comment: { count: 7 },
+        },
+      },
+      { node: { shortcode: "" } }, // no id + no shortcode -> dropped
+    ],
+  },
+};
+
+/** Newer xdt REST-in-graphql node shape. */
+const XDT_USER = {
+  id: "999",
+  username: "bob",
+  biography: "b",
+  edge_owner_to_timeline_media: {
+    count: 1,
+    edges: [
+      {
+        node: {
+          pk: "333",
+          code: "XYZ789",
+          taken_at: 1_700_000_500,
+          media_type: 2, // video
+          like_count: 12,
+          comment_count: 3,
+          caption: { text: "reel caption" },
+        },
+      },
+    ],
+  },
+};
+
+describe("classifyInstagram", () => {
+  it("classifies a profile URL and rejects reserved paths", () => {
+    expect(classifyInstagram("https://www.instagram.com/alice/")).toEqual({
+      kind: "profile",
+      username: "alice",
+    });
+    expect(classifyInstagram("https://instagram.com/alice.b_c")).toEqual({
+      kind: "profile",
+      username: "alice.b_c",
+    });
+    expect(classifyInstagram("https://www.instagram.com/explore")).toBeNull();
+    expect(classifyInstagram("https://www.instagram.com/accounts")).toBeNull();
+  });
+  it("classifies post/reel URLs", () => {
+    expect(classifyInstagram("https://www.instagram.com/p/ABC123/")).toEqual({
+      kind: "post",
+      shortcode: "ABC123",
+    });
+    expect(classifyInstagram("https://www.instagram.com/reel/RRR/")).toEqual({
+      kind: "post",
+      shortcode: "RRR",
+    });
+  });
+  it("returns null for non-instagram or unroutable shapes", () => {
+    expect(classifyInstagram("https://example.com/alice")).toBeNull();
+    expect(classifyInstagram("not a url")).toBeNull();
+  });
+});
+
+describe("normalizePost (both shapes)", () => {
+  it("normalizes a classic node", () => {
+    const p = normalizePost(CLASSIC_USER.edge_owner_to_timeline_media.edges[0]!.node);
+    expect(p).not.toBeNull();
+    expect(p!.id).toBe("post_1");
+    expect(p!.shortcode).toBe("ABC123");
+    expect(p!.caption).toBe("first post #hi");
+    expect(p!.likeCount).toBe(100);
+    expect(p!.commentCount).toBe(7);
+    expect(p!.isVideo).toBe(false);
+    expect(p!.createdAt).toBe(new Date(1_700_000_000 * 1000).toISOString());
+  });
+  it("normalizes an xdt node (pk/code/like_count/media_type)", () => {
+    const p = normalizePost(XDT_USER.edge_owner_to_timeline_media.edges[0]!.node);
+    expect(p!.id).toBe("333");
+    expect(p!.shortcode).toBe("XYZ789");
+    expect(p!.caption).toBe("reel caption");
+    expect(p!.likeCount).toBe(12);
+    expect(p!.commentCount).toBe(3);
+    expect(p!.isVideo).toBe(true);
+  });
+  it("returns null for an unusable node", () => {
+    expect(normalizePost(null)).toBeNull();
+    expect(normalizePost({})).toBeNull();
+  });
+});
+
+describe("mapUserTimeline / mapProfile", () => {
+  it("maps classic timeline to records, drops id-less, builds permalink + createdAt", () => {
+    const recs = mapUserTimeline(CLASSIC_USER);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]!.id).toBe("post_1");
+    expect(recs[0]!.url).toBe("https://www.instagram.com/p/ABC123/");
+    expect(recs[0]!.fields.likeCount).toBe(100);
+    expect(recs[0]!.createdAt).toBe(new Date(1_700_000_000 * 1000).toISOString());
+  });
+  it("honors a limit", () => {
+    const many = {
+      edge_owner_to_timeline_media: {
+        edges: [1, 2, 3].map((n) => ({ node: { id: `p${n}`, shortcode: `s${n}` } })),
+      },
+    };
+    expect(mapUserTimeline(many, 2)).toHaveLength(2);
+  });
+  it("maps xdt timeline too", () => {
+    const recs = mapUserTimeline(XDT_USER);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]!.id).toBe("333");
+    expect(recs[0]!.fields.isVideo).toBe(true);
+  });
+  it("maps a profile record with counts", () => {
+    const recs = mapProfile(CLASSIC_USER);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]!.id).toBe("12345");
+    expect(recs[0]!.url).toBe("https://www.instagram.com/alice/");
+    expect(recs[0]!.fields.followerCount).toBe(500);
+    expect(recs[0]!.fields.postCount).toBe(2);
+    expect(recs[0]!.fields.isVerified).toBe(true);
+  });
+  it("returns [] on a bad/blocked shape", () => {
+    expect(mapUserTimeline(null)).toEqual([]);
+    expect(mapUserTimeline({})).toEqual([]);
+    expect(mapProfile({})).toEqual([]);
+  });
+});
+
+describe("findUserObject / extractEmbeddedUser", () => {
+  it("deep-finds a user nested under rotating keys", () => {
+    const nested = { a: { b: { data: { user: CLASSIC_USER } } } };
+    expect(findUserObject(nested)?.username).toBe("alice");
+  });
+  it("extracts the user from an application/json script blob", () => {
+    const html =
+      `<html><head></head><body>` +
+      `<script type="application/json" data-sjs>${JSON.stringify({ require: [{ user: CLASSIC_USER }] })}</script>` +
+      `</body></html>`;
+    const user = extractEmbeddedUser(html);
+    expect(user?.username).toBe("alice");
+    expect(mapProfile(user).length).toBe(1);
+  });
+  it("extracts from legacy window._sharedData", () => {
+    const shared = { entry_data: { ProfilePage: [{ graphql: { user: XDT_USER } }] } };
+    const html = `<script>window._sharedData = ${JSON.stringify(shared)};</script>`;
+    expect(extractEmbeddedUser(html)?.username).toBe("bob");
+  });
+  it("returns null when no user is embedded", () => {
+    expect(extractEmbeddedUser("<html><body>nothing</body></html>")).toBeNull();
+    expect(extractEmbeddedUser("")).toBeNull();
+  });
+});
+
+describe("instagramProvider", () => {
+  it("passes conformance and matches instagram URLs", () => {
+    expect(checkProviderShape(instagramProvider)).toEqual([]);
+    expect(instagramProvider.matches("https://www.instagram.com/alice/")).toBe(true);
+    expect(instagramProvider.matches("https://reddit.com/r/x")).toBe(false);
+    expect(instagramProvider.capabilityForUrl!("https://www.instagram.com/alice/")).toBe("posts");
+    expect(instagramProvider.capabilityForUrl!("https://www.instagram.com/explore")).toBeNull();
+  });
+
+  it("returns null (INAPPLICABLE) when no browser seam is configured", async () => {
+    const r = await instagramProvider.fetch(
+      { capability: "posts", url: "https://www.instagram.com/alice/" },
+      {} as PlatformContext,
+    );
+    expect(r).toBeNull();
+  });
+
+  it("Path B1: parses posts from the embedded HTML (browserRenderHtml)", async () => {
+    const html = `<script type="application/json">${JSON.stringify({ data: { user: CLASSIC_USER } })}</script>`;
+    const browserRenderHtml = vi.fn(async (u: string) => {
+      expect(u).toBe("https://www.instagram.com/alice/");
+      return html;
+    });
+    const r = await instagramProvider.fetch(
+      { capability: "posts", url: "https://www.instagram.com/alice/" },
+      { browserRenderHtml } as unknown as PlatformContext,
+    );
+    expect(r!.kind).toBe("posts");
+    expect(r!.engine).toBe("native");
+    expect(r!.records[0]!.id).toBe("post_1");
+    expect(checkResultShape(r!)).toEqual([]);
+    expect(browserRenderHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("Path B1: serves a profile record via embedded HTML", async () => {
+    const html = `<script type="application/json">${JSON.stringify({ user: CLASSIC_USER })}</script>`;
+    const r = await instagramProvider.fetch(
+      { capability: "profile", input: { username: "alice" } },
+      { browserRenderHtml: async () => html } as unknown as PlatformContext,
+    );
+    expect(r!.kind).toBe("profile");
+    expect(r!.records[0]!.fields.followerCount).toBe(500);
+  });
+
+  it("Path B2: falls back to XHR capture when the HTML has no user", async () => {
+    const browserRenderHtml = vi.fn(async () => "<html>no user here</html>");
+    const browserCapture = vi.fn(async (_u: string, marker: string) => {
+      expect(marker).toBe("/web_profile_info/");
+      return { data: { user: XDT_USER } };
+    });
+    const r = await instagramProvider.fetch(
+      { capability: "posts", input: { username: "bob" } },
+      { browserRenderHtml, browserCapture } as unknown as PlatformContext,
+    );
+    expect(browserRenderHtml).toHaveBeenCalledTimes(1);
+    expect(browserCapture).toHaveBeenCalledTimes(1);
+    expect(r!.records[0]!.id).toBe("333");
+  });
+});

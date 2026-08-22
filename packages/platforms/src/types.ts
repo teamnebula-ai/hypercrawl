@@ -84,6 +84,18 @@ export interface PlatformContext {
    * direct fetch (ctx.sign) or returns null.
    */
   browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
+  /**
+   * Path-B native capture, HTML variant: load `navigateUrl` in HyperCrawl's own
+   * hardened browser (through a residential/mobile proxy) and return the page's
+   * fully-rendered HTML — for platforms that EMBED their data as JSON in the
+   * document rather than (only) fetching it over XHR. Instagram is the case: the
+   * profile page reliably ships the profile + first page of media inside a
+   * `<script type="application/json">` blob even when the `/api/graphql` XHR is
+   * flaky/IP-gated, so parsing the embedded JSON is the robust primary path and
+   * `browserCapture` (XHR interception) is the pagination secondary. Supplied by
+   * the wiring layer; absent -> a provider that needs it falls back or returns null.
+   */
+  browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
   /** Injected for tests. */
   fetch?: typeof fetch;
 }
