@@ -90,8 +90,9 @@ export class ApiKeyStore {
     if (!row.isActive) return null;
     if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
 
-    // Best-effort usage stamp — never let it fail the resolution.
-    await this.db
+    // Best-effort usage stamp — fire-and-forget so it never adds a write
+    // round-trip to the hot auth path, and never fails the resolution.
+    void this.db
       .update(apiKeys)
       .set({ lastUsedAt: now })
       .where(and(eq(apiKeys.id, row.id)))

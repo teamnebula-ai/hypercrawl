@@ -17,14 +17,22 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { runWithTenant } from "./tenant-context.js";
 
 export interface RestFacadeDeps {
-  /** Resolve a raw API key to its tenant, or null (fail closed). */
-  resolveTenant: (apiKey: string) => Promise<{ tenantId: string } | null>;
+  /**
+   * Resolve a raw API key to its tenant (+ optional scoped permissions), or null
+   * (fail closed). OPTIONAL: when a DB is not configured the resolver is omitted,
+   * and an authed route then returns 503 (auth unavailable) rather than a 500.
+   */
+  resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
   /** The OpenAPI document served at /v1/openapi.json. */
   openApiSpec: unknown;
-  /** Local-dev escape hatch: skip auth (loopback only). Never set in production. */
+  /**
+   * Local-dev escape hatch: skip auth. Honored ONLY for loopback peers — a
+   * request from a non-loopback address still requires a key even when this is
+   * set, so flipping it on a public bind cannot open the surface. Never for prod.
+   */
   authDisabled?: boolean;
 }
 
@@ -33,6 +41,8 @@ export interface RestRequest {
   path: string;
   headers: Record<string, string | undefined>;
   body: unknown;
+  /** Peer address (req.socket.remoteAddress); gates the authDisabled bypass. */
+  remoteAddress?: string;
 }
 
 export interface RestResponse {
@@ -42,6 +52,24 @@ export interface RestResponse {
 
 const ok = (json: unknown): RestResponse => ({ status: 200, json });
 const fail = (status: number, message: string): RestResponse => ({ status, json: { error: message } });
+
+/** Per-route permission scope. An empty/undefined key permission list = full access. */
+const ROUTE_SCOPE: Record<string, string> = {
+  "/v1/crawl": "crawl",
+  "/v1/acquire": "acquire",
+  "/v1/search": "search",
+};
+
+/** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
+export function isLoopback(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
+/** A key with no explicit permissions has full access; a scoped key is limited. */
+function permitted(permissions: string[] | undefined, scope: string): boolean {
+  return !permissions || permissions.length === 0 || permissions.includes(scope);
+}
 
 function bearer(headers: Record<string, string | undefined>): string | null {
   const h = headers.authorization ?? headers.Authorization;
@@ -63,14 +91,25 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (method === "GET" && (path === "/v1/health" || path === "/v1/healthz")) return ok({ ok: true });
   if (method === "GET" && path === "/v1/openapi.json") return ok(deps.openApiSpec);
 
-  // Everything else is an authed operation. Resolve the tenant (fail closed).
+  // Everything else is an authed operation. The authDisabled bypass is honored
+  // ONLY for loopback peers, so setting it on a public bind cannot open auth.
   let tenantId: string | undefined;
-  if (!deps.authDisabled) {
+  let permissions: string[] | undefined;
+  const loopbackBypass = deps.authDisabled === true && isLoopback(req.remoteAddress);
+  if (!loopbackBypass) {
+    if (typeof deps.resolveTenant !== "function") return fail(503, "auth unavailable");
     const key = bearer(req.headers);
     if (!key) return fail(401, "missing API key");
     const resolved = await deps.resolveTenant(key);
     if (!resolved) return fail(401, "invalid API key");
     tenantId = resolved.tenantId;
+    permissions = resolved.permissions;
+  }
+
+  // Per-route permission scope (the loopback bypass is unrestricted / full).
+  const scope = ROUTE_SCOPE[path];
+  if (!loopbackBypass && scope && !permitted(permissions, scope)) {
+    return fail(403, `api key not permitted for ${scope}`);
   }
 
   // Run the matched operation under the resolved tenant.
@@ -101,14 +140,42 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   return fail(404, `no route for ${method} ${path}`);
 }
 
-/** node:http adapter: read the JSON body, dispatch to handleRest, write the response. */
+/** Default request-body cap: 1 MiB. Bodies are bounded BEFORE auth. */
+export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+
+/** node:http adapter: read the JSON body (bounded), dispatch to handleRest, write the response. */
 export function createRestFacade(
-  deps: RestFacadeDeps
+  deps: RestFacadeDeps,
+  opts: { maxBodyBytes?: number } = {},
 ): (req: IncomingMessage, res: ServerResponse) => void {
+  const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   return (req, res) => {
     const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
+    let size = 0;
+    let done = false; // guards against acting twice after a 413 / stream error
+
+    // A stream error (aborted/reset connection) must not leak the socket.
+    req.on("error", () => {
+      done = true;
+    });
+
+    req.on("data", (c: Buffer) => {
+      if (done) return;
+      size += c.length;
+      if (size > maxBodyBytes) {
+        // Reject BEFORE auth — an unauthenticated caller cannot stream unbounded
+        // data into the heap. Stop reading and close the connection.
+        done = true;
+        writeJson(res, fail(413, "request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+
     req.on("end", () => {
+      if (done) return;
+      done = true;
       void (async () => {
         let body: unknown;
         const raw = Buffer.concat(chunks).toString("utf8");
@@ -123,12 +190,20 @@ export function createRestFacade(
         const path = (req.url ?? "").split("?")[0] ?? "";
         try {
           const result = await handleRest(
-            { method: req.method ?? "GET", path, headers: req.headers as Record<string, string | undefined>, body },
-            deps
+            {
+              method: req.method ?? "GET",
+              path,
+              headers: req.headers as Record<string, string | undefined>,
+              body,
+              ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+            },
+            deps,
           );
           writeJson(res, result);
         } catch (e) {
-          writeJson(res, fail(500, (e as Error).message));
+          // Never leak internals past the edge — log the real error, return generic.
+          console.error("rest-facade: unhandled error", e);
+          writeJson(res, fail(500, "internal error"));
         }
       })();
     });

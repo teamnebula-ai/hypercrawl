@@ -12,7 +12,7 @@ import type { RestFacadeDeps } from "./rest-facade.js";
 
 export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
-  resolveTenant?: (apiKey: string) => Promise<{ tenantId: string } | null>;
+  resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
 }
 
@@ -108,7 +108,10 @@ export function buildRestFacadeDeps(
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
   return {
-    resolveTenant: opts.resolveTenant ?? (async () => null),
+    // Only wired when the caller supplies it (a DB is configured). Absent -> the
+    // façade returns an explicit 503 on authed routes ("auth unavailable"),
+    // rather than a misleading 401 or an omitted-resolver 500.
+    ...(opts.resolveTenant ? { resolveTenant: opts.resolveTenant } : {}),
     ...(opts.authDisabled ? { authDisabled: true } : {}),
     openApiSpec: REST_OPENAPI_SPEC,
     crawl: async (url, { format }) => {
