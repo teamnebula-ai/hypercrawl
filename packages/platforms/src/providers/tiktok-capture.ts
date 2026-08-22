@@ -88,3 +88,49 @@ export async function captureJsonAfterNavigate(
   }
   return captured;
 }
+
+/**
+ * Multi-page variant of {@link captureJsonAfterNavigate}: collects UP TO `maxPages`
+ * matching JSON bodies (the existing function returns only the first). While nudging,
+ * scrolling fires successive item_list/graphql pages, so each scroll's response is
+ * captured in arrival order. Empty or non-JSON bodies are skipped the same way; the
+ * optional `accept` content gate still applies to every candidate. Never throws —
+ * returns whatever accumulated (possibly `[]`).
+ */
+export async function captureAllJsonAfterNavigate(
+  page: CaptureablePage,
+  navigateUrl: string,
+  matchUrlSubstring: string,
+  opts: CaptureOptions & { maxPages?: number } = {},
+): Promise<unknown[]> {
+  const { tries = 20, intervalMs = 1000, gotoTimeoutMs = 90_000, maxPages = 10 } = opts;
+  const captured: unknown[] = [];
+
+  page.on("response", (res) => {
+    if (captured.length >= maxPages) return;
+    let url: string;
+    try {
+      url = res.url();
+    } catch {
+      return;
+    }
+    if (!url.includes(matchUrlSubstring)) return;
+    // Same skip-empty-bodies rationale as captureJsonAfterNavigate: a non-JSON or
+    // empty body throws on res.json() — swallow and keep collecting the rest.
+    void res
+      .json()
+      .then((j) => {
+        if (captured.length >= maxPages) return;
+        if (opts.accept && !opts.accept(j)) return; // content gate — skip non-payload responses
+        captured.push(j);
+      })
+      .catch(() => {});
+  });
+
+  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch(() => {});
+  for (let i = 0; i < tries && captured.length < maxPages; i++) {
+    if (opts.nudge) await opts.nudge().catch(() => {});
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return captured;
+}

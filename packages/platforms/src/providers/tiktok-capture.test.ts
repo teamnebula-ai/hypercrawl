@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { captureJsonAfterNavigate, type CaptureablePage, type CapturedResponse } from "./tiktok-capture.js";
+import {
+  captureAllJsonAfterNavigate,
+  captureJsonAfterNavigate,
+  type CaptureablePage,
+  type CapturedResponse,
+} from "./tiktok-capture.js";
 
 /** Fake page that fires the given responses on goto(). */
 function fakePage(responses: Array<{ url: string; json: unknown }>): CaptureablePage {
@@ -70,5 +75,58 @@ describe("captureJsonAfterNavigate", () => {
     };
     const r = await captureJsonAfterNavigate(page, "https://x/@u", "/api/post/item_list/", { tries: 2, intervalMs: 0 });
     expect(r).toBeNull();
+  });
+});
+
+describe("captureAllJsonAfterNavigate", () => {
+  it("collects multiple matching JSON bodies", async () => {
+    const page = fakePage([
+      { url: "https://www.tiktok.com/api/post/item_list/?cursor=0", json: { p: 1 } },
+      { url: "https://www.tiktok.com/api/post/item_list/?cursor=1", json: { p: 2 } },
+      { url: "https://www.tiktok.com/api/post/item_list/?cursor=2", json: { p: 3 } },
+    ]);
+    const r = await captureAllJsonAfterNavigate(page, "https://www.tiktok.com/@u", "/api/post/item_list/", {
+      tries: 3,
+      intervalMs: 0,
+    });
+    expect(r).toEqual([{ p: 1 }, { p: 2 }, { p: 3 }]);
+  });
+
+  it("honors maxPages", async () => {
+    const page = fakePage([
+      { url: "https://www.tiktok.com/api/post/item_list/?cursor=0", json: { p: 1 } },
+      { url: "https://www.tiktok.com/api/post/item_list/?cursor=1", json: { p: 2 } },
+      { url: "https://www.tiktok.com/api/post/item_list/?cursor=2", json: { p: 3 } },
+    ]);
+    const r = await captureAllJsonAfterNavigate(page, "https://www.tiktok.com/@u", "/api/post/item_list/", {
+      tries: 3,
+      intervalMs: 0,
+      maxPages: 2,
+    });
+    expect(r).toHaveLength(2);
+    expect(r).toEqual([{ p: 1 }, { p: 2 }]);
+  });
+
+  it("applies the accept content-gate", async () => {
+    const page = fakePage([
+      { url: "https://ig/api/graphql", json: { data: {} } }, // no payload -> rejected
+      { url: "https://ig/api/graphql", json: { data: { user: 1 } } }, // payload -> accepted
+      { url: "https://ig/api/graphql", json: { data: {} } }, // no payload -> rejected
+    ]);
+    const r = await captureAllJsonAfterNavigate(page, "https://ig/x", "/api/graphql", {
+      tries: 3,
+      intervalMs: 0,
+      accept: (j) => !!(j as { data?: { user?: unknown } })?.data?.user,
+    });
+    expect(r).toEqual([{ data: { user: 1 } }]);
+  });
+
+  it("returns [] when nothing matches", async () => {
+    const page = fakePage([{ url: "https://www.tiktok.com/api/other/", json: { nope: true } }]);
+    const r = await captureAllJsonAfterNavigate(page, "https://www.tiktok.com/@u", "/api/post/item_list/", {
+      tries: 3,
+      intervalMs: 0,
+    });
+    expect(r).toEqual([]);
   });
 });
