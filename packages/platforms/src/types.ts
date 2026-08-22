@@ -63,6 +63,17 @@ export interface PlatformContext {
   cookies?: Array<{ name: string; value: string; domain?: string; path?: string }>;
   /** Prebuilt Cookie header for owned-data platform exports. */
   cookieHeader?: string;
+  /**
+   * Sign an unsigned platform-API URL, returning the signed URL. Supplied by the
+   * wiring layer for platforms whose private API requires request signing
+   * (TikTok `X-Bogus`/`msToken`, Facebook `doc_id`). The signer owns ALL signing
+   * params, so a provider just hands it the base URL. Absent -> a provider that
+   * needs signing returns null (INAPPLICABLE) rather than firing an unsigned
+   * request that the platform will block. The real signer executes the
+   * platform's own JS in a browser context; it is the per-platform maintenance
+   * surface, injected here so the provider stays pure and testable.
+   */
+  sign?: (unsignedUrl: string) => Promise<string>;
   /** Injected for tests. */
   fetch?: typeof fetch;
 }
