@@ -3,3 +3,4 @@ export * from "./registry.js";
 export * from "./conformance.js";
 
 export * from "./pool.js";
+export * from "./providers/tiktok-capture.js";

@@ -74,6 +74,16 @@ export interface PlatformContext {
    * surface, injected here so the provider stays pure and testable.
    */
   sign?: (unsignedUrl: string) => Promise<string>;
+  /**
+   * Path-B native capture: load `navigateUrl` in a REAL browser (HyperCrawl's own
+   * hardened browser through a residential/mobile proxy) and return the JSON body
+   * of the first network response whose URL contains `matchUrlSubstring`. The
+   * platform's own JS signs the request (TikTok X-Bogus/msToken, IG csrf, ...), so
+   * we never reverse-engineer a signer — we capture what the page fetches. Supplied
+   * by the wiring layer; absent -> a provider that needs it falls back to a signed
+   * direct fetch (ctx.sign) or returns null.
+   */
+  browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
   /** Injected for tests. */
   fetch?: typeof fetch;
 }

@@ -139,4 +139,33 @@ describe("tiktokProvider", () => {
     expect(r!.records).toHaveLength(1);
     expect(sign).toHaveBeenCalledTimes(1); // no detail round-trip
   });
+
+  it("Path B: uses ctx.browserCapture to get item_list (no signer, our own browser)", async () => {
+    const browserCapture = vi.fn(async (navUrl: string, marker: string) => {
+      expect(navUrl).toBe("https://www.tiktok.com/@alice");
+      expect(marker).toBe("/api/post/item_list/");
+      return ITEM_LIST;
+    });
+    const r = await tiktokProvider.fetch(
+      { capability: "posts", url: "https://www.tiktok.com/@alice" },
+      { browserCapture } as unknown as PlatformContext,
+    );
+    expect(r!.kind).toBe("posts");
+    expect(r!.engine).toBe("native");
+    expect(r!.records[0]!.id).toBe("7300000000000000001");
+    expect(browserCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it("Path B falls through to the signed path when capture yields nothing", async () => {
+    const browserCapture = vi.fn(async () => null);
+    const sign = vi.fn(async (u: string) => `${u}&signed=1`);
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(ITEM_LIST), { status: 200 }));
+    const r = await tiktokProvider.fetch(
+      { capability: "posts", input: { username: "alice", secUid: "SEC999" } },
+      { browserCapture, sign, fetch: fetchImpl as unknown as typeof fetch },
+    );
+    expect(browserCapture).toHaveBeenCalledTimes(1);
+    expect(r!.records).toHaveLength(1); // served by the signed fallback
+    expect(sign).toHaveBeenCalled();
+  });
 });

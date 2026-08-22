@@ -206,8 +206,20 @@ export const tiktokProvider: PlatformProvider = {
     }
 
     if (req.capability === "posts") {
-      // secUid drives item_list. Accept it directly, else resolve it from the
-      // user-detail endpoint first (the real two-step; one extra signed call).
+      // Path B (no-KYC native): drive our OWN hardened browser to the profile and
+      // let TikTok's JS sign + fetch item_list; capture that response. Preferred
+      // when a browser capture is wired (a residential/mobile proxy is configured).
+      if (ctx.browserCapture && username) {
+        const captured = await ctx.browserCapture(`${API_BASE}/@${username}`, "/api/post/item_list/");
+        if (captured) {
+          return { kind: "posts", records: mapItemList(captured), costUsd: 0, engine: "native" };
+        }
+        // capture yielded nothing -> fall through to the signed-direct path below.
+      }
+
+      // Path A (signed direct API via ctx.sign): secUid drives item_list. Accept it
+      // directly, else resolve it from the user-detail endpoint first (the real
+      // two-step; one extra signed call).
       let secUid = typeof req.input?.secUid === "string" ? req.input.secUid : undefined;
       if (!secUid) {
         if (!username) return null;
