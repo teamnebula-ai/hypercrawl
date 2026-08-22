@@ -221,6 +221,15 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+The served crawl now **seeds authed contexts from the same store `hypercrawl_auth_save`
+writes.** Session resolution is DB-first: the encrypted per-`(tenant, domain)` store (used
+whenever `DATABASE_URL` is set), then the legacy GCP Secret Manager `session__<domain>`
+source as a fallback, then an unauthed fetch. Previously the served path read *only* Secret
+Manager, so a session captured through `auth_save` (which writes the DB) was never used by
+the crawl. The tenant follows per-request tenancy, so the lookup matches the tenant every
+other handler runs under. A missing session degrades to the next source; a real Secret
+Manager misconfiguration (permission/transport, not a plain not-found) still fails loud.
+
 ### Capturing a session without the Collector extension
 
 `auth save` normally pulls cookies from the Collector extension over the WS bridge. With no

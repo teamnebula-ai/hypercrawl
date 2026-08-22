@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
@@ -13,7 +13,8 @@ import { authList, authSave } from "./session.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
-import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
+import { pushSession } from "./secrets.js";
+import { resolveAuthedSession } from "./session-resolve.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 import { formatCliFailure } from "./errors.js";
 
@@ -260,26 +261,24 @@ async function main(): Promise<void> {
         // headful straight into fetchRenderedHtml instead of silently dropping them.
         fopts?: FetchOptions,
       ): Promise<string> => {
-        if (!gcpProject) return fetchRenderedHtml(u, fopts);
         let domain: string;
         try {
           domain = new URL(u).hostname.replace(/^www\./, "");
         } catch {
           return fetchRenderedHtml(u, fopts);
         }
-        try {
-          const storageState = await loadSession(process.env, domain);
-          return fetchRenderedHtml(u, { ...fopts, storageState });
-        } catch (err) {
-          // Only a genuinely-absent session falls back to an unauthed fetch.
-          // Permission/network/transport errors propagate so a misconfiguration
-          // fails loudly instead of silently degrading the crawl.
-          if (err instanceof SessionUnavailableError) {
-            console.error(`hypercrawl: no session for ${domain}, falling back to unauthed fetch`);
-            return fetchRenderedHtml(u, fopts);
-          }
-          throw err;
-        }
+        // Unified authed-session resolution: DB-first (the encrypted per-tenant store
+        // that hypercrawl_auth_save writes), then the legacy GCP Secret Manager source,
+        // then unauthed. Tenant follows per-request tenancy so the lookup matches the
+        // tenant every other handler runs under (deps.tenantId's resolution).
+        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
+        const { storageState } = await resolveAuthedSession({
+          domain,
+          tenantId,
+          hasDb: Boolean(process.env.DATABASE_URL),
+          gcpProject,
+        });
+        return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
       // Shared base wiring (registry + generate gated on the key) comes from
       // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
