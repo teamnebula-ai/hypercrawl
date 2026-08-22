@@ -20,7 +20,6 @@ export interface CapturedResponse {
 export interface CaptureablePage {
   on(event: "response", cb: (res: CapturedResponse) => void): void;
   goto(url: string, opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
-  waitForTimeout(ms: number): Promise<void>;
 }
 
 export interface CaptureOptions {
@@ -30,6 +29,12 @@ export interface CaptureOptions {
   intervalMs?: number;
   /** Navigation timeout, ms (default 90000). */
   gotoTimeoutMs?: number;
+  /**
+   * Called once per poll iteration to trigger LAZY XHRs — many SPAs (TikTok
+   * included) only fire the data request on scroll, so the caller injects a
+   * scroll here. Errors are swallowed. Omitted -> no nudging (navigation alone).
+   */
+  nudge?: () => Promise<void>;
 }
 
 /**
@@ -56,6 +61,9 @@ export async function captureJsonAfterNavigate(
       return;
     }
     if (!url.includes(matchUrlSubstring)) return;
+    // Skip empty bodies: an anti-bot layer (TikTok) can answer 200 with an EMPTY
+    // body until the page's own JS establishes its token, so res.json() throws
+    // "Unexpected end of JSON input" — swallow and keep polling for a full one.
     void res
       .json()
       .then((j) => {
@@ -66,7 +74,8 @@ export async function captureJsonAfterNavigate(
 
   await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch(() => {});
   for (let i = 0; i < tries && captured === null; i++) {
-    await page.waitForTimeout(intervalMs);
+    if (opts.nudge) await opts.nudge().catch(() => {});
+    await new Promise((r) => setTimeout(r, intervalMs));
   }
   return captured;
 }

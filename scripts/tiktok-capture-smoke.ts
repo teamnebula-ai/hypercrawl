@@ -22,10 +22,20 @@ if (!proxy) {
   process.exit(1);
 }
 
-const { page, close } = await withDrivablePage({ proxy, headless: true });
+// The puppeteer-extra-stealth backend is required for TikTok: the plain
+// Playwright backend is detected and TikTok answers item_list with an empty body.
+const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
 try {
   const browserCapture = (navUrl: string, marker: string): Promise<unknown | null> =>
-    captureJsonAfterNavigate(page as unknown as CaptureablePage, navUrl, marker, { tries: 20, intervalMs: 1500 });
+    captureJsonAfterNavigate(page as unknown as CaptureablePage, navUrl, marker, {
+      tries: 24,
+      intervalMs: 2000,
+      // TikTok fires item_list only on scroll — nudge the page each poll.
+      // (Puppeteer's mouse.wheel takes an object, unlike Playwright's.)
+      nudge: async () => {
+        await (page as unknown as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }).mouse.wheel({ deltaY: 3000 });
+      },
+    });
 
   const res = await platformFetch(
     { capability: "posts", input: { platform: "tiktok", username } },

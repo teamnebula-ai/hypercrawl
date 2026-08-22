@@ -11,7 +11,6 @@ function fakePage(responses: Array<{ url: string; json: unknown }>): Captureable
     async goto() {
       for (const r of responses) cb?.({ url: () => r.url, json: async () => r.json });
     },
-    async waitForTimeout() {},
   };
 }
 
@@ -55,7 +54,6 @@ describe("captureJsonAfterNavigate", () => {
       async goto() {
         cb?.({ url: () => "https://x/api/post/item_list/", json: async () => { throw new Error("not json"); } });
       },
-      async waitForTimeout() {},
     };
     const r = await captureJsonAfterNavigate(page, "https://x/@u", "/api/post/item_list/", { tries: 2, intervalMs: 0 });
     expect(r).toBeNull();
