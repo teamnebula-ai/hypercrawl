@@ -95,6 +95,18 @@ connection shape (its first page via embedded HTML already works). Live smoke sc
 (`scripts/instagram-capture-smoke.ts`, `scripts/x-capture-smoke.ts`) mirror the TikTok one and close
 the live-verification gate once run against a residential proxy.
 
+**Authenticated accounts (AccountPool).** Live verification against a residential proxy settled which
+platforms need a login: TikTok extracts fine anonymously (16 real posts), but **Instagram and X
+login-wall an anonymous browser** — IG redirects to `accounts/login` with no profile JSON on the page,
+and X renders the profile shell but never fires the `UserTweets` XHR. So those platforms route through
+the **AccountPool** when a database is configured: an account-aware capture layer selects the
+least-recently-used healthy pooled account for the URL's platform, opens the stealth browser seeded
+with that account's encrypted `storageState` and pinned to its sticky residential exit, runs the
+capture, then writes the health transition back (ok → healthy; empty → cooling; challenge → banned).
+With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. Accounts
+are saved via `hypercrawl_auth_save`; selection + health policy is pure and unit-tested, the browser
+glue is smoke-only. TikTok stays on the anonymous path.
+
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
 (needs a residential IP). IG normalizes both of its observed node shapes (classic `edge_*` and the

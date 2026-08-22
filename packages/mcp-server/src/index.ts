@@ -71,7 +71,8 @@ import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { EventRing, registerOpsTools } from "./ops-tools.js";
-import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
+import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
+import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
@@ -436,9 +437,18 @@ export interface AcquireRunnerOpts {
 export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: AcquireRunnerOpts) => Promise<AcquireOutcome> {
   // Path-B native capture (puppeteer-stealth + residential proxy); undefined
   // without a proxy, so native providers fall back rather than launching one.
-  const browserCapture = buildBrowserCapture(process.env);
-  const browserCaptureAll = buildBrowserCaptureAll(process.env);
-  const browserRenderHtml = buildBrowserRenderHtml(process.env);
+  const anonCapture = buildBrowserCapture(process.env);
+  const anonCaptureAll = buildBrowserCaptureAll(process.env);
+  const anonRenderHtml = buildBrowserRenderHtml(process.env);
+  const accountCaptures = process.env.DATABASE_URL
+    ? buildAccountCaptures(
+        { env: process.env, store: new AccountStore(), tenantId: deps.tenantId },
+        { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
+      )
+    : undefined;
+  const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
+  const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
+  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
     const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
     const captureOpts: FetchOpts = {
@@ -640,9 +650,18 @@ function registerForShutdown(store: BrowserSessionStore): void {
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
-  const browserCapture = buildBrowserCapture(process.env);
-  const browserCaptureAll = buildBrowserCaptureAll(process.env);
-  const browserRenderHtml = buildBrowserRenderHtml(process.env);
+  const anonCapture = buildBrowserCapture(process.env);
+  const anonCaptureAll = buildBrowserCaptureAll(process.env);
+  const anonRenderHtml = buildBrowserRenderHtml(process.env);
+  const accountCaptures = process.env.DATABASE_URL
+    ? buildAccountCaptures(
+        { env: process.env, store: new AccountStore(), tenantId: deps.tenantId },
+        { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
+      )
+    : undefined;
+  const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
+  const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
+  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.

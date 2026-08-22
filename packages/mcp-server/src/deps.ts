@@ -10,7 +10,7 @@
  * getCookies). runAgent defaults inside createServer when omitted.
  */
 
-import { Registry } from "@hypercrawl/registry";
+import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   fetchWithEscalation,
@@ -24,6 +24,7 @@ import {
   buildBrowserCaptureAll,
   buildBrowserRenderHtml,
 } from "./browser-capture.js";
+import { buildAccountCaptures } from "./account-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
@@ -81,9 +82,22 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const unblockerZone = env.HYPERCRAWL_UNBLOCKER_ZONE;
   // Path-B native capture seam (puppeteer-stealth browser through a residential
   // proxy). Undefined when no proxy is configured, so native providers stay inert.
-  const browserCapture = buildBrowserCapture(env);
-  const browserCaptureAll = buildBrowserCaptureAll(env);
-  const browserRenderHtml = buildBrowserRenderHtml(env);
+  // When a DB is configured, the ban-heavy platforms (IG/X/FB/LinkedIn — proven to
+  // login-wall anonymous browsers) route through the AccountPool: the account-aware
+  // capture picks a healthy pooled session, drives it, and writes the health
+  // transition back, falling through to the anonymous capture when no account applies.
+  const anonCapture = buildBrowserCapture(env);
+  const anonCaptureAll = buildBrowserCaptureAll(env);
+  const anonRenderHtml = buildBrowserRenderHtml(env);
+  const accountCaptures = env.DATABASE_URL
+    ? buildAccountCaptures(
+        { env, store: new AccountStore(), tenantId: defaultTenant },
+        { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
+      )
+    : undefined;
+  const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
+  const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
+  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
