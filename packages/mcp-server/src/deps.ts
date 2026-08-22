@@ -15,6 +15,7 @@ import {
   fetchRenderedHtml,
   fetchWithEscalation,
   looksBlocked,
+  solverFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
 import { platformFetchHtml } from "@hypercrawl/platforms";
@@ -77,6 +78,11 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // rest of the server already uses. Callers that must distinguish "the engine blocked
   // us" from "there is genuinely nothing here" — search above all — need the verdict:
   // discarding it turns a captcha interstitial into an empty-but-successful result.
+  // The captcha rung is wired only when a solver key is configured. Without a key
+  // solverFromEnv returns null, so the rung stays absent and the waterfall is
+  // unchanged (no wasted work, no accidental paid solves). When present, a blocked
+  // page carrying a solvable captcha widget is re-fetched with solving enabled.
+  const captchaSolverConfigured = solverFromEnv(env) !== null;
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
       fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
@@ -88,6 +94,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
           apiKey: unblockerApiKey,
           endpoint: unblockerEndpoint,
         }),
+      ...(captchaSolverConfigured
+        ? {
+            captchaFetch: (uu: string) =>
+              fetchRenderedHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
+          }
+        : {}),
     });
     return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
   };

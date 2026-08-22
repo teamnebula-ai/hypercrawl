@@ -12,3 +12,6 @@ dist-tsc/
 .DS_Store
 .vercel/
 playwright-profiles/
+.gstack/
+
+.claude/settings.local.json

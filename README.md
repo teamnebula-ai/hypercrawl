@@ -163,6 +163,41 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
 process-default tenant). Runs/datasets endpoints are additive once the run-primitives work lands; the
 MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
 
+## Crawl politeness
+
+A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
+concurrency cap and a page budget — no delay between requests to the same host. A per-host
+throttle now spaces same-host requests, so a crawl never hammers one target regardless of wave
+concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
+the cadence from looking mechanical.
+
+Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
+would slow every caller, including the async run executor). Turn it on in the deployment:
+
+```bash
+HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (0/unset = off)
+HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (so 250–500ms)
+```
+
+The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
+injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
+ignores that field.
+
+## CAPTCHA as an escalation rung
+
+The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
+has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
+`detectCaptcha`), the page is re-fetched with solving enabled on the *current* IP before any
+residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
+is both cheaper and more likely to work.
+
+The rung is gated on a solver being configured — set `HYPERCRAWL_CAPTCHA_API_KEY` (CapSolver). With
+no key the rung stays absent and the waterfall is unchanged, so the paid solver never fires by
+accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
+Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
+automatic step in the fetch path.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
