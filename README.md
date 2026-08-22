@@ -85,7 +85,17 @@ Two seams carry this: `ctx.browserCapture(url, marker)` returns the JSON body of
 XHR (TikTok `item_list`, IG `web_profile_info`, X `UserTweets`), and `ctx.browserRenderHtml(url)`
 returns the fully-rendered document so a provider can parse data EMBEDDED in a
 `<script type="application/json">` blob — Instagram's robust primary path, since IG ships the profile
-+ first page of media inline even when the graphql XHR is IP-gated. The pure mappers (URL classify,
++ first page of media inline even when the graphql XHR is IP-gated.
+
+**Pagination** rides a third seam, `ctx.browserCaptureAll(url, marker, maxPages)`, which keeps scrolling
+and returns every matching XHR body rather than the first. TikTok and X use it to collect several
+`item_list` / `UserTweets` pages, map each, dedupe by record id, and honor the caller's limit; a
+single-page capture is the fallback. IG pagination is pending live confirmation of its graphql
+connection shape (its first page via embedded HTML already works). Live smoke scripts for IG and X
+(`scripts/instagram-capture-smoke.ts`, `scripts/x-capture-smoke.ts`) mirror the TikTok one and close
+the live-verification gate once run against a residential proxy.
+
+The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
 (needs a residential IP). IG normalizes both of its observed node shapes (classic `edge_*` and the
 newer `xdt` REST-in-graphql); X's mappers walk the tree structurally to survive timeline-shape churn.
