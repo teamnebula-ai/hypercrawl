@@ -24,9 +24,9 @@ own engines:
    (`FOR UPDATE SKIP LOCKED`), so an in-process executor can split into a separate worker unit
    without code changes. This is what makes scheduled recrawl → diff → alert possible.
 3. **Ghost parity** — the full `gotghost.io` MCP surface, plus nine runtime gaps identified against
-   the recon doc. Two of them (WebRTC and WebGL spoofing) are prerequisites for the account pool
-   rather than cosmetic: without them, every pooled account leaks the same host IP and burns as a
-   unit.
+   the recon doc. WebRTC blocking and WebGL spoofing ship today and now **rotate per browser
+   context** (see [Fingerprint rotation](#fingerprint-rotation)); what the account pool still needs
+   is to PIN a fingerprint per account so a single account's device stays stable across sessions.
 
 Requires Postgres in production, which the current GCP deploy does not provision — see milestone 0.
 
@@ -40,10 +40,26 @@ ships working software on its own:
 | [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
 | [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache | written | nothing — DB-free |
 | 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
-| [3 — Identity isolation + account pool](docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md) | WebRTC/WebGL isolation, sticky-per-account proxies, `platform_accounts`, pool selection/ban/cooldown | **written** | accounts + residential IPs sourced |
+| [3 — Identity isolation + account pool](docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md) | WebRTC/WebGL isolation + per-account fingerprint pinning (spoof + [rotation](#fingerprint-rotation) shipped), sticky-per-account proxies, `platform_accounts`, pool selection/ban/cooldown | **written** (rotation shipped) | accounts + residential IPs sourced |
 | [4 — Medium/hard natives](docs/superpowers/plans/2026-08-22-medium-hard-natives.md) | TikTok, X, Instagram, LinkedIn, Facebook natives behind a strangler bridge (native-first, Apify/Bright Data fallback until parity) | **written** | Plans 1 and 3 |
 
 Plans 1 and 5 are both database-free and mutually independent, so they can run in parallel.
+
+## Fingerprint rotation
+
+The stealth layer spoofs the WebDriver flag, plugins, a Chrome runtime, WebGL vendor/renderer,
+canvas and audio noise, screen and device props, `navigator.platform`, notification permission, and
+WebRTC — the usual headless tells. The values that identify the *device* (GPU, screen, cores,
+memory, platform, languages) come from a **sampled fingerprint profile**, not fixed constants, so
+each browser context looks like a different machine.
+
+Why it matters: a constant fingerprint across every context is itself a linkage signal — every
+"distinct" session presents an identical device, so a defender can tie them together on the GPU
+string alone. `applyStealth` draws a fresh profile from a small pool of realistic, internally
+consistent desktop configs (a Win32 box never advertises an Apple GPU) per context. The profiles
+live in `packages/core/src/fingerprint.ts`; add to the pool rather than widening any single field on
+its own, so every combination stays plausible. Pinning one profile per pooled account (so an
+account's device is stable across sessions) is the account-pool follow-up.
 
 ### Platform providers (Plan 1, shipped)
 
