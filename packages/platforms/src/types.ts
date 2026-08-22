@@ -85,6 +85,14 @@ export interface PlatformContext {
    */
   browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
   /**
+   * Path-B native capture, MULTI-PAGE variant: same as `browserCapture` but keeps
+   * scrolling and returns EVERY matching XHR body (up to a cap), not just the first.
+   * Providers use it to paginate — TikTok's `item_list`, IG's graphql timeline, and
+   * X's `UserTweets` all fire successive pages as the page scrolls. Returns `[]` when
+   * nothing matched. Absent -> a provider falls back to single-page `browserCapture`.
+   */
+  browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
+  /**
    * Path-B native capture, HTML variant: load `navigateUrl` in HyperCrawl's own
    * hardened browser (through a residential/mobile proxy) and return the page's
    * fully-rendered HTML — for platforms that EMBED their data as JSON in the

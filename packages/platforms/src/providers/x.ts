@@ -151,6 +151,23 @@ function toIso(twitterDate: unknown): string | undefined {
   return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
 }
 
+/** Dedupe records by id, preserving first-seen order. */
+function dedupeById(records: PlatformRecord[]): PlatformRecord[] {
+  const seen = new Set<string>();
+  const out: PlatformRecord[] = [];
+  for (const r of records) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push(r);
+  }
+  return out;
+}
+
+/** How many capture pages to request for a desired record limit (~20/page). */
+function pagesForLimit(limit: number | undefined): number {
+  return limit ? Math.min(10, Math.max(1, Math.ceil(limit / 20))) : 3;
+}
+
 /** Map a collected tweet result to a record. */
 export function mapTweet(t: XTweetResult): PlatformRecord | null {
   const legacy = t.legacy;
@@ -288,10 +305,11 @@ export const xProvider: PlatformProvider = {
       (route?.kind === "profile" ? route.handle : route?.kind === "tweet" ? route.handle : undefined) ??
       (typeof req.input?.handle === "string" ? req.input.handle : undefined);
     if (!handle) return null;
-    if (!ctx.browserCapture) return null; // needs the Path-B seam
+    // The paginated path (browserCaptureAll) is preferred and doesn't require browserCapture.
     const profileUrl = `${WEB}/${handle}`;
 
     if (req.capability === "profile") {
+      if (!ctx.browserCapture) return null; // needs the Path-B seam for profiles
       const json = await ctx.browserCapture(profileUrl, "UserByScreenName");
       if (!json) return null;
       const records = mapXProfile(json);
@@ -299,6 +317,20 @@ export const xProvider: PlatformProvider = {
       return { kind: "profile", records, costUsd: 0, engine: "native" };
     }
     if (req.capability === "posts") {
+      // Paginated: collect several UserTweets pages while scrolling.
+      if (ctx.browserCaptureAll) {
+        const pages = await ctx.browserCaptureAll(profileUrl, "UserTweets", pagesForLimit(req.limit));
+        const records = dedupeById(pages.flatMap((p) => mapUserTweets(p)));
+        if (records.length > 0) {
+          return {
+            kind: "posts",
+            records: req.limit ? records.slice(0, req.limit) : records,
+            costUsd: 0,
+            engine: "native",
+          };
+        }
+      }
+      if (!ctx.browserCapture) return null; // needs the Path-B seam for single-shot
       const json = await ctx.browserCapture(profileUrl, "UserTweets");
       if (!json) return null;
       return { kind: "posts", records: mapUserTweets(json, req.limit), costUsd: 0, engine: "native" };

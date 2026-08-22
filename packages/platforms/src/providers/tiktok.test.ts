@@ -168,4 +168,25 @@ describe("tiktokProvider", () => {
     expect(r!.records).toHaveLength(1); // served by the signed fallback
     expect(sign).toHaveBeenCalled();
   });
+
+  it("Path B paginated: browserCaptureAll collects multiple item_list pages, deduped", async () => {
+    const PAGE1 = ITEM_LIST;
+    const PAGE2 = {
+      itemList: [
+        { id: "7300000000000000009", desc: "p2", author: { uniqueId: "alice" } },
+        { id: "7300000000000000001", desc: "dup of page1", author: { uniqueId: "alice" } },
+      ],
+      statusCode: 0,
+    };
+    const browserCaptureAll = vi.fn(async () => [PAGE1, PAGE2]);
+    const r = await tiktokProvider.fetch(
+      { capability: "posts", url: "https://www.tiktok.com/@alice" },
+      { browserCaptureAll } as unknown as PlatformContext,
+    );
+    expect(r!.kind).toBe("posts");
+    expect(r!.engine).toBe("native");
+    expect(r!.records).toHaveLength(2);
+    expect(r!.records.map((x) => x.id)).toContain("7300000000000000009");
+    expect(browserCaptureAll).toHaveBeenCalledTimes(1);
+  });
 });

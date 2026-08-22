@@ -19,7 +19,11 @@ import {
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
 import { platformFetchHtml } from "@hypercrawl/platforms";
-import { buildBrowserCapture, buildBrowserRenderHtml } from "./browser-capture.js";
+import {
+  buildBrowserCapture,
+  buildBrowserCaptureAll,
+  buildBrowserRenderHtml,
+} from "./browser-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
@@ -78,6 +82,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // Path-B native capture seam (puppeteer-stealth browser through a residential
   // proxy). Undefined when no proxy is configured, so native providers stay inert.
   const browserCapture = buildBrowserCapture(env);
+  const browserCaptureAll = buildBrowserCaptureAll(env);
   const browserRenderHtml = buildBrowserRenderHtml(env);
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
@@ -97,6 +102,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         platformFetchHtml(uu, {
           apifyToken,
           ...(browserCapture ? { browserCapture } : {}),
+          ...(browserCaptureAll ? { browserCaptureAll } : {}),
           ...(browserRenderHtml ? { browserRenderHtml } : {}),
         }),
       unblockerFetch: (uu) =>

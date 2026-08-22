@@ -34,7 +34,11 @@ import {
   resolveProviderByUrl,
   PROVIDERS,
 } from "@hypercrawl/platforms";
-import { buildBrowserCapture, buildBrowserRenderHtml } from "./browser-capture.js";
+import {
+  buildBrowserCapture,
+  buildBrowserCaptureAll,
+  buildBrowserRenderHtml,
+} from "./browser-capture.js";
 import {
   ALL_TOOL_TYPES,
   createGuard,
@@ -239,9 +243,11 @@ function defaultSinglePassLearn(
 export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
 export {
   buildBrowserCapture,
+  buildBrowserCaptureAll,
   buildBrowserRenderHtml,
   withSession,
   type BrowserCapture,
+  type BrowserCaptureAll,
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export * from "./rung-runners.js";
@@ -431,6 +437,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   // Path-B native capture (puppeteer-stealth + residential proxy); undefined
   // without a proxy, so native providers fall back rather than launching one.
   const browserCapture = buildBrowserCapture(process.env);
+  const browserCaptureAll = buildBrowserCaptureAll(process.env);
   const browserRenderHtml = buildBrowserRenderHtml(process.env);
   return async (url, opts = {}) => {
     const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
@@ -534,6 +541,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           platformFetchDefault(u, {
             apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
             ...(browserCapture ? { browserCapture } : {}),
+            ...(browserCaptureAll ? { browserCaptureAll } : {}),
             ...(browserRenderHtml ? { browserRenderHtml } : {}),
           }),
         runExtract,
@@ -633,6 +641,7 @@ export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const browserCapture = buildBrowserCapture(process.env);
+  const browserCaptureAll = buildBrowserCaptureAll(process.env);
   const browserRenderHtml = buildBrowserRenderHtml(process.env);
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
@@ -824,6 +833,7 @@ export function createServer(deps: ServerDeps): McpServer {
           cookies: platformCookies,
           cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
           ...(browserCapture ? { browserCapture } : {}),
+          ...(browserCaptureAll ? { browserCaptureAll } : {}),
           ...(browserRenderHtml ? { browserRenderHtml } : {}),
         },
       );

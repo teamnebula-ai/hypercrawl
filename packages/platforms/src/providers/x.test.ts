@@ -202,4 +202,38 @@ describe("xProvider", () => {
     );
     expect(r!.records[0]!.fields.tweetCount).toBe(1234);
   });
+
+  it("Path B paginated: browserCaptureAll collects multiple UserTweets pages, deduped", async () => {
+    const PAGE2 = {
+      t: {
+        tweet_results: {
+          result: {
+            __typename: "Tweet",
+            rest_id: "333",
+            core: { user_results: { result: { legacy: { screen_name: "alice" } } } },
+            legacy: { id_str: "333", full_text: "p2" },
+          },
+        },
+      },
+      dup: {
+        tweet_results: {
+          result: {
+            __typename: "Tweet",
+            rest_id: "111",
+            legacy: { id_str: "111", full_text: "dup" },
+          },
+        },
+      },
+    };
+    const browserCaptureAll = vi.fn(async () => [USER_TWEETS, PAGE2]);
+    const r = await xProvider.fetch(
+      { capability: "posts", url: "https://x.com/alice" },
+      { browserCaptureAll } as unknown as PlatformContext,
+    );
+    expect(r!.kind).toBe("posts");
+    expect(r!.engine).toBe("native");
+    expect(r!.records.map((x) => x.id)).toEqual(["111", "222", "333"]);
+    expect(r!.records).toHaveLength(3);
+    expect(browserCaptureAll).toHaveBeenCalledTimes(1);
+  });
 });

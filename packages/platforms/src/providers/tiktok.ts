@@ -70,6 +70,23 @@ function hashtagsOf(item: TikTokItem): string[] {
     : [];
 }
 
+/** Dedupe records by id, preserving first-seen order. */
+function dedupeById(records: PlatformRecord[]): PlatformRecord[] {
+  const seen = new Set<string>();
+  const out: PlatformRecord[] = [];
+  for (const r of records) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push(r);
+  }
+  return out;
+}
+
+/** How many capture pages to request for a desired record limit (~30/page). */
+function pagesForLimit(limit: number | undefined): number {
+  return limit ? Math.min(10, Math.max(1, Math.ceil(limit / 30))) : 3;
+}
+
 /**
  * Map a `/api/post/item_list/` response to post records. Never throws on a bad
  * shape (a stale/blocked payload maps to []). Each record's canonical URL is the
@@ -210,6 +227,25 @@ export const tiktokProvider: PlatformProvider = {
     }
 
     if (req.capability === "posts") {
+      // Path B, paginated: collect several item_list pages while scrolling.
+      if (username && ctx.browserCaptureAll) {
+        const pages = await ctx.browserCaptureAll(
+          `${API_BASE}/@${username}`,
+          "/api/post/item_list/",
+          pagesForLimit(req.limit),
+        );
+        const records = dedupeById(pages.flatMap((p) => mapItemList(p)));
+        if (records.length > 0) {
+          return {
+            kind: "posts",
+            records: req.limit ? records.slice(0, req.limit) : records,
+            costUsd: 0,
+            engine: "native",
+          };
+        }
+        // no pages captured -> fall through to single-shot / signed paths.
+      }
+
       // Path B (no-KYC native): drive our OWN hardened browser to the profile and
       // let TikTok's JS sign + fetch item_list; capture that response. Preferred
       // when a browser capture is wired (a residential/mobile proxy is configured).

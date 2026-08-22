@@ -21,7 +21,11 @@
  */
 
 import { withDrivablePage } from "@hypercrawl/core";
-import { captureJsonAfterNavigate, type CaptureablePage } from "@hypercrawl/platforms";
+import {
+  captureJsonAfterNavigate,
+  captureAllJsonAfterNavigate,
+  type CaptureablePage,
+} from "@hypercrawl/platforms";
 
 type Env = Record<string, string | undefined>;
 
@@ -49,6 +53,46 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
           tries: 24,
           intervalMs: 2000,
           // Puppeteer's mouse.wheel takes an object (unlike Playwright's).
+          nudge: async () => {
+            await (
+              page as unknown as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }
+            ).mouse.wheel({ deltaY: 3000 });
+          },
+        },
+      );
+    } finally {
+      await close();
+    }
+  };
+}
+
+export type BrowserCaptureAll = (
+  navigateUrl: string,
+  matchUrlSubstring: string,
+  maxPages?: number,
+) => Promise<unknown[]>;
+
+/**
+ * PlatformContext.browserCaptureAll wiring — the multi-page variant of
+ * buildBrowserCapture. Keeps scrolling and returns every matching XHR body (up to
+ * `maxPages`, default 10) so providers can paginate. Same stealth browser, sticky
+ * residential IP, and proxy gating; undefined when no proxy is configured.
+ */
+export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
+  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
+  if (!base) return undefined;
+  return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
+    const proxy = withSession(base);
+    const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    try {
+      return await captureAllJsonAfterNavigate(
+        page as unknown as CaptureablePage,
+        navigateUrl,
+        matchUrlSubstring,
+        {
+          tries: 24,
+          intervalMs: 2000,
+          maxPages,
           nudge: async () => {
             await (
               page as unknown as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }
