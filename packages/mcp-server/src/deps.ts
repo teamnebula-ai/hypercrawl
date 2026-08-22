@@ -73,6 +73,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const unblockerProvider = env.HYPERCRAWL_UNBLOCKER_PROVIDER;
   const unblockerApiKey = env.HYPERCRAWL_UNBLOCKER_API_KEY ?? env.UNBLOCKER_API_KEY;
   const unblockerEndpoint = env.HYPERCRAWL_UNBLOCKER_ENDPOINT;
+  const unblockerZone = env.HYPERCRAWL_UNBLOCKER_ZONE;
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -93,6 +94,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
           provider: unblockerProvider,
           apiKey: unblockerApiKey,
           endpoint: unblockerEndpoint,
+          zone: unblockerZone,
         }),
       ...(captchaSolverConfigured
         ? {

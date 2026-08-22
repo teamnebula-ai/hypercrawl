@@ -198,6 +198,24 @@ accident, and never on a plain IP-reputation or JS-challenge block (only on a re
 Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
 automatic step in the fetch path.
 
+### Tier 2: the managed unblocker
+
+The `unblocker` rung is a provider-agnostic managed web unblocker (`core/src/unblocker.ts`),
+configured by env and inert without a key:
+
+```bash
+HYPERCRAWL_UNBLOCKER_PROVIDER=brightdata   # scrapingbee (default) | brightdata | oxylabs | generic
+HYPERCRAWL_UNBLOCKER_API_KEY=<token>
+HYPERCRAWL_UNBLOCKER_ZONE=hypercrawl_unlocker   # REQUIRED for brightdata (its /request API is zone-scoped)
+# HYPERCRAWL_UNBLOCKER_ENDPOINT=...             # optional override; required for the generic template
+```
+
+Bright Data's Web Unlocker is `POST /request { zone, url, format:"raw" }` with a Bearer token; the
+`zone` is mandatory, so the tier stays inert until it is set (no unscoped request is ever fired).
+Verified live against a Cloudflare-protected fortress (g2.com returned full content, no challenge).
+LinkedIn is intentionally NOT served here — Bright Data gates it, so it stays on the Tier-3
+specialist (Apify) path.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
