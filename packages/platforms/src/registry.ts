@@ -10,6 +10,7 @@ import { redditProvider } from "./providers/reddit.js";
 import { lumaProvider } from "./providers/luma.js";
 import { tiktokProvider } from "./providers/tiktok.js";
 import { instagramProvider } from "./providers/instagram.js";
+import { xProvider } from "./providers/x.js";
 
 /**
  * The default provider list. Populated as providers land (linkedin, beehiiv,
@@ -23,6 +24,7 @@ export const PROVIDERS: PlatformProvider[] = [
   lumaProvider,
   tiktokProvider,
   instagramProvider,
+  xProvider,
 ];
 
 /** The provider that handles this URL's domain, or null. Never throws. */
