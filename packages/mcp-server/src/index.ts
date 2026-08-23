@@ -578,7 +578,6 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           }),
         runSpecialist: (u) =>
           platformFetchDefault(u, {
-            apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
             ...(browserCapture ? { browserCapture } : {}),
             ...(browserCaptureAll ? { browserCaptureAll } : {}),
             ...(browserRenderHtml ? { browserRenderHtml } : {}),
@@ -963,7 +962,6 @@ export function createServer(deps: ServerDeps): McpServer {
       const result = await platformFetch(
         { capability, url, input: { ...input, platform }, limit },
         {
-          apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
           cookies: platformCookies,
           cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
           ...(browserCapture ? { browserCapture } : {}),

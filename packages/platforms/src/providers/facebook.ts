@@ -6,7 +6,6 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
-import { bridgeFetch } from "../bridge.js";
 
 /**
  * Facebook — NATIVE (Path B, no-KYC), authenticated. FB login-walls anonymous
@@ -321,14 +320,6 @@ export const facebookProvider: PlatformProvider = {
           if (records.length > 0) return { kind: "posts", records, costUsd: 0, engine: "native" };
         }
       }
-      // Native login-walled / empty — fall back to the Apify bridge (strangler)
-      // when a token is configured. Inert (null) otherwise.
-      const slug =
-        (route?.kind === "profile" || route?.kind === "post" ? route.slug : undefined) ??
-        (route?.kind === "profileId" ? route.id : undefined) ??
-        (typeof req.input?.slug === "string" ? req.input.slug : undefined) ??
-        (typeof req.input?.id === "string" ? req.input.id : undefined);
-      if (slug) return bridgeFetch("facebook", { ...req, input: { ...req.input, slug } }, ctx);
       return null;
     }
     return null;

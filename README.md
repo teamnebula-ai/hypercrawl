@@ -3,10 +3,10 @@
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
 auth cookies on-demand from a real logged-in browser. Internal NEB tool — every platform now runs on
-its own native engine (LinkedIn included, via a logged-in AccountPool browser), with Apify kept only
-as a per-provider bridge fallback until each native path clears its parity gate.
+its own native engine (LinkedIn included, via a logged-in AccountPool browser). No third-party
+scraping service is used or needed — the Apify dependency has been fully removed.
 
-Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
+Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, and ProxyPool. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
 ## Roadmap: native platform providers
 
@@ -70,7 +70,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider | Engine | Capabilities | Short-circuits the ladder |
 |---|---|---|---|
-| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API; Apify `harvestapi~*` is the bridge fallback | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
+| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
 | `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
 | `reddit` | **native** — public `.json` on any listing; user `about.json` for profiles | **profile (new)**, posts, search, comments | no |
 | `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
@@ -109,29 +109,14 @@ With no account (or no DB) it falls through to the anonymous capture, so nothing
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
-**The bridge (native-first, Apify fallback).** Each native provider tries its own engine first and
-falls back to an Apify actor only when native yields nothing — `packages/platforms/src/bridge.ts`
-(`bridgeFetch`). This is what keeps the login-walled platforms (IG/X/FB) returning data *today*, before
-an account pool is stocked, and transparently upgrades to native once accounts are in: the result's
-`engine` reports which path served it (`native` vs `apify:<actor>`). Adapters map each actor's dataset
-items to the same `PlatformRecord` shape (TikTok → `clockworks~tiktok-scraper`, IG →
-`apify~instagram-scraper`, X → `apidojo~tweet-scraper`, FB → `apify~facebook-posts-scraper`), mapped
-defensively and unit-tested against representative fixtures. Every bridge is inert without
-`ctx.apifyToken`, so a native-only deployment is unchanged; the live actor call is smoke-only (it costs
-credits). A platform's bridge is removed once native clears the parity gate below.
-
-**Parity gate (retiring Apify).** The strangler keeps a platform's bridge (Apify / Bright Data) as
-fallback until its native engine matches, then cuts the bridge. "Matches" is defined, not vibes:
-`compareParity(platform, native, bridge, keyFields)` scores two axes — **recall** (of the records the
-bridge returned, what fraction did native also return, by id) and **fieldAgreement** (on the records
-both returned, what fraction of the compared key fields agree) — and returns a pass/fail verdict
-against thresholds (default 0.8 recall, 0.9 agreement). `aggregateParity` passes a platform's gate only
-when every representative run passes. It's pure and unit-tested; the caller runs both engines and hands
-the results in. A platform's bridge is removed only after it clears this gate. `scripts/parity-check.ts
-<url>` runs it operationally — native (proxy) vs bridge (Apify token) against the same URL, printing the
-report and exiting non-zero on a fail. (LinkedIn was the last to get native — anonymous browsers can't
-beat its authwall, but a *logged-in* pooled account can, so its native path is Voyager capture through
-the AccountPool, with the harvestapi actors as the fallback like every other platform.)
+**No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
+the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
+native provider returns its records or `null` — there is no third-party fallback. For the login-walled
+platforms (IG/X/FB/LinkedIn) that means a pooled account is *required*: enroll one with `account add`
+(see below) and native authenticates; without one, those four return nothing rather than falling back to
+a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
+pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
+it no longer gates an Apify cutover — there is nothing left to cut.
 
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
@@ -285,8 +270,8 @@ HYPERCRAWL_UNBLOCKER_ZONE=hypercrawl_unlocker   # REQUIRED for brightdata (its /
 Bright Data's Web Unlocker is `POST /request { zone, url, format:"raw" }` with a Bearer token; the
 `zone` is mandatory, so the tier stays inert until it is set (no unscoped request is ever fired).
 Verified live against a Cloudflare-protected fortress (g2.com returned full content, no challenge).
-LinkedIn is intentionally NOT served here — Bright Data gates it, so it stays on the Tier-3
-specialist (Apify) path.
+LinkedIn is intentionally NOT served here — Bright Data gates it. It runs on its own native Voyager
+capture through a logged-in AccountPool account instead (see the platform-providers section).
 
 ## Browser sessions
 

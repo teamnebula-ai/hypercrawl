@@ -6,7 +6,6 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
-import { bridgeFetch } from "../bridge.js";
 
 /**
  * TikTok — NATIVE (spec milestone 6), via the web API `/api/post/item_list/`
@@ -270,9 +269,6 @@ export const tiktokProvider: PlatformProvider = {
         const json = await signedJson(itemListUrl(secUid, req.limit ?? 30), ctx);
         if (json) return { kind: "posts", records: mapItemList(json), costUsd: 0, engine: "native" };
       }
-      // Native produced nothing — fall back to the Apify bridge (strangler) when a
-      // token is configured. Inert (null) otherwise, so native-only is unchanged.
-      if (username) return bridgeFetch("tiktok", { ...req, input: { ...req.input, username } }, ctx);
       return null;
     }
 

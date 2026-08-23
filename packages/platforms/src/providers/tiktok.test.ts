@@ -156,26 +156,6 @@ describe("tiktokProvider", () => {
     expect(browserCapture).toHaveBeenCalledTimes(1);
   });
 
-  it("bridge: falls back to Apify when native yields nothing and a token is set", async () => {
-    const items = [
-      {
-        id: "999",
-        text: "bridged",
-        webVideoUrl: "https://www.tiktok.com/@alice/video/999",
-        authorMeta: { name: "alice" },
-        playCount: 7,
-      },
-    ];
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(items), { status: 200 }));
-    // No browser seam, no signer -> native yields nothing; apifyToken present -> bridge fires.
-    const ctx = { apifyToken: "tok", fetch: fetchImpl as unknown as typeof fetch } as PlatformContext;
-    const r = await tiktokProvider.fetch({ capability: "posts", url: "https://www.tiktok.com/@alice" }, ctx);
-    expect(r).not.toBeNull();
-    expect(r!.engine).toBe("apify:clockworks~tiktok-scraper");
-    expect(r!.records[0]!.id).toBe("999");
-    expect(checkResultShape(r!)).toEqual([]);
-  });
-
   it("Path B falls through to the signed path when capture yields nothing", async () => {
     const browserCapture = vi.fn(async () => null);
     const sign = vi.fn(async (u: string) => `${u}&signed=1`);

@@ -2,7 +2,6 @@ export * from "./types.js";
 export * from "./registry.js";
 export * from "./conformance.js";
 export * from "./parity.js";
-export * from "./bridge.js";
 
 export * from "./pool.js";
 export * from "./providers/tiktok-capture.js";

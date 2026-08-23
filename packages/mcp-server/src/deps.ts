@@ -78,7 +78,6 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // general managed unblocker (HYPERCRAWL_UNBLOCKER_*), each tried only when the prior
   // result looks blocked. Every new tier is inert without its credential, so the
   // common case is unchanged. An injected fetchHtml (tests) is used verbatim.
-  const apifyToken = env.HYPERCRAWL_APIFY_TOKEN ?? env.APIFY_TOKEN;
   const unblockerProvider = env.HYPERCRAWL_UNBLOCKER_PROVIDER;
   const unblockerApiKey = env.HYPERCRAWL_UNBLOCKER_API_KEY ?? env.UNBLOCKER_API_KEY;
   const unblockerEndpoint = env.HYPERCRAWL_UNBLOCKER_ENDPOINT;
@@ -117,7 +116,6 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       env,
       specialistFetch: (uu) =>
         platformFetchHtml(uu, {
-          apifyToken,
           ...(browserCapture ? { browserCapture } : {}),
           ...(browserCaptureAll ? { browserCaptureAll } : {}),
           ...(browserRenderHtml ? { browserRenderHtml } : {}),

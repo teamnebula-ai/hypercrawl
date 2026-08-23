@@ -39,7 +39,7 @@ export interface PlatformResult {
   html?: string;
   /** USD attributable to this call. 0 for native providers with no metered call. */
   costUsd: number;
-  /** Which engine produced this: "native" | "apify:<actor>" | "native:degraded-unblocker". */
+  /** Which engine produced this: "native" | "native:degraded-unblocker". */
   engine: string;
 }
 
@@ -54,11 +54,6 @@ export interface PlatformRequest {
 }
 
 export interface PlatformContext {
-  /**
-   * Transitional: LinkedIn's Apify engine only. Removed at milestone 7 when
-   * LinkedIn goes native. Absent -> the LinkedIn provider is inert.
-   */
-  apifyToken?: string;
   /** Authenticated browser/session cookies for owned-data platform exports. */
   cookies?: Array<{ name: string; value: string; domain?: string; path?: string }>;
   /** Prebuilt Cookie header for owned-data platform exports. */

@@ -37,7 +37,7 @@ Tools exposed:
 - `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`, tunable `concurrency` (default 3)
 - `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) or `intent=data` (acquire() ladder per page, aggregate budget). Auth/scope-aware; opt-in `respectRobots`, tunable `concurrency`. Change tracking, both intents: stateless — every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged + top-level `removed`. Stateful — pass `track=true` (optional `trackAs` stream name) and the server stores the baseline per stream in Postgres and returns a `tracking` summary ({stream, firstRun, changes, removed, saved}); needs `DATABASE_URL`, degrades loud without it
 - `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
-- `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. Native-first providers: `tiktok` / `instagram` / `x` / `facebook` / `linkedin` (profile + posts, Path-B capture through the account pool; the Apify actors are the bridge fallback), `reddit` (profile/posts/search/comments, public JSON — no Apify), `beehiiv` (posts, native RSS), `luma` (events/guests/contact). Returns `{kind, records[], costUsd, engine}` — `engine` reports which path served (`native` vs `apify:<actor>`), and `records` carries the platform's own structured fields, never rendered prose. See **Native platforms & the account pool** below.
+- `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. All-native providers (no third-party service): `tiktok` / `instagram` / `x` / `facebook` / `linkedin` (profile + posts, Path-B capture through the account pool), `reddit` (profile/posts/search/comments, public JSON), `beehiiv` (posts, native RSS), `luma` (events/guests/contact). Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose. See **Native platforms & the account pool** below.
 - `hypercrawl_tools`
 - `hypercrawl_extract`
 - `hypercrawl_generate`
@@ -51,11 +51,11 @@ Tools exposed:
 
 ## Native platforms & the account pool
 
-Every platform runs on HyperCrawl's own native engine; Apify is only a per-provider **bridge fallback** that fires when native returns nothing, and is cut once native clears the parity gate. `engine` on every `hypercrawl_platform` result says which path served it (`native` vs `apify:<actor>`).
+Every platform runs on HyperCrawl's own native engine. There is **no third-party scraping service** — the Apify dependency has been removed; a native provider returns its records or nothing. `engine` on every `hypercrawl_platform` result is `native` (or `native:degraded-unblocker`).
 
 - **TikTok** works anonymously (own stealth browser + a residential exit). Set `HYPERCRAWL_NATIVE_PROXY` to a sticky residential endpoint (a `{session}` placeholder is rotated per capture).
-- **Instagram / X / Facebook / LinkedIn** login-wall an anonymous browser, so they draw from the **account pool**: a logged-in session, pinned to a sticky exit, is injected into the capture. Without a pooled account (or with `HYPERCRAWL_APIFY_TOKEN` set), they fall back to the Apify bridge.
-- **Reddit / beehiiv / luma** are public — no proxy, no account, no Apify.
+- **Instagram / X / Facebook / LinkedIn** login-wall an anonymous browser, so they draw from the **account pool**: a logged-in session, pinned to a sticky exit, is injected into the capture. A pooled account is *required* — without one these four return nothing (there is no third-party fallback).
+- **Reddit / beehiiv / luma** are public — no proxy, no account needed.
 
 Stocking the pool (needs `DATABASE_URL` + `SESSION_ENC_KEY`, and the Collector extension for capture):
 
@@ -66,7 +66,7 @@ Stocking the pool (needs `DATABASE_URL` + `SESSION_ENC_KEY`, and the Collector e
 
 `account add` also accepts `--from-browser <chrome|edge|…>` (read the profile's cookie DB instead of the Collector) and `--domain <d>` (override the capture domain). Accounts enroll as `healthy`; the pool selects the least-recently-used healthy account, cools it on a soft failure, and bans it on a challenge — retrying the next healthy account.
 
-**Retiring the Apify bridge.** `scripts/parity-check.ts <profile-url>` runs a platform's native engine and its Apify bridge against the same URL and scores them (recall + field agreement); a platform's bridge is removed once native clears the gate across representative URLs. Live smoke scripts: `scripts/tiktok-capture-smoke.ts`, `scripts/instagram-capture-smoke.ts`, `scripts/x-capture-smoke.ts` (raw capture), and `scripts/account-capture-smoke.ts <url>` (the full authenticated account-pool path).
+**Live smoke scripts.** `scripts/tiktok-capture-smoke.ts`, `scripts/instagram-capture-smoke.ts`, `scripts/x-capture-smoke.ts` (raw capture through a residential proxy), and `scripts/account-capture-smoke.ts <url>` (the full authenticated account-pool path) exercise the native engines against live sites.
 
 ## Browser session tools
 
@@ -101,8 +101,7 @@ there is no element target and no horizontal axis.
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |
 | `HYPERCRAWL_CB_RESET_MS` | 60000 | How long a tripped proxy stays skipped |
 | `HYPERCRAWL_NATIVE_PROXY` | *(empty)* | Sticky residential endpoint for native Path-B capture (falls back to `HYPERCRAWL_PROXY`). A `{session}` placeholder is rotated per capture. Native social providers stay inert without it |
-| `HYPERCRAWL_APIFY_TOKEN` | *(empty)* | Apify token enabling the bridge fallback for the native providers (also `APIFY_TOKEN`). Absent → native-only |
-| `DATABASE_URL` | *(empty)* | Postgres for the registry + the `platform_accounts` account pool. Absent → the account pool is inert and native social falls back to the bridge |
+| `DATABASE_URL` | *(empty)* | Postgres for the registry + the `platform_accounts` account pool. Absent → the account pool is inert, so the login-walled platforms (IG/X/FB/LinkedIn) can't authenticate and return nothing |
 | `SESSION_ENC_KEY` | *(empty)* | AES-256-GCM key (hex-64 or base64→32B) encrypting stored sessions + pooled account state at rest |
 
 ## Cookie Collector extension
