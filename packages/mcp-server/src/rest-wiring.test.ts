@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from "vitest";
 import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
 
 function fakeDeps(html: string): ServerDeps {
@@ -54,8 +55,13 @@ describe("buildRestFacadeDeps", () => {
     expect(rest.openApiSpec).toBe(REST_OPENAPI_SPEC);
   });
 
-  it("fails auth closed when no resolveTenant is wired", async () => {
+  it("returns 503 on an authed route when no resolveTenant is wired (auth unavailable)", async () => {
     const rest = buildRestFacadeDeps(fakeDeps(""), {});
-    expect(await rest.resolveTenant("hc_anything")).toBeNull();
+    expect(rest.resolveTenant).toBeUndefined();
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: { authorization: "Bearer hc_x" }, body: { url: "https://x/" } },
+      rest,
+    );
+    expect(res.status).toBe(503);
   });
 });

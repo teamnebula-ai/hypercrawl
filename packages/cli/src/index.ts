@@ -342,7 +342,7 @@ async function main(): Promise<void> {
               ? {
                   resolveTenant: async (key: string) => {
                     const r = await apiKeyStore.resolveTenant(key);
-                    return r ? { tenantId: r.tenantId } : null;
+                    return r ? { tenantId: r.tenantId, permissions: r.permissions } : null;
                   },
                 }
               : {}),

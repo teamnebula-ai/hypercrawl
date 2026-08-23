@@ -5,8 +5,9 @@
  * tenant context), unknown/absent keys fail closed, and health/openapi are open.
  */
 
-import { describe, it, expect } from "vitest";
-import { handleRest, type RestFacadeDeps } from "./rest-facade.js";
+import { EventEmitter } from "node:events";
+import { describe, it, expect, vi } from "vitest";
+import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
@@ -88,9 +89,9 @@ describe("handleRest", () => {
     expect(res.status).toBe(404);
   });
 
-  it("when auth is disabled, runs without a key (local dev) and no tenant context", async () => {
+  it("when auth is disabled AND the peer is loopback, runs without a key (local dev)", async () => {
     const res = await handleRest(
-      { method: "POST", path: "/v1/crawl", headers: {}, body: { url: "https://x/" } },
+      { method: "POST", path: "/v1/crawl", headers: {}, body: { url: "https://x/" }, remoteAddress: "127.0.0.1" },
       deps({ authDisabled: true })
     );
     expect(res.status).toBe(200);
@@ -98,10 +99,84 @@ describe("handleRest", () => {
     expect((res.json as { tenantSeen?: string }).tenantSeen).toBeUndefined();
   });
 
+  it("does NOT honor authDisabled from a non-loopback peer (still 401 without a key)", async () => {
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: {}, body: { url: "https://x/" }, remoteAddress: "203.0.113.9" },
+      deps({ authDisabled: true })
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it("503s an authed route when no resolver is configured (no DB)", async () => {
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://x/" } },
+      deps({ resolveTenant: undefined })
+    );
+    expect(res.status).toBe(503);
+  });
+
+  it("enforces per-route permission scopes (empty = full, scoped = limited)", async () => {
+    const scoped = deps({
+      resolveTenant: async (k) => (k === "hc_s" ? { tenantId: "acme", permissions: ["search"] } : null),
+    });
+    const crawl = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_s"), body: { url: "https://x/" } },
+      scoped
+    );
+    expect(crawl.status).toBe(403);
+    const search = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_s"), body: { query: "q" } },
+      scoped
+    );
+    expect(search.status).toBe(200);
+  });
+
   it("does not resolve a tenant for the unauth routes", async () => {
     let called = false;
     const d = deps({ resolveTenant: async () => { called = true; return null; } });
     await handleRest({ method: "GET", path: "/v1/health", headers: auth("hc_good"), body: undefined }, d);
     expect(called).toBe(false);
+  });
+});
+
+describe("createRestFacade (node adapter)", () => {
+  function fakeReq(remoteAddress?: string): EventEmitter & Record<string, unknown> {
+    const req = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    req.method = "POST";
+    req.url = "/v1/crawl";
+    req.headers = {};
+    req.socket = { remoteAddress };
+    req.destroy = vi.fn();
+    return req;
+  }
+  function fakeRes(): { statusCode: number; headersSent: boolean; setHeader: () => void; end: (b: string) => void } {
+    return {
+      statusCode: 0,
+      headersSent: false,
+      setHeader() {},
+      end(_b: string) { this.headersSent = true; },
+    };
+  }
+
+  it("caps the request body and 413s BEFORE auth (unauthenticated caller cannot exhaust memory)", () => {
+    const handler = createRestFacade(deps(), { maxBodyBytes: 8 });
+    const req = fakeReq("203.0.113.9");
+    const res = fakeRes();
+    handler(req as never, res as never);
+    req.emit("data", Buffer.from("0123456789")); // 10 bytes > 8
+    expect(res.statusCode).toBe(413);
+    expect(req.destroy).toHaveBeenCalled();
+  });
+
+  it("dispatches a normal small body through handleRest to a 200 on a valid key", async () => {
+    const handler = createRestFacade(deps(), { maxBodyBytes: 1000 });
+    const req = fakeReq("127.0.0.1");
+    req.headers = { authorization: "Bearer hc_good" };
+    const res = fakeRes();
+    handler(req as never, res as never);
+    req.emit("data", Buffer.from(JSON.stringify({ url: "https://x/" })));
+    req.emit("end");
+    await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
+    expect(res.statusCode).toBe(200);
   });
 });

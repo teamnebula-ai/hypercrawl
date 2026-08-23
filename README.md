@@ -211,9 +211,17 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
-`HYPERCRAWL_AUTH_DISABLED=1` skips auth for loopback/local dev only (the operation then runs on the
-process-default tenant). Runs/datasets endpoints are additive once the run-primitives work lands; the
-MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+`HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
+request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
+public bind cannot open the surface. Runs/datasets endpoints are additive once the run-primitives work
+lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+
+The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
+(413) before the auth check** (so no key is needed to exhaust memory), API keys carry **per-route
+permission scopes** (an empty permission list = full access; a scoped key is limited to its listed
+routes, `403` otherwise), an authed route with **no key store configured returns `503`** (not a
+misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
+returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
 ## Crawl politeness
 
