@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { isoFromEpochSec } from "./dates.js";
 
 /**
  * Instagram — NATIVE (Path B, no-KYC). Bright Data KYC-gates social, so IG is
@@ -185,7 +186,7 @@ export function normalizePost(node: unknown): NormalizedPost | null {
   return {
     id: id || (shortcode as string),
     shortcode,
-    createdAt: typeof ts === "number" ? new Date(ts * 1000).toISOString() : undefined,
+    createdAt: isoFromEpochSec(ts),
     caption,
     isVideo,
     likeCount,

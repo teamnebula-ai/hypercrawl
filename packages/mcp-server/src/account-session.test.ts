@@ -92,6 +92,26 @@ describe("releaseAccountSession", () => {
     });
   });
 
+  it("two-strike: a soft failure while the account is ALREADY cooling escalates to banned", async () => {
+    const markHealth = vi.fn(async () => {});
+    // account was selected after its first cooldown elapsed (health still "cooling")
+    // and failed again -> must ban, not cool forever.
+    await releaseAccountSession(fakeDeps({ markHealth }), "t1", meta({ health: "cooling", banCount: 0 }), "soft", NOW);
+    const patch = (markHealth as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![2] as {
+      health: string;
+      banCount: number;
+    };
+    expect(patch.health).toBe("banned");
+    expect(patch.banCount).toBe(1);
+  });
+
+  it("a soft failure on a HEALTHY account only cools it (first strike)", async () => {
+    const markHealth = vi.fn(async () => {});
+    await releaseAccountSession(fakeDeps({ markHealth }), "t1", meta({ health: "healthy" }), "soft", NOW);
+    const patch = (markHealth as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![2] as { health: string };
+    expect(patch.health).toBe("cooling");
+  });
+
   it("hard -> banned, increments banCount", async () => {
     const markHealth = vi.fn(async () => {});
     await releaseAccountSession(fakeDeps({ markHealth }), "t1", meta({ banCount: 2 }), "hard", NOW);

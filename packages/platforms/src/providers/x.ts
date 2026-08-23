@@ -126,7 +126,11 @@ export function collectTweetResults(value: unknown): XTweetResult[] {
         seen.add(id);
         out.push(t);
       }
-      // keep walking: a tweet can quote/embed another tweet.
+      // STOP here — do NOT descend into a matched tweet. A timeline tweet nests the
+      // ORIGINAL it retweets/quotes (retweeted_status_result / quoted_status_result),
+      // each with its own legacy.full_text authored by a DIFFERENT account; walking
+      // into them would pull those foreign posts into this user's `posts` set.
+      return;
     }
     if (Array.isArray(v)) {
       for (const item of v) visit(item, depth + 1);
@@ -309,12 +313,21 @@ export const xProvider: PlatformProvider = {
     const profileUrl = `${WEB}/${handle}`;
 
     if (req.capability === "profile") {
-      if (!ctx.browserCapture) return null; // needs the Path-B seam for profiles
-      const json = await ctx.browserCapture(profileUrl, "UserByScreenName");
-      if (!json) return null;
-      const records = mapXProfile(json);
-      if (records.length === 0) return null;
-      return { kind: "profile", records, costUsd: 0, engine: "native" };
+      // Prefer the multi-page seam (the posts path assumes it's the common wiring);
+      // fall back to single-shot. Either way UserByScreenName carries the user.
+      if (ctx.browserCaptureAll) {
+        const pages = await ctx.browserCaptureAll(profileUrl, "UserByScreenName", 3);
+        for (const p of pages) {
+          const records = mapXProfile(p);
+          if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+        }
+      }
+      if (ctx.browserCapture) {
+        const json = await ctx.browserCapture(profileUrl, "UserByScreenName");
+        const records = json ? mapXProfile(json) : [];
+        if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+      }
+      return null;
     }
     if (req.capability === "posts") {
       // Paginated: collect several UserTweets pages while scrolling.

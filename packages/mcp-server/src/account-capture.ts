@@ -35,6 +35,9 @@ const ACCOUNT_PLATFORMS: Record<string, string> = {
   "twitter.com": "x",
   "facebook.com": "facebook",
   "linkedin.com": "linkedin",
+  // TikTok works anonymously, but it is enrollable + probe-verifiable, so honor a
+  // pooled TikTok account when one exists (falls back to anonymous when none).
+  "tiktok.com": "tiktok",
 };
 
 /** The account-backed platform id for a navigate URL, or null (host, www-stripped). */
@@ -51,9 +54,21 @@ export function accountPlatformForUrl(navigateUrl: string): string | null {
 export interface AccountCaptureOpts {
   env: Env;
   store: AccountSessionDeps;
-  tenantId: string;
+  /**
+   * The tenant whose pool to draw from. A FUNCTION so it resolves PER REQUEST —
+   * the account pool must be tenant-isolated exactly like the registry reads, and
+   * a plain string would freeze it to the process default at build time (letting
+   * one tenant's traffic select another tenant's accounts). Wiring passes a getter
+   * that reads the live request tenant.
+   */
+  tenantId: string | (() => string);
   /** Injectable clock for tests; defaults to Date.now in the real server. */
   now?: () => number;
+}
+
+/** Resolve the request-time tenant (a getter is read now, a string passes through). */
+function tenantOf(opts: AccountCaptureOpts): string {
+  return typeof opts.tenantId === "function" ? opts.tenantId() : opts.tenantId;
 }
 
 /** Proxy for a capture: the account's sticky exit, else the configured native proxy. */
@@ -85,7 +100,8 @@ async function runOnAccountPage<T>(
   const platform = accountPlatformForUrl(navigateUrl);
   if (!platform) return { used: false };
   const now = opts.now ?? Date.now;
-  const session = await acquireAccountSession(opts.store, opts.tenantId, platform, now());
+  const tenantId = tenantOf(opts);
+  const session = await acquireAccountSession(opts.store, tenantId, platform, now());
   if (!session) return { used: false };
 
   const proxy = proxyFor(session, opts.env);
@@ -97,11 +113,11 @@ async function runOnAccountPage<T>(
   });
   try {
     const result = await op(page);
-    await releaseAccountSession(opts.store, opts.tenantId, session.account, classify(result), now());
+    await releaseAccountSession(opts.store, tenantId, session.account, classify(result), now());
     return { used: true, result };
   } catch (err) {
     // Transient failure on this account: cool it, don't burn it. Surface to fallback.
-    await releaseAccountSession(opts.store, opts.tenantId, session.account, "soft", now());
+    await releaseAccountSession(opts.store, tenantId, session.account, "soft", now());
     throw err;
   } finally {
     await close();

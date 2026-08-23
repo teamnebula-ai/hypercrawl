@@ -139,6 +139,16 @@ describe("redditProvider.fetch", () => {
     expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/test.json?limit=25");
   });
 
+  it("appends .json to the PATH and preserves an existing query (sort/time param)", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(listing));
+    await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/aww/top/?t=week" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    // The old string-replace produced `?t=week.json?limit=25` (Reddit 404s that).
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/aww/top.json?t=week&limit=25");
+  });
+
   it("builds a search URL for a direct search request", async () => {
     const f = vi.fn().mockResolvedValue(okJson(listing));
     await redditProvider.fetch(

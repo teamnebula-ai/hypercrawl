@@ -82,10 +82,19 @@ export async function releaseAccountSession(
   cooldownMs = DEFAULT_COOLDOWN_MS,
 ): Promise<void> {
   const a = account as unknown as PoolAccount;
+  // Two-strike ban: the capture path can't tell an expired/login-walled session
+  // from a genuinely-empty result (both surface as a null capture -> "soft"), so a
+  // dead account would otherwise oscillate cool -> re-eligible -> fail -> cool
+  // forever, never banning. If a SECOND consecutive failure lands while the account
+  // is STILL cooling from the first (i.e. it was selected after cooldown elapsed and
+  // failed again with no `ok` in between), escalate to banned so it drops out of
+  // the pool and `banCount` rises for triage.
+  const escalate = outcome === "soft" && a.health === "cooling";
+  const effective: SessionOutcome = escalate ? "hard" : outcome;
   const next =
-    outcome === "ok"
+    effective === "ok"
       ? markOk(a, now)
-      : outcome === "soft"
+      : effective === "soft"
         ? markCooling(a, now, cooldownMs)
         : markBanned(a);
   const patch: AccountHealthPatch = {

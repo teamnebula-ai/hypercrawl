@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { isoFromEpochSec } from "./dates.js";
 
 /**
  * Facebook — NATIVE (Path B, no-KYC), authenticated. FB login-walls anonymous
@@ -190,9 +191,7 @@ export function mapStory(s: FbStory): PlatformRecord | null {
     id,
     ...(url ? { url } : {}),
     fields,
-    ...(typeof s.creation_time === "number"
-      ? { createdAt: new Date(s.creation_time * 1000).toISOString() }
-      : {}),
+    createdAt: isoFromEpochSec(s.creation_time),
   };
 }
 
@@ -218,13 +217,23 @@ interface FbPageNode {
   category_name?: string;
 }
 
-/** Recursively find the first Page/User node (has a name + a page-ish shape). */
+/**
+ * Recursively find the first Page/User PROFILE node. Requires a name AND a
+ * profile-identifying field (fan/follower count, category, or url) — NOT just
+ * `name` + `__typename:"Page"`, because a feed story's `actors[0]` is exactly
+ * `{__typename:"Page", name}` with no such field, and FB fires many `/api/graphql/`
+ * calls, so the first captured response is often a feed. Matching the actor stub
+ * returned a name-only "profile"; this rejects it so the real page node is found.
+ */
 export function findPageNode(value: unknown, depth = 0): FbPageNode | null {
   if (depth > 40 || value === null || typeof value !== "object") return null;
   const o = value as FbPageNode & Record<string, unknown>;
   if (
     typeof o.name === "string" &&
-    (o.__typename === "Page" || o.__typename === "User" || typeof o.fan_count === "number")
+    (typeof o.fan_count === "number" ||
+      typeof o.followers?.count === "number" ||
+      typeof o.category_name === "string" ||
+      typeof o.url === "string")
   ) {
     return o;
   }
@@ -293,11 +302,22 @@ export const facebookProvider: PlatformProvider = {
     if (!url) return null;
 
     if (req.capability === "profile") {
-      const json = ctx.browserCapture ? await ctx.browserCapture(url, "/api/graphql/") : null;
-      if (!json) return null;
-      const records = mapFbProfile(json);
-      if (records.length === 0) return null;
-      return { kind: "profile", records, costUsd: 0, engine: "native" };
+      // FB fires many /api/graphql/ calls; the page node may not be in the first
+      // one, so search across all captured pages (and don't accept a feed's actor
+      // stub — findPageNode requires a real profile field).
+      if (ctx.browserCaptureAll) {
+        const pages = await ctx.browserCaptureAll(url, "/api/graphql/", 6);
+        for (const p of pages) {
+          const records = mapFbProfile(p);
+          if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+        }
+      }
+      if (ctx.browserCapture) {
+        const json = await ctx.browserCapture(url, "/api/graphql/");
+        const records = json ? mapFbProfile(json) : [];
+        if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+      }
+      return null;
     }
     if (req.capability === "posts") {
       // Prefer paginated capture: collect every graphql feed page while scrolling.

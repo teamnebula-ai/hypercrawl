@@ -34,6 +34,24 @@ function tenantOf(env: Env): string {
   return env.HYPERCRAWL_TENANT_ID || "local";
 }
 
+/**
+ * Mask the password in a proxy URL for DISPLAY (`user:pass@host` -> `user:***@host`).
+ * Account listings surface `proxyUrl`, which carries the sticky residential
+ * password; never echo it in a tool response or terminal. The pool uses the full
+ * URL from `getState`/`listMeta`, not from these display paths.
+ */
+export function maskProxyUrl(url: string | undefined): string | undefined {
+  if (!url) return url;
+  try {
+    const u = new URL(url);
+    if (u.password) u.password = "***";
+    return u.toString();
+  } catch {
+    // Unparseable — blunt-mask anything between `:` and `@` to avoid leaking it.
+    return url.replace(/:\/\/([^:@/]+):[^@/]+@/, "://$1:***@");
+  }
+}
+
 /** The set of store methods enrollment needs, so tests pass a fake. */
 export interface AccountStoreLike {
   put(input: {
@@ -88,20 +106,24 @@ export interface AccountSaveResult {
 export async function accountSave(env: Env, opts: AccountSaveOpts): Promise<AccountSaveResult> {
   if (!opts.platform) throw new Error("account save: --platform is required");
   if (!opts.label) throw new Error("account save: --label is required");
-  const domain = opts.domain ?? PLATFORM_DOMAINS[opts.platform] ?? opts.platform;
+  // Canonicalize aliases so the stored platform id matches what the pool selects
+  // by (the capture layer resolves x.com/twitter.com to "x"). Enrolling under
+  // "twitter" would otherwise orphan the account — never selected, never verified.
+  const platform = opts.platform === "twitter" ? "x" : opts.platform;
+  const domain = opts.domain ?? PLATFORM_DOMAINS[platform] ?? platform;
   const pull = opts.pullCookies ?? ((d: string) => pullCookiesViaBridge(env, d));
   const cookies = await pull(domain);
   const state = cookiesToStorageState(cookies);
   const store = opts.store ?? new AccountStore();
   await store.put({
     tenantId: tenantOf(env),
-    platform: opts.platform,
+    platform,
     label: opts.label,
     storageState: state,
     ...(opts.proxyUrl ? { proxyUrl: opts.proxyUrl } : {}),
     health: "healthy",
   });
-  return { platform: opts.platform, label: opts.label, cookieCount: state.cookies.length };
+  return { platform, label: opts.label, cookieCount: state.cookies.length };
 }
 
 export interface AccountListOpts {
@@ -112,7 +134,9 @@ export interface AccountListOpts {
 export async function accountList(env: Env, opts: AccountListOpts = {}): Promise<AccountMeta[]> {
   const store = opts.store ?? new AccountStore();
   const metas = await store.listAllMeta(tenantOf(env));
-  return metas.sort((a, b) => a.platform.localeCompare(b.platform) || a.label.localeCompare(b.label));
+  return metas
+    .map((m) => (m.proxyUrl ? { ...m, proxyUrl: maskProxyUrl(m.proxyUrl) } : m))
+    .sort((a, b) => a.platform.localeCompare(b.platform) || a.label.localeCompare(b.label));
 }
 
 /** Live probe: does a native capture through this session actually return data? */

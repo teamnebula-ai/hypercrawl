@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { isoFromEpochSec } from "./dates.js";
 
 /**
  * TikTok — NATIVE (spec milestone 6), via the web API `/api/post/item_list/`
@@ -59,6 +60,7 @@ interface TikTokItem {
 function toFields(item: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(item)) {
+    if (k === "__proto__" || k === "constructor") continue;
     if (v !== undefined && v !== null) out[k] = v;
   }
   return out;
@@ -107,9 +109,7 @@ export function mapItemList(json: unknown): PlatformRecord[] {
       id,
       ...(uniqueId ? { url: `${API_BASE}/@${uniqueId}/video/${id}` } : {}),
       fields,
-      ...(typeof raw.createTime === "number"
-        ? { createdAt: new Date(raw.createTime * 1000).toISOString() }
-        : {}),
+      createdAt: isoFromEpochSec(raw.createTime),
     });
   }
   return out;
@@ -252,7 +252,13 @@ export const tiktokProvider: PlatformProvider = {
       if (ctx.browserCapture && username) {
         const captured = await ctx.browserCapture(`${API_BASE}/@${username}`, "/api/post/item_list/");
         if (captured) {
-          return { kind: "posts", records: mapItemList(captured), costUsd: 0, engine: "native" };
+          const records = mapItemList(captured);
+          return {
+            kind: "posts",
+            records: req.limit ? records.slice(0, req.limit) : records,
+            costUsd: 0,
+            engine: "native",
+          };
         }
         // capture yielded nothing -> fall through to the signed-direct path below.
       }
@@ -267,7 +273,15 @@ export const tiktokProvider: PlatformProvider = {
       }
       if (secUid) {
         const json = await signedJson(itemListUrl(secUid, req.limit ?? 30), ctx);
-        if (json) return { kind: "posts", records: mapItemList(json), costUsd: 0, engine: "native" };
+        if (json) {
+          const records = mapItemList(json);
+          return {
+            kind: "posts",
+            records: req.limit ? records.slice(0, req.limit) : records,
+            costUsd: 0,
+            engine: "native",
+          };
+        }
       }
       return null;
     }

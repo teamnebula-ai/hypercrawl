@@ -471,7 +471,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   const anonRenderHtml = buildBrowserRenderHtml(process.env);
   const accountCaptures = process.env.DATABASE_URL
     ? buildAccountCaptures(
-        { env: process.env, store: new AccountStore(), tenantId: deps.tenantId },
+        { env: process.env, store: new AccountStore(), tenantId: () => deps.tenantId },
         { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
       )
     : undefined;
@@ -683,7 +683,7 @@ export function createServer(deps: ServerDeps): McpServer {
   const anonRenderHtml = buildBrowserRenderHtml(process.env);
   const accountCaptures = process.env.DATABASE_URL
     ? buildAccountCaptures(
-        { env: process.env, store: new AccountStore(), tenantId: deps.tenantId },
+        { env: process.env, store: new AccountStore(), tenantId: () => deps.tenantId },
         { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
       )
     : undefined;

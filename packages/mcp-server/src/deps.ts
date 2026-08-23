@@ -93,7 +93,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const anonRenderHtml = buildBrowserRenderHtml(env);
   const accountCaptures = env.DATABASE_URL
     ? buildAccountCaptures(
-        { env, store: new AccountStore(), tenantId: defaultTenant },
+        { env, store: new AccountStore(), tenantId: () => currentTenant() ?? defaultTenant },
         { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
       )
     : undefined;

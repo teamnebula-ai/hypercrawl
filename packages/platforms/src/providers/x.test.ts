@@ -136,6 +136,54 @@ describe("collectTweetResults / mapTweet / mapUserTweets", () => {
     expect(mapUserTweets(USER_TWEETS)).toHaveLength(2);
     expect(mapUserTweets(USER_TWEETS, 1)).toHaveLength(1);
   });
+
+  it("does NOT collect the quoted/retweeted original (a different author's post)", () => {
+    const quote = {
+      data: {
+        user: {
+          result: {
+            timeline_v2: {
+              timeline: {
+                instructions: [
+                  {
+                    type: "TimelineAddEntries",
+                    entries: [
+                      {
+                        content: {
+                          itemContent: {
+                            tweet_results: {
+                              result: {
+                                __typename: "Tweet",
+                                rest_id: "500",
+                                core: { user_results: { result: { legacy: { screen_name: "alice" } } } },
+                                legacy: {
+                                  id_str: "500",
+                                  full_text: "look at this",
+                                  quoted_status_result: {
+                                    result: {
+                                      __typename: "Tweet",
+                                      rest_id: "999",
+                                      legacy: { id_str: "999", full_text: "ORIGINAL by bob" },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+    // Only alice's tweet 500 — bob's nested original 999 must NOT pollute her posts.
+    expect(collectTweetResults(quote).map((t) => t.rest_id)).toEqual(["500"]);
+  });
   it("returns [] on a blocked/empty shape", () => {
     expect(mapUserTweets(null)).toEqual([]);
     expect(mapUserTweets({})).toEqual([]);

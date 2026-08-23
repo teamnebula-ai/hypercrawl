@@ -10,7 +10,7 @@ import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractC
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
-import { accountSave, accountList, accountRemove, verifyAccount } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
             : {}),
         });
         const via = fromBrowser ? ` from ${fromBrowser}` : "";
-        const pinned = values.proxy ? `, pinned to ${values.proxy}` : "";
+        const pinned = values.proxy ? `, pinned to ${maskProxyUrl(values.proxy)}` : "";
         console.log(
           `Enrolled ${result.platform} account "${result.label}"${via}: ${result.cookieCount} cookies (encrypted, healthy${pinned})`,
         );

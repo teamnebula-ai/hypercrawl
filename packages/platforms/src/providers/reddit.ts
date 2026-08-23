@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { isoFromEpochSec } from "./dates.js";
 
 /**
  * Reddit — NATIVE, via the public JSON representation available on every
@@ -62,6 +63,7 @@ export function mapListing(
 
     const fields: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(d)) {
+      if (k === "__proto__" || k === "constructor") continue;
       if (v !== undefined && v !== null) fields[k] = v;
     }
 
@@ -69,8 +71,7 @@ export function mapListing(
       id,
       url: permalink ? `https://www.reddit.com${permalink}` : undefined,
       fields,
-      createdAt:
-        typeof createdUtc === "number" ? new Date(createdUtc * 1000).toISOString() : undefined,
+      createdAt: isoFromEpochSec(createdUtc),
     });
   }
   return out;
@@ -88,6 +89,7 @@ export function mapUserAbout(json: unknown): PlatformRecord[] {
   const createdUtc = typeof d.created_utc === "number" ? d.created_utc : undefined;
   const fields: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(d)) {
+    if (k === "__proto__" || k === "constructor") continue;
     if (v !== undefined && v !== null) fields[k] = v;
   }
   return [
@@ -95,9 +97,7 @@ export function mapUserAbout(json: unknown): PlatformRecord[] {
       id: typeof d.id === "string" ? d.id : name,
       url: `https://www.reddit.com/user/${name}`,
       fields,
-      ...(typeof createdUtc === "number"
-        ? { createdAt: new Date(createdUtc * 1000).toISOString() }
-        : {}),
+      createdAt: isoFromEpochSec(createdUtc),
     },
   ];
 }
@@ -159,8 +159,18 @@ export const redditProvider: PlatformProvider = {
       endpoint = `https://www.reddit.com/search.json?q=${encoded}&limit=${limit}`;
     } else {
       if (!req.url) return null;
-      const stripped = req.url.replace(/\/$/, "").replace(/\.json$/, "");
-      endpoint = `${stripped}.json?limit=${limit}`;
+      // Append `.json` to the PATH and keep any existing query (a sort/time param
+      // like `/r/x/top/?t=week`). The old string-replace put `.json` mid-URL after
+      // the query — `?t=week.json?limit=25` — which Reddit 404s, nulling a valid URL.
+      let u: URL;
+      try {
+        u = new URL(req.url);
+      } catch {
+        return null;
+      }
+      u.pathname = `${u.pathname.replace(/\/+$/, "").replace(/\.json$/, "")}.json`;
+      u.searchParams.set("limit", String(limit));
+      endpoint = u.toString();
     }
 
     const res = await f(endpoint, {

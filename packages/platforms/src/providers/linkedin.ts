@@ -35,7 +35,10 @@ export type LinkedinRoute =
 export function classifyLinkedin(url: string): LinkedinRoute | null {
   let path: string;
   try {
-    path = new URL(url).pathname.replace(/\/+$/, "");
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (!(host === "linkedin.com" || host.endsWith(".linkedin.com"))) return null;
+    path = u.pathname.replace(/\/+$/, "");
   } catch {
     return null;
   }
@@ -196,10 +199,12 @@ export function mapVoyagerPosts(pages: unknown[], limit?: number): PlatformRecor
     const counts = (social.totalSocialActivityCounts ?? social) as Record<string, unknown>;
     const actor = (u.actor as { name?: unknown } | undefined)?.name;
     const id = urn ?? `post-${out.length}`;
-    const activityId = urn?.match(/:(?:activity|ugcPost|share):(\d+)/)?.[1];
+    // Keep the ACTUAL urn type — activity / ugcPost / share are different id
+    // spaces, so splicing the number into `urn:li:activity:` would 404 a ugcPost.
+    const updateUrn = urn?.match(/urn:li:(?:activity|ugcPost|share):\d+/)?.[0];
     out.push({
       id,
-      ...(activityId ? { url: `https://www.linkedin.com/feed/update/urn:li:activity:${activityId}/` } : {}),
+      ...(updateUrn ? { url: `https://www.linkedin.com/feed/update/${updateUrn}/` } : {}),
       fields: {
         text,
         actorName: ldText(actor),

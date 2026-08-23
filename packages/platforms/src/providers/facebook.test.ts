@@ -126,6 +126,14 @@ describe("findPageNode / mapFbProfile", () => {
     expect(mapFbProfile({ data: {} })).toEqual([]);
     expect(findPageNode({ nope: true })).toBeNull();
   });
+
+  it("does NOT accept a feed story's actor stub as a profile", () => {
+    // A story actor is `{__typename:"Page", name}` with no fan/follower/category —
+    // it must not be returned as a profile (that shipped a name-only stub).
+    const feed = { data: { node: { timeline: { edges: [{ node: { actors: [{ __typename: "Page", name: "NASA", id: "p1" }] } }] } } } };
+    expect(findPageNode(feed)).toBeNull();
+    expect(mapFbProfile(feed)).toEqual([]);
+  });
 });
 
 describe("facebookProvider", () => {

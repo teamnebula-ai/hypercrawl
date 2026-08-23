@@ -126,6 +126,20 @@ describe("LinkedIn native (Voyager capture)", () => {
     expect(recs[1]!.fields.text).toBe("second post");
   });
 
+  it("keeps the correct URN type in the permalink for ugcPost / share", () => {
+    const recs = mapVoyagerPosts([
+      {
+        included: [
+          { entityUrn: "urn:li:ugcPost:111", commentary: { text: { text: "ugc" } } },
+          { entityUrn: "urn:li:share:222", commentary: { text: { text: "share" } } },
+        ],
+      },
+    ]);
+    // Must NOT splice the id into urn:li:activity: — that 404s.
+    expect(recs[0]!.url).toBe("https://www.linkedin.com/feed/update/urn:li:ugcPost:111/");
+    expect(recs[1]!.url).toBe("https://www.linkedin.com/feed/update/urn:li:share:222/");
+  });
+
   it("captures via the account-pool browser and returns native records", async () => {
     const browserCaptureAll = vi.fn(async (u: string, marker: string) => {
       expect(u).toBe("https://www.linkedin.com/in/alice-ampere");
