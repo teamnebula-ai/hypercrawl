@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { bridgeFetch } from "../bridge.js";
 
 /**
  * Instagram — NATIVE (Path B, no-KYC). Bright Data KYC-gates social, so IG is
@@ -359,16 +360,20 @@ export const instagramProvider: PlatformProvider = {
 
     // Resolve a `user` object via B1 (embedded HTML, robust) then B2 (XHR).
     const user = await resolveUser(profileUrl, ctx);
-    if (!user) return null;
-
-    if (req.capability === "profile") {
-      const records = mapProfile(user);
-      if (records.length === 0) return null;
-      return { kind: "profile", records, costUsd: 0, engine: "native" };
+    if (user) {
+      if (req.capability === "profile") {
+        const records = mapProfile(user);
+        if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+      }
+      if (req.capability === "posts") {
+        const records = mapUserTimeline(user, req.limit);
+        if (records.length > 0) return { kind: "posts", records, costUsd: 0, engine: "native" };
+      }
     }
+    // Native login-walled / empty — fall back to the Apify bridge (strangler) for
+    // posts when a token is configured. Inert (null) otherwise.
     if (req.capability === "posts") {
-      const records = mapUserTimeline(user, req.limit);
-      return { kind: "posts", records, costUsd: 0, engine: "native" };
+      return bridgeFetch("instagram", { ...req, input: { ...req.input, username } }, ctx);
     }
     return null;
   },

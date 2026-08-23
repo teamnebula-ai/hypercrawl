@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { bridgeFetch } from "../bridge.js";
 
 /**
  * X / Twitter — NATIVE (Path B, no-KYC). Served by HyperCrawl's OWN stealth
@@ -330,10 +331,16 @@ export const xProvider: PlatformProvider = {
           };
         }
       }
-      if (!ctx.browserCapture) return null; // needs the Path-B seam for single-shot
-      const json = await ctx.browserCapture(profileUrl, "UserTweets");
-      if (!json) return null;
-      return { kind: "posts", records: mapUserTweets(json, req.limit), costUsd: 0, engine: "native" };
+      if (ctx.browserCapture) {
+        const json = await ctx.browserCapture(profileUrl, "UserTweets");
+        if (json) {
+          const records = mapUserTweets(json, req.limit);
+          if (records.length > 0) return { kind: "posts", records, costUsd: 0, engine: "native" };
+        }
+      }
+      // Native login-walled / empty — fall back to the Apify bridge (strangler)
+      // when a token is configured. Inert (null) otherwise.
+      return bridgeFetch("x", { ...req, input: { ...req.input, handle } }, ctx);
     }
     return null;
   },

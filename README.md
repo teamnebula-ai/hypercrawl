@@ -110,6 +110,17 @@ glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
+**The bridge (native-first, Apify fallback).** Each native provider tries its own engine first and
+falls back to an Apify actor only when native yields nothing — `packages/platforms/src/bridge.ts`
+(`bridgeFetch`). This is what keeps the login-walled platforms (IG/X/FB) returning data *today*, before
+an account pool is stocked, and transparently upgrades to native once accounts are in: the result's
+`engine` reports which path served it (`native` vs `apify:<actor>`). Adapters map each actor's dataset
+items to the same `PlatformRecord` shape (TikTok → `clockworks~tiktok-scraper`, IG →
+`apify~instagram-scraper`, X → `apidojo~tweet-scraper`, FB → `apify~facebook-posts-scraper`), mapped
+defensively and unit-tested against representative fixtures. Every bridge is inert without
+`ctx.apifyToken`, so a native-only deployment is unchanged; the live actor call is smoke-only (it costs
+credits). A platform's bridge is removed once native clears the parity gate below.
+
 **Parity gate (retiring Apify).** The strangler keeps a platform's bridge (Apify / Bright Data) as
 fallback until its native engine matches, then cuts the bridge. "Matches" is defined, not vibes:
 `compareParity(platform, native, bridge, keyFields)` scores two axes — **recall** (of the records the
