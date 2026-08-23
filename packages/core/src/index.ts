@@ -4,7 +4,6 @@ export * from "./browser.js";
 export * from "./extract.js";
 export * from "./reduce-dom.js";
 export * from "./proxy.js";
-export * from "./apify.js";
 export * from "./framework.js";
 export * from "./hydration.js";
 export * from "./network.js";
