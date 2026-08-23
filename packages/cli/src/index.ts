@@ -10,7 +10,7 @@ import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractC
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
-import { accountSave, accountList } from "./account.js";
+import { accountSave, accountList, accountRemove } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -211,7 +211,21 @@ async function main(): Promise<void> {
         );
         return;
       }
-      throw new Error("usage: hypercrawl account <add|list>");
+      if (sub === "remove") {
+        const platform = values.platform;
+        const label = values.label;
+        if (!platform || !label) {
+          throw new Error("usage: hypercrawl account remove --platform <p> --label <name>");
+        }
+        const removed = await accountRemove(process.env, { platform, label });
+        console.log(
+          removed > 0
+            ? `Retired ${platform} account "${label}".`
+            : `No ${platform} account "${label}" to retire.`,
+        );
+        return;
+      }
+      throw new Error("usage: hypercrawl account <add|list|remove>");
     }
     case "agent": {
       if (!arg) {

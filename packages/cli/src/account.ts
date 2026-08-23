@@ -45,6 +45,7 @@ export interface AccountStoreLike {
     health?: "healthy" | "cooling" | "banned" | "unverified";
   }): Promise<void>;
   listAllMeta(tenantId: string): Promise<AccountMeta[]>;
+  deleteAccount(tenantId: string, platform: string, label: string): Promise<number>;
 }
 
 export interface AccountSaveOpts {
@@ -101,4 +102,17 @@ export async function accountList(env: Env, opts: AccountListOpts = {}): Promise
   const store = opts.store ?? new AccountStore();
   const metas = await store.listAllMeta(tenantOf(env));
   return metas.sort((a, b) => a.platform.localeCompare(b.platform) || a.label.localeCompare(b.label));
+}
+
+export interface AccountRemoveOpts {
+  platform: string;
+  label: string;
+  store?: AccountStoreLike;
+}
+
+/** Retire a pooled account (e.g. one that's permanently banned). Returns rows removed. */
+export async function accountRemove(env: Env, opts: AccountRemoveOpts): Promise<number> {
+  if (!opts.platform || !opts.label) throw new Error("account remove: --platform and --label are required");
+  const store = opts.store ?? new AccountStore();
+  return store.deleteAccount(tenantOf(env), opts.platform, opts.label);
 }

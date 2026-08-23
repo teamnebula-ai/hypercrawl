@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { accountSave, accountList, type AccountStoreLike } from "./account.js";
+import { accountSave, accountList, accountRemove, type AccountStoreLike } from "./account.js";
 import type { AccountMeta } from "@hypercrawl/registry";
 import type { Cookie } from "@hypercrawl/bridge";
 
@@ -12,6 +12,7 @@ function fakeStore(over: Partial<AccountStoreLike> = {}): AccountStoreLike {
   return {
     put: vi.fn(async () => {}),
     listAllMeta: vi.fn(async () => []),
+    deleteAccount: vi.fn(async () => 1),
     ...over,
   };
 }
@@ -58,6 +59,19 @@ describe("accountSave", () => {
     const store = fakeStore();
     await expect(accountSave({}, { platform: "", label: "x", store, pullCookies: async () => [] })).rejects.toThrow(/platform/);
     await expect(accountSave({}, { platform: "x", label: "", store, pullCookies: async () => [] })).rejects.toThrow(/label/);
+  });
+});
+
+describe("accountRemove", () => {
+  it("retires an account by (tenant, platform, label)", async () => {
+    const store = fakeStore({ deleteAccount: vi.fn(async () => 1) });
+    const n = await accountRemove({ HYPERCRAWL_TENANT_ID: "t1" }, { platform: "x", label: "burner-1", store });
+    expect(n).toBe(1);
+    expect(store.deleteAccount).toHaveBeenCalledWith("t1", "x", "burner-1");
+  });
+  it("rejects a missing platform or label", async () => {
+    const store = fakeStore();
+    await expect(accountRemove({}, { platform: "", label: "l", store })).rejects.toThrow(/platform/);
   });
 });
 

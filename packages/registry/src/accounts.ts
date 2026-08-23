@@ -133,6 +133,21 @@ export class AccountStore {
       });
   }
 
+  /** Retire an account by (tenant, platform, label). Returns how many rows went. */
+  async deleteAccount(tenantId: string, platform: string, label: string): Promise<number> {
+    const rows = await this.db
+      .delete(platformAccounts)
+      .where(
+        and(
+          eq(platformAccounts.tenantId, tenantId),
+          eq(platformAccounts.platform, platform),
+          eq(platformAccounts.label, label),
+        ),
+      )
+      .returning({ id: platformAccounts.id });
+    return rows.length;
+  }
+
   /** Apply a pool transition (markOk / markCooling / markBanned) to one account. */
   async markHealth(tenantId: string, id: string, patch: AccountHealthPatch): Promise<void> {
     const set: Partial<typeof platformAccounts.$inferInsert> & { updatedAt: Date } = {
