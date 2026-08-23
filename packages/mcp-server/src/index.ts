@@ -171,6 +171,11 @@ export interface ServerDeps {
       cooldownUntil?: number;
     }>
   >;
+  /** Live-verify a pooled account (probe capture) and write its health back. */
+  accountVerify?: (input: {
+    platform: string;
+    label: string;
+  }) => Promise<{ platform: string; label: string; found: boolean; ok: boolean }>;
   /**
    * Capability report backing hypercrawl_setup. Injected for the same reason as
    * the auth pair: the report is built in @hypercrawl/cli, which depends on this
@@ -274,6 +279,7 @@ export {
   type BrowserCaptureAll,
   type BrowserRenderHtml,
 } from "./browser-capture.js";
+export { probeAccount } from "./account-probe.js";
 export * from "./rung-runners.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
@@ -795,6 +801,36 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       const accounts = await deps.accountList();
       return { content: [{ type: "text" as const, text: JSON.stringify(accounts, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_verify",
+    {
+      description:
+        "Live-verify a pooled account: drive its saved session to a canonical profile, check the " +
+        "native engine actually extracts data, and write the health back (healthy on success, " +
+        "cooling otherwise). Catches an expired/blocked login before it reaches real traffic.",
+      inputSchema: {
+        platform: z.string().describe("Platform id, e.g. instagram"),
+        label: z.string().describe("The account label to verify"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.accountVerify) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const result = await deps.accountVerify({ platform, label });
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            { type: "text" as const, text: `hypercrawl_account_verify failed: ${(err as Error).message}` },
+          ],
+        };
+      }
     },
   );
 

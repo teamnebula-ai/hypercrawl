@@ -3,14 +3,14 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
-import { accountSave, accountList, accountRemove } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -225,7 +225,31 @@ async function main(): Promise<void> {
         );
         return;
       }
-      throw new Error("usage: hypercrawl account <add|list|remove>");
+      if (sub === "verify") {
+        const platform = values.platform;
+        const label = values.label;
+        if (!platform || !label) {
+          throw new Error("usage: hypercrawl account verify --platform <p> --label <name>");
+        }
+        // Live probe: drive the account's session to a canonical profile and check
+        // native extraction actually works, then write the health back.
+        const result = await verifyAccount(process.env, {
+          platform,
+          label,
+          probe: (input) => probeAccount(process.env, input.platform, input.storageState, input.proxyUrl),
+        });
+        if (!result.found) {
+          console.log(`No ${platform} account "${label}" with a stored session. Enroll it first with 'account add'.`);
+          return;
+        }
+        console.log(
+          result.ok
+            ? `Verified ${platform} account "${label}": session authenticates (marked healthy).`
+            : `Could not verify ${platform} account "${label}": native capture returned nothing (marked cooling — session may be expired or login-walled).`,
+        );
+        return;
+      }
+      throw new Error("usage: hypercrawl account <add|list|remove|verify>");
     }
     case "agent": {
       if (!arg) {
@@ -364,6 +388,11 @@ async function main(): Promise<void> {
         authList: () => authList(process.env),
         accountSave: (input) => accountSave(process.env, input),
         accountList: () => accountList(process.env),
+        accountVerify: (input) =>
+          verifyAccount(process.env, {
+            ...input,
+            probe: (p) => probeAccount(process.env, p.platform, p.storageState, p.proxyUrl),
+          }),
         // doctor() returns one blob; ops-tools wants lines.
         doctor: async () => (await doctor(process.env)).split("\n"),
       });

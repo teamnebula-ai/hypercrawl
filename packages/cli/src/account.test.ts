@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { accountSave, accountList, accountRemove, type AccountStoreLike } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount, type AccountStoreLike } from "./account.js";
 import type { AccountMeta } from "@hypercrawl/registry";
 import type { Cookie } from "@hypercrawl/bridge";
 
@@ -13,9 +13,20 @@ function fakeStore(over: Partial<AccountStoreLike> = {}): AccountStoreLike {
     put: vi.fn(async () => {}),
     listAllMeta: vi.fn(async () => []),
     deleteAccount: vi.fn(async () => 1),
+    getState: vi.fn(async () => ({ cookies: [], origins: [] })),
+    markHealth: vi.fn(async () => {}),
     ...over,
   };
 }
+
+const META = (over: Partial<AccountMeta> = {}): AccountMeta => ({
+  id: "a1",
+  platform: "instagram",
+  label: "burner-1",
+  health: "healthy",
+  banCount: 0,
+  ...over,
+});
 
 describe("accountSave", () => {
   it("captures the platform's domain and enrolls a healthy account with its proxy", async () => {
@@ -72,6 +83,45 @@ describe("accountRemove", () => {
   it("rejects a missing platform or label", async () => {
     const store = fakeStore();
     await expect(accountRemove({}, { platform: "", label: "l", store })).rejects.toThrow(/platform/);
+  });
+});
+
+describe("verifyAccount", () => {
+  const NOW = 5_000_000;
+
+  it("marks healthy + stamps lastOkAt when the probe returns data", async () => {
+    const markHealth = vi.fn(async () => {});
+    const store = fakeStore({ listAllMeta: vi.fn(async () => [META({ proxyUrl: "http://exit-1" })]), markHealth });
+    const probe = vi.fn(async (input: { platform: string; proxyUrl?: string }) => {
+      expect(input.platform).toBe("instagram");
+      expect(input.proxyUrl).toBe("http://exit-1"); // the account's sticky exit is passed to the probe
+      return true;
+    });
+    const r = await verifyAccount({ HYPERCRAWL_TENANT_ID: "t1" }, { platform: "instagram", label: "burner-1", probe, store, now: () => NOW });
+    expect(r).toEqual({ platform: "instagram", label: "burner-1", found: true, ok: true });
+    expect(markHealth).toHaveBeenCalledWith("t1", "a1", { health: "healthy", lastOkAt: NOW, cooldownUntil: null });
+  });
+
+  it("cools the account when the probe returns nothing", async () => {
+    const markHealth = vi.fn(async () => {});
+    const store = fakeStore({ listAllMeta: vi.fn(async () => [META()]), markHealth });
+    const r = await verifyAccount({}, { platform: "instagram", label: "burner-1", probe: async () => false, store, now: () => NOW });
+    expect(r.ok).toBe(false);
+    expect(markHealth).toHaveBeenCalledWith("local", "a1", { health: "cooling", cooldownUntil: NOW + 30 * 60_000 });
+  });
+
+  it("returns not-found (and does not probe) when no such account", async () => {
+    const probe = vi.fn(async () => true);
+    const store = fakeStore({ listAllMeta: vi.fn(async () => []) });
+    const r = await verifyAccount({}, { platform: "x", label: "nope", probe, store });
+    expect(r).toEqual({ platform: "x", label: "nope", found: false, ok: false });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("returns not-found when the account has no stored session", async () => {
+    const store = fakeStore({ listAllMeta: vi.fn(async () => [META()]), getState: vi.fn(async () => null) });
+    const r = await verifyAccount({}, { platform: "instagram", label: "burner-1", probe: async () => true, store });
+    expect(r.found).toBe(false);
   });
 });
 

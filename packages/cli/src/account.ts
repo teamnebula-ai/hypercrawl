@@ -46,6 +46,17 @@ export interface AccountStoreLike {
   }): Promise<void>;
   listAllMeta(tenantId: string): Promise<AccountMeta[]>;
   deleteAccount(tenantId: string, platform: string, label: string): Promise<number>;
+  getState(tenantId: string, id: string): Promise<StorageState | null>;
+  markHealth(
+    tenantId: string,
+    id: string,
+    patch: {
+      health?: "healthy" | "cooling" | "banned" | "unverified";
+      banCount?: number;
+      lastOkAt?: number | null;
+      cooldownUntil?: number | null;
+    },
+  ): Promise<void>;
 }
 
 export interface AccountSaveOpts {
@@ -102,6 +113,68 @@ export async function accountList(env: Env, opts: AccountListOpts = {}): Promise
   const store = opts.store ?? new AccountStore();
   const metas = await store.listAllMeta(tenantOf(env));
   return metas.sort((a, b) => a.platform.localeCompare(b.platform) || a.label.localeCompare(b.label));
+}
+
+/** Live probe: does a native capture through this session actually return data? */
+export type AccountProbe = (input: {
+  platform: string;
+  storageState: StorageState;
+  proxyUrl?: string;
+}) => Promise<boolean>;
+
+export interface AccountVerifyOpts {
+  platform: string;
+  label: string;
+  /** The live probe — the CLI wires the real one (browser capture); tests pass a fake. */
+  probe: AccountProbe;
+  store?: AccountStoreLike;
+  now?: () => number;
+}
+
+export interface AccountVerifyResult {
+  platform: string;
+  label: string;
+  /** Whether an account with this (platform, label) was found + had a stored session. */
+  found: boolean;
+  /** Whether the live probe returned data (session authenticates). */
+  ok: boolean;
+}
+
+/** Default cooldown applied when a probe fails (mirrors the pool's 30-min soft-fail). */
+const VERIFY_COOLDOWN_MS = 30 * 60_000;
+
+/**
+ * Verify an enrolled account with a real capture: load its session, run the
+ * probe, and write the health back — `healthy` (stamped lastOkAt) when the probe
+ * returns data, `cooling` when it doesn't. Catches a dead/expired login at
+ * enrollment time instead of on first real traffic. Orchestration is pure over
+ * the injected store + probe; the live capture lives in the probe.
+ */
+export async function verifyAccount(env: Env, opts: AccountVerifyOpts): Promise<AccountVerifyResult> {
+  if (!opts.platform || !opts.label) throw new Error("account verify: --platform and --label are required");
+  const store = opts.store ?? new AccountStore();
+  const tenantId = tenantOf(env);
+  const meta = (await store.listAllMeta(tenantId)).find(
+    (m) => m.platform === opts.platform && m.label === opts.label,
+  );
+  if (!meta) return { platform: opts.platform, label: opts.label, found: false, ok: false };
+  const state = await store.getState(tenantId, meta.id);
+  if (!state) return { platform: opts.platform, label: opts.label, found: false, ok: false };
+
+  const ok = await opts.probe({
+    platform: opts.platform,
+    storageState: state,
+    ...(meta.proxyUrl ? { proxyUrl: meta.proxyUrl } : {}),
+  });
+  const now = (opts.now ?? Date.now)();
+  await store.markHealth(
+    tenantId,
+    meta.id,
+    ok
+      ? { health: "healthy", lastOkAt: now, cooldownUntil: null }
+      : { health: "cooling", cooldownUntil: now + VERIFY_COOLDOWN_MS },
+  );
+  return { platform: opts.platform, label: opts.label, found: true, ok };
 }
 
 export interface AccountRemoveOpts {

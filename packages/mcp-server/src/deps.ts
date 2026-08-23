@@ -51,6 +51,7 @@ export interface BuildServerDepsOptions {
   authList?: ServerDeps["authList"];
   accountSave?: ServerDeps["accountSave"];
   accountList?: ServerDeps["accountList"];
+  accountVerify?: ServerDeps["accountVerify"];
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
@@ -176,6 +177,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.authList ? { authList: opts.authList } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
+    ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
     ...(opts.doctor ? { doctor: opts.doctor } : {}),
     ...(opts.runAgent ? { runAgent: opts.runAgent } : {}),
   };
