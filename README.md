@@ -76,6 +76,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 | `tiktok` | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it | profile, posts | **yes** |
 | `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts | **yes** |
 | `x` | **native (Path B, new 2026-08)** — intercept the `UserTweets` / `UserByScreenName` GraphQL XHR; mappers tree-walk the nested timeline | profile, posts | **yes** |
+| `facebook` | **native (Path B, new 2026-08)** — capture the `/api/graphql/` feed pages (authed, AccountPool); mappers tree-walk story nodes | profile, posts | **yes** |
 
 **Native social (Path B, no-KYC).** Bright Data KYC-gates social platforms, so TikTok, Instagram, and
 X are served by HyperCrawl's OWN puppeteer-extra-stealth browser through a commodity **sticky
@@ -105,7 +106,9 @@ with that account's encrypted `storageState` and pinned to its sticky residentia
 capture, then writes the health transition back (ok → healthy; empty → cooling; challenge → banned).
 With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. Accounts
 are saved via `hypercrawl_auth_save`; selection + health policy is pure and unit-tested, the browser
-glue is smoke-only. TikTok stays on the anonymous path.
+glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
+drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
+`SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
