@@ -110,6 +110,17 @@ glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
+**Parity gate (retiring Apify).** The strangler keeps a platform's bridge (Apify / Bright Data) as
+fallback until its native engine matches, then cuts the bridge. "Matches" is defined, not vibes:
+`compareParity(platform, native, bridge, keyFields)` scores two axes — **recall** (of the records the
+bridge returned, what fraction did native also return, by id) and **fieldAgreement** (on the records
+both returned, what fraction of the compared key fields agree) — and returns a pass/fail verdict
+against thresholds (default 0.8 recall, 0.9 agreement). `aggregateParity` passes a platform's gate only
+when every representative run passes. It's pure and unit-tested; the caller runs both engines and hands
+the results in. A platform's bridge is removed only after it clears this gate. (LinkedIn stays on the
+bridge deliberately — it's the one target a self-driven browser cannot beat, so delegation is correct
+there, not a stopgap.)
+
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
 (needs a residential IP). IG normalizes both of its observed node shapes (classic `edge_*` and the
