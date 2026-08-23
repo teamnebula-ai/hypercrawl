@@ -149,6 +149,29 @@ export interface ServerDeps {
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
   /**
+   * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
+   * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
+   * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
+   * account tools say so.
+   */
+  accountSave?: (input: {
+    platform: string;
+    label: string;
+    proxyUrl?: string;
+    domain?: string;
+  }) => Promise<{ platform: string; label: string; cookieCount: number }>;
+  accountList?: () => Promise<
+    Array<{
+      platform: string;
+      label: string;
+      health: string;
+      banCount: number;
+      proxyUrl?: string;
+      lastOkAt?: number;
+      cooldownUntil?: number;
+    }>
+  >;
+  /**
    * Capability report backing hypercrawl_setup. Injected for the same reason as
    * the auth pair: the report is built in @hypercrawl/cli, which depends on this
    * package.
@@ -716,6 +739,62 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       const entries = await deps.authList();
       return { content: [{ type: "text" as const, text: JSON.stringify(entries, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_save",
+    {
+      description:
+        "Enroll a logged-in session into the per-platform account pool that the native " +
+        "social providers (instagram, x, facebook, linkedin) draw from — pin it to a sticky " +
+        "residential proxy so the account always egresses from one IP. Requires the Chrome " +
+        "Collector extension connected. Distinct from hypercrawl_auth_save, which stores a " +
+        "session per domain for the generic authenticated crawl path.",
+      inputSchema: {
+        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok | linkedin"),
+        label: z.string().describe("Label distinguishing accounts of the same platform, e.g. burner-1"),
+        proxy: z.string().optional().describe("Sticky residential exit URL to pin this account to"),
+        domain: z.string().optional().describe("Override the capture domain (defaults to the platform's)"),
+      },
+    },
+    async ({ platform, label, proxy, domain }) => {
+      if (!deps.accountSave) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const result = await deps.accountSave({
+          platform,
+          label,
+          ...(proxy ? { proxyUrl: proxy } : {}),
+          ...(domain ? { domain } : {}),
+        });
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            { type: "text" as const, text: `hypercrawl_account_save failed: ${(err as Error).message}` },
+          ],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_list",
+    {
+      description:
+        "List the pooled accounts (per platform), with each account's health, ban count, " +
+        "cooldown, and pinned proxy.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!deps.accountList) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      const accounts = await deps.accountList();
+      return { content: [{ type: "text" as const, text: JSON.stringify(accounts, null, 2) }] };
     },
   );
 

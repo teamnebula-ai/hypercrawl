@@ -81,6 +81,15 @@ export class AccountStore {
     return rows.map(rowToMeta);
   }
 
+  /** Selection metadata for ALL of a tenant's accounts, every platform (no ciphertext). */
+  async listAllMeta(tenantId: string): Promise<AccountMeta[]> {
+    const rows = await this.db
+      .select()
+      .from(platformAccounts)
+      .where(eq(platformAccounts.tenantId, tenantId));
+    return rows.map(rowToMeta);
+  }
+
   /** Decrypt the storageState for one account; null when absent. */
   async getState(tenantId: string, id: string): Promise<StorageState | null> {
     const rows = await this.db

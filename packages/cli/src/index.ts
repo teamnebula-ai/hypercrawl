@@ -10,6 +10,7 @@ import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractC
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
+import { accountSave, accountList } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -47,6 +48,9 @@ async function main(): Promise<void> {
       tenant: { type: "string" },
       user: { type: "string" },
       name: { type: "string" },
+      platform: { type: "string" },
+      label: { type: "string" },
+      proxy: { type: "string" },
     },
   });
   const [cmd, arg, arg2] = positionals;
@@ -159,6 +163,55 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error("usage: hypercrawl auth <save|list|push> <domain> | token");
+    }
+    case "account": {
+      const sub = arg;
+      if (sub === "add") {
+        const platform = values.platform;
+        const label = values.label;
+        if (!platform || !label) {
+          throw new Error(
+            "usage: hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> " +
+              "[--proxy <sticky-residential-url>] [--from-browser <name>] [--profile <name>] [--domain <d>]",
+          );
+        }
+        // Same capture routes as `auth save`: the Collector extension by default,
+        // or the browser profile's own cookie DB with --from-browser.
+        const fromBrowser = values["from-browser"];
+        const result = await accountSave(process.env, {
+          platform,
+          label,
+          ...(values.proxy ? { proxyUrl: values.proxy } : {}),
+          ...(values.domain ? { domain: values.domain } : {}),
+          ...(fromBrowser
+            ? { pullCookies: async (d) => readBrowserCookies(fromBrowser, d, { profile: values.profile ?? "Default" }) }
+            : {}),
+        });
+        const via = fromBrowser ? ` from ${fromBrowser}` : "";
+        const pinned = values.proxy ? `, pinned to ${values.proxy}` : "";
+        console.log(
+          `Enrolled ${result.platform} account "${result.label}"${via}: ${result.cookieCount} cookies (encrypted, healthy${pinned})`,
+        );
+        return;
+      }
+      if (sub === "list") {
+        const accounts = await accountList(process.env);
+        if (accounts.length === 0) {
+          console.log("No pooled accounts. Run `hypercrawl account add --platform <p> --label <l>`.");
+          return;
+        }
+        console.log(
+          accounts
+            .map((a) => {
+              const cooldown = a.cooldownUntil ? ` until ${new Date(a.cooldownUntil).toISOString()}` : "";
+              const proxy = a.proxyUrl ? `\t${a.proxyUrl}` : "";
+              return `${a.platform}/${a.label}\t${a.health}${cooldown}\tbans=${a.banCount}${proxy}`;
+            })
+            .join("\n"),
+        );
+        return;
+      }
+      throw new Error("usage: hypercrawl account <add|list>");
     }
     case "agent": {
       if (!arg) {
@@ -295,6 +348,8 @@ async function main(): Promise<void> {
         // depends on mcp-server, so the import would be a cycle).
         authSave: (domain: string) => authSave(process.env, domain),
         authList: () => authList(process.env),
+        accountSave: (input) => accountSave(process.env, input),
+        accountList: () => accountList(process.env),
         // doctor() returns one blob; ops-tools wants lines.
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
