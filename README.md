@@ -7,6 +7,17 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+### Continuous integration
+
+CodeQL (`.github/workflows/codeql.yml`) runs the `security-extended` query suite on every PR and push
+to `main`. This repo is **private** and does not have GitHub Advanced Security enabled, so uploading
+results to the code-scanning API is not available — the upload step used to fail at the very end of
+every run and leave every open PR red on a check that could not pass. The workflow now runs the full
+analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
+(`codeql-sarif`) instead, so the scan keeps running and the check is green. To surface findings in the
+GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
+`upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
+
 ## Roadmap: native platform providers
 
 Design approved 2026-08-07:
