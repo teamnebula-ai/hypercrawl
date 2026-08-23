@@ -299,6 +299,185 @@ function postRecord(post: LinkedinPostItem, i: number): PlatformRecord {
   };
 }
 
+// ---------------------------------------------------------------------------
+// NATIVE (Path B) — capture LinkedIn's own Voyager API through our OWN
+// logged-in browser (the AccountPool session + a residential exit), then map it.
+// LinkedIn walls anonymous browsers, but a POOLED, AUTHENTICATED account is a
+// different proposition — the same Path-B pattern that makes IG/X/FB native.
+// Voyager's payload is deeply nested and volatile (a `data` object plus a flat
+// `included[]` of entities keyed by `entityUrn`), so the mappers WALK the tree
+// and collect entities structurally rather than following a fixed path. Native
+// is tried FIRST; the Apify actors above become the bridge fallback. These
+// walkers are unit-tested against representative fixtures; live capture needs a
+// logged-in account and is smoke-only.
+// ---------------------------------------------------------------------------
+
+/** Recursively collect objects matching `pred` across captured pages, deduped by key. */
+function collectEntities(
+  pages: unknown[],
+  pred: (o: Record<string, unknown>) => boolean,
+  keyOf: (o: Record<string, unknown>) => string,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  const visit = (v: unknown, depth: number) => {
+    if (depth > 40 || v === null || typeof v !== "object") return;
+    if (!Array.isArray(v)) {
+      const o = v as Record<string, unknown>;
+      if (pred(o)) {
+        const k = keyOf(o) || String(out.length);
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push(o);
+        }
+      }
+    }
+    const children = Array.isArray(v) ? v : Object.values(v as Record<string, unknown>);
+    for (const c of children) visit(c, depth + 1);
+  };
+  for (const p of pages) visit(p, 0);
+  return out;
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+/** LinkedIn text is often `{ text: "..." }`; sometimes a bare string. */
+function ldText(v: unknown): string | undefined {
+  if (typeof v === "string") return v.length > 0 ? v : undefined;
+  const t = (v as { text?: unknown } | null)?.text;
+  return typeof t === "string" && t.length > 0 ? t : undefined;
+}
+
+/** Map the captured Voyager pages to a single profile record. */
+export function mapVoyagerProfile(pages: unknown[]): PlatformRecord[] {
+  const people = collectEntities(
+    pages,
+    (o) => typeof o.firstName === "string" && ("lastName" in o || "headline" in o || "publicIdentifier" in o),
+    (o) => str(o.entityUrn) ?? str(o.publicIdentifier) ?? "",
+  );
+  const p = people[0];
+  if (!p) return [];
+  const publicId = str(p.publicIdentifier);
+  const fields: Record<string, unknown> = {
+    firstName: p.firstName,
+    lastName: p.lastName,
+    headline: ldText(p.headline),
+    occupation: ldText(p.occupation),
+    locationName: str(p.locationName) ?? ldText(p.geoLocation),
+    publicIdentifier: publicId,
+  };
+  return [
+    {
+      id: str(p.entityUrn) ?? publicId ?? `${p.firstName as string}`,
+      ...(publicId ? { url: `https://www.linkedin.com/in/${publicId}` } : {}),
+      fields,
+    },
+  ];
+}
+
+/** Map the captured Voyager pages to a single company record. */
+export function mapVoyagerCompany(pages: unknown[]): PlatformRecord[] {
+  const companies = collectEntities(
+    pages,
+    (o) =>
+      typeof o.name === "string" &&
+      (typeof o.staffCount === "number" || "universalName" in o || String(o.$type ?? "").includes("Company")),
+    (o) => str(o.entityUrn) ?? str(o.universalName) ?? "",
+  );
+  const c = companies[0];
+  if (!c) return [];
+  const universal = str(c.universalName);
+  const fields: Record<string, unknown> = {
+    name: c.name,
+    universalName: universal,
+    staffCount: num(c.staffCount),
+    tagline: ldText(c.tagline),
+    industry: ldText(c.industry),
+    description: ldText(c.description),
+  };
+  return [
+    {
+      id: str(c.entityUrn) ?? universal ?? (c.name as string),
+      ...(universal ? { url: `https://www.linkedin.com/company/${universal}` } : {}),
+      fields,
+    },
+  ];
+}
+
+/** Map the captured Voyager pages to post records (feed updates / shares). */
+export function mapVoyagerPosts(pages: unknown[], limit?: number): PlatformRecord[] {
+  const updates = collectEntities(
+    pages,
+    (o) =>
+      "commentary" in o ||
+      String(o.$type ?? "").includes("UpdateV2") ||
+      (typeof o.entityUrn === "string" && /:(activity|ugcPost|share):/.test(o.entityUrn as string)),
+    (o) => str(o.entityUrn) ?? "",
+  );
+  const out: PlatformRecord[] = [];
+  for (const u of updates) {
+    const urn = str(u.entityUrn);
+    const text = ldText((u.commentary as { text?: unknown } | undefined)?.text) ?? ldText(u.commentary);
+    if (!urn && !text) continue;
+    const social = (u.socialDetail ?? u) as { totalSocialActivityCounts?: Record<string, unknown> } & Record<string, unknown>;
+    const counts = (social.totalSocialActivityCounts ?? social) as Record<string, unknown>;
+    const actor = (u.actor as { name?: unknown } | undefined)?.name;
+    const id = urn ?? `post-${out.length}`;
+    const activityId = urn?.match(/:(?:activity|ugcPost|share):(\d+)/)?.[1];
+    out.push({
+      id,
+      ...(activityId ? { url: `https://www.linkedin.com/feed/update/urn:li:activity:${activityId}/` } : {}),
+      fields: {
+        text,
+        actorName: ldText(actor),
+        numLikes: num(counts.numLikes),
+        numComments: num(counts.numComments),
+      },
+    });
+    if (limit && out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Native Path-B attempt: drive the pooled account's browser to the LinkedIn URL,
+ * capture the Voyager XHRs, and map them. Returns null when no browser seam is
+ * wired (no account) or nothing usable is captured — the caller then falls back
+ * to the Apify bridge.
+ */
+async function tryNativeLinkedin(
+  route: LinkedinRoute,
+  url: string,
+  req: PlatformRequest,
+  ctx: PlatformContext,
+): Promise<PlatformResult | null> {
+  const marker = "/voyager/api/";
+  let pages: unknown[] = [];
+  if (ctx.browserCaptureAll) {
+    pages = await ctx.browserCaptureAll(url, marker, 8);
+  } else if (ctx.browserCapture) {
+    const one = await ctx.browserCapture(url, marker);
+    if (one) pages = [one];
+  }
+  if (pages.length === 0) return null;
+
+  if (route.kind === "profile") {
+    const records = mapVoyagerProfile(pages);
+    if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+  } else if (route.kind === "company") {
+    const records = mapVoyagerCompany(pages);
+    if (records.length > 0) return { kind: "company", records, costUsd: 0, engine: "native" };
+  } else {
+    const records = mapVoyagerPosts(pages, req.limit);
+    if (records.length > 0) return { kind: "posts", records, costUsd: 0, engine: "native" };
+  }
+  return null;
+}
+
 export const linkedinProvider: PlatformProvider = {
   id: "linkedin",
   capabilities: ["profile", "company", "posts"],
@@ -322,7 +501,6 @@ export const linkedinProvider: PlatformProvider = {
   },
 
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
-    if (!ctx.apifyToken) return null;
     const url = req.url;
     if (!url) return null;
     const route = classifyLinkedin(url);
@@ -334,6 +512,13 @@ export const linkedinProvider: PlatformProvider = {
     // "no result" — instead of returning, say, a profile labelled "posts".
     // No cross-route fetching: a bare /in/<slug> has no post source to read.
     if (routeCapability(route) !== req.capability) return null;
+
+    // NATIVE FIRST: our own logged-in browser (AccountPool) capturing Voyager.
+    const native = await tryNativeLinkedin(route, url, req, ctx);
+    if (native) return native;
+
+    // BRIDGE FALLBACK: the Apify harvestapi actors (inert without a token).
+    if (!ctx.apifyToken) return null;
 
     switch (route.kind) {
       case "profile": {

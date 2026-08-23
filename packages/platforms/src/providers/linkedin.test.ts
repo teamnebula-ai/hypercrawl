@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
-import { linkedinProvider, classifyLinkedin, postsToHtml } from "./linkedin.js";
+import {
+  linkedinProvider,
+  classifyLinkedin,
+  postsToHtml,
+  mapVoyagerProfile,
+  mapVoyagerCompany,
+  mapVoyagerPosts,
+} from "./linkedin.js";
+import type { PlatformContext } from "../types.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 
 const okJson = (items: unknown): Response =>
@@ -279,5 +287,108 @@ describe("postsToHtml link hardening", () => {
   it("still renders ordinary http and https links", () => {
     const html = postsToHtml([{ text: "Normal", url: "https://www.linkedin.com/posts/abc" }]);
     expect(html).toContain('<a href="https://www.linkedin.com/posts/abc">');
+  });
+});
+
+describe("LinkedIn native (Path B — Voyager capture)", () => {
+  const PROFILE_PAGE = {
+    data: {},
+    included: [
+      {
+        entityUrn: "urn:li:fsd_profile:ACoAAB",
+        firstName: "Alice",
+        lastName: "Ampere",
+        headline: { text: "Staff Engineer" },
+        occupation: { text: "Staff Engineer at Acme" },
+        publicIdentifier: "alice-ampere",
+        locationName: "San Francisco",
+      },
+    ],
+  };
+  const COMPANY_PAGE = {
+    included: [
+      {
+        entityUrn: "urn:li:fsd_company:123",
+        name: "Acme",
+        universalName: "acme",
+        staffCount: 500,
+        tagline: { text: "We make things" },
+      },
+    ],
+  };
+  const POSTS_PAGE = {
+    included: [
+      {
+        entityUrn: "urn:li:activity:6789",
+        commentary: { text: { text: "hello world" } },
+        actor: { name: { text: "Alice Ampere" } },
+        socialDetail: { totalSocialActivityCounts: { numLikes: 10, numComments: 2 } },
+      },
+      { entityUrn: "urn:li:activity:6790", commentary: { text: "second post" } },
+    ],
+  };
+
+  it("maps a Voyager profile page", () => {
+    const recs = mapVoyagerProfile([PROFILE_PAGE]);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]!.id).toBe("urn:li:fsd_profile:ACoAAB");
+    expect(recs[0]!.url).toBe("https://www.linkedin.com/in/alice-ampere");
+    expect(recs[0]!.fields.headline).toBe("Staff Engineer");
+    expect(recs[0]!.fields.firstName).toBe("Alice");
+  });
+
+  it("maps a Voyager company page", () => {
+    const recs = mapVoyagerCompany([COMPANY_PAGE]);
+    expect(recs[0]!.fields.staffCount).toBe(500);
+    expect(recs[0]!.url).toBe("https://www.linkedin.com/company/acme");
+  });
+
+  it("maps Voyager posts with counts + permalink, deduped", () => {
+    const recs = mapVoyagerPosts([POSTS_PAGE, POSTS_PAGE]); // duplicate page -> dedupe by urn
+    expect(recs).toHaveLength(2);
+    expect(recs[0]!.fields.text).toBe("hello world");
+    expect(recs[0]!.fields.numLikes).toBe(10);
+    expect(recs[0]!.url).toBe("https://www.linkedin.com/feed/update/urn:li:activity:6789/");
+    expect(recs[1]!.fields.text).toBe("second post");
+  });
+
+  it("prefers NATIVE over Apify when a browser capture is wired", async () => {
+    const browserCaptureAll = vi.fn(async (u: string, marker: string) => {
+      expect(u).toBe("https://www.linkedin.com/in/alice-ampere");
+      expect(marker).toBe("/voyager/api/");
+      return [PROFILE_PAGE];
+    });
+    // apifyToken present too — native must win and Apify must NOT be called.
+    const apifyFetch = vi.fn();
+    const ctx = {
+      browserCaptureAll,
+      apifyToken: "tok",
+      fetch: apifyFetch as unknown as typeof fetch,
+    } as unknown as PlatformContext;
+    const r = await linkedinProvider.fetch(
+      { capability: "profile", url: "https://www.linkedin.com/in/alice-ampere" },
+      ctx,
+    );
+    expect(r!.engine).toBe("native");
+    expect(r!.records[0]!.fields.firstName).toBe("Alice");
+    expect(checkResultShape(r!)).toEqual([]);
+    expect(apifyFetch).not.toHaveBeenCalled();
+  });
+
+  it("falls back to Apify when native capture yields nothing", async () => {
+    const browserCaptureAll = vi.fn(async () => [{ included: [] }]); // no profile entity
+    const apifyFetch = vi.fn(async () => okJson([{ linkedinUrl: "https://www.linkedin.com/in/alice-ampere", firstName: "Alice" }]));
+    const ctx = {
+      browserCaptureAll,
+      apifyToken: "tok",
+      fetch: apifyFetch as unknown as typeof fetch,
+    } as unknown as PlatformContext;
+    const r = await linkedinProvider.fetch(
+      { capability: "profile", url: "https://www.linkedin.com/in/alice-ampere" },
+      ctx,
+    );
+    expect(browserCaptureAll).toHaveBeenCalledTimes(1);
+    expect(apifyFetch).toHaveBeenCalledTimes(1);
+    expect(r!.engine).toContain("apify:");
   });
 });

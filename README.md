@@ -2,8 +2,9 @@
 
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
-auth cookies on-demand from a real logged-in browser. Internal NEB tool — today it delegates
-LinkedIn to Apify actors and otherwise runs on its own engine.
+auth cookies on-demand from a real logged-in browser. Internal NEB tool — every platform now runs on
+its own native engine (LinkedIn included, via a logged-in AccountPool browser), with Apify kept only
+as a per-provider bridge fallback until each native path clears its parity gate.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
@@ -69,9 +70,9 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider | Engine | Capabilities | Short-circuits the ladder |
 |---|---|---|---|
-| `linkedin` | Apify (`harvestapi~*`) until milestone 7 | profile, company, posts | **yes** — the authwall defeats normal crawling |
+| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API; Apify `harvestapi~*` is the bridge fallback | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
 | `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
-| `reddit` | **native** — public `.json` on any listing | posts, search, comments | no |
+| `reddit` | **native** — public `.json` on any listing; user `about.json` for profiles | **profile (new)**, posts, search, comments | no |
 | `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
 | `tiktok` | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it | profile, posts | **yes** |
 | `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts | **yes** |
@@ -128,9 +129,9 @@ against thresholds (default 0.8 recall, 0.9 agreement). `aggregateParity` passes
 when every representative run passes. It's pure and unit-tested; the caller runs both engines and hands
 the results in. A platform's bridge is removed only after it clears this gate. `scripts/parity-check.ts
 <url>` runs it operationally — native (proxy) vs bridge (Apify token) against the same URL, printing the
-report and exiting non-zero on a fail. (LinkedIn stays on the
-bridge deliberately — it's the one target a self-driven browser cannot beat, so delegation is correct
-there, not a stopgap.)
+report and exiting non-zero on a fail. (LinkedIn was the last to get native — anonymous browsers can't
+beat its authwall, but a *logged-in* pooled account can, so its native path is Voyager capture through
+the AccountPool, with the harvestapi actors as the fallback like every other platform.)
 
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
