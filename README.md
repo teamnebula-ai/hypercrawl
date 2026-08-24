@@ -135,6 +135,21 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+**A saved session serves the host it was captured for and every host under it.**
+`getSession` tries the exact host first, then each parent, stopping before a bare TLD, so a
+login captured for `linkedin.com` now serves `www.linkedin.com`. It used to match the
+domain string exactly: the lookup returned null, the context opened unauthenticated, and
+the run ended on an authwall with nothing logged. That reads as an expired login, which
+sends you to re-capture the session — the one action that cannot fix it. Exact-first is the
+guarantee that matters when both are stored: a session deliberately saved for
+`m.facebook.com` still beats the apex one. `sessionDomainCandidates` is pure and unit-tested.
+
+**An agent that dies on its first model call now says why.** `AgentResult.error` carries the
+message out when `stoppedReason` is `"error"`. The loop used to swallow it, so an expired
+`ANTHROPIC_API_KEY`, a blocked endpoint and a malformed request all produced the same
+`{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
+itself.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy

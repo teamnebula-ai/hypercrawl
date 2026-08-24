@@ -18,6 +18,7 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { sessionDomainCandidates } from "./session-domains.js";
 import { and, eq } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
 
@@ -98,16 +99,24 @@ export class SessionStore {
 
   /** Read + decrypt the session for (tenant, domain); null when none stored. */
   async getSession(tenantId: string, domain: string): Promise<StorageState | null> {
-    const rows = await this.db
-      .select({ blob: sessions.storageStateEncrypted })
-      .from(sessions)
-      .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, domain)))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return null;
-    const key = loadKey();
-    const plaintext = decrypt(row.blob, key);
-    return JSON.parse(plaintext.toString("utf8")) as StorageState;
+    // Exact host first, then each parent. An exact-only match meant a session
+    // captured for `linkedin.com` did not serve `www.linkedin.com`: the lookup
+    // returned null, the context opened unauthenticated, and the run ended on
+    // an authwall with nothing logged — indistinguishable from an expired
+    // login, so the obvious fix (re-capture) did not help.
+    for (const candidate of sessionDomainCandidates(domain)) {
+      const rows = await this.db
+        .select({ blob: sessions.storageStateEncrypted })
+        .from(sessions)
+        .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, candidate)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) continue;
+      const key = loadKey();
+      const plaintext = decrypt(row.blob, key);
+      return JSON.parse(plaintext.toString("utf8")) as StorageState;
+    }
+    return null;
   }
 
   /**

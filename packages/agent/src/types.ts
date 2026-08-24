@@ -459,6 +459,16 @@ export interface AgentResult {
   steps: number;
   /** Total USD spent. */
   usdSpent: number;
+  /**
+   * Why the run failed, when `stoppedReason` is "error".
+   *
+   * Without this a total failure reported `stoppedReason: "error"`, `steps: 0`
+   * and nothing else — the model call had thrown and the message was
+   * discarded, so an expired API key, an unreachable endpoint and a malformed
+   * request were indistinguishable from each other and from a bug in the
+   * agent. Absent for every other stopped reason.
+   */
+  error?: string;
 }
 
 /** Collaborators injected into runAgent (DI seam — no globals). */
