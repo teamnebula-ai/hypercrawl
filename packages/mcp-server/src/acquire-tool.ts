@@ -91,11 +91,14 @@ export interface DataAcquireDeps {
  */
 export async function runDataAcquire(
   url: string,
-  opts: { needle?: string },
+  opts: { needle?: string; intent?: "markdown" | "data" },
   deps: DataAcquireDeps,
 ): Promise<AcquireOutcome> {
   const needle = opts.needle ?? "";
-  const intent: Intent = { kind: "data", ...(opts.needle ? { needle: opts.needle } : {}) };
+  const intent: Intent =
+    opts.intent === "markdown"
+      ? { kind: "markdown" }
+      : { kind: "data", ...(opts.needle ? { needle: opts.needle } : {}) };
   // Cost-ordered ladder: waterfall (1) -> learned extract (2) -> DOM agent (3) ->
   // vision (5) -> per-domain specialist (6). The extract/agent/vision rungs are
   // present only when the handler wires them; acquire() climbs through whichever

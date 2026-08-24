@@ -120,7 +120,7 @@ export function buildRestFacadeDeps(
       return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
     },
     acquire: async (url, { intent }) => {
-      const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
+      const o = await acquireRunner(url, intent ? { intent } : {});
       return {
         url,
         ...(o.data !== undefined ? { data: o.data } : {}),

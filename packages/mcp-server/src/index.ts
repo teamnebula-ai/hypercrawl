@@ -450,6 +450,8 @@ const headlessSchema = z.boolean().optional();
 /** Options for a single acquire() run (mirror the hypercrawl_acquire tool inputs). */
 export interface AcquireRunnerOpts {
   needle?: string;
+  /** Data intent (default) climbs the full ladder; markdown is satisfied by the tier-1 floor. */
+  intent?: "markdown" | "data";
   maxUsd?: number;
   maxSlotSeconds?: number;
   backend?: "playwright" | "puppeteer";
@@ -479,7 +481,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
   const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
-    const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
+    const { needle, intent, maxUsd, maxSlotSeconds, backend, headless } = opts;
     const captureOpts: FetchOpts = {
       ...(backend ? { backend } : {}),
       ...(headless !== undefined ? { headless } : {}),
@@ -558,7 +560,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
     };
     const outcome = await runDataAcquire(
       url,
-      { ...(needle !== undefined ? { needle } : {}) },
+      { ...(needle !== undefined ? { needle } : {}), ...(intent !== undefined ? { intent } : {}) },
       {
         runWaterfall: (u, n) =>
           acquireData(u, n, {
