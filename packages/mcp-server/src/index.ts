@@ -114,6 +114,18 @@ function pathOfApi(url: string): string {
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   /**
+   * Path-B capture seams: HyperCrawl's own hardened browser through a
+   * residential proxy. Built by the dep builders and previously kept local to
+   * them, which meant only the acquire ladder could reach a walled platform.
+   * The REST façade needs the same seams to serve a platform route, so they
+   * are exposed here rather than each surface standing up its own browser.
+   * Optional: absent when no proxy is configured, and a provider that needs
+   * one then returns null rather than firing a request the platform blocks.
+   */
+  browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
+  browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
+  browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /**
    * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
    * body: whether the final result still looks blocked, and which tier produced it.
    *

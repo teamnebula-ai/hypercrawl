@@ -26,6 +26,18 @@ export interface RestFacadeDeps {
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
+  /**
+   * Instagram profile + audience discovery for one reference account.
+   *
+   * Exists as its own route rather than as an `acquire` intent because the
+   * caller (EngageMate onboarding) needs a SHAPE, not a page: a profile record
+   * whose field names it can score, and a candidate list it can rank. Routing
+   * that through the generic ladder would hand it a markdown blob.
+   */
+  instagramDiscover: (
+    referenceUrl: string,
+    opts: { searchTerms: string[]; limit: number },
+  ) => Promise<{ profile: Record<string, unknown>; candidates: Record<string, unknown>[] }>;
   /** The OpenAPI document served at /v1/openapi.json. */
   openApiSpec: unknown;
   /**
@@ -58,6 +70,10 @@ const ROUTE_SCOPE: Record<string, string> = {
   "/v1/crawl": "crawl",
   "/v1/acquire": "acquire",
   "/v1/search": "search",
+  // Discovery drives a real browser through a residential proxy, so it is
+  // scoped separately from the cheap fetch routes: a key allowed to crawl is
+  // not automatically allowed to spend proxy budget.
+  "/v1/instagram/discover": "instagram",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -135,6 +151,28 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
     const provider = (req.body as { provider?: string }).provider;
     return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+  }
+
+  if (method === "POST" && path === "/v1/instagram/discover") {
+    const referenceUrl = (req.body as { referenceUrl?: unknown })?.referenceUrl;
+    if (typeof referenceUrl !== "string" || referenceUrl.length === 0) {
+      return fail(400, "body requires a 'referenceUrl' string");
+    }
+    const rawTerms = (req.body as { searchTerms?: unknown }).searchTerms;
+    // Absent is fine and means "profile only" — the caller's first pass asks
+    // for exactly that, before it has any terms to search with.
+    if (rawTerms !== undefined && !Array.isArray(rawTerms)) {
+      return fail(400, "'searchTerms' must be an array of strings");
+    }
+    const searchTerms = (rawTerms ?? []).filter((t): t is string => typeof t === "string" && t.length > 0);
+    const rawLimit = (req.body as { limit?: unknown }).limit;
+    if (rawLimit !== undefined && (typeof rawLimit !== "number" || !Number.isFinite(rawLimit) || rawLimit < 1)) {
+      return fail(400, "'limit' must be a positive number");
+    }
+    // Bounded regardless of what the caller asks for: each candidate costs a
+    // browser page load through a paid proxy.
+    const limit = Math.min(Math.floor(rawLimit ?? 25), 100);
+    return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
   }
 
   return fail(404, `no route for ${method} ${path}`);

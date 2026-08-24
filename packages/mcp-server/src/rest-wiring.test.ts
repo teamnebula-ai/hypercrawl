@@ -65,3 +65,31 @@ describe("buildRestFacadeDeps", () => {
     expect(res.status).toBe(503);
   });
 });
+
+describe("toDiscoveryProfile", () => {
+  it("emits both spellings, because the two sides disagree", async () => {
+    // mapProfile emits followerCount/postCount (singular); the consumer scores
+    // on followersCount/postsCount (plural) with a followers/posts fallback.
+    // Unmapped this is not a type error and not a runtime error: every account
+    // simply scores zero followers and is rejected as "fewer_than_500_followers".
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+    const out = toDiscoveryProfile({ username: "a", followerCount: 1200, postCount: 34, biography: "hi" });
+    expect(out).toMatchObject({
+      username: "a",
+      biography: "hi",
+      followerCount: 1200,
+      followersCount: 1200,
+      followers: 1200,
+      postCount: 34,
+      postsCount: 34,
+      posts: 34,
+    });
+  });
+
+  it("omits the aliases when the source field is absent or not a number", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+    const out = toDiscoveryProfile({ username: "a", followerCount: "many" });
+    expect(out).not.toHaveProperty("followersCount");
+    expect(out).not.toHaveProperty("posts");
+  });
+});

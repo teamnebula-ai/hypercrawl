@@ -186,9 +186,30 @@ served alongside the MCP endpoint by `hypercrawl serve --transport http`:
 POST /v1/crawl    { url, format? }        -> { url, markdown | html }
 POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, blocked }
 POST /v1/search   { query, provider? }    -> { results }
+POST /v1/instagram/discover
+                  { referenceUrl, searchTerms?, limit? }
+                                          -> { profile, candidates }
 GET  /v1/health                           -> { ok: true }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
+
+`/v1/instagram/discover` returns a **shape**, not a page. It exists as its own route rather than an
+`acquire` intent because the caller (EngageMate onboarding) scores the result on named fields, and
+the generic ladder would hand it a markdown blob. It drives the Instagram provider, which
+short-circuits to HyperCrawl's own browser through a residential proxy because Instagram authwalls
+the cheap fetch tiers.
+
+Two details worth knowing before consuming it. The profile carries **both spellings** of its counts
+(`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
+the singular form and the known consumer scores on the plural, and a mismatch is neither a type
+error nor a runtime error — every account simply scores as having zero followers and is rejected as
+`fewer_than_500_followers`. And `candidates` is currently always `[]`: the provider exposes
+`profile` and `posts` but no Instagram *search*, and a scored candidate needs a full profile fetch
+each, so an empty list is the honest answer rather than a wrong one. Callers handle empty; they
+cannot handle fabricated.
+
+The route is scoped as `instagram`, separately from `crawl`, so a key allowed to fetch pages cannot
+by itself spend residential-proxy budget.
 
 **Auth is per-request, by API key.** The bearer key resolves to a tenant, and the operation runs
 under *that* tenant — so the same handlers serve many tenants from one process. This closes the old

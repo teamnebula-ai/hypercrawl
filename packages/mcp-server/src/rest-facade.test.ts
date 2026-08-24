@@ -17,6 +17,10 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     crawl: async (url) => ({ url, tenantSeen: currentTenant(), markdown: `# ${url}` }),
     search: async (query) => ({ query, tenantSeen: currentTenant(), results: [] }),
     acquire: async (url) => ({ url, tenantSeen: currentTenant(), data: [{ ok: 1 }], via: "hydration", costUsd: 0, blocked: false }),
+    instagramDiscover: async (referenceUrl, opts) => ({
+      profile: { username: "someone", tenantSeen: currentTenant(), ...opts },
+      candidates: [],
+    }),
     openApiSpec: { openapi: "3.1.0", info: { title: "HyperCrawl", version: "1" }, paths: {} },
     ...overrides,
   };
@@ -178,5 +182,73 @@ describe("createRestFacade (node adapter)", () => {
     req.emit("end");
     await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe("POST /v1/instagram/discover", () => {
+  const path = "/v1/instagram/discover";
+
+  it("returns the profile and runs inside the caller's tenant", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/someone/" } },
+      deps(),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ profile: { username: "someone", tenantSeen: "acme" }, candidates: [] });
+  });
+
+  it("defaults searchTerms to empty, because the first pass is profile-only", async () => {
+    // The caller asks for profiles before it has any terms to search with, so
+    // an absent searchTerms is the normal case and must not 400.
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps(),
+    );
+    expect(res.status).toBe(200);
+    expect((res.json as { profile: { searchTerms: string[] } }).profile.searchTerms).toEqual([]);
+  });
+
+  it("caps limit, because each candidate costs a proxied page load", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/", limit: 10_000 } },
+      deps(),
+    );
+    expect((res.json as { profile: { limit: number } }).profile.limit).toBe(100);
+  });
+
+  it("rejects a missing or non-string referenceUrl", async () => {
+    for (const body of [{}, { referenceUrl: 42 }, { referenceUrl: "" }]) {
+      const res = await handleRest({ method: "POST", path, headers: auth("hc_good"), body }, deps());
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("rejects searchTerms that is not an array, and a non-positive limit", async () => {
+    const bad = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/", searchTerms: "travel" } },
+      deps(),
+    );
+    expect(bad.status).toBe(400);
+    const zero = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/", limit: 0 } },
+      deps(),
+    );
+    expect(zero.status).toBe(400);
+  });
+
+  it("requires a key, like every other authed route", async () => {
+    const res = await handleRest({ method: "POST", path, headers: {}, body: { referenceUrl: "https://www.instagram.com/a/" } }, deps());
+    expect(res.status).toBe(401);
+  });
+
+  it("is scoped separately from crawl, because it spends proxy budget", async () => {
+    // A key allowed only to crawl must not be able to drive a browser through
+    // a paid residential proxy.
+    const scoped = deps({ resolveTenant: async () => ({ tenantId: "acme", permissions: ["crawl"] }) });
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      scoped,
+    );
+    expect(res.status).toBe(403);
   });
 });
