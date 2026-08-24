@@ -10,14 +10,21 @@
  * getCookies). runAgent defaults inside createServer when omitted.
  */
 
-import { Registry } from "@hypercrawl/registry";
+import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   fetchWithEscalation,
   looksBlocked,
+  solverFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
 import { platformFetchHtml } from "@hypercrawl/platforms";
+import {
+  buildBrowserCapture,
+  buildBrowserCaptureAll,
+  buildBrowserRenderHtml,
+} from "./browser-capture.js";
+import { buildAccountCaptures } from "./account-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
@@ -42,6 +49,9 @@ export interface BuildServerDepsOptions {
   getCookies?: ServerDeps["getCookies"];
   authSave?: ServerDeps["authSave"];
   authList?: ServerDeps["authList"];
+  accountSave?: ServerDeps["accountSave"];
+  accountList?: ServerDeps["accountList"];
+  accountVerify?: ServerDeps["accountVerify"];
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
@@ -68,26 +78,61 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // general managed unblocker (HYPERCRAWL_UNBLOCKER_*), each tried only when the prior
   // result looks blocked. Every new tier is inert without its credential, so the
   // common case is unchanged. An injected fetchHtml (tests) is used verbatim.
-  const apifyToken = env.HYPERCRAWL_APIFY_TOKEN ?? env.APIFY_TOKEN;
   const unblockerProvider = env.HYPERCRAWL_UNBLOCKER_PROVIDER;
   const unblockerApiKey = env.HYPERCRAWL_UNBLOCKER_API_KEY ?? env.UNBLOCKER_API_KEY;
   const unblockerEndpoint = env.HYPERCRAWL_UNBLOCKER_ENDPOINT;
+  const unblockerZone = env.HYPERCRAWL_UNBLOCKER_ZONE;
+  // Path-B native capture seam (puppeteer-stealth browser through a residential
+  // proxy). Undefined when no proxy is configured, so native providers stay inert.
+  // When a DB is configured, the ban-heavy platforms (IG/X/FB/LinkedIn — proven to
+  // login-wall anonymous browsers) route through the AccountPool: the account-aware
+  // capture picks a healthy pooled session, drives it, and writes the health
+  // transition back, falling through to the anonymous capture when no account applies.
+  const anonCapture = buildBrowserCapture(env);
+  const anonCaptureAll = buildBrowserCaptureAll(env);
+  const anonRenderHtml = buildBrowserRenderHtml(env);
+  const accountCaptures = env.DATABASE_URL
+    ? buildAccountCaptures(
+        { env, store: new AccountStore(), tenantId: () => currentTenant() ?? defaultTenant },
+        { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
+      )
+    : undefined;
+  const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
+  const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
+  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
   // us" from "there is genuinely nothing here" — search above all — need the verdict:
   // discarding it turns a captcha interstitial into an empty-but-successful result.
+  // The captcha rung is wired only when a solver key is configured. Without a key
+  // solverFromEnv returns null, so the rung stays absent and the waterfall is
+  // unchanged (no wasted work, no accidental paid solves). When present, a blocked
+  // page carrying a solvable captcha widget is re-fetched with solving enabled.
+  const captchaSolverConfigured = solverFromEnv(env) !== null;
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
       fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
       env,
-      specialistFetch: (uu) => platformFetchHtml(uu, { apifyToken }),
+      specialistFetch: (uu) =>
+        platformFetchHtml(uu, {
+          ...(browserCapture ? { browserCapture } : {}),
+          ...(browserCaptureAll ? { browserCaptureAll } : {}),
+          ...(browserRenderHtml ? { browserRenderHtml } : {}),
+        }),
       unblockerFetch: (uu) =>
         runUnblocker(uu, {
           provider: unblockerProvider,
           apiKey: unblockerApiKey,
           endpoint: unblockerEndpoint,
+          zone: unblockerZone,
         }),
+      ...(captchaSolverConfigured
+        ? {
+            captchaFetch: (uu: string) =>
+              fetchRenderedHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
+          }
+        : {}),
     });
     return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
   };
@@ -128,6 +173,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
     ...(opts.authSave ? { authSave: opts.authSave } : {}),
     ...(opts.authList ? { authList: opts.authList } : {}),
+    ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
+    ...(opts.accountList ? { accountList: opts.accountList } : {}),
+    ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
     ...(opts.doctor ? { doctor: opts.doctor } : {}),
     ...(opts.runAgent ? { runAgent: opts.runAgent } : {}),
   };

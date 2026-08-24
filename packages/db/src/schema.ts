@@ -341,6 +341,59 @@ export const crawlSnapshots = pgTable(
 ).enableRLS();
 
 // =============================================================================
+// PLATFORM ACCOUNTS  (native account pool — spec milestone 5)
+// =============================================================================
+
+/**
+ * Pool of authenticated per-platform accounts for native extraction from the
+ * ban-heavy platforms (Instagram, LinkedIn, Facebook, X). Deliberately NOT a
+ * widening of `sessions`: that table is unique on (tenant, domain) and holds
+ * exactly one state per domain, while a pool is many-per-platform with
+ * independent health. `storage_state_encrypted` uses the SAME AES-256-GCM +
+ * SESSION_ENC_KEY scheme as sessions (see registry/src/accounts.ts), so its
+ * ciphertext is likewise revoked from the app role by the RLS bootstrap.
+ * `health` is an enum-by-convention: healthy | cooling | banned | unverified.
+ */
+export const platformAccounts = pgTable(
+  "platform_accounts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    platform: text("platform").notNull(),
+    label: text("label").notNull(),
+    storageStateEncrypted: bytea("storage_state_encrypted").notNull(),
+    // Sticky residential exit this account is pinned to (stable for its lifetime).
+    proxyUrl: text("proxy_url"),
+    // healthy | cooling | banned | unverified — an account is unverified until
+    // its first successful use flips it to healthy.
+    health: text("health").notNull().default("unverified"),
+    banCount: integer("ban_count").notNull().default(0),
+    lastOkAt: timestamp("last_ok_at", { withTimezone: true }),
+    cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_platform_accounts_tenant_platform_label").on(
+      table.tenantId,
+      table.platform,
+      table.label,
+    ),
+    // Supports the pool's per-platform selection scan.
+    index("idx_platform_accounts_selection").on(table.tenantId, table.platform, table.health),
+    pgPolicy("hc_platform_accounts", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = current_tenant_id()`,
+      withCheck: sql`tenant_id = current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+// =============================================================================
 // TYPE EXPORTS
 // =============================================================================
 
@@ -360,3 +413,5 @@ export type CapabilityMemoryRow = typeof capabilityMemory.$inferSelect;
 export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;
 export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
+export type PlatformAccountRow = typeof platformAccounts.$inferSelect;
+export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;
