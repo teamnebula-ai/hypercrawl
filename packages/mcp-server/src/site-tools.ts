@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps, type HostThrottle } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -218,19 +218,23 @@ async function finishTracking(
  * Build a robots.txt matcher when respectRobots is set, else undefined. Fetches
  * `${origin}/robots.txt` once; an unreachable robots.txt means no restriction (standard).
  */
-async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilter | undefined> {
+async function buildRobots(deps: SiteToolDeps, a: ScopeArgs, throttle?: HostThrottle): Promise<RobotsFilter | undefined> {
   if (!a.respectRobots) return undefined;
   try {
     const origin = new URL(a.url).origin;
-    const txt = await deps.fetchHtml(`${origin}/robots.txt`, fetchOptsOf(a));
+    const robotsUrl = `${origin}/robots.txt`;
+    if (throttle) await throttle.wait(robotsUrl);
+    const txt = await deps.fetchHtml(robotsUrl, fetchOptsOf(a));
     return parseRobots(txt, "hypercrawl");
   } catch {
     return undefined; // no/failed robots.txt -> allow all
   }
 }
 
-/** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding + robots. */
-function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): TraverseDeps {
+/** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding + robots.
+ *  `throttle` (shared with buildRobots, one per crawl) paces sitemap fetches too — otherwise
+ *  a 25-entry sitemap index would fire unpaced before the polite BFS traversal even starts. */
+function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter, throttle?: HostThrottle): TraverseDeps {
   const fetchOpts = fetchOptsOf(a);
   const scope = {
     ...(a.sameOrigin !== undefined ? { sameOrigin: a.sameOrigin } : {}),
@@ -251,9 +255,6 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       return true;
     }
   };
-  // Per-host politeness (opt-in via HYPERCRAWL_CRAWL_DELAY_MS). One throttle per
-  // crawl so its per-host spacing state is scoped to this traversal.
-  const throttle = crawlThrottleFromEnv();
   return {
     fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
     ...(throttle ? { throttle: (url: string) => throttle.wait(url) } : {}),
@@ -265,7 +266,9 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       const inScope = (u: string): boolean => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0;
       try {
         const origin = new URL(seed).origin;
-        const root = parseSitemap(await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts));
+        const sitemapUrl = `${origin}/sitemap.xml`;
+        if (throttle) await throttle.wait(sitemapUrl);
+        const root = parseSitemap(await deps.fetchHtml(sitemapUrl, fetchOpts));
         const collected = [...root.urls];
         // One level of sitemap-index recursion: a sitemapindex points at child sitemaps
         // rather than pages, so fetch each child and merge its URLs (bounded so a huge
@@ -273,6 +276,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
         const MAX_CHILDREN = 25;
         for (const child of root.sitemaps.slice(0, MAX_CHILDREN)) {
           try {
+            if (throttle) await throttle.wait(child);
             collected.push(...parseSitemap(await deps.fetchHtml(child, fetchOpts)).urls);
           } catch {
             // unreachable child sitemap -> skip
@@ -308,8 +312,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: scopeShape,
     },
     async (a: ScopeArgs) => {
-      const robots = await buildRobots(deps, a);
-      const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
+      // One throttle per crawl (shared by robots.txt, sitemap, and page fetches) so its
+      // per-host spacing state is scoped to this traversal.
+      const throttle = crawlThrottleFromEnv();
+      const robots = await buildRobots(deps, a, throttle);
+      const r = await traverse(a.url, traverseDeps(deps, a, robots, throttle), traverseOpts(a));
       await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
       return {
         content: [
@@ -344,9 +351,12 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     },
     async (a: CrawlArgs) => {
       const host = new URL(a.url).hostname;
-      const robots = await buildRobots(deps, a);
+      // One throttle per crawl (shared by robots.txt, sitemap, and page fetches) so its
+      // per-host spacing state is scoped to this traversal.
+      const throttle = crawlThrottleFromEnv();
+      const robots = await buildRobots(deps, a, throttle);
       if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
-        const out = await crawlData(deps, a, robots);
+        const out = await crawlData(deps, a, robots, throttle);
         await deps.registry.recordRequest(deps.tenantId, host, "ok");
         return { content: [{ type: "text" as const, text: JSON.stringify(out, null, 2) }] };
       }
@@ -357,7 +367,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       // Classification source: managed baseline under track, else the caller's map.
       const baseline = tracking ? tracking.baseline : a.previousHashes;
       const htmlByUrl = new Map<string, string>();
-      const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
+      const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots, throttle), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
       const pages: { url: string; markdown?: string; ok: boolean; error?: string; contentHash?: string; change?: string }[] = r.visited.map(
         (v) => {
@@ -551,13 +561,14 @@ async function crawlData(
   deps: SiteToolDeps,
   a: CrawlArgs,
   robots?: RobotsFilter,
+  throttle?: HostThrottle,
 ): Promise<{ pages: DataPage[]; count: number; stoppedReason: string; removed?: string[]; tracking?: TrackingReport }> {
   const tracking = await beginTracking(deps, a, "data");
   // Classification source: managed baseline under track, else the caller's map.
   const baseline = tracking ? tracking.baseline : a.previousHashes;
   const runAcquire = deps.runAcquire!;
   const fetchOpts = fetchOptsOf(a);
-  const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
+  const r = await traverse(a.url, traverseDeps(deps, a, robots, throttle), traverseOpts(a));
   const crawled = r.visited.filter((v) => v.ok).map((v) => v.url);
   const pages: DataPage[] = [];
   let spentUsd = 0;
