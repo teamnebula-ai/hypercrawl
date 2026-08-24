@@ -150,6 +150,32 @@ message out when `stoppedReason` is `"error"`. The loop used to swallow it, so a
 `{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
 itself.
 
+## Testing
+
+`npm test` runs everything. Two kinds of suite need more than Node:
+
+- **Postgres-backed suites** (registry, sessions, the DB-touching CLI commands) start an
+  ephemeral `postgres:16` via testcontainers. They need a reachable Docker daemon — the
+  harness probes `DOCKER_HOST` and the usual sockets, Colima included — and
+  `describe.skipIf` skips them cleanly where there is none, so a machine without Docker
+  gets a green but *smaller* run. Check the skipped count before reading a pass as coverage.
+- **Real-browser suites** drive the Playwright Chromium the crawler itself uses.
+
+`packages/cli/src/authed-run.test.ts` is the end-to-end one: it runs `auth save` through
+encrypted Postgres, resolves the session through the parent-domain walk, opens a real
+Chromium context, and asserts against a local HTTP origin that decides what to serve by
+reading the `Cookie` header it actually received. Its unauthenticated control asserts the
+sign-in page rather than a thrown error, because a missed session never errors — that
+silence is what made the bug expensive.
+
+It also holds one opt-in case that talks to the real Anthropic API with a deliberately
+invalid key, to prove a dead credential surfaces as a named `401 … authentication_error`
+rather than a bare `"error"`. It is off by default since it needs outbound network:
+
+```bash
+HYPERCRAWL_E2E_LIVE=1 npm test
+```
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
