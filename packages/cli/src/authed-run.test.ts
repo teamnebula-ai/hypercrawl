@@ -124,6 +124,10 @@ describe.skipIf(!RUN)("authed crawl, end to end", () => {
     const tenant = "e2e-authed";
     await saveApexSession(tenant, APEX);
 
+    // Scope to requests from this crawl only — a stray favicon request from a
+    // preceding test's browser context can otherwise land as the last entry.
+    const mark = cookieHeaders.length;
+
     // `m.` is the case that matters: every caller strips a leading `www.` before
     // looking a session up, so www would pass even with an exact-match store.
     // Nothing rescues `m.` but the parent walk.
@@ -137,7 +141,7 @@ describe.skipIf(!RUN)("authed crawl, end to end", () => {
     expect(html).toContain("Your Feed");
     expect(html).not.toContain("Sign in to continue");
     // The origin really received the cookie — not just "a storageState was passed".
-    expect(cookieHeaders.at(-1)).toContain(`${SESSION_COOKIE}=${SESSION_TOKEN}`);
+    expect(cookieHeaders.slice(mark).at(-1)).toContain(`${SESSION_COOKIE}=${SESSION_TOKEN}`);
   }, 60_000);
 
   it("still serves it to the reported www host", async () => {
@@ -154,6 +158,7 @@ describe.skipIf(!RUN)("authed crawl, end to end", () => {
   it("without a session the same crawl quietly returns the sign-in page", async () => {
     // The negative control, and the exact symptom the bug produced: a 200, no
     // error, and content that looks like an expired login.
+    const mark = cookieHeaders.length;
     const html = await crawlCmd(
       { HYPERCRAWL_TENANT_ID: "e2e-unauthed" },
       `http://m.${APEX}:${port}/feed`,
@@ -162,7 +167,7 @@ describe.skipIf(!RUN)("authed crawl, end to end", () => {
     );
     expect(html).toContain("Sign in to continue");
     expect(html).not.toContain("Your Feed");
-    expect(cookieHeaders.at(-1) ?? "").not.toContain(SESSION_COOKIE);
+    expect(cookieHeaders.slice(mark).at(-1) ?? "").not.toContain(SESSION_COOKIE);
   }, 60_000);
 });
 
