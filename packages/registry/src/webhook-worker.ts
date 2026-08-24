@@ -8,6 +8,7 @@
 
 import type { WebhookStore, PendingDelivery } from "./webhooks.js";
 import { sign, nextAttemptAt } from "./webhook-delivery.js";
+import { assertSafeWebhookUrl } from "./webhook-url-guard.js";
 
 /** Minimal fetch shape — the real global fetch satisfies it. */
 export type DeliveryFetch = (
@@ -61,6 +62,10 @@ export class WebhookWorker {
       const body = buildPayload(delivery, now);
       let status: number | undefined;
       try {
+        // Re-validated at delivery time (not just at creation) since DNS can
+        // rebind a hostname from a public address to an internal one between
+        // when the webhook was registered and when it's actually delivered.
+        await assertSafeWebhookUrl(delivery.url);
         const res = await this.fetch(delivery.url, {
           method: "POST",
           headers: {
