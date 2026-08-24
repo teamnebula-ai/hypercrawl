@@ -562,6 +562,19 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // reuse `contexts()[0]` and never create one.
   const cdpUrl = resolveCdpUrl(opts.cdpUrl);
   if (cdpUrl && !opts.browser) {
+    // A CDP-attached browser drives its OWN already-signed-in context (see below) — a
+    // caller-supplied storageState has nowhere to go and would be silently dropped,
+    // downgrading what the caller believes is an authed crawl to an anonymous one.
+    // Fail loudly instead, matching SessionUnavailableError's "never silently downgrade"
+    // rule (packages/cli/src/secrets.ts).
+    if (opts.storageState) {
+      throw new Error(
+        "withDrivablePage: both cdpUrl and storageState were provided. storageState is " +
+          "ignored when attaching to a running browser over CDP — the attached browser's " +
+          "own signed-in context is used instead. Drop storageState, or unset cdpUrl / " +
+          "HYPERCRAWL_BROWSER_CDP to launch a fresh browser seeded with that session.",
+      );
+    }
     const attach = opts.browserFactory ?? attachBrowser;
     const browser = await attach(cdpUrl);
     const contexts = browser.contexts();
