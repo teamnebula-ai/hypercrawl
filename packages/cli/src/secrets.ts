@@ -37,8 +37,8 @@ const NOT_FOUND = 5;
  * downgrading an authed crawl to an anonymous one.
  */
 export class SessionUnavailableError extends Error {
-  constructor(domain: string) {
-    super("secret_unavailable: session/" + domain);
+  constructor(domain: string, detail?: string) {
+    super("secret_unavailable: session/" + domain + (detail ? ` — ${detail}` : ""));
     this.name = "SessionUnavailableError";
   }
 }
@@ -136,7 +136,8 @@ export async function pushSession(
       payload = await readFile(join(cfg.dataDir, "sessions", `${domain}.json`));
     } catch {
       throw new SessionUnavailableError(
-        `no saved session for ${domain}. Run \`hypercrawl auth save ${domain}\` first ` +
+        domain,
+        `Run \`hypercrawl auth save ${domain}\` first ` +
           `(add --from-browser <name> to read it from a local browser profile).`,
       );
     }

@@ -147,6 +147,15 @@ export interface InitScriptTarget {
   addInitScript(script: string): Promise<void> | void;
 }
 
+// Contexts that already got these init scripts registered. A CDP-attached browser
+// reuses its existing default context across repeated `withDrivablePage` calls (it's
+// the person's real profile, never closed) — re-registering the same
+// `Object.defineProperty` scripts on it throws `TypeError: Cannot redefine property`
+// on every subsequent page, including tabs the person opens themselves. Freshly
+// created contexts are new objects each time, so this is a no-op for them.
+const stealthAppliedTargets = new WeakSet<InitScriptTarget>();
+const evalShimAppliedTargets = new WeakSet<InitScriptTarget>();
+
 /**
  * Define a no-op esbuild `__name` helper in page context. Functions passed to
  * page.evaluate are rewritten by esbuild/tsx with `__name(fn,"fn")` refs that don't exist
@@ -157,7 +166,9 @@ export interface InitScriptTarget {
  */
 export async function applyEvalShim(target: InitScriptTarget | undefined): Promise<void> {
   if (!target || typeof target.addInitScript !== "function") return;
+  if (evalShimAppliedTargets.has(target)) return;
   await target.addInitScript("globalThis.__name=globalThis.__name||function(f){return f};");
+  evalShimAppliedTargets.add(target);
 }
 
 /**
@@ -186,10 +197,12 @@ export async function applyStealth(
 ): Promise<number> {
   if (!stealthEnabled(option, env)) return 0;
   if (!target || typeof target.addInitScript !== "function") return 0;
+  if (stealthAppliedTargets.has(target)) return 0;
   let n = 0;
   for (const script of STEALTH_SCRIPTS) {
     await target.addInitScript(script);
     n++;
   }
+  stealthAppliedTargets.add(target);
   return n;
 }
