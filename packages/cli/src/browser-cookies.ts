@@ -116,8 +116,21 @@ export function encryptionKey(spec: BrowserSpec, plat = platform(), readPassword
     }
     return pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
   }
+  if (plat === "win32") {
+    // Windows encrypts cookies with DPAPI, not a password-derived AES key.
+    // Falling through to the Linux "peanuts" constant here would decrypt to
+    // garbage without ever raising an error, so refuse outright instead.
+    throw new Error(
+      `${spec.label} cookie decryption is not implemented for Windows yet (Windows uses DPAPI, not a ` +
+        `keychain-derived key). --from-browser is only supported on macOS and headless Linux for now.`,
+    );
+  }
   // Linux. A desktop keyring would give a per-install password; without one
   // Chromium falls back to this constant, which is the common server case.
+  // A desktop session running gnome-keyring/kwallet uses a different password
+  // we don't read here, so this key would be wrong for it too — that case is
+  // caught by the decrypted-value shape check in readBrowserCookies below,
+  // since we can't reliably detect a running keyring from here.
   return pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
 }
 
@@ -160,6 +173,24 @@ export function stripDomainHash(plain: Buffer): Buffer {
   const head = plain.subarray(0, 32);
   const printable = head.every((b) => b >= 0x20 && b < 0x7f);
   return printable ? plain : plain.subarray(32);
+}
+
+/**
+ * Does a decrypted cookie value look like a real one?
+ *
+ * RFC 6265 cookie values are printable US-ASCII. A decrypt with the wrong key
+ * (e.g. the "peanuts" fallback against a profile actually encrypted with a
+ * desktop keyring password) produces effectively-random bytes, which fail
+ * this check almost immediately. This is the same heuristic `stripDomainHash`
+ * uses to tell a hash from a value.
+ */
+export function looksLikeRealCookieValue(value: string): boolean {
+  if (value.length === 0) return true;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
 }
 
 /**
@@ -280,6 +311,20 @@ export function readBrowserCookies(browserId: string, domain: string, opts: Read
     throw new Error(
       `dropped every httpOnly cookie for ${domain}. Those carry the login, so the saved session would be ` +
         `logged out. This is a bug in the importer, not in your profile.`,
+    );
+  }
+
+  // is_httponly above is copied straight off the SQLite row, so it can't
+  // catch a wrong encryption key — the row still says "httpOnly" even when
+  // the *value* decrypted to garbage. Validate the decrypted bytes too,
+  // otherwise a bad key (e.g. a Linux desktop keyring this importer can't
+  // read) silently hands back a session with an unusable li_at.
+  const garbled = cookies.filter((c) => !looksLikeRealCookieValue(c.value));
+  if (garbled.length > 0) {
+    throw new Error(
+      `decrypted ${garbled.length} cookie value(s) for ${domain} into unreadable binary data, which means ` +
+        `the encryption key used for ${spec.label} on this machine was wrong. This is usually a desktop ` +
+        `keyring (gnome-keyring/kwallet) this importer doesn't read from yet, not a problem with your login.`,
     );
   }
   return cookies;
