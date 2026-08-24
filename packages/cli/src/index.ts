@@ -371,6 +371,13 @@ async function main(): Promise<void> {
         });
         return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
+      // Per-request tenant env for the CLI session/account helpers below: they
+      // resolve tenant as env.HYPERCRAWL_TENANT_ID || "local", so overlay the
+      // request tenant (when one is active) at call time.
+      const tenantEnv = (): NodeJS.ProcessEnv => {
+        const t = currentTenant();
+        return t ? { ...process.env, HYPERCRAWL_TENANT_ID: t } : process.env;
+      };
       // Shared base wiring (registry + generate gated on the key) comes from
       // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
       // fetcher above and adds a bridge-backed cookie source.
@@ -384,12 +391,19 @@ async function main(): Promise<void> {
         // The session store lives here in the CLI; mcp-server takes these as
         // injected deps because it cannot import from this package (the CLI
         // depends on mcp-server, so the import would be a cycle).
-        authSave: (domain: string) => authSave(process.env, domain),
-        authList: () => authList(process.env),
-        accountSave: (input) => accountSave(process.env, input),
-        accountList: () => accountList(process.env),
+        //
+        // These helpers resolve their tenant from env.HYPERCRAWL_TENANT_ID, but
+        // under HTTP transport each request runs inside runWithTenant with the
+        // tenant from its API key. Thread that request tenant into the env at
+        // call time so writes/reads hit the same partition every other handler
+        // (deps.tenantId, resolveAuthedSession above) resolves to — otherwise
+        // MCP enrollments all collapse into the process-default tenant.
+        authSave: (domain: string) => authSave(tenantEnv(), domain),
+        authList: () => authList(tenantEnv()),
+        accountSave: (input) => accountSave(tenantEnv(), input),
+        accountList: () => accountList(tenantEnv()),
         accountVerify: (input) =>
-          verifyAccount(process.env, {
+          verifyAccount(tenantEnv(), {
             ...input,
             probe: (p) => probeAccount(process.env, p.platform, p.storageState, p.proxyUrl),
           }),
