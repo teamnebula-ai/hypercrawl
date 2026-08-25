@@ -87,3 +87,65 @@ describe("createHermesClient", () => {
     await expect(client.complete("prompt")).rejects.toThrow(/missing text/);
   });
 });
+
+describe("createHermesClient — API shapes", () => {
+  const reply = (body: unknown, ok = true, status = 200) =>
+    (async () =>
+      ({
+        ok,
+        status,
+        json: async () => body,
+        text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
+      }) as unknown as Response) as unknown as typeof fetch;
+
+  it("posts /llm/generate and reads .text on the native shape", async () => {
+    let seen = "";
+    const c = createHermesClient({
+      baseUrl: "http://h.local",
+      fetchImpl: (async (u: string) => {
+        seen = String(u);
+        return { ok: true, status: 200, json: async () => ({ text: "out" }), text: async () => "" } as unknown as Response;
+      }) as unknown as typeof fetch,
+    });
+    expect(await c.complete("p")).toBe("out");
+    expect(seen).toBe("http://h.local/llm/generate");
+  });
+
+  it("posts /v1/chat/completions and reads the choice on the openai shape", async () => {
+    let seen = "";
+    let body = "";
+    const c = createHermesClient({
+      baseUrl: "http://h.local/",
+      model: "r2h-hermes",
+      apiShape: "openai",
+      fetchImpl: (async (u: string, init: RequestInit) => {
+        seen = String(u);
+        body = String(init.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: "out" } }] }),
+          text: async () => "",
+        } as unknown as Response;
+      }) as unknown as typeof fetch,
+    });
+    expect(await c.complete("p")).toBe("out");
+    expect(seen).toBe("http://h.local/v1/chat/completions");
+    expect(JSON.parse(body).messages[0]).toEqual({ role: "user", content: "p" });
+    expect(JSON.parse(body).model).toBe("r2h-hermes");
+  });
+
+  it("suggests the openai shape when a native call 404s", async () => {
+    const c = createHermesClient({ baseUrl: "http://h.local", fetchImpl: reply("nope", false, 404) });
+    await expect(c.complete("p")).rejects.toThrow(/HERMES_LLM_API=openai/);
+  });
+
+  it("does not suggest it when already on the openai shape", async () => {
+    const c = createHermesClient({
+      baseUrl: "http://h.local",
+      apiShape: "openai",
+      fetchImpl: reply("nope", false, 404),
+    });
+    await expect(c.complete("p")).rejects.not.toThrow(/HERMES_LLM_API=openai/);
+  });
+});

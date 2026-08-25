@@ -156,7 +156,18 @@ MCP server and silently dropped by `hypercrawl agent` — the CLI went to Anthro
 config said, and with no key that is an error on the first step. Both paths go through the seam
 now, and `--model` overrides the provider's default on either.
 
-Still Anthropic-only: the **vision driver**, deliberately, per the note in `provider.ts`.
+Toolgen (`hypercrawl generate`) goes through the same seam and the same `HERMES_LLM_API`
+switch. `generateCmd` had the identical bypass the agent did — it built an Anthropic client
+directly, so a Hermes-configured project was told to set `ANTHROPIC_API_KEY`, advice that was
+wrong for its own configuration.
+
+**Anthropic is still required for one thing: the vision driver.** That is not a wiring gap. The
+vision loop drives Anthropic's Computer Use beta — tool type `computer_20250124`, the
+`computer-use-2025-01-24` beta header, `client.beta.messages.create`, and only on the Claude
+models that support it. It is a proprietary tool protocol rather than generic vision, so pointing
+it at another provider means reimplementing the loop, not changing a base URL. `hypercrawl_agent`
+with `driver: "dom"` (the default) and `hypercrawl generate` both run fully on Hermes;
+`driver: "vision"` does not.
 
 ## Deploy to GCP
 

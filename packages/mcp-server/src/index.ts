@@ -1029,7 +1029,8 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [
             {
               type: "text" as const,
-              text: "Tool generation is not configured (set ANTHROPIC_API_KEY and pass a `generate` dep).",
+              text: "Tool generation is not configured: set ANTHROPIC_API_KEY, or "
+                + "HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, and pass a `generate` dep.",
             },
           ],
         };

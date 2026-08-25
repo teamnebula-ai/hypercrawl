@@ -24,6 +24,7 @@ export function resolveToolgenClient(env: Env): LlmClient | undefined {
       baseUrl: env.HERMES_LLM_URL,
       token: env.HERMES_LLM_TOKEN,
       model: env.HERMES_LLM_MODEL,
+      apiShape: env.HERMES_LLM_API === "openai" ? "openai" : "native",
     });
   }
   if (env.ANTHROPIC_API_KEY) {

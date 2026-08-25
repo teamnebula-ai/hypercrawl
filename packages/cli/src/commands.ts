@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
-import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
+import { generateTemplate, type LlmClient, resolveToolgenClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import {
   ALL_TOOL_TYPES,
@@ -239,9 +239,16 @@ export interface GenerateOpts {
 
 export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}): Promise<string> {
   const cfg = loadConfig(env);
-  const llm = opts.llm ?? (cfg.hasAnthropicKey && env.ANTHROPIC_API_KEY ? createAnthropicClient(env.ANTHROPIC_API_KEY) : null);
+  // Same seam the agent uses. This hardcoded Anthropic, so a project configured
+  // for Hermes was told to set ANTHROPIC_API_KEY — advice that was wrong for
+  // its own configuration, and the reason the message below now names both.
+  const llm = opts.llm ?? resolveToolgenClient(env) ?? null;
   if (!llm) {
-    return "Cannot generate tools: ANTHROPIC_API_KEY is not set. Set it in your environment and retry.";
+    return (
+      "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, or " +
+      "set HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL (and " +
+      "HERMES_LLM_API=openai for an OpenAI-shaped Hermes), then retry."
+    );
   }
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const html = await fetchHtml(url);
