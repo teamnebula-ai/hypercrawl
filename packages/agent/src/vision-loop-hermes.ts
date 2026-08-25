@@ -79,6 +79,18 @@ export interface HermesVisionLoopConfig extends VisionLoopConfig {
    * a flat-cost local run, so a clock is the second real bound here.
    */
   timeoutMs?: number;
+  /**
+   * How long to let the page settle after navigating, before the first
+   * screenshot. Default 2s.
+   *
+   * Heavy apps need far more than that: an authenticated facebook.com serves a
+   * splash screen for about THIRTY-FIVE seconds in a headless browser before
+   * painting anything, while its DOM already contains a feed and a composer.
+   * The model reads that splash correctly and answers `wait`, but at a couple
+   * of seconds per turn it exhausts maxSteps before the page arrives — a
+   * budget spent watching a logo. Raise this for such a target instead.
+   */
+  settleMs?: number;
 }
 
 /** Pixels per scroll "click", matching vision-driver's own conversion. */
@@ -313,6 +325,11 @@ export async function runHermesVisionLoop(
       sawNavigationTrouble = true;
     }
 
+    // Let a slow app paint before the first screenshot, so the model is not
+    // asked to act on a splash screen.
+    const settleMs = config.settleMs ?? 2000;
+    if (settleMs > 0) await sleep(settleMs);
+
     // What happened last turn, fed back as text. The screenshot shows the
     // result but not the intent, and a model that cannot see its own last
     // action repeats it — the failure the DOM shim hits as max_steps.
@@ -415,6 +432,12 @@ export async function runHermesVisionLoop(
     await close();
   }
 }
+
+/** Injectable delay, so tests never wait in real time. */
+const sleep = (ms: number): Promise<void> =>
+  new Promise((r) => {
+    setTimeout(r, ms);
+  });
 
 /** One-line description of a dispatched action, for the next turn's context. */
 function describe(a: ComputerAction): string {

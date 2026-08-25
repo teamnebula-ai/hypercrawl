@@ -150,6 +150,8 @@ const base = (over: Record<string, unknown> = {}) => ({
   maxSteps: 5,
   maxUsd: 1,
   display: { width: 1280, height: 900 },
+  // No real sleeping in unit tests. The settle is covered by its own case.
+  settleMs: 0,
   ...over,
 });
 
@@ -296,5 +298,32 @@ describe("runHermesVisionLoop — a slow first navigation", () => {
       visionTransport: scriptedTransport(['{"action":"done","why":"ok"}']),
     } as never);
     expect(r.finalText).not.toMatch(/did not finish loading/);
+  });
+});
+
+describe("runHermesVisionLoop — settling before the first screenshot", () => {
+  it("waits the configured settle, so the model is not shown a splash screen", async () => {
+    // An authenticated facebook.com serves a splash for ~35s headless while its
+    // DOM already holds a feed and a composer. Without a settle the model reads
+    // the splash, answers `wait`, and spends the step budget watching a logo.
+    const { page } = fakePage();
+    const started = Date.now();
+    await runHermesVisionLoop({
+      ...base({ settleMs: 250 }),
+      page: page as never,
+      visionTransport: scriptedTransport(['{"action":"done","why":"ok"}']),
+    } as never);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(240);
+  });
+
+  it("does not wait when the settle is zero", async () => {
+    const { page } = fakePage();
+    const started = Date.now();
+    await runHermesVisionLoop({
+      ...base({ settleMs: 0 }),
+      page: page as never,
+      visionTransport: scriptedTransport(['{"action":"done","why":"ok"}']),
+    } as never);
+    expect(Date.now() - started).toBeLessThan(200);
   });
 });
