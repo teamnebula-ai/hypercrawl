@@ -161,14 +161,40 @@ switch. `generateCmd` had the identical bypass the agent did — it built an Ant
 directly, so a Hermes-configured project was told to set `ANTHROPIC_API_KEY`, advice that was
 wrong for its own configuration.
 
-**Anthropic is still required for one thing: the vision driver.** That is not a wiring gap. The
-vision loop drives Anthropic's Computer Use beta — tool type `computer_20250124`, the
-`computer-use-2025-01-24` beta header, `client.beta.messages.create`, and only on the Claude
-models that support it. It is a proprietary tool protocol rather than generic vision, so pointing
-it at another provider means reimplementing the loop, not changing a base URL. `hypercrawl_agent`
-with `driver: "dom"` (the default) and `hypercrawl generate` both run fully on Hermes;
-`driver: "vision"` does not, and now says so before it launches a browser rather than
-throwing an SDK error at the first call.
+**The vision driver runs on Hermes too.** Anthropic's Computer Use beta is a proprietary tool
+protocol — tool type `computer_20250124`, a beta header, and only the Claude models that support
+it — so it could not simply be repointed. `vision-loop-hermes.ts` is a second loop instead:
+screenshot in, one JSON action out, dispatched through the *same* `VisionDriver` and the same
+`openVisionPage` viewport pin the Anthropic loop uses. Only the prompt, the parser and the loop
+are new.
+
+`HYPERCRAWL_LLM_PROVIDER=hermes` with `HERMES_LLM_URL` routes `driver: "vision"` to it. Anyone
+with an Anthropic key keeps Computer Use, unchanged.
+
+The action vocabulary is seven verbs — click, double_click, type, key, scroll, wait, done —
+against Computer Use's dozen. A small model asked for the wider surface picks wrong verbs, and
+nothing omitted is needed to fill in a form and submit it. `done` is the only terminator, for the
+same reason the DOM shim needs `finish`: without one the loop spins to `max_steps` and returns
+nothing.
+
+**Measured before it was written**, against r2h-hermes at 1280x900 on a real page: asked for the
+centre of elements named by their visible text, 5 of 6 landed inside the target's bounding box,
+median error 6px, stable to ±1–2px across repeats. The one miss was a visually-hidden skip-link at
+`x=-9909`, which was not on screen to point at. Asked for a next *action* given a goal, it chose
+the right verb and a usable coordinate on all four goals tried, including `done` when told there
+was nothing left to do.
+
+**Measured after**, end to end with no Anthropic credential present: given "navigate to the
+Contact page", it clicked the nav link, re-screenshotted, recognised it had arrived and stopped —
+2 steps, `finalUrl` the contact page. Given "click the Your name field and type Priya Sharma", it
+clicked the field, typed, and stopped; reading the DOM back afterwards showed
+`{"name":"name","value":"Priya Sharma"}`. That last check matters more than the transcript: a
+vision driver that types into nothing looks successful in a transcript and did nothing.
+
+This is not a claim of parity with Computer Use. Those pages are simple and static; a virtualised,
+overlay-heavy application UI is a harder visual problem, and the Anthropic loop remains the
+stronger driver where a key exists. `usdSpent` is always 0 on the Hermes path, so `maxUsd` cannot
+end a run — `maxSteps` and the wall clock are what bound it.
 
 ## Deploy to GCP
 
