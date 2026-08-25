@@ -497,6 +497,21 @@ async function openVisionPage(
  *      Re-send the transcript. Loop until `end_turn` or a maxSteps/maxUsd guard trips.
  */
 export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoopResult> {
+  // Fail before opening a browser, and say what is missing. The vision loop is
+  // the one path that still requires Anthropic — it drives the Computer Use
+  // beta, which no other provider implements — so on a Hermes-configured
+  // install there is legitimately no ANTHROPIC_API_KEY, and the SDK would
+  // otherwise fall through to an unset env var and throw at first call, after
+  // a Chromium had already been launched. som-rung-real guards this; this did
+  // not.
+  if (!config.transport && !config.apiKey) {
+    throw new Error(
+      "vision driver: ANTHROPIC_API_KEY is required. It drives Anthropic's " +
+        "Computer Use beta, so unlike the DOM agent and toolgen it cannot run " +
+        "on Hermes. Set ANTHROPIC_API_KEY, or use driver: \"dom\".",
+    );
+  }
+
   const model = config.model ?? DEFAULT_MODEL;
   const maxTokens = config.maxTokens ?? DEFAULT_MAX_TOKENS;
   const display = {

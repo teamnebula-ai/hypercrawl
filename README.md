@@ -167,7 +167,8 @@ vision loop drives Anthropic's Computer Use beta — tool type `computer_2025012
 models that support it. It is a proprietary tool protocol rather than generic vision, so pointing
 it at another provider means reimplementing the loop, not changing a base URL. `hypercrawl_agent`
 with `driver: "dom"` (the default) and `hypercrawl generate` both run fully on Hermes;
-`driver: "vision"` does not.
+`driver: "vision"` does not, and now says so before it launches a browser rather than
+throwing an SDK error at the first call.
 
 ## Deploy to GCP
 
