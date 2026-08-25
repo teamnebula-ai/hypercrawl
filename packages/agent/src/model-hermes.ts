@@ -43,8 +43,14 @@ export type HermesTransport = (body: {
 }) => Promise<string>;
 
 export interface CreateHermesAgentModelOptions {
-  /** Base URL of the Hermes gateway (default transport POSTs `${baseUrl}/llm/generate`). */
+  /** Base URL of the Hermes gateway. The path depends on `apiShape`. */
   baseUrl: string;
+  /**
+   * Which HTTP shape this Hermes speaks. Defaults to "native"
+   * (`POST /llm/generate`); "openai" targets `POST /v1/chat/completions`,
+   * which is the only API R2H OS's Hermes exposes.
+   */
+  apiShape?: HermesApiShape;
   /** Optional bearer token; sent as `Authorization: Bearer <token>` when present. */
   token?: string;
   /** Model id forwarded to the gateway (Hermes is flat-cost/OAuth). */
@@ -58,25 +64,81 @@ export interface CreateHermesAgentModelOptions {
 const DEFAULT_MAX_TOKENS = 4096;
 
 /**
- * Build the default HTTP transport: POST the rendered request to
- * `${baseUrl}/llm/generate` (Bearer token when present) and return `json.text`.
+ * Which HTTP shape a Hermes speaks.
+ *
+ * "native" is Hermes's own `POST /llm/generate` taking `{system, prompt}` and
+ * answering `{text}`. "openai" is the OpenAI-compatible
+ * `POST /v1/chat/completions` taking a `messages` array and answering
+ * `{choices:[{message:{content}}]}`.
+ *
+ * Both exist in the wild. R2H OS serves its Hermes through the OpenAI-shaped
+ * API only: `/llm/generate` there is a 404, so an agent pointed at it produced
+ * an empty completion on every step and the run died with no explanation.
+ * Default stays "native" so nothing that works today changes.
+ */
+export type HermesApiShape = "native" | "openai";
+
+/**
+ * Build the default HTTP transport for the given API shape, with the Bearer
+ * token when one is present.
+ *
+ * A non-2xx THROWS. It used to read the body regardless and return `""` for
+ * anything it could not find text in, so a 404 from the wrong path, a 401 from
+ * a stale token and a genuinely empty completion were the same event: an empty
+ * string, an unparseable action, and a run that stopped with no reason. The
+ * status and a slice of the body are worth more than a tidy fallback.
  */
 function makeHttpTransport(
   baseUrl: string,
   token: string | undefined,
   maxTokens: number,
+  shape: HermesApiShape = "native",
 ): HermesTransport {
+  const root = baseUrl.replace(/\/+$/, "");
   return async (body) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token) {
       headers.authorization = `Bearer ${token}`;
     }
-    const res = await fetch(`${baseUrl}/llm/generate`, {
+
+    const url =
+      shape === "openai" ? `${root}/v1/chat/completions` : `${root}/llm/generate`;
+    const payload =
+      shape === "openai"
+        ? {
+            model: body.model,
+            messages: [
+              ...(body.system ? [{ role: "system", content: body.system }] : []),
+              { role: "user", content: body.prompt },
+            ],
+            max_tokens: maxTokens,
+          }
+        : { ...body, maxTokens };
+
+    const res = await fetch(url, {
       method: "POST",
       headers,
-      body: JSON.stringify({ ...body, maxTokens }),
+      body: JSON.stringify(payload),
     });
-    const json = (await res.json()) as { text?: unknown };
+
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => "")).slice(0, 200);
+      throw new Error(
+        `hermes ${res.status} from ${url}${detail ? `: ${detail}` : ""}` +
+          (res.status === 404 && shape === "native"
+            ? ' — this Hermes may speak the OpenAI shape; set HERMES_LLM_API=openai'
+            : ""),
+      );
+    }
+
+    const json = (await res.json()) as {
+      text?: unknown;
+      choices?: Array<{ message?: { content?: unknown } }>;
+    };
+    if (shape === "openai") {
+      const content = json.choices?.[0]?.message?.content;
+      return typeof content === "string" ? content : "";
+    }
     return typeof json.text === "string" ? json.text : "";
   };
 }
@@ -235,7 +297,8 @@ export function createHermesAgentModel(
 ): AgentModel {
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   const transport: HermesTransport =
-    opts.transport ?? makeHttpTransport(opts.baseUrl, opts.token, maxTokens);
+    opts.transport ??
+    makeHttpTransport(opts.baseUrl, opts.token, maxTokens, opts.apiShape ?? "native");
 
   // Deterministic synthetic tool-call ids: hc-1, hc-2, ... closed over this
   // model instance (no Math.random / Date, so ids are reproducible in tests).

@@ -18,6 +18,7 @@ import {
   type GuardConfig,
   type PageDriver,
   type ToolType,
+  resolveAgentModel,
 } from "@hypercrawl/agent";
 import type { Page as PuppeteerPage } from "puppeteer";
 type Env = Record<string, string | undefined>;
@@ -181,10 +182,13 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
 
   const guard: Guard = opts.buildGuard?.(guardConfig) ?? createGuard(guardConfig);
 
+  // Route through the provider seam rather than hardcoding Anthropic. This
+  // bypassed resolveAgentModel entirely, so HYPERCRAWL_LLM_PROVIDER=hermes was
+  // honoured by the MCP server and silently ignored by `hypercrawl agent` — the
+  // CLI went to Anthropic whatever the config said, and with no key that is an
+  // error on the first step.
   const model: AgentModel =
-    typeof opts.model === "object"
-      ? opts.model
-      : createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model });
+    typeof opts.model === "object" ? opts.model : resolveAgentModel(env, opts.model);
 
   // Driver: injected fake in tests; otherwise launch a real, session-seeded
   // Playwright page and tear it down after the run.

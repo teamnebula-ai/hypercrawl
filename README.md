@@ -135,6 +135,29 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+## Which model drives the agent
+
+`HYPERCRAWL_LLM_PROVIDER` picks it: `anthropic` (default), or `hermes`/`auto` when
+`HERMES_LLM_URL` is set. Hermes has no native tool-calling, so the multi-turn loop is emulated
+with a ReAct-over-text shim (see `model-hermes.ts`).
+
+**Two Hermes HTTP shapes exist, and the wrong one fails silently.** `HERMES_LLM_API=openai`
+targets `POST /v1/chat/completions`; anything else keeps Hermes's native `POST /llm/generate`.
+R2H OS serves its Hermes through the OpenAI-compatible API *only* — `/llm/generate` there is a
+404. The transport used to read the body whatever the status and return `""` when it found no
+text, so that 404, a 401 from a stale token, and a genuinely empty completion were the same
+event: an empty string, an unparseable action, and a run that stopped with no reason. A non-2xx
+now throws with the status and a slice of the body, and a 404 on the native shape says to try
+`HERMES_LLM_API=openai`.
+
+**The CLI used to ignore all of this.** `agentCmd` constructed an Anthropic model directly
+instead of calling `resolveAgentModel`, so `HYPERCRAWL_LLM_PROVIDER=hermes` was honoured by the
+MCP server and silently dropped by `hypercrawl agent` — the CLI went to Anthropic whatever the
+config said, and with no key that is an error on the first step. Both paths go through the seam
+now, and `--model` overrides the provider's default on either.
+
+Still Anthropic-only: the **vision driver**, deliberately, per the note in `provider.ts`.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy

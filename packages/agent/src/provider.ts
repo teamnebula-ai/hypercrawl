@@ -18,7 +18,7 @@ import { createHermesAgentModel } from "./model-hermes.js";
 
 type Env = Record<string, string | undefined>;
 
-export function resolveAgentModel(env: Env): AgentModel {
+export function resolveAgentModel(env: Env, modelId?: string): AgentModel {
   const raw = env.HYPERCRAWL_LLM_PROVIDER;
   // Unknown values (a typo, "claude", "") fall back to the documented default.
   const provider = raw === "hermes" || raw === "auto" ? raw : "anthropic";
@@ -27,8 +27,17 @@ export function resolveAgentModel(env: Env): AgentModel {
     return createHermesAgentModel({
       baseUrl: env.HERMES_LLM_URL,
       token: env.HERMES_LLM_TOKEN,
-      model: env.HERMES_LLM_MODEL,
+      // An explicit --model wins over HERMES_LLM_MODEL, matching the Anthropic
+      // path where the flag has always overridden the default.
+      model: modelId ?? env.HERMES_LLM_MODEL,
+      // HERMES_LLM_API=openai for a Hermes that only serves the
+      // OpenAI-compatible API, as R2H OS's does. Anything else keeps the
+      // native /llm/generate shape.
+      apiShape: env.HERMES_LLM_API === "openai" ? "openai" : "native",
     });
   }
-  return createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY });
+  return createAnthropicAgentModel({
+    apiKey: env.ANTHROPIC_API_KEY,
+    ...(modelId ? { model: modelId } : {}),
+  });
 }

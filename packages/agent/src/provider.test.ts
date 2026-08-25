@@ -47,3 +47,76 @@ describe("resolveAgentModel", () => {
     expect(typeof m.step).toBe("function");
   });
 });
+
+describe("resolveAgentModel — openai-shaped Hermes and model override", () => {
+  it("honours HERMES_LLM_API=openai", async () => {
+    const seen: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      seen.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: '{"tool":"finish","input":{"data":1}}' } }] }),
+        text: async () => "",
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    try {
+      const m = resolveAgentModel({
+        HYPERCRAWL_LLM_PROVIDER: "hermes",
+        HERMES_LLM_URL: "http://h.local",
+        HERMES_LLM_API: "openai",
+        HERMES_LLM_MODEL: "r2h-hermes",
+      });
+      await m.step([{ role: "user", content: [{ type: "text", text: "x" }] }] as never, []);
+      expect(seen[0]).toBe("http://h.local/v1/chat/completions");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("keeps the native shape when HERMES_LLM_API is unset or anything else", async () => {
+    const seen: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      seen.push(String(url));
+      return { ok: true, status: 200, json: async () => ({ text: "{}" }), text: async () => "" } as unknown as Response;
+    }) as unknown as typeof fetch;
+    try {
+      for (const api of [undefined, "native", "typo"]) {
+        const m = resolveAgentModel({
+          HYPERCRAWL_LLM_PROVIDER: "hermes",
+          HERMES_LLM_URL: "http://h.local",
+          ...(api ? { HERMES_LLM_API: api } : {}),
+        });
+        await m.step([{ role: "user", content: [{ type: "text", text: "x" }] }] as never, []);
+      }
+      expect(seen).toEqual([
+        "http://h.local/llm/generate",
+        "http://h.local/llm/generate",
+        "http://h.local/llm/generate",
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("lets an explicit model id override HERMES_LLM_MODEL", async () => {
+    const bodies: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      bodies.push(String(init.body));
+      return { ok: true, status: 200, json: async () => ({ text: "{}" }), text: async () => "" } as unknown as Response;
+    }) as unknown as typeof fetch;
+    try {
+      const m = resolveAgentModel(
+        { HYPERCRAWL_LLM_PROVIDER: "hermes", HERMES_LLM_URL: "http://h.local", HERMES_LLM_MODEL: "from-env" },
+        "from-flag",
+      );
+      await m.step([{ role: "user", content: [{ type: "text", text: "x" }] }] as never, []);
+      expect(JSON.parse(bodies[0]!).model).toBe("from-flag");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
