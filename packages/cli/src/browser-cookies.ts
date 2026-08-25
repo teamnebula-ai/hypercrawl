@@ -129,17 +129,32 @@ export function encryptionKey(spec: BrowserSpec, plat = platform(), readPassword
  * the real value. We detect that rather than guessing from a version number,
  * because the version that changed differs across the forks in BROWSERS.
  */
-export function decryptValue(encrypted: Buffer, key: Buffer): string {
+export function decryptValue(encrypted: Buffer | Uint8Array, key: Buffer): string {
   if (encrypted.length === 0) return "";
-  const prefix = encrypted.subarray(0, 3).toString("latin1");
+  // node:sqlite hands BLOBs back as Uint8Array, not Buffer, and the two disagree
+  // about toString: Buffer honours an encoding, Uint8Array ignores the argument
+  // and joins the bytes with commas. So `subarray(0,3).toString("latin1")` on a
+  // real row returned "118,49,48" instead of "v10", the prefix check missed,
+  // and every value fell through the not-encrypted branch to another
+  // comma-joined byte string.
+  //
+  // The result looked like a cookie jar and was not one: 36 cookies, correct
+  // names, correct domains, every value the raw AES-GCM blob rendered as
+  // decimals. LinkedIn answered a session like that with an empty document —
+  // 3 nodes, no text, no redirect to login — which reads as bot detection
+  // rather than as a corrupt cookie, and Facebook simply showed a login form.
+  // Coerce once, here, so neither the prefix check nor the fallback can see a
+  // Uint8Array again.
+  const buf = Buffer.isBuffer(encrypted) ? encrypted : Buffer.from(encrypted);
+  const prefix = buf.subarray(0, 3).toString("latin1");
   if (prefix !== "v10" && prefix !== "v11") {
     // Not encrypted at all: very old profiles stored the value in the clear.
-    return encrypted.toString("utf8");
+    return buf.toString("utf8");
   }
   const iv = Buffer.alloc(16, " ");
   const decipher = createDecipheriv("aes-128-cbc", key, iv);
   decipher.setAutoPadding(false);
-  let out = Buffer.concat([decipher.update(encrypted.subarray(3)), decipher.final()]);
+  let out = Buffer.concat([decipher.update(buf.subarray(3)), decipher.final()]);
 
   // Strip PKCS#7 padding by hand, since autoPadding is off: a wrong key
   // otherwise throws deep inside OpenSSL instead of here where we can explain.
