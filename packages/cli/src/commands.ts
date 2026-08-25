@@ -84,11 +84,13 @@ export async function crawlCmd(
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const fetchPages = opts.fetchPages ?? fetchRenderedPages;
 
-  // Seed the context with a stored authed session when one exists for the host
-  // (matching the serve path's www-normalization). No session -> plain crawl.
+  // Seed the context with a stored authed session when one exists for the host.
+  // The real hostname is passed through — getSession's candidate walk already
+  // tries the exact host first, then www/apex variants, so stripping here only
+  // hid www-saved sessions from their own crawls. No session -> plain crawl.
   let storageState;
   try {
-    const host = new URL(url).hostname.replace(/^www\./, "");
+    const host = new URL(url).hostname;
     storageState = (await getSession(tenantOf(env), host)) ?? undefined;
   } catch {
     storageState = undefined;
@@ -154,7 +156,7 @@ export interface AgentOpts {
 export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Promise<string> {
   let host: string;
   try {
-    host = new URL(startUrl).hostname.replace(/^www\./, "");
+    host = new URL(startUrl).hostname;
   } catch {
     throw new Error(`hypercrawl agent: <start-url> must be an absolute URL, got "${startUrl}"`);
   }

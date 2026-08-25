@@ -109,6 +109,15 @@ describe.skipIf(!RUN)("SessionStore (encrypted, per-tenant)", () => {
     expect(fromOther).toBeNull();
   });
 
+  it("a session saved under a www/mixed-case host is found by its own crawl", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    // Saved the way a user types it; looked up the way the crawl sees it.
+    await store.putSession("local", "WWW.Portal-Login.com", state("portal"));
+    const viaWww = await store.getSession("local", "www.portal-login.com");
+    expect(viaWww).not.toBeNull();
+    expect((viaWww!.cookies[0] as { value: string }).value).toBe("tok-portal");
+  });
+
   it("listSessions returns metadata for the tenant only", async () => {
     process.env.SESSION_ENC_KEY = KEY_A;
     await store.putSession("other", "other-only.com", state("o"));

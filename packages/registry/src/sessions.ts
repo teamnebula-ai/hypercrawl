@@ -18,7 +18,7 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { sessionDomainCandidates } from "./session-domains.js";
+import { normalizeHost, sessionDomainCandidates } from "./session-domains.js";
 import { and, eq } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
 
@@ -141,11 +141,14 @@ export class SessionStore {
   ): Promise<void> {
     const key = loadKey();
     const blob = encrypt(Buffer.from(JSON.stringify(state), "utf8"), key);
+    // Store under the normalized host so the lookup candidate walk (which
+    // normalizes first) can always find what was saved — "WWW.X.com" or a
+    // host:port must not create an unreachable row.
     await this.db
       .insert(sessions)
       .values({
         tenantId,
-        domain,
+        domain: normalizeHost(domain),
         storageStateEncrypted: blob,
         ...(createdBy ? { createdBy } : {}),
       })
