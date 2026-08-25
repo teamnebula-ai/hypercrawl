@@ -232,15 +232,25 @@ export function mapUserTimeline(user: unknown, limit?: number): PlatformRecord[]
   return out;
 }
 
+/** Read a count from the legacy `{count}` edge, else the flat numeric field. */
+function countOf(edge: unknown, flat: unknown): number | undefined {
+  const c = (edge as CountEdge | undefined)?.count;
+  if (typeof c === "number") return c;
+  return typeof flat === "number" ? flat : undefined;
+}
+
 /** Map an IG `user` object to a single profile record. Never throws. */
 export function mapProfile(user: unknown): PlatformRecord[] {
   if (!user || typeof user !== "object") return [];
   const u = user as Record<string, unknown>;
   const username = typeof u.username === "string" ? u.username : "";
   if (username.length === 0) return [];
-  const followers = (u.edge_followed_by as CountEdge | undefined)?.count;
-  const following = (u.edge_follow as CountEdge | undefined)?.count;
-  const posts = (u.edge_owner_to_timeline_media as CountEdge | undefined)?.count;
+  // IG ships two shapes: the legacy `edge_*: {count}` graph and the current
+  // flat `follower_count`/`following_count`/`media_count`. Read the edge first
+  // (older captures still carry it), then fall back to the flat field.
+  const followers = countOf(u.edge_followed_by, u.follower_count);
+  const following = countOf(u.edge_follow, u.following_count);
+  const posts = countOf(u.edge_owner_to_timeline_media, u.media_count);
   const fields: Record<string, unknown> = {
     username,
     fullName: u.full_name,
@@ -267,11 +277,15 @@ export function mapProfile(user: unknown): PlatformRecord[] {
  * bootstrap array), so a key-agnostic structural search survives their churn.
  */
 export function findUserObject(value: unknown, depth = 0): Record<string, unknown> | null {
-  if (depth > 12 || value === null || typeof value !== "object") return null;
+  if (depth > 24 || value === null || typeof value !== "object") return null;
   const obj = value as Record<string, unknown>;
   if (
     typeof obj.username === "string" &&
-    ("edge_owner_to_timeline_media" in obj || "edge_followed_by" in obj || "biography" in obj)
+    ("edge_owner_to_timeline_media" in obj ||
+      "edge_followed_by" in obj ||
+      "follower_count" in obj ||
+      "media_count" in obj ||
+      "biography" in obj)
   ) {
     return obj;
   }

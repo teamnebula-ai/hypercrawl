@@ -245,3 +245,57 @@ describe("instagramProvider", () => {
     expect(r!.records[0]!.id).toBe("333");
   });
 });
+
+describe("current IG web schema (2026 PolarisProfile shape)", () => {
+  // Real nesting observed on a live logged-out profile render: the user object
+  // sits 13 levels deep under the `require`/`__bbox` bootstrap and carries FLAT
+  // counts, not the legacy `edge_*: {count}` graph. Both facts previously
+  // defeated extraction (depth cutoff was 12; counts were read only off edges).
+  const modernUser = {
+    id: "528817151",
+    username: "nasa",
+    full_name: "NASA",
+    biography: "Making the seemingly impossible, possible.",
+    is_verified: true,
+    is_private: false,
+    profile_pic_url: "https://example.test/nasa.jpg",
+    follower_count: 104428239,
+    following_count: 84,
+    media_count: 4212,
+  };
+  const embedded = {
+    require: [[0, 3, [0, { __bbox: { require: [[0, 3, [1, { __bbox: { result: { data: {
+      xig_user_by_username: modernUser,
+    } } } }]]] } }]]],
+  };
+
+  it("finds the user object at depth 13", () => {
+    const found = findUserObject(embedded);
+    expect(found?.username).toBe("nasa");
+  });
+
+  it("extracts it from an application/json script blob", () => {
+    const html = `<html><body><script type="application/json">${JSON.stringify(embedded)}</script></body></html>`;
+    expect(extractEmbeddedUser(html)?.username).toBe("nasa");
+  });
+
+  it("maps flat follower/following/media counts", () => {
+    const [rec] = mapProfile(modernUser);
+    expect(rec?.fields.followerCount).toBe(104428239);
+    expect(rec?.fields.followingCount).toBe(84);
+    expect(rec?.fields.postCount).toBe(4212);
+  });
+
+  it("still prefers the legacy edge counts when present", () => {
+    const [rec] = mapProfile({
+      username: "legacy",
+      edge_followed_by: { count: 7 },
+      edge_follow: { count: 8 },
+      edge_owner_to_timeline_media: { count: 9 },
+      follower_count: 999,
+    });
+    expect(rec?.fields.followerCount).toBe(7);
+    expect(rec?.fields.followingCount).toBe(8);
+    expect(rec?.fields.postCount).toBe(9);
+  });
+});

@@ -89,6 +89,16 @@ returns the fully-rendered document so a provider can parse data EMBEDDED in a
 `<script type="application/json">` blob — Instagram's robust primary path, since IG ships the profile
 + first page of media inline even when the graphql XHR is IP-gated.
 
+**Instagram web schema, verified live 2026-08-25.** A logged-out profile render no longer ships
+`edge_followed_by`, `web_profile_info`, or `window._sharedData`. The current page embeds the user
+under `xig_user_by_username`, nested 13 levels deep inside the `require`/`__bbox` bootstrap, with
+FLAT counts (`follower_count`, `following_count`, `media_count`) instead of the legacy
+`edge_*: {count}` graph. Two consequences are now handled: `findUserObject` walks to depth 24 (the
+old cutoff of 12 stopped one level short of the data and silently returned no user), and `mapProfile`
+reads the legacy edge first and falls back to the flat field, so both shapes map. Without this the
+profile fetch returned null, the provider spent about 48s retrying the dead `web_profile_info` XHR,
+and `/v1/instagram/discover` answered 500. Pinned by unit tests that reproduce the real nesting.
+
 **Pagination** rides a third seam, `ctx.browserCaptureAll(url, marker, maxPages)`, which keeps scrolling
 and returns every matching XHR body rather than the first. TikTok and X use it to collect several
 `item_list` / `UserTweets` pages, map each, dedupe by record id, and honor the caller's limit; a
