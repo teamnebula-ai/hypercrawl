@@ -191,6 +191,24 @@ clicked the field, typed, and stopped; reading the DOM back afterwards showed
 `{"name":"name","value":"Priya Sharma"}`. That last check matters more than the transcript: a
 vision driver that types into nothing looks successful in a transcript and did nothing.
 
+**Quality suite, scored against the live DOM rather than the transcript** (two runs each):
+
+| tier | result |
+|---|---|
+| simple static pages | 6/6 |
+| dense public pages (Wikipedia) | 4/4 |
+| LinkedIn, authenticated | 0/4 |
+
+The LinkedIn column is not a vision failure, and finding that out took three rounds. First the
+cookie jar was corrupt (see `browser-cookies.ts`), which made LinkedIn serve an empty document
+that read as bot detection. Then the driver's 30s navigation default timed out on a heavy
+authenticated SPA. With both fixed, LinkedIn authenticated once and then began redirecting a
+well-formed, unexpired `li_at` to `/login/` on every subsequent request — the platform
+invalidating a session it judged automated. The model's own reports were accurate throughout:
+"page is blank and likely still loading" when the DOM had 3 nodes, and "Start a post is not
+available on the LinkedIn login page" when it had been logged out. **Treat LinkedIn as unavailable
+to this driver, for reasons above the driver.**
+
 This is not a claim of parity with Computer Use. Those pages are simple and static; a virtualised,
 overlay-heavy application UI is a harder visual problem, and the Anthropic loop remains the
 stronger driver where a key exists. `usdSpent` is always 0 on the Hermes path, so `maxUsd` cannot

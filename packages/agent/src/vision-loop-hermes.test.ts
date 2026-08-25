@@ -262,3 +262,39 @@ describe("runHermesVisionLoop", () => {
     ).rejects.toThrow(/hermes 500/);
   });
 });
+
+describe("runHermesVisionLoop — a slow first navigation", () => {
+  it("keeps going when goto times out, and tells the model what happened", async () => {
+    // DriverPage.goto has no timeout option, so a heavy authenticated SPA can
+    // exceed the driver's 30s default while the page is in fact usable. Ending
+    // the run there loses a page that would have loaded.
+    const { page } = fakePage();
+    page.goto = async () => {
+      throw new Error("page.goto: Timeout 30000ms exceeded");
+    };
+    const seen: string[] = [];
+    const transport: HermesVisionTransport = async ({ text }) => {
+      seen.push(text);
+      return '{"action":"done","why":"had a look"}';
+    };
+    const r = await runHermesVisionLoop({
+      ...base(),
+      page: page as never,
+      visionTransport: transport,
+    } as never);
+
+    expect(r.stoppedReason).toBe("end_turn");
+    expect(seen[0]).toMatch(/did not finish loading/);
+    expect(r.finalText).toMatch(/did not finish loading/);
+  });
+
+  it("says nothing about navigation when it went fine", async () => {
+    const { page } = fakePage();
+    const r = await runHermesVisionLoop({
+      ...base(),
+      page: page as never,
+      visionTransport: scriptedTransport(['{"action":"done","why":"ok"}']),
+    } as never);
+    expect(r.finalText).not.toMatch(/did not finish loading/);
+  });
+});

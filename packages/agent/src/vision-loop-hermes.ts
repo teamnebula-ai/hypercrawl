@@ -293,16 +293,30 @@ export async function runHermesVisionLoop(
   let steps = 0;
   let stoppedReason: VisionStoppedReason = "end_turn";
   const startedAt = Date.now();
+  let navigationNote: string | null = null;
+  let sawNavigationTrouble = false;
   const timeoutMs = config.timeoutMs ?? 300_000;
   const narration: string[] = [];
 
   try {
-    await goto(config.url);
+    // A slow first navigation must not end the run. DriverPage.goto carries no
+    // timeout option, so it uses the driver's 30s default — enough for a static
+    // page and not for a heavy authenticated SPA, where an authenticated
+    // LinkedIn feed timed out every time while the DOM was in fact usable a
+    // moment later. The loop's own screenshot-and-look cycle handles the rest:
+    // the model reads a blank page correctly and answers `wait`, which is the
+    // right move and one it already makes unprompted.
+    try {
+      await goto(config.url);
+    } catch (err) {
+      navigationNote = `The first navigation to ${config.url} did not finish loading (${(err as Error).message.slice(0, 80)}). The page may still be usable, or may need a moment.`;
+      sawNavigationTrouble = true;
+    }
 
     // What happened last turn, fed back as text. The screenshot shows the
     // result but not the intent, and a model that cannot see its own last
     // action repeats it — the failure the DOM shim hits as max_steps.
-    let lastOutcome = "This is the first step.";
+    let lastOutcome = navigationNote ?? "This is the first step.";
 
     for (;;) {
       if (steps >= config.maxSteps) {
@@ -391,7 +405,10 @@ export async function runHermesVisionLoop(
       steps,
       usdSpent: 0,
       finalUrl: url(),
-      finalText: narration.join("\n"),
+      finalText: (sawNavigationTrouble && navigationNote
+        ? [navigationNote, ...narration]
+        : narration
+      ).join("\n"),
       transcript,
     };
   } finally {
