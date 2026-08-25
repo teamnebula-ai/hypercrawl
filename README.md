@@ -124,6 +124,22 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+**Those sessions can be logged in.** `hypercrawl_browser_open` takes `authDomain` to open with
+a stored session for that host, or `storageState` to supply one inline. Until this existed the
+stateful surface was anonymous-only: sessions served `crawl`, `agent` and `apply` but not the
+browser tools, which is the one place a login is most obviously needed — filling and submitting
+a form behind a login is what those tools are for.
+
+`storageState` wins over `authDomain`, because an explicit credential in the call is a stronger
+statement of intent than a name to look up. It also needs no database, which is how to run
+authenticated on a host where no Postgres is configured.
+
+Both refusal paths are loud. Asking for an `authDomain` with no session stored, or on a server
+with no session store wired, returns an error instead of opening an anonymous page. A silent
+fallback would be worse than useless here: an unauthenticated context reads as an expired login,
+which sends you to re-capture a session that was never the problem. The response reports which
+path ran (`auth: "none" | "inline" | "session:<domain>"`) so it is never a guess.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /

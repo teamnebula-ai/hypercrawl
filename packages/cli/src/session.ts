@@ -103,6 +103,22 @@ export interface AuthListEntry {
  * List sessions saved for the current tenant. Each entry decrypts to count its
  * cookies (an explicit, tenant-scoped listing command). Ordered by domain.
  */
+/**
+ * The stored session for a host, or null when none is saved.
+ *
+ * Backs `authDomain` on hypercrawl_browser_open, so the stateful browser
+ * surface can run logged in. Until this existed, sessions served `crawl`,
+ * `agent` and `apply` but not the multi-step browser tools — which is the one
+ * place a login is most obviously needed, since filling and submitting a form
+ * behind a login is exactly what those tools are for.
+ */
+export async function authLoad(
+  env: Env,
+  domain: string,
+): Promise<{ cookies?: unknown[]; origins?: unknown[] } | null> {
+  return getSession(tenantOf(env), domain);
+}
+
 export async function authList(env: Env): Promise<AuthListEntry[]> {
   const tenantId = tenantOf(env);
   const rows = await listSessions(tenantId);

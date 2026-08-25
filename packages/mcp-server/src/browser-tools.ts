@@ -15,7 +15,28 @@ const text = (t: string): TextResult => ({ content: [{ type: "text" as const, te
  * a multi-step interaction look successful while every step landed on a
  * different blank page.
  */
-export function registerBrowserTools(server: McpServer, store: BrowserSessionStore): void {
+/**
+ * Resolve a saved authenticated session for a host, or null when none is
+ * stored. Injected the way `deps.authSave` / `deps.authList` are, because the
+ * session store lives in the CLI package: an mcp-server started without it has
+ * no lookup, and must say so rather than opening an anonymous page that looks
+ * authenticated until the first protected fetch.
+ */
+export type SessionResolver = (domain: string) => Promise<StorageStateLike | null>;
+
+/** Structural storageState. Kept loose here; core validates on use. */
+export type StorageStateLike = { cookies?: unknown[]; origins?: unknown[] };
+
+export interface BrowserToolsOptions {
+  /** Looks up a stored session by host. Omitted when the server has no store. */
+  resolveSession?: SessionResolver;
+}
+
+export function registerBrowserTools(
+  server: McpServer,
+  store: BrowserSessionStore,
+  opts: BrowserToolsOptions = {},
+): void {
   const sessionId = z.string().describe("Session id from hypercrawl_browser_open.");
 
   /** Resolve a session, or return the loud not-found payload. */
@@ -45,13 +66,63 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
         url: z.string().url().optional().describe("Navigate here immediately after opening."),
         headless: z.boolean().optional(),
         proxy: z.string().optional(),
+        authDomain: z
+          .string()
+          .optional()
+          .describe(
+            "Open the page with the stored logged-in session for this host, e.g. " +
+              "'linkedin.com'. Fails loudly when no session is stored, rather than " +
+              "opening an anonymous page.",
+          ),
+        storageState: z
+          .object({ cookies: z.array(z.unknown()).optional(), origins: z.array(z.unknown()).optional() })
+          .passthrough()
+          .optional()
+          .describe(
+            "A Playwright storageState to open with, supplied inline. Wins over " +
+              "authDomain, and needs no session store — the way to run authenticated " +
+              "where no database is configured.",
+          ),
       },
     },
-    async ({ url, headless, proxy }) => {
+    async ({ url, headless, proxy, authDomain, storageState }) => {
       try {
-        const id = await store.open({ headless, proxy });
+        // Inline state wins: an explicit credential in the call is a stronger
+        // statement of intent than a name to look up.
+        let state: StorageStateLike | undefined = storageState as StorageStateLike | undefined;
+        let auth = state ? "inline" : "none";
+
+        if (!state && authDomain) {
+          if (!opts.resolveSession) {
+            return text(
+              `hypercrawl_browser_open: authDomain "${authDomain}" was asked for, but this ` +
+                "server has no session store wired — it lives in the CLI, so use " +
+                "`hypercrawl serve`, or pass storageState inline. Refusing rather than " +
+                "opening an anonymous page that would look authenticated until the first " +
+                "protected fetch.",
+            );
+          }
+          const found = await opts.resolveSession(authDomain);
+          if (!found) {
+            return text(
+              `hypercrawl_browser_open: no stored session for "${authDomain}". Capture one ` +
+                "with hypercrawl_auth_save, or pass storageState inline. Refusing rather " +
+                "than opening an anonymous page: an unauthenticated context reads as an " +
+                "expired login, which sends you to re-capture a session that was never " +
+                "the problem.",
+            );
+          }
+          state = found;
+          auth = `session:${authDomain}`;
+        }
+
+        const id = await store.open({
+          headless,
+          proxy,
+          ...(state ? { storageState: state } : {}),
+        });
         if (url) await store.get(id)?.driver.navigate({ url });
-        return text(JSON.stringify({ sessionId: id, url: url ?? null }, null, 2));
+        return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
       } catch (err) {
         return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);
       }

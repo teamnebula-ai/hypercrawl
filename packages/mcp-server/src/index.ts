@@ -141,6 +141,13 @@ export interface ServerDeps {
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
   /**
+   * Look up a stored session for a host, backing `authDomain` on
+   * hypercrawl_browser_open. Injected for the same reason as the auth pair: the
+   * store lives in @hypercrawl/cli. Unwired, browser_open refuses an authDomain
+   * rather than opening an anonymous page.
+   */
+  authLoad?: (domain: string) => Promise<{ cookies?: unknown[]; origins?: unknown[] } | null>;
+  /**
    * Capability report backing hypercrawl_setup. Injected for the same reason as
    * the auth pair: the report is built in @hypercrawl/cli, which depends on this
    * package.
@@ -622,7 +629,9 @@ export function createServer(deps: ServerDeps): McpServer {
     open: openBrowserSession,
     maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
   });
-  registerBrowserTools(server, browserSessions);
+  registerBrowserTools(server, browserSessions, {
+    ...(deps.authLoad ? { resolveSession: deps.authLoad } : {}),
+  });
 
   const AUTH_UNWIRED =
     "auth is not wired on this server. The session store lives in the CLI, so this tool " +

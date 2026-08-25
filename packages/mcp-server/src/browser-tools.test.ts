@@ -36,6 +36,29 @@ function storeWithFakeDriver() {
 
 const textOf = (res: { content: Array<{ text?: string }> }) => res.content[0]!.text ?? "";
 
+/** Like storeWithFakeDriver, but records the options each open() received. */
+function storeRecordingOpens() {
+  const opened: Array<Record<string, unknown>> = [];
+  const driver = {
+    currentUrl: () => "https://example.com/",
+    navigate: vi.fn(async () => ({ ok: true, detail: "navigated" })),
+  };
+  const store = new BrowserSessionStore({
+    open: async (opts) => {
+      opened.push(opts as unknown as Record<string, unknown>);
+      return {
+        drivable: { page: {} as never, close: async () => {} },
+        driver: driver as never,
+      };
+    },
+  });
+  return { store, opened };
+}
+
+const SAVED = { cookies: [{ name: "li_at", value: "x" }], origins: [] };
+
+
+
 describe("registerBrowserTools", () => {
   it("registers every browser tool", () => {
     const s = fakeServer();
@@ -114,5 +137,82 @@ describe("registerBrowserTools", () => {
     await s.call("hypercrawl_browser_open", {});
     const res = await s.call("hypercrawl_browser_open", {});
     expect(textOf(res as never)).toContain("max_sessions");
+  });
+});
+
+describe("hypercrawl_browser_open authentication", () => {
+  it("opens anonymously and says so when neither option is given", async () => {
+    const srv = fakeServer();
+    const { store, opened } = storeRecordingOpens();
+    registerBrowserTools(srv as never, store);
+
+    const res = await srv.call("hypercrawl_browser_open", {});
+
+    expect(JSON.parse(textOf(res as never)).auth).toBe("none");
+    expect(opened[0]!.storageState).toBeUndefined();
+  });
+
+  it("opens with an inline storageState and passes it to the context", async () => {
+    const srv = fakeServer();
+    const { store, opened } = storeRecordingOpens();
+    registerBrowserTools(srv as never, store);
+
+    const res = await srv.call("hypercrawl_browser_open", { storageState: SAVED });
+
+    expect(JSON.parse(textOf(res as never)).auth).toBe("inline");
+    expect(opened[0]!.storageState).toEqual(SAVED);
+  });
+
+  it("resolves a stored session by host", async () => {
+    const srv = fakeServer();
+    const { store, opened } = storeRecordingOpens();
+    registerBrowserTools(srv as never, store, {
+      resolveSession: async (d) => (d === "linkedin.com" ? SAVED : null),
+    });
+
+    const res = await srv.call("hypercrawl_browser_open", { authDomain: "linkedin.com" });
+
+    expect(JSON.parse(textOf(res as never)).auth).toBe("session:linkedin.com");
+    expect(opened[0]!.storageState).toEqual(SAVED);
+  });
+
+  it("inline storageState wins over authDomain", async () => {
+    const srv = fakeServer();
+    const { store, opened } = storeRecordingOpens();
+    const resolveSession = vi.fn(async () => ({ cookies: [{ name: "other" }] }));
+    registerBrowserTools(srv as never, store, { resolveSession });
+
+    const res = await srv.call("hypercrawl_browser_open", {
+      authDomain: "linkedin.com",
+      storageState: SAVED,
+    });
+
+    expect(JSON.parse(textOf(res as never)).auth).toBe("inline");
+    expect(opened[0]!.storageState).toEqual(SAVED);
+    expect(resolveSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses rather than opening anonymously when the host has no session", async () => {
+    // The whole point: an anonymous context reads as an expired login, which
+    // sends you to re-capture a session that was never the problem.
+    const srv = fakeServer();
+    const { store, opened } = storeRecordingOpens();
+    registerBrowserTools(srv as never, store, { resolveSession: async () => null });
+
+    const res = await srv.call("hypercrawl_browser_open", { authDomain: "linkedin.com" });
+
+    expect(textOf(res as never)).toContain("no stored session");
+    expect(opened).toHaveLength(0);
+  });
+
+  it("refuses an authDomain when no session store is wired", async () => {
+    const srv = fakeServer();
+    const { store, opened } = storeRecordingOpens();
+    registerBrowserTools(srv as never, store);
+
+    const res = await srv.call("hypercrawl_browser_open", { authDomain: "linkedin.com" });
+
+    expect(textOf(res as never)).toContain("no session store wired");
+    expect(opened).toHaveLength(0);
   });
 });

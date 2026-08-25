@@ -8,7 +8,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authList, authSave } from "./session.js";
+import { authList, authLoad, authSave } from "./session.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { loadSession, pushSession, SessionUnavailableError } from "./secrets.js";
@@ -237,6 +237,7 @@ async function main(): Promise<void> {
           // depends on mcp-server, so the import would be a cycle).
           authSave: (domain: string) => authSave(process.env, domain),
           authList: () => authList(process.env),
+          authLoad: (domain: string) => authLoad(process.env, domain),
           // doctor() returns one blob; ops-tools wants lines.
           doctor: async () => (await doctor(process.env)).split("\n"),
         }),
