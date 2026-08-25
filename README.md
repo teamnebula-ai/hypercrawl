@@ -195,16 +195,26 @@ vision driver that types into nothing looks successful in a transcript and did n
 
 | tier | result |
 |---|---|
-| simple static pages | 6/6 |
+| simple static pages | 5/6 |
 | dense public pages (Wikipedia) | 4/4 |
+| Facebook, authenticated | 2/2 |
 | LinkedIn, authenticated | 0/4 |
+
+The one simple-tier miss is goal ambiguity rather than a defect: "open any blog article" sometimes
+loops instead of picking one. Name the target and it passes.
+
+Facebook needs `settleMs: 40000`. Its headless splash runs about thirty-five seconds while the DOM
+already holds a feed and a composer, so with the 2s default the model reads the splash, answers
+`wait`, and spends its whole budget watching a logo.
 
 The LinkedIn column is not a vision failure, and finding that out took three rounds. First the
 cookie jar was corrupt (see `browser-cookies.ts`), which made LinkedIn serve an empty document
 that read as bot detection. Then the driver's 30s navigation default timed out on a heavy
-authenticated SPA. With both fixed, LinkedIn authenticated once and then began redirecting a
-well-formed, unexpired `li_at` to `/login/` on every subsequent request — the platform
-invalidating a session it judged automated. The model's own reports were accurate throughout:
+authenticated SPA. With both fixed, LinkedIn authenticated once and then began refusing a
+well-formed, unexpired `li_at` — first redirecting to `/login/`, then serving its "Welcome back"
+re-authentication wall, which names the account and asks for the password again. Re-capturing from
+the browser returns a byte-identical cookie, so the invalidation is server-side and a fresh capture
+cannot lift it: somebody has to log in again in a real browser first. The model's own reports were accurate throughout:
 "page is blank and likely still loading" when the DOM had 3 nodes, and "Start a post is not
 available on the LinkedIn login page" when it had been logged out. **Treat LinkedIn as unavailable
 to this driver, for reasons above the driver.**
