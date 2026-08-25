@@ -91,6 +91,20 @@ export interface HermesVisionLoopConfig extends VisionLoopConfig {
    * budget spent watching a logo. Raise this for such a target instead.
    */
   settleMs?: number;
+  /**
+   * How long to wait after dispatching an action before the next screenshot.
+   * Default 700ms.
+   *
+   * Without it the model photographs the page mid-response and concludes its
+   * action did nothing. On LinkedIn that was unmistakable: five consecutive
+   * clicks on "Start a post", every one on target, because each screenshot was
+   * taken before the composer could animate in. The repeated clicks then
+   * fought the dialog open and shut, so the run ended with a correct
+   * coordinate, a correct intent, and an empty editor.
+   *
+   * A UI that animates needs longer. This is the dial for it.
+   */
+  actionSettleMs?: number;
 }
 
 /** Pixels per scroll "click", matching vision-driver's own conversion. */
@@ -307,6 +321,8 @@ export async function runHermesVisionLoop(
   const startedAt = Date.now();
   let navigationNote: string | null = null;
   let sawNavigationTrouble = false;
+  let lastSignature = "";
+  let repeated = 0;
   const timeoutMs = config.timeoutMs ?? 300_000;
   const narration: string[] = [];
 
@@ -348,10 +364,17 @@ export async function runHermesVisionLoop(
       const shot = await driver.dispatch({ action: "screenshot" });
       const screenshotBase64 = shot.screenshot ?? "";
 
+      // A model that cannot tell it is repeating itself will keep repeating
+      // itself. Saying so plainly is cheaper than hoping the screenshot
+      // conveys it, and it is what broke the five-identical-clicks loop.
+      const repeatNote =
+        repeated >= 2
+          ? `\nYou have now tried that ${repeated} times with no visible change. Do something different: the action may have worked already, or the target may be elsewhere.`
+          : "";
       const text = [
         `Goal: ${config.goal}`,
         `Current URL: ${url()}`,
-        `Last step: ${lastOutcome}`,
+        `Last step: ${lastOutcome}${repeatNote}`,
         "What is your next action?",
       ].join("\n");
 
@@ -398,6 +421,9 @@ export async function runHermesVisionLoop(
       }
 
       const action = parsedAction.action!;
+      const signature = JSON.stringify(action);
+      repeated = signature === lastSignature ? repeated + 1 : 0;
+      lastSignature = signature;
       let outcome = "";
       try {
         const res = await driver.dispatch(action);
@@ -407,6 +433,10 @@ export async function runHermesVisionLoop(
         // or an unknown key is something the model can correct from.
         outcome = `failed: ${(err as Error).message}`;
       }
+      // Let the page respond before it is photographed again.
+      const actionSettleMs = config.actionSettleMs ?? 700;
+      if (actionSettleMs > 0) await sleep(actionSettleMs);
+
       lastOutcome = `${describe(action)} -> ${outcome}`;
       transcript.push({
         turn: steps - 1,

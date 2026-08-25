@@ -203,6 +203,13 @@ vision driver that types into nothing looks successful in a transcript and did n
 The one simple-tier miss is goal ambiguity rather than a defect: "open any blog article" sometimes
 loops instead of picking one. Name the target and it passes.
 
+`actionSettleMs` (default 700ms) is the other half of the same problem: without it the model
+photographs the page mid-response and concludes its action did nothing. On LinkedIn that produced
+five consecutive clicks on "Start a post", every one on target, because each screenshot was taken
+before the composer could animate in — and the repeated clicks then toggled the dialog open and
+shut. The loop also tells the model outright when it has repeated an action twice with no visible
+change, because a model that cannot tell it is looping will keep looping.
+
 Facebook needs `settleMs: 40000`. Its headless splash runs about thirty-five seconds while the DOM
 already holds a feed and a composer, so with the 2s default the model reads the splash, answers
 `wait`, and spends its whole budget watching a logo.

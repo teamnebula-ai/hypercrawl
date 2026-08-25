@@ -150,8 +150,9 @@ const base = (over: Record<string, unknown> = {}) => ({
   maxSteps: 5,
   maxUsd: 1,
   display: { width: 1280, height: 900 },
-  // No real sleeping in unit tests. The settle is covered by its own case.
+  // No real sleeping in unit tests. Both settles have their own cases.
   settleMs: 0,
+  actionSettleMs: 0,
   ...over,
 });
 
@@ -325,5 +326,59 @@ describe("runHermesVisionLoop — settling before the first screenshot", () => {
       visionTransport: scriptedTransport(['{"action":"done","why":"ok"}']),
     } as never);
     expect(Date.now() - started).toBeLessThan(200);
+  });
+});
+
+describe("runHermesVisionLoop — repeating an action that appears to do nothing", () => {
+  it("tells the model when it has repeated itself, so it stops fighting the UI", async () => {
+    // On LinkedIn this was five consecutive clicks on "Start a post", every one
+    // on target: each screenshot was taken before the composer could animate
+    // in, so the model concluded nothing happened and clicked again. The
+    // repeated clicks then toggled the dialog open and shut.
+    const seen: string[] = [];
+    const transport: HermesVisionTransport = async ({ text }) => {
+      seen.push(text);
+      return seen.length < 4
+        ? '{"action":"click","x":100,"y":100,"why":"open it"}'
+        : '{"action":"done","why":"stopping"}';
+    };
+    const { page } = fakePage();
+    await runHermesVisionLoop({
+      ...base({ maxSteps: 6 }),
+      page: page as never,
+      visionTransport: transport,
+    } as never);
+
+    // First repeat is not flagged; by the third identical action it is.
+    expect(seen[1]).not.toMatch(/tried that/);
+    expect(seen[3]).toMatch(/tried that 2 times with no visible change/);
+  });
+
+  it("does not flag a genuinely different action", async () => {
+    const seen: string[] = [];
+    const transport: HermesVisionTransport = async ({ text }) => {
+      seen.push(text);
+      const n = seen.length;
+      return n === 1 ? '{"action":"click","x":1,"y":1,"why":"a"}'
+        : n === 2 ? '{"action":"click","x":2,"y":2,"why":"b"}'
+        : '{"action":"done","why":"ok"}';
+    };
+    const { page } = fakePage();
+    await runHermesVisionLoop({ ...base(), page: page as never, visionTransport: transport } as never);
+    expect(seen.join("\n")).not.toMatch(/tried that/);
+  });
+
+  it("waits after an action before the next screenshot", async () => {
+    const { page } = fakePage();
+    const started = Date.now();
+    await runHermesVisionLoop({
+      ...base({ actionSettleMs: 250 }),
+      page: page as never,
+      visionTransport: scriptedTransport([
+        '{"action":"click","x":1,"y":1,"why":"go"}',
+        '{"action":"done","why":"ok"}',
+      ]),
+    } as never);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(240);
   });
 });
