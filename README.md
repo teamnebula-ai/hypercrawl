@@ -99,6 +99,13 @@ reads the legacy edge first and falls back to the flat field, so both shapes map
 profile fetch returned null, the provider spent about 48s retrying the dead `web_profile_info` XHR,
 and `/v1/instagram/discover` answered 500. Pinned by unit tests that reproduce the real nesting.
 
+**Post count comes from the meta description, not the JSON.** IG sends
+`all_media_count: null` in the embedded blob, so a logged-out render exposes the post count only in
+`<meta property="og:description">` ("104M Followers, 96 Following, 4,889 Posts"). The provider now
+returns the rendered HTML alongside the user object and backfills any count the JSON omitted from
+that tag. It fills only what is MISSING: the meta figures are abbreviated ("104M") and so must never
+displace the exact values the JSON carries.
+
 **Pagination** rides a third seam, `ctx.browserCaptureAll(url, marker, maxPages)`, which keeps scrolling
 and returns every matching XHR body rather than the first. TikTok and X use it to collect several
 `item_list` / `UserTweets` pages, map each, dedupe by record id, and honor the caller's limit; a
