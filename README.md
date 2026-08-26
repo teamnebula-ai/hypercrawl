@@ -71,7 +71,7 @@ failure instead of falling back to the cheaper waterfall. A provider that routes
 implements `capabilityForUrl()`, so the registry asks it what a URL means rather than guessing
 `capabilities[0]`.
 
-## LLM layer: Hermes with Anthropic failover
+## LLM layer: Hermes with local Claude CLI failover
 
 The autonomous DOM agent (acquire tier 3) needs an LLM. `HYPERCRAWL_LLM_PROVIDER`
 selects it, and the two Hermes values differ only in what happens when Hermes is down:
@@ -80,7 +80,7 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 |---|---|
 | unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`) |
 | `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
-| `auto` | **Hermes primary, Anthropic fallback.** |
+| `auto` | **Hermes primary, local Claude Code CLI fallback.** |
 
 ### Transport resilience
 
@@ -91,8 +91,8 @@ because `fetch` has no timeout of its own.
 
 It deliberately does **not** retry other `4xx`. A `401` from a bad bearer token
 or a `400` from a malformed body will not fix itself; retrying would turn a
-clear immediate error into a slow one *and* delay the failover to Anthropic that
-should happen instead.
+clear immediate error into a slow one *and* delay the failover that should
+happen instead.
 
 Backoff is intentionally short (250ms base). This absorbs a blip; it is not
 meant to wait out an outage — under `auto`, every millisecond retrying is a
@@ -117,13 +117,50 @@ did not implement. It now wraps both in `model-failover.ts`, which:
 The latch is per-model-instance and models are resolved per run, so a recovered
 primary is picked up on the next run rather than being written off.
 
+### Fallback is the local Claude Code CLI, not the Anthropic API
+
+`auto`'s fallback (`model-claude-cli.ts`) spawns `claude -p` as a local
+subprocess rather than calling `createAnthropicAgentModel` against the raw
+Messages API. This is a deliberate substitution, not a stopgap:
+
+**The two Claude auth shapes are not interchangeable.** A `CLAUDE_CODE_OAUTH_TOKEN`
+(`sk-ant-oat01-...`) authenticates the CLI but returns `401` against the raw
+Messages API. `hypercrawl-vm` has a working Claude Code login (installed
+2026-06-08, finally authenticated headlessly via the long-existing
+`CLAUDE_CODE_OAUTH_TOKEN` secret) but no separate `sk-ant-api03-...` API key —
+so before this change, `auto`'s fallback was unusable on this exact box despite
+Claude being right there and working.
+
+Reuses `buildHermesPrompt`/`parseHermesAction` from `model-hermes.ts` rather than
+reimplementing the ReAct-over-text contract — the CLI has no more of a native
+tool-use channel than Hermes's HTTP endpoint does. It DOES use Claude's native
+`--system-prompt` flag rather than folding system text into `-p`, unlike
+Hermes's single-argument constraint: folding produced a real bug during
+development, where Claude correctly refused a labelled
+`[SYSTEM INSTRUCTIONS]` block inside user content as a prompt injection.
+
+**Portability caveat.** Unlike the API-key path, this only works on a host where
+`claude` is already installed and logged in. That is true of `hypercrawl-vm`
+today. A future deploy target without that login would need either the same
+setup repeated, or reverting `auto`'s fallback to
+`createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY })` for that host —
+noted inline in `provider.ts` as the fallback-of-the-fallback.
+
+No internal retry loop in the CLI transport: there is no observed flaky-network
+failure mode motivating one (it is a local subprocess, not a call across a
+Funnel hostname), and this model is already the last line — `model-failover.ts`
+calls it only after the primary has thrown, and rethrows the primary's error if
+this also fails rather than swallowing it.
+
 **Why this exists.** `HERMES_LLM_URL` pointed at `neb-brain-hostinger`, decommissioned
 2026-08-21, whose tailnet DNS stopped resolving; `ANTHROPIC_API_KEY` was separately
-returning `401 API key is invalid`. Because the provider resolved to exactly one model
-with no fallback, tier 3 timed out on every call and the ladder simply continued —
-`acquire()` returned tier-1 markdown and looked like it was working. Note that
-`hypercrawl-vm` has no Tailscale client, so `HERMES_LLM_URL` must be a publicly
-reachable endpoint (Tailscale Funnel), not a bare tailnet address.
+returning `401 API key is invalid` and remains unset today (see the CLI-fallback
+section above for why that no longer matters). Because the provider resolved to
+exactly one model with no fallback, tier 3 timed out on every call and the ladder
+simply continued — `acquire()` returned tier-1 markdown and looked like it was
+working. Note that `hypercrawl-vm` has no Tailscale client, so `HERMES_LLM_URL`
+must be a publicly reachable endpoint (Tailscale Funnel), not a bare tailnet
+address.
 
 ## Search at volume: proxy rotation
 
