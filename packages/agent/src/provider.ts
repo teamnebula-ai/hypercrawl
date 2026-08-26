@@ -8,6 +8,17 @@
  * always returns a model — the Anthropic path passes apiKey through even when
  * undefined, matching the prior defaultRunAgent behavior.
  *
+ * The two Hermes values differ ONLY in what happens when Hermes is down:
+ *
+ *   hermes -> Hermes, strictly. A failure fails the tier. Unchanged behavior.
+ *   auto   -> Hermes primary, Anthropic fallback (see model-failover.ts).
+ *
+ * Before this split, "auto" was a silent synonym for "hermes": it named a
+ * resilience the code did not implement, so a decommissioned HERMES_LLM_URL took
+ * the whole DOM-agent tier down with no fallback. "auto" now means what it reads
+ * like, and anyone wanting the strict single-backend behavior asks for it by
+ * name.
+ *
  * NOTE: this covers the DOM agent seam only. The vision driver stays on Anthropic
  * and is intentionally NOT routed here.
  */
@@ -15,6 +26,7 @@
 import type { AgentModel } from "./types.js";
 import { createAnthropicAgentModel } from "./model.js";
 import { createHermesAgentModel } from "./model-hermes.js";
+import { createFailoverAgentModel } from "./model-failover.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -24,10 +36,26 @@ export function resolveAgentModel(env: Env): AgentModel {
   const provider = raw === "hermes" || raw === "auto" ? raw : "anthropic";
 
   if ((provider === "hermes" || provider === "auto") && env.HERMES_LLM_URL) {
-    return createHermesAgentModel({
+    const hermes = createHermesAgentModel({
       baseUrl: env.HERMES_LLM_URL,
       token: env.HERMES_LLM_TOKEN,
       model: env.HERMES_LLM_MODEL,
+    });
+    if (provider === "hermes") return hermes;
+
+    return createFailoverAgentModel({
+      primary: hermes,
+      fallback: createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY }),
+      onFailover: (error) => {
+        // stderr, not a thrown error: the run continues on the fallback. Without
+        // this line a Hermes outage is invisible — the agent keeps working and
+        // nobody learns the primary is gone until the fallback also breaks.
+        console.error(
+          `[hypercrawl] Hermes agent model failed, falling back to Anthropic for this run: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      },
     });
   }
   return createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY });

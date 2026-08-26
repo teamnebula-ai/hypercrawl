@@ -71,6 +71,39 @@ failure instead of falling back to the cheaper waterfall. A provider that routes
 implements `capabilityForUrl()`, so the registry asks it what a URL means rather than guessing
 `capabilities[0]`.
 
+## LLM layer: Hermes with Anthropic failover
+
+The autonomous DOM agent (acquire tier 3) needs an LLM. `HYPERCRAWL_LLM_PROVIDER`
+selects it, and the two Hermes values differ only in what happens when Hermes is down:
+
+| `HYPERCRAWL_LLM_PROVIDER` | Behavior |
+|---|---|
+| unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`) |
+| `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
+| `auto` | **Hermes primary, Anthropic fallback.** |
+
+`auto` was previously a silent synonym for `hermes` — it named a resilience the code
+did not implement. It now wraps both in `model-failover.ts`, which:
+
+- **latches** after the primary throws once, so a multi-step run does not pay the
+  dead backend's timeout on every step (a DNS timeout is ~25s; across `maxSteps`
+  that is minutes of pure latency for a backend already known to be down);
+- logs the failover to stderr, because a silent fallback means nobody learns the
+  primary is gone until the fallback breaks too;
+- rethrows the **primary's** error when both are down, since that is the one naming
+  the backend the operator actually configured.
+
+The latch is per-model-instance and models are resolved per run, so a recovered
+primary is picked up on the next run rather than being written off.
+
+**Why this exists.** `HERMES_LLM_URL` pointed at `neb-brain-hostinger`, decommissioned
+2026-08-21, whose tailnet DNS stopped resolving; `ANTHROPIC_API_KEY` was separately
+returning `401 API key is invalid`. Because the provider resolved to exactly one model
+with no fallback, tier 3 timed out on every call and the ladder simply continued —
+`acquire()` returned tier-1 markdown and looked like it was working. Note that
+`hypercrawl-vm` has no Tailscale client, so `HERMES_LLM_URL` must be a publicly
+reachable endpoint (Tailscale Funnel), not a bare tailnet address.
+
 ## Search at volume: proxy rotation
 
 Search engines rate-limit by **exit IP**, not by query. From one address a run dies after
