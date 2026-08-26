@@ -17,7 +17,16 @@ WHY THIS EXISTS
 
 SHAPE
     POST /llm/generate   {system, prompt, model?, maxTokens, imageB64?} -> {text, via}
-    GET  /health         -> {status, primary_ok, fallback_present}
+    GET  /health         -> {status, primary, fallback, next}
+
+    CHAINING (the point of this design): when NEB_LLM_NEXT_URL is set and both
+    local legs fail, the request is FORWARDED verbatim to the next shim in the
+    chain, and `via` comes back prefixed "next:" plus whatever leg served it
+    downstream. The chain lives HERE, once — every consumer that POSTs to one
+    URL inherits the whole ladder, instead of each client rebuilding failover.
+    A forwarded request carries `x-neb-llm-forwarded: 1`, and a shim that
+    receives that header never forwards again — one hop max, so a misconfigured
+    NEXT_URL cannot create a cycle.
 
     `imageB64` (optional, base64 PNG, <= ~8MB decoded) makes this a VISION call:
     the image is written to a fresh temp dir and the Claude leg reads it via the
@@ -60,6 +69,9 @@ HERMES_PY = os.environ.get("NEB_LLM_HERMES_PY", "")
 HERMES_MODEL = os.environ.get("NEB_LLM_HERMES_MODEL", "")
 CLAUDE_BIN = os.environ.get("NEB_LLM_CLAUDE_BIN", shutil.which("claude") or "")
 CLAUDE_MODEL = os.environ.get("NEB_LLM_CLAUDE_MODEL", "claude-sonnet-5")
+
+NEXT_URL = os.environ.get("NEB_LLM_NEXT_URL", "").rstrip("/")
+NEXT_TOKEN = os.environ.get("NEB_LLM_NEXT_TOKEN", "")
 
 TIMEOUT_S = int(os.environ.get("NEB_LLM_TIMEOUT_S", "120"))
 # One Codex OAuth session serialises upstream; unbounded threads would just
@@ -152,6 +164,32 @@ def call_claude(system: str, prompt: str, image_path: str | None = None) -> str:
     return _run(argv, TIMEOUT_S, cwd=cwd)
 
 
+def call_next(body: dict) -> tuple[str, str]:
+    """Forward the request to the next shim; returns (text, downstream_via)."""
+    if not NEXT_URL:
+        raise UpstreamError("no next shim configured")
+    import urllib.request
+    req = urllib.request.Request(
+        f"{NEXT_URL}/llm/generate",
+        data=json.dumps(body).encode(),
+        headers={
+            "content-type": "application/json",
+            "x-neb-llm-forwarded": "1",
+            **({"authorization": f"Bearer {NEXT_TOKEN}"} if NEXT_TOKEN else {}),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as res:
+            payload = json.loads(res.read().decode())
+    except Exception as e:  # URLError, timeout, JSON — all one outcome here
+        raise UpstreamError(f"next shim: {e}") from e
+    text = payload.get("text")
+    if not isinstance(text, str) or not text:
+        raise UpstreamError(f"next shim: no text ({str(payload)[:200]})")
+    return text, str(payload.get("via") or "unknown")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "neb-llm-shim/1.0"
 
@@ -186,6 +224,7 @@ class Handler(BaseHTTPRequestHandler):
             "status": "ok",
             "primary": "hermes-codex" if HERMES_PY else "unconfigured",
             "fallback": "claude" if CLAUDE_BIN else "absent",
+            "next": NEXT_URL or "none",
         })
 
     def do_POST(self) -> None:  # noqa: N802
@@ -249,6 +288,22 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, {"text": text, "via": "claude-fallback"})
                     return
                 except Exception as fb_err:
+                    # Both LOCAL legs down. Forward down the chain if there is
+                    # one and this request has not already been forwarded (one
+                    # hop max — see header note in the module docstring).
+                    if NEXT_URL and not self.headers.get("x-neb-llm-forwarded"):
+                        try:
+                            text, downstream_via = call_next(body)
+                            LOG.warning("served via NEXT shim (%s)", downstream_via)
+                            self._json(200, {"text": text, "via": f"next:{downstream_via}"})
+                            return
+                        except Exception as next_err:
+                            LOG.error(
+                                "all legs failed; primary=%s fallback=%s next=%s",
+                                primary_err, fb_err, next_err,
+                            )
+                            self._json(502, {"error": f"primary failed: {primary_err}"})
+                            return
                     # Report the PRIMARY error: both-down is the realistic
                     # misconfiguration and the primary names the backend the
                     # operator actually intended to use.

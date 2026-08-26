@@ -11,12 +11,13 @@
  * The two Hermes values differ ONLY in what happens when Hermes is down:
  *
  *   hermes -> Hermes, strictly. A failure fails the tier. Unchanged behavior.
- *   auto   -> Hermes primary; then the local Claude Code CLI; then, when
- *             HERMES_LLM_FALLBACK_URL is set, the Claude-only src-llm-shim on
- *             screddy-consult as the LAST leg — the universal 2nd backup.
- *             Nested failover models, each with its own latch (see
- *             model-failover.ts; model-claude-cli.ts explains why the CLI leg
- *             is the CLI and not the raw Anthropic API).
+ *   auto   -> Hermes primary, local Claude Code CLI fallback. The REMOTE
+ *             ladder (Codex -> Claude -> next shim) lives inside the shim
+ *             itself via NEB_LLM_NEXT_URL forwarding, so one POST already
+ *             carries every remote leg; the client keeps only the leg that
+ *             cannot live server-side — the local CLI, for when the shim is
+ *             unreachable at all. (model-claude-cli.ts explains why that leg
+ *             is the CLI and not the raw Anthropic API.)
  *
  * Before this split, "auto" was a silent synonym for "hermes": it named a
  * resilience the code did not implement, so a decommissioned HERMES_LLM_URL took
@@ -49,31 +50,13 @@ export function resolveAgentModel(env: Env): AgentModel {
     });
     if (provider === "hermes") return hermes;
 
-    // Fallback order (Shawn, 2026-08-27): local Claude CLI FIRST, remote SRC
-    // shim LAST. The CLI is a same-box subprocess — the cheapest, fastest leg
-    // to try, and it survives the network dying. The SRC shim
-    // (HERMES_LLM_FALLBACK_URL) is the universal 2nd backup across every LLM
-    // path: a different host, provider (Hostinger vs GCP), and credential
-    // path, so it survives everything short of Anthropic itself being down.
-    let chain: AgentModel = createClaudeCliAgentModel();
-    if (env.HERMES_LLM_FALLBACK_URL) {
-      const last = createHermesAgentModel({
-        baseUrl: env.HERMES_LLM_FALLBACK_URL,
-        token: env.HERMES_LLM_FALLBACK_TOKEN,
-        model: env.HERMES_LLM_FALLBACK_MODEL,
-      });
-      chain = createFailoverAgentModel({
-        primary: chain,
-        fallback: last,
-        onFailover: (error) => {
-          console.error(
-            `[hypercrawl] local Claude CLI leg failed, falling back to the remote SRC shim (HERMES_LLM_FALLBACK_URL): ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        },
-      });
-    }
+    // Deliberately ONE client-side fallback (Shawn, 2026-08-27): the chain
+    // lives in the SHIM, not here. The primary shim itself cascades
+    // Codex -> its local Claude -> the next shim (NEB_LLM_NEXT_URL forwarding,
+    // see deploy/neb-llm-shim/), so one POST already carries the whole remote
+    // ladder. The only leg that cannot live in the shim is the one for the
+    // shim being unreachable at all — the local Claude CLI below.
+    const chain: AgentModel = createClaudeCliAgentModel();
 
     return createFailoverAgentModel({
       primary: hermes,
@@ -91,9 +74,9 @@ export function resolveAgentModel(env: Env): AgentModel {
         // this line a Hermes outage is invisible — the agent keeps working and
         // nobody learns the primary is gone until the fallback also breaks.
         console.error(
-          `[hypercrawl] primary Hermes leg failed, falling back${
-            env.HERMES_LLM_FALLBACK_URL ? " (local Claude CLI, then remote SRC shim)" : " to the local Claude CLI"
-          }: ${error instanceof Error ? error.message : String(error)}`,
+          `[hypercrawl] primary Hermes leg (shim chain) failed, falling back to the local Claude CLI: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
         );
       },
     });
