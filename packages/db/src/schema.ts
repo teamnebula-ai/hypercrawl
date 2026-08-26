@@ -15,7 +15,7 @@
  */
 
 import {
-  pgTable,
+  pgSchema,
   text,
   timestamp,
   jsonb,
@@ -30,6 +30,24 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { hypercrawlApp } from "./_roles";
+
+// =============================================================================
+// SCHEMA
+// =============================================================================
+
+/**
+ * All HyperCrawl tables live in a dedicated `hypercrawl` Postgres schema
+ * rather than `public`.
+ *
+ * This exists so HyperCrawl can be embedded INSIDE a host application's
+ * database (EngageMate is the first such consumer) instead of requiring a
+ * database of its own. In `public` the table names collide with ordinary
+ * application names — `users`, `sessions`, `api_keys`, `tenants` — and the
+ * generated DDL is `CREATE TABLE IF NOT EXISTS`, so a collision would not
+ * error. It would silently bind HyperCrawl to the host's table and then
+ * read and write it. A dedicated schema makes that impossible.
+ */
+export const hypercrawlSchema = pgSchema("hypercrawl");
 
 // =============================================================================
 // CUSTOM TYPES
@@ -50,7 +68,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
  * Tenants table. The root of multi-tenancy. `id` IS the tenant id, so the
  * RLS policy matches on `id` directly.
  */
-export const tenants = pgTable(
+export const tenants = hypercrawlSchema.table(
   "tenants",
   {
     id: text("id").primaryKey(),
@@ -81,7 +99,7 @@ export const tenants = pgTable(
  * Users table. Global — readable by all app-role queries (needed for FK
  * joins), never tenant-scoped on read.
  */
-export const users = pgTable(
+export const users = hypercrawlSchema.table(
   "users",
   {
     id: text("id").primaryKey(),
@@ -108,7 +126,7 @@ export const users = pgTable(
 // API KEYS
 // =============================================================================
 
-export const apiKeys = pgTable(
+export const apiKeys = hypercrawlSchema.table(
   "api_keys",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -145,7 +163,7 @@ export const apiKeys = pgTable(
  * Registry entries — the per-tenant learned extraction/crawl registry.
  * Replaces the sqlite registry (later task).
  */
-export const registryEntries = pgTable(
+export const registryEntries = hypercrawlSchema.table(
   "registry_entries",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -182,7 +200,7 @@ export const registryEntries = pgTable(
 // REQUEST LOG
 // =============================================================================
 
-export const requestLog = pgTable(
+export const requestLog = hypercrawlSchema.table(
   "request_log",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -214,7 +232,7 @@ export const requestLog = pgTable(
  * (tenant, domain). `storage_state_encrypted` is ciphertext (bytea); the
  * encryption key lives outside the DB (SESSION_ENC_KEY).
  */
-export const sessions = pgTable(
+export const sessions = hypercrawlSchema.table(
   "sessions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -253,7 +271,7 @@ export const sessions = pgTable(
  * templates, so capability memory has its own home — with tenant_id from day one
  * so one tenant's routing never leaks into another's.
  */
-export const capabilityMemory = pgTable(
+export const capabilityMemory = hypercrawlSchema.table(
   "capability_memory",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -310,7 +328,7 @@ export const capabilityMemory = pgTable(
  * never mixes markdown and data hashes — an intent mismatch on load is treated
  * as no-baseline and the save overwrites (see the 2026-07-06 design spec).
  */
-export const crawlSnapshots = pgTable(
+export const crawlSnapshots = hypercrawlSchema.table(
   "crawl_snapshots",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -354,7 +372,7 @@ export const crawlSnapshots = pgTable(
  * ciphertext is likewise revoked from the app role by the RLS bootstrap.
  * `health` is an enum-by-convention: healthy | cooling | banned | unverified.
  */
-export const platformAccounts = pgTable(
+export const platformAccounts = hypercrawlSchema.table(
   "platform_accounts",
   {
     id: uuid("id").primaryKey().defaultRandom(),
