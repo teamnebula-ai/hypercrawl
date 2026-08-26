@@ -162,6 +162,17 @@ working. Note that `hypercrawl-vm` has no Tailscale client, so `HERMES_LLM_URL`
 must be a publicly reachable endpoint (Tailscale Funnel), not a bare tailnet
 address.
 
+### Toolgen and the CLI ride the same ladder
+
+`resolveToolgenClient` (template generation) and the CLI's `agent`/`generate`
+commands now resolve their LLM exactly like the MCP server does: under `auto`
+with `HERMES_LLM_URL`, the shim chain is the primary (the shim itself cascades
+Codex → its Claude → the next shim) and the local Claude CLI is the single
+client-side fallback. `hermes` stays strict; the Anthropic default is
+unchanged. Before this, `generate` and the CLI `agent` command were hard-wired
+to `ANTHROPIC_API_KEY` — dead on the production VM for months — even when the
+Hermes path was configured and working.
+
 ## Search at volume: proxy rotation
 
 Search engines rate-limit by **exit IP**, not by query. From one address a run dies after
