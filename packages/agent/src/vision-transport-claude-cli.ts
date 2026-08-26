@@ -284,20 +284,6 @@ export function createClaudeCliComputerUseTransport(
 // Raw-API transport (extracted default) + remote-shim transport + failover
 // ---------------------------------------------------------------------------
 
-/**
- * The default SDK path as an explicit transport instance, so it can be wrapped
- * in a failover chain. Mirrors vision-loop.ts resolveTransport exactly.
- */
-export function createRawApiComputerUseTransport(opts: { apiKey?: string }): ComputerUseTransport {
-  return async (params: unknown) => {
-    const { default: Anthropic } = await import("@anthropic-ai/sdk");
-    const client = new Anthropic({ apiKey: opts.apiKey });
-    return client.beta.messages.create(
-      params as Parameters<typeof client.beta.messages.create>[0],
-    ) as Promise<unknown>;
-  };
-}
-
 export interface CreateShimComputerUseTransportOptions {
   /** Base URL of a neb-llm-shim (the transport POSTs `${url}/llm/generate`). */
   url: string;

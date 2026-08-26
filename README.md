@@ -153,13 +153,14 @@ Two caveats, both by construction:
   sibling adapter): fine as the ladder's last resort, wrong for anything
   chatty. The raw-API path remains the default for a reason.
 
-When `HERMES_LLM_FALLBACK_URL` is set, EVERY vision run also gets the SRC shim
-as its last leg — behind the CLI when `claude-cli` is the primary, behind the
-raw API otherwise — via a latching failover mirroring `model-failover.ts`. The
-shim's `/llm/generate` accepts `imageB64`, writes it to a temp dir on ITS host,
-and reads it with its own Claude CLI, so the vision protocol survives this
-whole box dying. Verified end to end on the deployed src-llm-shim with a
-generated two-color PNG ("green magenta", order-independent).
+`HYPERCRAWL_VISION_PROVIDER=shim` points the vision loop at the PRIMARY shim
+(`HERMES_LLM_URL`): its `/llm/generate` accepts `imageB64`, its own Claude CLI
+reads the screenshot from a temp dir on ITS host, and the shim's
+`NEB_LLM_NEXT_URL` forwarding carries the rest of the remote ladder — one URL,
+every remote leg, with the local CLI as the single client-side fallback (a
+latching failover mirroring `model-failover.ts`). Verified end to end on the
+deployed shim with a generated two-color PNG ("green magenta",
+order-independent).
 
 The SoM rung (tier 4) has the same injectable-transport shape and the same
 dead-key coupling; it is NOT yet routed through the CLI — smaller change,
