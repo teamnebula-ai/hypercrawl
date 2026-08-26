@@ -138,8 +138,11 @@ API, unchanged.
 The CLI has no computer-use beta, so `vision-transport-claude-cli.ts` speaks
 the protocol itself, one step per invocation: it takes the LATEST screenshot
 from the transcript, writes it to a fresh temp dir, invokes `claude -p` with
-`cwd` pinned there and `--allowed-tools Read` (the model can read exactly that
-one image and nothing else), and requires exactly one JSON action back — from
+a path-scoped permission rule (`--allowed-tools "Read(<tmpdir>/**)"`) so the
+permission engine denies reads outside that dir — a bare `Read` allow is not
+scoped by cwd, and screenshots are attacker-influenced content, so an on-screen
+injection could otherwise exfiltrate host files through the summary — and
+requires exactly one JSON action back — from
 the dispatcher's own `ComputerAction` vocabulary — which it returns as a
 fabricated `computer` tool_use block. One retry on a malformed reply with the
 rejection quoted back, then a loud transport error (which beats spinning to
