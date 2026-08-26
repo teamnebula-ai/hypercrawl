@@ -11,7 +11,9 @@
  * The two Hermes values differ ONLY in what happens when Hermes is down:
  *
  *   hermes -> Hermes, strictly. A failure fails the tier. Unchanged behavior.
- *   auto   -> Hermes primary, Anthropic fallback (see model-failover.ts).
+ *   auto   -> Hermes primary, local Claude Code CLI fallback (see
+ *             model-failover.ts and model-claude-cli.ts for why the fallback is
+ *             the CLI and not the raw Anthropic API).
  *
  * Before this split, "auto" was a silent synonym for "hermes": it named a
  * resilience the code did not implement, so a decommissioned HERMES_LLM_URL took
@@ -27,6 +29,7 @@ import type { AgentModel } from "./types.js";
 import { createAnthropicAgentModel } from "./model.js";
 import { createHermesAgentModel } from "./model-hermes.js";
 import { createFailoverAgentModel } from "./model-failover.js";
+import { createClaudeCliAgentModel } from "./model-claude-cli.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -45,13 +48,21 @@ export function resolveAgentModel(env: Env): AgentModel {
 
     return createFailoverAgentModel({
       primary: hermes,
-      fallback: createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY }),
+      // Claude Code CLI, not the raw Messages API. A CLAUDE_CODE_OAUTH_TOKEN
+      // (sk-ant-oat01-...) authenticates the CLI but 401s against the raw API,
+      // so a host with a working Claude Code login (this one) has no way to
+      // back createAnthropicAgentModel without ALSO holding a separate
+      // sk-ant-api03-... key. hypercrawl-vm already has the CLI installed and
+      // logged in -- see model-claude-cli.ts for the full reasoning. If this
+      // ever needs to run on a host without that login, ANTHROPIC_API_KEY +
+      // createAnthropicAgentModel is the fallback-of-the-fallback to restore.
+      fallback: createClaudeCliAgentModel(),
       onFailover: (error) => {
         // stderr, not a thrown error: the run continues on the fallback. Without
         // this line a Hermes outage is invisible — the agent keeps working and
         // nobody learns the primary is gone until the fallback also breaks.
         console.error(
-          `[hypercrawl] Hermes agent model failed, falling back to Anthropic for this run: ${
+          `[hypercrawl] Hermes agent model failed, falling back to the local Claude CLI for this run: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
