@@ -80,7 +80,7 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 |---|---|
 | unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`) |
 | `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
-| `auto` | **Hermes primary → optional second shim (`HERMES_LLM_FALLBACK_URL`) → local Claude Code CLI.** |
+| `auto` | **Hermes primary → local Claude Code CLI → optional SRC shim (`HERMES_LLM_FALLBACK_URL`), the universal 2nd backup.** |
 
 ### Transport resilience
 
@@ -120,8 +120,10 @@ primary is picked up on the next run rather than being written off.
 ### The optional second leg: a remote Claude-only shim
 
 When `HERMES_LLM_FALLBACK_URL` (+ `HERMES_LLM_FALLBACK_TOKEN`, optional
-`HERMES_LLM_FALLBACK_MODEL`) is set, `auto` inserts a second Hermes-protocol
-endpoint between the primary and the local CLI. In production this is the
+`HERMES_LLM_FALLBACK_MODEL`) is set, `auto` appends a second Hermes-protocol
+endpoint as the LAST leg, after the local CLI — the local subprocess is the
+cheapest leg to try and survives the network dying, while the remote shim
+survives everything short of Anthropic itself. In production this is the
 **src-llm-shim** on `screddy-consult` (`https://os.shawn-reddy.com/llm`, Caddy
 `handle_path` fronting a loopback-bound instance of the same shim code,
 `systemctl --user` unit `src-llm-shim` under the `hermes` user) — running
