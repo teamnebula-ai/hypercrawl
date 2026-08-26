@@ -85,11 +85,16 @@ def _run(argv: list[str], timeout: int) -> str:
 
 
 def _compose(system: str, prompt: str) -> str:
-    """Hermes -z takes ONE positional prompt, so system is folded in explicitly.
+    """Fold system into the prompt. ONLY for backends with no system channel.
 
-    The marker is spelled out rather than relying on the model to infer role
-    boundaries -- HyperCrawl's system prompt pins a strict one-JSON-object output
-    contract, and a blurred boundary produces prose the action parser rejects.
+    Hermes `-z` takes one positional prompt, so there is nowhere else to put it.
+
+    Do NOT reuse this for a backend that has a real system parameter. A labelled
+    instruction block inside a user turn is indistinguishable from a prompt
+    injection, and a well-behaved model SHOULD refuse it -- Claude did exactly
+    that in the first failover drill, returning a refusal instead of the
+    requested output. Backends with a system channel must use it (see
+    call_claude's --system-prompt).
     """
     system = (system or "").strip()
     if not system:
@@ -108,9 +113,19 @@ def call_hermes(system: str, prompt: str, model: str | None) -> str:
 
 
 def call_claude(system: str, prompt: str) -> str:
+    """Claude has a real system channel, so use it rather than _compose().
+
+    Passing the system text as --system-prompt keeps the role boundary the model
+    actually trusts. Folding it into -p instead produces a refusal, because an
+    inline "[SYSTEM INSTRUCTIONS]" block in a user turn is the exact shape of a
+    prompt-injection attempt.
+    """
     if not CLAUDE_BIN:
         raise UpstreamError("claude CLI not installed")
-    argv = [CLAUDE_BIN, "-p", _compose(system, prompt), "--model", CLAUDE_MODEL]
+    argv = [CLAUDE_BIN, "-p", prompt, "--model", CLAUDE_MODEL]
+    system = (system or "").strip()
+    if system:
+        argv += ["--system-prompt", system]
     return _run(argv, TIMEOUT_S)
 
 

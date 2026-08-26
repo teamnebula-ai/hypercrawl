@@ -51,9 +51,26 @@ dominates and a single OAuth session serialises. Use a batch API for that.
   is visible; the previous outage went unnoticed for five days precisely because
   nothing surfaced which backend was serving.
 
-## Logins (interactive, human-only)
+## Credentials
 
-- **Codex (primary):** `hermes login` on the box, as the account you want billed.
-- **Claude (fallback):** `claude` then `/login`. Until this is done `/health`
-  reports `fallback: claude` but the leg fails on use — it is installed, not
-  authenticated.
+- **Codex (primary):** already logged in on the box (`hermes status` →
+  `OpenAI Codex ✓`). To move it to a dedicated TMN account: `hermes logout` then
+  `hermes login`, which is an interactive device flow.
+- **Claude (fallback):** authenticated **headlessly** via
+  `CLAUDE_CODE_OAUTH_TOKEN` in `shim.env`, sourced from the long-existing
+  `CLAUDE_CODE_OAUTH_TOKEN` secret in Secret Manager (project `nebos-dev`). No
+  interactive login was required. Rotate by updating that secret and re-copying
+  it into `shim.env`.
+
+## System prompts are per-backend, deliberately
+
+`_compose()` folds system text into the user prompt and exists **only** for
+Hermes, whose `-z` takes a single positional argument.
+
+`call_claude` must NOT use it. Claude has a real `--system-prompt` channel, and
+folding instructions into the user turn gets the request refused — a labelled
+`[SYSTEM INSTRUCTIONS]` block inside user content is the exact shape of a prompt
+injection, so the model correctly declines it. This was caught in a failover
+drill: the fallback routed fine but returned a refusal instead of the answer.
+Any future backend added here gets the same treatment — use its native system
+channel if it has one.
