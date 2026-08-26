@@ -115,3 +115,65 @@ describe("createClaudeCliComputerUseTransport", () => {
     expect(seen!.prompt).toContain("No screenshot is available yet");
   });
 });
+
+import {
+  createShimComputerUseTransport,
+  createFailoverComputerUseTransport,
+} from "./vision-transport-claude-cli.js";
+
+describe("createShimComputerUseTransport", () => {
+  const okJson = (text: string) =>
+    ({ ok: true, status: 200, json: async () => ({ text }) }) as unknown as Response;
+
+  it("POSTs the screenshot as imageB64 with bearer auth and parses the action", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(okJson('{"action":"left_click","coordinate":[5,6]}'));
+    const t = createShimComputerUseTransport({ url: "https://shim.test/llm", token: "tk", fetchImpl });
+
+    const raw = (await t(req([goalTurn]))) as { content: Array<Record<string, unknown>>; stop_reason: string };
+
+    expect(raw.stop_reason).toBe("tool_use");
+    expect(raw.content[0]).toMatchObject({ type: "tool_use", name: "computer" });
+    const [calledUrl, init] = fetchImpl.mock.calls[0]!;
+    expect(calledUrl).toBe("https://shim.test/llm/llm/generate");
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer tk");
+    const body = JSON.parse(init.body as string);
+    expect(body.imageB64).toBe(PNG_B64);
+    expect(body.system.length).toBeGreaterThan(0);
+  });
+
+  it("maps done to end_turn and non-2xx to a thrown error", async () => {
+    const done = createShimComputerUseTransport({
+      url: "https://s/llm",
+      fetchImpl: vi.fn().mockResolvedValue(okJson('{"done":true,"summary":"found it"}')),
+    });
+    const turn = (await done(req([goalTurn]))) as { stop_reason: string };
+    expect(turn.stop_reason).toBe("end_turn");
+
+    const dead = createShimComputerUseTransport({
+      url: "https://s/llm",
+      fetchImpl: vi.fn().mockResolvedValue({ ok: false, status: 502, json: async () => ({}) } as unknown as Response),
+    });
+    await expect(dead(req([goalTurn]))).rejects.toThrow("HTTP 502");
+  });
+});
+
+describe("createFailoverComputerUseTransport", () => {
+  it("fails over, latches, and rethrows the PRIMARY error when both are down", async () => {
+    const primary = vi.fn().mockRejectedValue(new Error("primary down"));
+    const fallback = vi.fn().mockResolvedValue({ content: [], stop_reason: "end_turn" });
+    const onFailover = vi.fn();
+    const t = createFailoverComputerUseTransport({ primary, fallback, onFailover });
+
+    await t({});
+    await t({});
+    expect(primary).toHaveBeenCalledTimes(1); // latched after the first throw
+    expect(fallback).toHaveBeenCalledTimes(2);
+    expect(onFailover).toHaveBeenCalledTimes(1);
+
+    const bothDead = createFailoverComputerUseTransport({
+      primary: vi.fn().mockRejectedValue(new Error("primary down")),
+      fallback: vi.fn().mockRejectedValue(new Error("fallback down")),
+    });
+    await expect(bothDead({})).rejects.toThrow("primary down");
+  });
+});

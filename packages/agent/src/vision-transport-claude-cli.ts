@@ -278,3 +278,146 @@ export function createClaudeCliComputerUseTransport(
     }
   };
 }
+
+
+// ---------------------------------------------------------------------------
+// Raw-API transport (extracted default) + remote-shim transport + failover
+// ---------------------------------------------------------------------------
+
+/**
+ * The default SDK path as an explicit transport instance, so it can be wrapped
+ * in a failover chain. Mirrors vision-loop.ts resolveTransport exactly.
+ */
+export function createRawApiComputerUseTransport(opts: { apiKey?: string }): ComputerUseTransport {
+  return async (params: unknown) => {
+    const { default: Anthropic } = await import("@anthropic-ai/sdk");
+    const client = new Anthropic({ apiKey: opts.apiKey });
+    return client.beta.messages.create(
+      params as Parameters<typeof client.beta.messages.create>[0],
+    ) as Promise<unknown>;
+  };
+}
+
+export interface CreateShimComputerUseTransportOptions {
+  /** Base URL of a neb-llm-shim (the transport POSTs `${url}/llm/generate`). */
+  url: string;
+  /** Bearer token for the shim. */
+  token?: string;
+  /** Model hint forwarded to the shim (its Claude leg picks its own default). */
+  model?: string;
+  /** Per-call timeout. Default 180s — remote hop + CLI spawn + image read. */
+  timeoutMs?: number;
+  /** Injectable fetch for tests. */
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * A ComputerUseTransport backed by a REMOTE neb-llm-shim's vision-capable
+ * /llm/generate (imageB64). Same one-JSON-action protocol as the CLI
+ * transport — the difference is only WHERE the Claude CLI runs: on the shim's
+ * host instead of this one. In production this is the src-llm-shim on
+ * screddy-consult, the universal 2nd backup: a different host, provider, and
+ * network path from both the primary and this box.
+ */
+export function createShimComputerUseTransport(
+  opts: CreateShimComputerUseTransportOptions,
+): ComputerUseTransport {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? 180_000;
+  let counter = 0;
+
+  return async (params: unknown) => {
+    const p = params as {
+      messages?: Msg[];
+      tools?: Array<{ display_width_px?: number; display_height_px?: number }>;
+    };
+    const messages = Array.isArray(p.messages) ? p.messages : [];
+    const display = {
+      width: p.tools?.[0]?.display_width_px ?? 1280,
+      height: p.tools?.[0]?.display_height_px ?? 800,
+    };
+    const shot = latestScreenshot(messages);
+    const history = recentActions(messages);
+    const prompt =
+      `GOAL:\n${goalText(messages)}\n\n` +
+      (history.length ? `YOUR PREVIOUS ACTIONS (oldest first):\n${history.join("\n")}\n\n` : "") +
+      (shot
+        ? `Read the current screenshot at ./screenshot.png, then reply with your single JSON action.`
+        : `No screenshot is available yet; your action should be {"action":"screenshot"}.`);
+
+    const call = async (extra: string): Promise<string> => {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (opts.token) headers.authorization = `Bearer ${opts.token}`;
+      const res = await fetchImpl(`${opts.url}/llm/generate`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          system: buildSystem(display),
+          prompt: prompt + extra,
+          ...(opts.model ? { model: opts.model } : {}),
+          ...(shot ? { imageB64: shot } : {}),
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) throw new Error(`shim vision leg: HTTP ${res.status}`);
+      const json = (await res.json()) as { text?: unknown };
+      if (typeof json.text !== "string" || !json.text) {
+        throw new Error("shim vision leg: empty text");
+      }
+      return json.text;
+    };
+
+    let raw = await call("");
+    let reply = parseReply(raw);
+    if (reply.kind === "bad") {
+      raw = await call(
+        `\n\nYour previous reply was rejected (${reply.reason}). Reply with EXACTLY one JSON object per the contract.`,
+      );
+      reply = parseReply(raw);
+    }
+    if (reply.kind === "bad") {
+      throw new Error(`shim vision leg: unusable reply after retry (${reply.reason}): ${raw.slice(0, 200)}`);
+    }
+    if (reply.kind === "done") {
+      return {
+        content: [{ type: "text", text: reply.summary }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 0, output_tokens: 0 },
+      };
+    }
+    counter += 1;
+    return {
+      content: [{ type: "tool_use", id: `shv-${counter}`, name: COMPUTER_TOOL_NAME, input: reply.input }],
+      stop_reason: "tool_use",
+      usage: { input_tokens: 0, output_tokens: 0 },
+    };
+  };
+}
+
+/**
+ * Failover for vision transports, mirroring model-failover.ts semantics: latch
+ * after the first primary throw (a multi-step vision run must not re-pay a
+ * dead leg's timeout every step), and rethrow the PRIMARY's error when both
+ * legs are down — it names the backend the operator actually configured.
+ */
+export function createFailoverComputerUseTransport(cfg: {
+  primary: ComputerUseTransport;
+  fallback: ComputerUseTransport;
+  onFailover?: (error: unknown) => void;
+}): ComputerUseTransport {
+  let primaryDown = false;
+  return async (params: unknown) => {
+    if (primaryDown) return cfg.fallback(params);
+    try {
+      return await cfg.primary(params);
+    } catch (primaryError) {
+      primaryDown = true;
+      cfg.onFailover?.(primaryError);
+      try {
+        return await cfg.fallback(params);
+      } catch {
+        throw primaryError;
+      }
+    }
+  };
+}

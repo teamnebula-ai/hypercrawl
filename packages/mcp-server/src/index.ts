@@ -43,6 +43,9 @@ import {
   createPuppeteerDriver,
   createPuppeteerDriverPage,
   createClaudeCliComputerUseTransport,
+  createFailoverComputerUseTransport,
+  createRawApiComputerUseTransport,
+  createShimComputerUseTransport,
   detectFormActionViaPage,
   executeApplication as executeApplicationReal,
   isToolType,
@@ -83,10 +86,33 @@ import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } f
  * maxUsd never trips under it — maxSteps is the effective guard.
  */
 function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  if (process.env.HYPERCRAWL_VISION_PROVIDER !== "claude-cli") return {};
+  const primary =
+    process.env.HYPERCRAWL_VISION_PROVIDER === "claude-cli"
+      ? createClaudeCliComputerUseTransport({ model: process.env.HYPERCRAWL_VISION_CLI_MODEL })
+      : undefined;
+
+  // The SRC shim (HERMES_LLM_FALLBACK_URL) is the universal 2nd backup: when
+  // configured, EVERY vision run gets it as the last leg — behind the CLI when
+  // that's the primary, behind the raw API otherwise. Without it, behavior is
+  // exactly the pre-existing single-transport path.
+  if (!process.env.HERMES_LLM_FALLBACK_URL) {
+    return primary ? { transport: primary } : {};
+  }
+  const shim = createShimComputerUseTransport({
+    url: process.env.HERMES_LLM_FALLBACK_URL,
+    token: process.env.HERMES_LLM_FALLBACK_TOKEN,
+  });
   return {
-    transport: createClaudeCliComputerUseTransport({
-      model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+    transport: createFailoverComputerUseTransport({
+      primary: primary ?? createRawApiComputerUseTransport({ apiKey: process.env.ANTHROPIC_API_KEY }),
+      fallback: shim,
+      onFailover: (error) => {
+        console.error(
+          `[hypercrawl] vision primary failed, falling back to the remote SRC shim: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      },
     }),
   };
 }
