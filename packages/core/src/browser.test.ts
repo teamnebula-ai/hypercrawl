@@ -3,7 +3,7 @@ import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser } from "playwright";
+import { chromium, type Browser } from "playwright";
 import { fetchRenderedHtml, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
@@ -210,6 +210,68 @@ describe("withDrivablePage", () => {
     await withDrivablePage({ browser });
     const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(opts.storageState).toBeUndefined();
+  });
+
+  const makePersistentContext = () => {
+    const page = { close: vi.fn() };
+    const context = {
+      addInitScript: vi.fn().mockResolvedValue(undefined),
+      addCookies: vi.fn().mockResolvedValue(undefined),
+      pages: vi.fn().mockReturnValue([page]),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    return { page, context };
+  };
+
+  it("launches a persistent context for userDataDir, reusing its pre-opened page", async () => {
+    const { page, context } = makePersistentContext();
+    const launch = vi
+      .spyOn(chromium, "launchPersistentContext")
+      .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
+    try {
+      const { page: returnedPage, close } = await withDrivablePage({
+        userDataDir: "/tmp/hc-profile",
+        executablePath: "/opt/comet/comet",
+      });
+
+      expect(launch).toHaveBeenCalledWith(
+        "/tmp/hc-profile",
+        expect.objectContaining({
+          headless: true,
+          executablePath: "/opt/comet/comet",
+          userAgent: expect.stringMatching(/Chrome\/\d/),
+          viewport: { width: 1366, height: 900 },
+        }),
+      );
+      // Reuses the context's pre-opened page instead of orphaning a blank tab.
+      expect(returnedPage).toBe(page);
+      expect(context.newPage).not.toHaveBeenCalled();
+      expect(context.close).not.toHaveBeenCalled();
+
+      await close();
+      expect(context.close).toHaveBeenCalledTimes(1);
+    } finally {
+      launch.mockRestore();
+    }
+  });
+
+  it("seeds the persistent profile's cookies from storageState (once, then the profile owns them)", async () => {
+    const { context } = makePersistentContext();
+    const launch = vi
+      .spyOn(chromium, "launchPersistentContext")
+      .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
+    try {
+      const cookies = [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/" }];
+      await withDrivablePage({ userDataDir: "/tmp/hc-profile", storageState: { cookies, origins: [] } });
+      expect(context.addCookies).toHaveBeenCalledWith(cookies);
+
+      context.addCookies.mockClear();
+      await withDrivablePage({ userDataDir: "/tmp/hc-profile" });
+      expect(context.addCookies).not.toHaveBeenCalled();
+    } finally {
+      launch.mockRestore();
+    }
   });
 });
 

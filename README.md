@@ -226,6 +226,18 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+### Persistent browser profiles
+
+By default every drivable page runs in a fresh throwaway context with cookies injected —
+which sites that bind sessions to a device (LinkedIn above all) treat as a stolen cookie
+and invalidate server-side. `withDrivablePage` therefore also accepts `userDataDir` (reuse
+a persistent Chromium profile on disk, so the same accumulated identity returns every run)
+and `executablePath` (drive the Chromium fork that wrote that profile). Seed a fresh
+profile once via `storageState` and let it accumulate; never point two concurrent runs at
+one profile directory (single-writer), and never copy a profile from another browser (its
+cookies are encrypted under that browser's OS keychain). See the doc comments on
+`DrivablePageOptions` in `packages/core/src/browser.ts`.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
