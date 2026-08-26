@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
-import { loadConfig } from "@hypercrawl/shared";
+import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
@@ -340,6 +340,17 @@ async function main(): Promise<void> {
     }
     case "serve": {
       const cfg = loadConfig();
+      // State which optional subsystems this process armed, before anything can
+      // use them. Every one of them fails soft: an unset proxy makes the native
+      // capture seams return undefined, an unset key leaves the captcha solver
+      // dormant. A half-configured server therefore starts clean and answers
+      // /v1/health with {"ok":true} while a whole escalation rung is dead. Two
+      // deployments drifted into opposite halves of one configuration behind
+      // exactly that silence. Printed to stderr, never stdout, because the
+      // stdio transport speaks JSON-RPC on stdout.
+      for (const line of formatCapabilities(resolveCapabilities(process.env))) {
+        console.error(`hypercrawl: ${line}`);
+      }
       const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
       // On the VM, seed authed contexts from Secret Manager sessions when a project
       // is configured. No project -> plain (unauthed) fetch. A missing session for a

@@ -194,6 +194,55 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+## Which capabilities are armed
+
+Every optional subsystem in HyperCrawl is opt-in and fails soft. An unset proxy makes the
+native capture seams return `undefined`, an unset key leaves the CAPTCHA solver dormant, an
+unset `DATABASE_URL` makes authed REST routes fail closed. None of that throws, and none of
+it warns, so a half-configured server starts clean and answers `GET /v1/health` with
+`{"ok":true}` while a whole escalation rung is dead.
+
+Two live deployments drifted into opposite halves of one configuration behind that silence.
+The SRC host (Hetzner, Ubuntu 24.04) had `HYPERCRAWL_PROXIES` with 19 residential leases but
+no `HYPERCRAWL_NATIVE_PROXY`, so `/v1/instagram/discover` fell back to the datacenter address
+Instagram authwalls. It was also missing `HYPERCRAWL_BROWSER_NOSANDBOX`, which Ubuntu 24.04
+needs because AppArmor restricts unprivileged user namespaces and Chromium then dies with
+"No usable sandbox!". The GCP host held the mirror image: a native proxy set, no rotation
+pool, so the general crawl waterfall had no exits to rotate over. Both reported healthy for
+weeks, because nothing ever said which half was armed.
+
+`serve` now states that on startup, and `hypercrawl doctor` prints the same block:
+
+```
+hypercrawl: capabilities armed: rotation-pool (3 exits), account-pool
+hypercrawl: capabilities inert: native-capture, captcha-solver, residential-escalation, browser-sandbox-relaxed
+hypercrawl:   native-capture is inert; set HYPERCRAWL_NATIVE_PROXY or HYPERCRAWL_PROXY to arm it
+hypercrawl:   captcha-solver is inert; set HYPERCRAWL_CAPTCHA_API_KEY to arm it
+```
+
+Comparing two deployments is now a diff of one line each. The summary line names what is
+armed and what is inert; each inert capability then gets a hint line naming the env keys
+that would arm it, so the fix does not require reading the source.
+
+Reported capabilities and the keys that arm them:
+
+| Capability | Armed by | What stays dark without it |
+|---|---|---|
+| `native-capture` | `HYPERCRAWL_NATIVE_PROXY`, else `HYPERCRAWL_PROXY` | Native platform seams fall back to their bridge/signed path |
+| `rotation-pool` | `HYPERCRAWL_PROXIES`, else `HYPERCRAWL_PROXY_TEMPLATE` | SERP and crawl retries stay on one exit |
+| `captcha-solver` | `HYPERCRAWL_CAPTCHA_API_KEY` | The CAPTCHA escalation rung stays dormant |
+| `residential-escalation` | `HYPERCRAWL_RESIDENTIAL_PROXY` | The unblocker rung is skipped |
+| `account-pool` | `DATABASE_URL` | Pooled accounts, API keys and stored sessions are unavailable |
+| `browser-sandbox-relaxed` | `HYPERCRAWL_BROWSER_NOSANDBOX` | Chromium fails to launch where user namespaces are restricted |
+
+The report records only whether a value is set, plus the member count of the rotation pool.
+It never carries a proxy URL, a token, a key, or a connection string, because it goes to
+logs and to the `doctor` ops tool and has to stay safe to paste into a ticket. A test pins
+that with real-shaped credentials.
+
+The banner goes to stderr, never stdout, so the stdio MCP transport keeps stdout clean for
+JSON-RPC.
+
 ## REST façade + per-request tenancy
 
 Non-MCP callers (NEBOS, Trigger.dev, scripts) can drive HyperCrawl over plain HTTP at `/v1/*`,

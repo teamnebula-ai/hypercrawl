@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
-import { loadConfig } from "@hypercrawl/shared";
+import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import {
@@ -65,6 +65,10 @@ export async function doctor(env: Env = process.env): Promise<string> {
       `Engine ${engine}: ${s.installed ? "installed" : "NOT installed"}${s.path ? ` (${s.path})` : ""}`,
     );
   }
+  // Which opt-in subsystems this environment actually armed. These fail soft —
+  // an unconfigured seam returns undefined instead of throwing — so without
+  // this block a half-configured host passes every other check in doctor().
+  lines.push(...formatCapabilities(resolveCapabilities(env)));
   return lines.join("\n");
 }
 
