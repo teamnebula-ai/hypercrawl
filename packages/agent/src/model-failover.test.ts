@@ -70,4 +70,41 @@ describe("createFailoverAgentModel", () => {
     });
     await expect(m.step([], [])).rejects.toThrow("hermes unreachable");
   });
+
+  it("chains: primary down, second down, third serves; then latches straight to third", async () => {
+    // The three-leg shape provider.ts builds for auto + HERMES_LLM_FALLBACK_URL.
+    const dead = (name: string) => ({
+      step: vi.fn().mockRejectedValue(new Error(`${name} down`)),
+    });
+    const third = { step: vi.fn().mockResolvedValue({ text: "", toolCalls: [], stopReason: "end_turn", usdCost: 0 }) };
+    const first = dead("first");
+    const second = dead("second");
+
+    const chain = createFailoverAgentModel({
+      primary: first as never,
+      fallback: createFailoverAgentModel({ primary: second as never, fallback: third as never }),
+    });
+
+    await chain.step([], []);
+    expect(first.step).toHaveBeenCalledTimes(1);
+    expect(second.step).toHaveBeenCalledTimes(1);
+    expect(third.step).toHaveBeenCalledTimes(1);
+
+    // Both latches engaged: the next step goes straight to the third leg
+    // without re-paying either dead leg's cost.
+    await chain.step([], []);
+    expect(first.step).toHaveBeenCalledTimes(1);
+    expect(second.step).toHaveBeenCalledTimes(1);
+    expect(third.step).toHaveBeenCalledTimes(2);
+  });
+
+  it("chains: when ALL three legs are down, the OUTERMOST primary error surfaces", async () => {
+    const dead = (name: string) => ({ step: vi.fn().mockRejectedValue(new Error(`${name} down`)) });
+    const chain = createFailoverAgentModel({
+      primary: dead("first") as never,
+      fallback: createFailoverAgentModel({ primary: dead("second") as never, fallback: dead("third") as never }),
+    });
+    await expect(chain.step([], [])).rejects.toThrow("first down");
+  });
+
 });

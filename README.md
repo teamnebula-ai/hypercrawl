@@ -80,7 +80,7 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 |---|---|
 | unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`) |
 | `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
-| `auto` | **Hermes primary, local Claude Code CLI fallback.** |
+| `auto` | **Shim chain primary → local Claude Code CLI.** The full remote ladder lives inside the shim (see below). |
 
 ### Transport resilience
 
@@ -117,7 +117,31 @@ did not implement. It now wraps both in `model-failover.ts`, which:
 The latch is per-model-instance and models are resolved per run, so a recovered
 primary is picked up on the next run rather than being written off.
 
-### Fallback is the local Claude Code CLI, not the Anthropic API
+### The chain lives in the shim, not in every client
+
+The remote ladder is built ONCE, inside neb-llm-shim (`deploy/neb-llm-shim/`),
+not per consumer. Each shim tries Codex, then its own local Claude CLI, and —
+when `NEB_LLM_NEXT_URL` is set — FORWARDS the request verbatim (`imageB64`
+included) to the next shim in the chain, returning `via: "next:<downstream
+leg>"` so a served-by-forward is never silent. A forwarded request carries
+`x-neb-llm-forwarded: 1` and is never forwarded again: one hop max, so a
+misconfigured NEXT cannot cycle.
+
+Production chain: the neb-ops-gcp shim (Codex → Claude) forwards to
+**src-llm-shim** on `screddy-consult` (`https://os.shawn-reddy.com/llm`, Caddy
+`handle_path` fronting a loopback-bound instance of the same shim code,
+`systemctl --user` unit `src-llm-shim` under the `hermes` user) — Claude-only,
+its Hermes primary deliberately unconfigured so it never touches that box's own
+Codex session. One POST to `HERMES_LLM_URL` carries all three remote legs;
+verified live with a drill (both local legs killed →
+`{"via":"next:claude-fallback"}`).
+
+Clients therefore keep exactly ONE fallback of their own — the local Claude
+CLI, which exists for the one failure the shim cannot cover: the shim being
+unreachable at all. `HERMES_LLM_FALLBACK_URL` is no longer read by the DOM
+path.
+
+### Fallback of last resort: the local Claude Code CLI, not the Anthropic API
 
 `auto`'s fallback (`model-claude-cli.ts`) spawns `claude -p` as a local
 subprocess rather than calling `createAnthropicAgentModel` against the raw
