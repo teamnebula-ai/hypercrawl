@@ -58,7 +58,7 @@ describe("createFailoverAgentModel", () => {
     await m.step([], []);
 
     expect(onFailover).toHaveBeenCalledTimes(1);
-    expect((onFailover.mock.calls[0][0] as Error).message).toContain("ENOTFOUND");
+    expect((onFailover.mock.calls[0]?.[0] as Error).message).toContain("ENOTFOUND");
   });
 
   it("rethrows the PRIMARY error when both backends are down", async () => {

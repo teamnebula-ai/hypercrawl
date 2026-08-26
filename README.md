@@ -82,6 +82,27 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 | `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
 | `auto` | **Hermes primary, Anthropic fallback.** |
 
+### Transport resilience
+
+The Hermes HTTP transport retries **transient** failures (thrown fetch — DNS,
+reset, timeout — plus `429` and `5xx`) with exponential backoff and jitter,
+default 2 retries, and applies a per-attempt `AbortSignal.timeout` (default 60s)
+because `fetch` has no timeout of its own.
+
+It deliberately does **not** retry other `4xx`. A `401` from a bad bearer token
+or a `400` from a malformed body will not fix itself; retrying would turn a
+clear immediate error into a slow one *and* delay the failover to Anthropic that
+should happen instead.
+
+Backoff is intentionally short (250ms base). This absorbs a blip; it is not
+meant to wait out an outage — under `auto`, every millisecond retrying is a
+millisecond the fallback is not serving.
+
+Why it exists: the production path resolves a Tailscale Funnel hostname, and
+that hostname was observed intermittently returning NXDOMAIN (`curl_exit=6`)
+while general DNS was healthy. A single miss previously failed the whole
+DOM-agent tier. Tunable per call site via `retries` and `timeoutMs`.
+
 `auto` was previously a silent synonym for `hermes` — it named a resilience the code
 did not implement. It now wraps both in `model-failover.ts`, which:
 
