@@ -162,9 +162,27 @@ latching failover mirroring `model-failover.ts`). Verified end to end on the
 deployed shim with a generated two-color PNG ("green magenta",
 order-independent).
 
-The SoM rung (tier 4) has the same injectable-transport shape and the same
-dead-key coupling; it is NOT yet routed through the CLI — smaller change,
-follow-up.
+### The SoM rung rides the same chain
+
+The set-of-marks rung (acquire tier 4) is gated by the SAME
+`HYPERCRAWL_VISION_PROVIDER` switch — the two rungs share an auth shape, so a
+deployment that cannot reach the raw Messages API for one cannot reach it for
+the other either. `shim` routes SoM turns through the primary shim's
+`/llm/generate` (the marked screenshot goes as `imageB64`, the shim's own chain
+carries every remote leg) with the local Claude CLI as the single latching
+client-side fallback; `claude-cli` is local-CLI-only; unset keeps the raw API.
+
+The SoM protocol is simpler than the vision loop's: one marked screenshot + the
+numbered-mark legend in, ONE JSON object back — `{"act": <mark>}` or
+`{"finish": <data>}` — which `som-transport.ts` fabricates into the
+`act`/`finish` tool_use message the existing `SomVisionTransport` seam already
+parses, so the loop itself is unchanged. The reply contract travels as system
+text (`--system-prompt` on the CLI leg — folding it into the user prompt gets
+refused as prompt injection), a malformed reply gets one retry with the
+rejection quoted back, and a still-bad reply throws — which the rung runner
+resolves to a clean `fallthrough`, climbing the ladder to vision (tier 5). Both
+alternate legs report zero token usage, so `maxSteps` is the effective guard on
+this rung too.
 
 ## Search at volume: proxy rotation
 
