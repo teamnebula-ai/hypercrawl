@@ -38,6 +38,21 @@ describe("resolveAgentModel", () => {
     expect(typeof m.step).toBe("function");
   });
 
+  it("chains a second Hermes-protocol leg under auto when HERMES_LLM_FALLBACK_URL is set", () => {
+    // Construction-level pin, matching this suite's style: the three-leg chain
+    // (primary shim -> second shim -> local Claude CLI) must build from env
+    // alone, with no Anthropic key anywhere. Behavior of the nesting itself is
+    // covered in model-failover.test.ts.
+    expect(() =>
+      resolveAgentModel({
+        HYPERCRAWL_LLM_PROVIDER: "auto",
+        HERMES_LLM_URL: "http://primary.local",
+        HERMES_LLM_FALLBACK_URL: "http://second.local",
+        HERMES_LLM_FALLBACK_TOKEN: "t2",
+      }),
+    ).not.toThrow();
+  });
+
   it("wires auto WITHOUT ANTHROPIC_API_KEY -- the fallback is the local Claude CLI, not the raw API", () => {
     // This is the actual behavioral claim of this change: a host with a working
     // Claude Code login (CLAUDE_CODE_OAUTH_TOKEN) needs no separate API key for

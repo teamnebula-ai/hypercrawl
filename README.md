@@ -80,7 +80,7 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 |---|---|
 | unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`) |
 | `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
-| `auto` | **Hermes primary, local Claude Code CLI fallback.** |
+| `auto` | **Hermes primary → optional second shim (`HERMES_LLM_FALLBACK_URL`) → local Claude Code CLI.** |
 
 ### Transport resilience
 
@@ -117,7 +117,23 @@ did not implement. It now wraps both in `model-failover.ts`, which:
 The latch is per-model-instance and models are resolved per run, so a recovered
 primary is picked up on the next run rather than being written off.
 
-### Fallback is the local Claude Code CLI, not the Anthropic API
+### The optional second leg: a remote Claude-only shim
+
+When `HERMES_LLM_FALLBACK_URL` (+ `HERMES_LLM_FALLBACK_TOKEN`, optional
+`HERMES_LLM_FALLBACK_MODEL`) is set, `auto` inserts a second Hermes-protocol
+endpoint between the primary and the local CLI. In production this is the
+**src-llm-shim** on `screddy-consult` (`https://os.shawn-reddy.com/llm`, Caddy
+`handle_path` fronting a loopback-bound instance of the same shim code,
+`systemctl --user` unit `src-llm-shim` under the `hermes` user) — running
+Claude-only, with its Hermes primary deliberately unconfigured so it never
+touches that box's own Codex session.
+
+The three legs fail differently, which is the point: the second shim lives on a
+different host, provider (Hostinger vs GCP), and credential path than the
+primary, so it survives the primary's box dying; the local CLI survives the
+network dying. Each failover level latches independently (see below).
+
+### Fallback of last resort: the local Claude Code CLI, not the Anthropic API
 
 `auto`'s fallback (`model-claude-cli.ts`) spawns `claude -p` as a local
 subprocess rather than calling `createAnthropicAgentModel` against the raw

@@ -11,9 +11,12 @@
  * The two Hermes values differ ONLY in what happens when Hermes is down:
  *
  *   hermes -> Hermes, strictly. A failure fails the tier. Unchanged behavior.
- *   auto   -> Hermes primary, local Claude Code CLI fallback (see
- *             model-failover.ts and model-claude-cli.ts for why the fallback is
- *             the CLI and not the raw Anthropic API).
+ *   auto   -> Hermes primary; then, when HERMES_LLM_FALLBACK_URL is set, a
+ *             SECOND Hermes-protocol endpoint (the Claude-only src-llm-shim on
+ *             screddy-consult); then the local Claude Code CLI. Nested
+ *             failover models, each with its own latch (see model-failover.ts;
+ *             model-claude-cli.ts explains why the last leg is the CLI and not
+ *             the raw Anthropic API).
  *
  * Before this split, "auto" was a silent synonym for "hermes": it named a
  * resilience the code did not implement, so a decommissioned HERMES_LLM_URL took
@@ -46,25 +49,50 @@ export function resolveAgentModel(env: Env): AgentModel {
     });
     if (provider === "hermes") return hermes;
 
+    // Innermost leg: the local Claude CLI (see comment below on why not the
+    // raw API). When a second Hermes-protocol endpoint is configured, it slots
+    // BETWEEN the primary and the CLI: a remote shim with its own credentials
+    // and host survives failure modes that take out the primary's whole box,
+    // while the CLI leg survives failure modes that take out the network.
+    let chain: AgentModel = createClaudeCliAgentModel();
+    if (env.HERMES_LLM_FALLBACK_URL) {
+      const second = createHermesAgentModel({
+        baseUrl: env.HERMES_LLM_FALLBACK_URL,
+        token: env.HERMES_LLM_FALLBACK_TOKEN,
+        model: env.HERMES_LLM_FALLBACK_MODEL,
+      });
+      chain = createFailoverAgentModel({
+        primary: second,
+        fallback: chain,
+        onFailover: (error) => {
+          console.error(
+            `[hypercrawl] second LLM leg (HERMES_LLM_FALLBACK_URL) failed, falling back to the local Claude CLI: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        },
+      });
+    }
+
     return createFailoverAgentModel({
       primary: hermes,
-      // Claude Code CLI, not the raw Messages API. A CLAUDE_CODE_OAUTH_TOKEN
+      // The chain built above: [second shim ->] local Claude CLI. The CLI leg
+      // (not the raw Messages API) is deliberate: a CLAUDE_CODE_OAUTH_TOKEN
       // (sk-ant-oat01-...) authenticates the CLI but 401s against the raw API,
       // so a host with a working Claude Code login (this one) has no way to
       // back createAnthropicAgentModel without ALSO holding a separate
-      // sk-ant-api03-... key. hypercrawl-vm already has the CLI installed and
-      // logged in -- see model-claude-cli.ts for the full reasoning. If this
-      // ever needs to run on a host without that login, ANTHROPIC_API_KEY +
+      // sk-ant-api03-... key -- see model-claude-cli.ts. If this ever needs to
+      // run on a host without that login, ANTHROPIC_API_KEY +
       // createAnthropicAgentModel is the fallback-of-the-fallback to restore.
-      fallback: createClaudeCliAgentModel(),
+      fallback: chain,
       onFailover: (error) => {
         // stderr, not a thrown error: the run continues on the fallback. Without
         // this line a Hermes outage is invisible — the agent keeps working and
         // nobody learns the primary is gone until the fallback also breaks.
         console.error(
-          `[hypercrawl] Hermes agent model failed, falling back to the local Claude CLI for this run: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          `[hypercrawl] primary Hermes leg failed, falling back${
+            env.HERMES_LLM_FALLBACK_URL ? " (second shim, then local Claude CLI)" : " to the local Claude CLI"
+          }: ${error instanceof Error ? error.message : String(error)}`,
         );
       },
     });
