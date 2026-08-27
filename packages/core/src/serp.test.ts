@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked } from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv} from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
@@ -268,3 +268,18 @@ describe("site: operator enforcement", () => {
     expect(out.ignored).toBe(true);
   });
 });
+
+describe("serpOptsFromEnv (single source for provider config)", () => {
+  it("returns the searxng base url when set", () => {
+    expect(serpOptsFromEnv({ HYPERCRAWL_SEARXNG_URL: "http://searx:8888" })).toEqual({
+      searxngBaseUrl: "http://searx:8888",
+    });
+  });
+
+  it("returns empty opts when unset, so an unconfigured searxng is skipped not misfetched", () => {
+    expect(serpOptsFromEnv({})).toEqual({});
+    // A provider that needs it still throws from searchUrl, which the caller
+    // treats as 'unavailable' -- the point of the empty result here.
+    expect(serpOptsFromEnv({ HYPERCRAWL_SEARXNG_URL: "" })).toEqual({});
+  });
+})

@@ -296,6 +296,18 @@ export interface SerpProviderOpts {
   searxngBaseUrl?: string;
 }
 
+/**
+ * Resolve provider options from the environment, in ONE place.
+ *
+ * Both search call sites (the REST facade and the MCP site-tools) need the
+ * SearXNG base URL, and each used to read HYPERCRAWL_SEARXNG_URL itself. That is
+ * how the REST path shipped without it at all -- two copies, one forgotten.
+ * A provider's configuration is resolved here so a new one is wired once.
+ */
+export function serpOptsFromEnv(env: Record<string, string | undefined>): SerpProviderOpts {
+  return env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {};
+}
+
 /** A pluggable search provider: builds the query URL and parses the response body. */
 export interface SerpProvider {
   id: string;

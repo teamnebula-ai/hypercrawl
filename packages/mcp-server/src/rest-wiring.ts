@@ -6,7 +6,7 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
-import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, siteOperatorHost, SERP_PROVIDERS } from "@hypercrawl/core";
+import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, siteOperatorHost, serpOptsFromEnv, SERP_PROVIDERS } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
@@ -423,7 +423,8 @@ export function buildRestFacadeDeps(
       // whole failure this path keeps working around. When it is absent the
       // order is unchanged: brave-first for a site: query (measured to be the
       // only public engine that honours the operator), default order otherwise.
-      const searxngConfigured = Boolean(process.env.HYPERCRAWL_SEARXNG_URL);
+      const serpOpts = serpOptsFromEnv(process.env);
+      const searxngConfigured = Boolean(serpOpts.searxngBaseUrl);
       const all = Object.keys(SERP_PROVIDERS);
       const publicOrder = siteOperatorHost(query)
         ? ["brave", ...all.filter((id) => id !== "brave")]
@@ -446,30 +447,28 @@ export function buildRestFacadeDeps(
           // must not be counted as "blocked" -- an unconfigured engine is an
           // operator choice, a blocked one is an engine refusing us, and
           // conflating them would send someone hunting the wrong problem.
-          url = p.searchUrl(query, {
-            ...(process.env.HYPERCRAWL_SEARXNG_URL
-              ? { searxngBaseUrl: process.env.HYPERCRAWL_SEARXNG_URL }
-              : {}),
-          });
+          url = p.searchUrl(query, serpOpts);
         } catch {
           unavailable.push(id);
           continue;
         }
         let body: string;
         try {
-          // SearXNG is fetched DIRECTLY, not through deps.fetchHtml.
+          // A JSON provider (searxng) is fetched with a plain GET; an HTML
+          // engine goes through deps.fetchHtml, a real browser on the
+          // residential proxy.
           //
-          // deps.fetchHtml is a real browser through the residential proxy --
-          // correct for public engines, which block datacenter IPs, and wrong
-          // for our loopback SearXNG two ways: the proxy cannot route 127.0.0.1,
-          // and a browser wraps a JSON body in <pre> so JSON.parse fails. This
-          // is exactly why the first deploy fell through to Brave despite
-          // SearXNG being up and answering in under a second. A private node on
-          // loopback needs neither a proxy nor a browser.
-          body =
-            id === "searxng"
-              ? await fetch(url).then((r) => r.text())
-              : await deps.fetchHtml(url);
+          // The signal is p.json, NOT the provider id. deps.fetchHtml is right
+          // for public engines, which block datacenter IPs, and wrong for a
+          // private JSON node two ways: the proxy cannot route its loopback
+          // address, and a browser wraps the JSON in <pre> so the parse fails --
+          // which is why the first SearXNG deploy fell through to Brave. Keying
+          // on p.json rather than `id === "searxng"` means a second JSON
+          // provider gets this right for free, and it matches how the MCP search
+          // path (site-tools.ts) already decides.
+          body = p.json
+            ? await fetch(url).then((r) => r.text())
+            : await deps.fetchHtml(url);
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);
