@@ -1,0 +1,236 @@
+/**
+ * Account-aware Path-B capture. Live verification proved Instagram and X
+ * login-wall an anonymous browser, so for those platforms we drive an
+ * AUTHENTICATED session: pick a healthy pooled account (account-session.ts),
+ * open our stealth browser seeded with its encrypted storageState and pinned to
+ * its sticky residential exit, run the capture, then write the pool health
+ * transition back. When no account is available (empty pool, no DB) we fall
+ * through to the supplied anonymous capture so nothing regresses.
+ *
+ * The account SELECTION + health policy is pure and unit-tested in
+ * account-session.ts; this module is the thin browser glue (smoke-only), mirrored
+ * on buildBrowserCapture/…All/…RenderHtml so every native seam gets the pool.
+ */
+
+import { withDrivablePage } from "@hypercrawl/core";
+import {
+  captureJsonAfterNavigate,
+  captureAllJsonAfterNavigate,
+  type CaptureablePage,
+} from "@hypercrawl/platforms";
+import {
+  acquireAccountSession,
+  releaseAccountSession,
+  type AccountSessionDeps,
+  type SessionOutcome,
+} from "./account-session.js";
+import { withSession, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
+
+type Env = Record<string, string | undefined>;
+
+/** Platforms whose native path requires an authenticated pooled account. */
+const ACCOUNT_PLATFORMS: Record<string, string> = {
+  "instagram.com": "instagram",
+  "x.com": "x",
+  "twitter.com": "x",
+  "facebook.com": "facebook",
+  "linkedin.com": "linkedin",
+  // TikTok works anonymously, but it is enrollable + probe-verifiable, so honor a
+  // pooled TikTok account when one exists (falls back to anonymous when none).
+  "tiktok.com": "tiktok",
+};
+
+/** The account-backed platform id for a navigate URL, or null (host, www-stripped). */
+export function accountPlatformForUrl(navigateUrl: string): string | null {
+  let host: string;
+  try {
+    host = new URL(navigateUrl).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+  return ACCOUNT_PLATFORMS[host] ?? null;
+}
+
+export interface AccountCaptureOpts {
+  env: Env;
+  store: AccountSessionDeps;
+  /**
+   * The tenant whose pool to draw from. A FUNCTION so it resolves PER REQUEST —
+   * the account pool must be tenant-isolated exactly like the registry reads, and
+   * a plain string would freeze it to the process default at build time (letting
+   * one tenant's traffic select another tenant's accounts). Wiring passes a getter
+   * that reads the live request tenant.
+   */
+  tenantId: string | (() => string);
+  /** Injectable clock for tests; defaults to Date.now in the real server. */
+  now?: () => number;
+}
+
+/** Resolve the request-time tenant (a getter is read now, a string passes through). */
+function tenantOf(opts: AccountCaptureOpts): string {
+  return typeof opts.tenantId === "function" ? opts.tenantId() : opts.tenantId;
+}
+
+/** Proxy for a capture: the account's sticky exit, else the configured native proxy. */
+function proxyFor(session: { proxyUrl?: string }, env: Env): string | undefined {
+  const base = session.proxyUrl ?? env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
+  return base ? withSession(base) : undefined;
+}
+
+/** Puppeteer scroll nudge (its mouse.wheel takes an object, unlike Playwright's). */
+function nudgeFor(page: unknown): () => Promise<void> {
+  return async () => {
+    await (page as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }).mouse.wheel({
+      deltaY: 3000,
+    });
+  };
+}
+
+/**
+ * Run `op` on an authenticated account page for `navigateUrl`'s platform, writing
+ * the pool transition from `classify`. Returns the op's result, or null when no
+ * account was available (caller then uses its anonymous fallback) or the op threw.
+ */
+async function runOnAccountPage<T>(
+  opts: AccountCaptureOpts,
+  navigateUrl: string,
+  op: (page: unknown) => Promise<T>,
+  classify: (result: T) => SessionOutcome,
+): Promise<{ used: true; result: T } | { used: false }> {
+  const platform = accountPlatformForUrl(navigateUrl);
+  if (!platform) return { used: false };
+  const now = opts.now ?? Date.now;
+  const tenantId = tenantOf(opts);
+  const session = await acquireAccountSession(opts.store, tenantId, platform, now());
+  if (!session) return { used: false };
+
+  const proxy = proxyFor(session, opts.env);
+  const { page, close } = await withDrivablePage({
+    proxy,
+    backend: "puppeteer",
+    headless: true,
+    storageState: session.storageState,
+  });
+  try {
+    const result = await op(page);
+    await releaseAccountSession(opts.store, tenantId, session.account, classify(result), now());
+    return { used: true, result };
+  } catch (err) {
+    // Transient failure on this account: cool it, don't burn it. Surface to fallback.
+    await releaseAccountSession(opts.store, tenantId, session.account, "soft", now());
+    throw err;
+  } finally {
+    await close();
+  }
+}
+
+export interface AccountCaptures {
+  browserCapture: BrowserCapture;
+  browserCaptureAll: BrowserCaptureAll;
+  browserRenderHtml: BrowserRenderHtml;
+}
+
+/**
+ * Build all three account-aware capture seams at once, each wrapping the matching
+ * anonymous fallback. Callers gate on a DB being configured (the account store
+ * needs one) and pass the anonymous builders' output as the fallbacks.
+ */
+export function buildAccountCaptures(
+  opts: AccountCaptureOpts,
+  anon: {
+    capture?: BrowserCapture;
+    captureAll?: BrowserCaptureAll;
+    renderHtml?: BrowserRenderHtml;
+  },
+): AccountCaptures {
+  return {
+    browserCapture: buildAccountBrowserCapture(opts, anon.capture),
+    browserCaptureAll: buildAccountBrowserCaptureAll(opts, anon.captureAll),
+    browserRenderHtml: buildAccountBrowserRenderHtml(opts, anon.renderHtml),
+  };
+}
+
+/** Account-aware single-shot capture; falls back to `anonymous` when no account applies. */
+export function buildAccountBrowserCapture(
+  opts: AccountCaptureOpts,
+  anonymous?: BrowserCapture,
+): BrowserCapture {
+  return async (navigateUrl, matchUrlSubstring) => {
+    let outcome: { used: true; result: unknown | null } | { used: false } = { used: false };
+    try {
+      outcome = await runOnAccountPage(
+        opts,
+        navigateUrl,
+        (page) =>
+          captureJsonAfterNavigate(page as CaptureablePage, navigateUrl, matchUrlSubstring, {
+            tries: 24,
+            intervalMs: 2000,
+            nudge: nudgeFor(page),
+          }),
+        (result) => (result ? "ok" : "soft"),
+      );
+    } catch {
+      outcome = { used: false };
+    }
+    if (outcome.used && outcome.result) return outcome.result;
+    return anonymous ? anonymous(navigateUrl, matchUrlSubstring) : null;
+  };
+}
+
+/** Account-aware multi-page capture; falls back to `anonymous` when no account applies. */
+export function buildAccountBrowserCaptureAll(
+  opts: AccountCaptureOpts,
+  anonymous?: BrowserCaptureAll,
+): BrowserCaptureAll {
+  return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
+    let outcome: { used: true; result: unknown[] } | { used: false } = { used: false };
+    try {
+      outcome = await runOnAccountPage(
+        opts,
+        navigateUrl,
+        (page) =>
+          captureAllJsonAfterNavigate(page as CaptureablePage, navigateUrl, matchUrlSubstring, {
+            tries: 24,
+            intervalMs: 2000,
+            maxPages,
+            nudge: nudgeFor(page),
+          }),
+        (result) => (result.length > 0 ? "ok" : "soft"),
+      );
+    } catch {
+      outcome = { used: false };
+    }
+    if (outcome.used && outcome.result.length > 0) return outcome.result;
+    return anonymous ? anonymous(navigateUrl, matchUrlSubstring, maxPages) : [];
+  };
+}
+
+/** Account-aware rendered-HTML capture; falls back to `anonymous` when no account applies. */
+export function buildAccountBrowserRenderHtml(
+  opts: AccountCaptureOpts,
+  anonymous?: BrowserRenderHtml,
+): BrowserRenderHtml {
+  return async (navigateUrl) => {
+    let outcome: { used: true; result: string | null } | { used: false } = { used: false };
+    try {
+      outcome = await runOnAccountPage(
+        opts,
+        navigateUrl,
+        async (page) => {
+          const p = page as {
+            goto: (u: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
+            content: () => Promise<string>;
+          };
+          await p.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(() => {});
+          const html = await p.content().catch(() => null);
+          return typeof html === "string" && html.length > 0 ? html : null;
+        },
+        (result) => (result ? "ok" : "soft"),
+      );
+    } catch {
+      outcome = { used: false };
+    }
+    if (outcome.used && outcome.result) return outcome.result;
+    return anonymous ? anonymous(navigateUrl) : null;
+  };
+}
