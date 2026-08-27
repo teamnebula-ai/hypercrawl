@@ -7,6 +7,79 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## Knowing whether a capture was authenticated: GET /v1/accounts
+
+HyperCrawl's social providers can drive an authenticated account (a pooled
+login pinned to a sticky residential exit) when the platform bans accounts
+rather than IPs -- Instagram, X, Facebook, LinkedIn. When no healthy account
+exists, capture falls back to anonymous browsing and every route still answers
+200. Public profile data comes back, so it looks fine until something needs a
+login.
+
+`GET /v1/accounts` makes that visible: per-platform health counts and a top-level
+`authenticatedCaptureAvailable`. It is authed and scoped (`accounts`), returns
+credentials never (proxies by host only, session state not at all), and answers
+503 -- not an empty pool -- when no registry is configured, because "no accounts"
+and "no registry" are different facts to a caller deciding whether to prompt for
+a login. `available` per platform is computed by asking the pool selector, not by
+re-deriving eligibility, so it cannot drift from the policy that actually picks an
+account.
+
+Accounts are enrolled two ways. `hypercrawl_account_save` (MCP) CAPTURES a session
+from a live browser and needs the Chrome Collector on the same host. `POST
+/v1/accounts` ENROLLS a session the caller already holds -- a Playwright-shape
+`{cookies, origins}` storageState -- and needs no Collector, which is how a
+consumer like EngageMate (holding its own connected Instagram session) fills the
+pool over REST. The session is encrypted at rest (`SESSION_ENC_KEY`, AES) and is
+never returned. `DELETE /v1/accounts` removes one by `{platform, label}`. The live
+pool on hypercrawl-vm currently holds zero accounts; these routes are how it gets
+filled.
+
+## Private SearXNG is the first search engine, when configured
+
+`HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
+before any public engine. It is our own metasearch instance, so it does not
+rate-limit a datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
+failure the escalation below keeps working around. On hypercrawl-vm it returns a
+`site:instagram.com` query in ~1s where the Brave fallback took ~30-50s.
+
+Two wiring details that are easy to get wrong, both learned by getting them
+wrong here:
+
+- SearXNG is fetched with a plain `fetch()`, NOT the browser-through-proxy path
+  the public engines use. The residential proxy cannot route a loopback address,
+  and a browser wraps a JSON body in `<pre>` so the parse fails. A private node
+  needs neither.
+- Its JSON output is off by default; the instance must set `search.formats:
+  [html, json]`, and the escalation asks for `&format=json`.
+
+When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
+exactly as below.
+
+## Search escalates, and will not pass off a non-answer as an empty result
+
+`/v1/search` walks the engines rather than trusting one. Three things it refuses
+to report as "no matches", each of which it used to:
+
+- **A blocked engine.** `serpLooksBlocked` catches both shapes: a content-rich
+  interstitial (Brave, Google) by marker, and a truncated error stub by size.
+  DuckDuckGo fails the second way -- a 273-byte page with no chrome and no
+  marker. The size floor is HTML-only, because a JSON provider's honest empty
+  answer is `{"results":[]}`.
+- **An engine that ignored `site:`.** Observed: Bing echoed the query in its
+  title and returned ten organic results, none on the requested host, and a
+  different unrelated set on each request through shared residential exits.
+  `site:` is the one operator checkable from the results alone, so it is
+  enforced; an engine that honours none of it is treated as unusable.
+- **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
+  answers zero in ~2s; Brave returns twenty profiles for the same query. An
+  empty result is only returned once EVERY engine agrees, and if all of them
+  were blocked the call throws instead.
+
+Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
+Returning them verbatim gave callers ten `bing.com` strings, so anything
+filtering on the target host matched nothing.
+
 ## Roadmap: native platform providers
 
 Design approved 2026-08-07:

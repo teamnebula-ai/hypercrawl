@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -442,10 +442,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       };
       let searchUrl: string;
       try {
+        // Shared resolver, so the REST facade and this MCP path read the
+        // SearXNG base URL identically. An explicit per-call override still wins.
         searchUrl = provider.searchUrl(s.query, {
-          ...(s.searxngBaseUrl ?? process.env.HYPERCRAWL_SEARXNG_URL
-            ? { searxngBaseUrl: s.searxngBaseUrl ?? process.env.HYPERCRAWL_SEARXNG_URL }
-            : {}),
+          ...serpOptsFromEnv(process.env),
+          ...(s.searxngBaseUrl ? { searxngBaseUrl: s.searxngBaseUrl } : {}),
         });
       } catch (err) {
         // e.g. searxng with no configured base URL
@@ -479,7 +480,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.
-        blocked = hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits));
+        // json: a JSON provider's honest empty answer is `{"results":[]}`, far
+        // under the size floor serpLooksBlocked applies to HTML engines.
+        blocked =
+          hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json }));
         if (!blocked) break;
       }
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
