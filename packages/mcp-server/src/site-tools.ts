@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -251,8 +251,12 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       return true;
     }
   };
+  // Per-host politeness (opt-in via HYPERCRAWL_CRAWL_DELAY_MS). One throttle per
+  // crawl so its per-host spacing state is scoped to this traversal.
+  const throttle = crawlThrottleFromEnv();
   return {
     fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
+    ...(throttle ? { throttle: (url: string) => throttle.wait(url) } : {}),
     discoverLinks: (html, base) => extractLinks(html, base, scope).filter(robotsOk),
     seedUrls: async (seed) => {
       // Apply the same scope to sitemap entries as to on-page links: wrap each in a
