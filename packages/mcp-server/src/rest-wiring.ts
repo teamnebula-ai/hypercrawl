@@ -7,6 +7,8 @@
  */
 
 import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, siteOperatorHost, SERP_PROVIDERS } from "@hypercrawl/core";
+import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
+import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
@@ -35,6 +37,23 @@ export const REST_OPENAPI_SPEC = {
   paths: {
     "/v1/health": {
       get: { summary: "Liveness probe", security: [], responses: { "200": { description: "ok" } } },
+    },
+    "/v1/accounts": {
+      get: {
+        summary: "Per-platform authenticated-account pool state",
+        description:
+          "Which platforms this tenant can act as an authenticated account for, and how " +
+          "healthy the pool is. `authenticatedCaptureAvailable` is false when no usable " +
+          "account exists, in which case social captures fall back to anonymous browsing " +
+          "and anything behind a login wall will fail. Credentials are never returned: " +
+          "proxies are reported by host only, and session state is not exposed.",
+        responses: {
+          "200": { description: "the pool state" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the accounts scope" },
+          "503": { description: "no account registry is configured" },
+        },
+      },
     },
     "/v1/crawl": {
       post: {
@@ -150,11 +169,28 @@ export function toDiscoveryProfile(fields: Record<string, unknown>): Record<stri
 }
 
 /** Build the façade's operation deps from the server deps. */
+/** Host of a proxy URL, or null. NEVER the whole URL: it carries credentials. */
+function proxyHost(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
+
 export function buildRestFacadeDeps(
   deps: ServerDeps,
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
+  // registry should still serve crawl/acquire/search rather than fail at wiring.
+  let store: AccountStore | undefined;
+  const accountStore = {
+    listAllMeta: (tenantId: string) => (store ??= new AccountStore()).listAllMeta(tenantId),
+  };
   return {
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),
@@ -210,6 +246,59 @@ export function buildRestFacadeDeps(
         candidates: [],
       };
     },
+    // Pool state, so a caller can tell an AUTHENTICATED capture from an
+    // anonymous one that happens to have worked.
+    //
+    // This matters because the fallback is silent by construction: when no
+    // healthy account exists, buildAccountCaptures hands back the anonymous
+    // capture and every route keeps answering 200. Public profile data still
+    // comes back, so it looks fine -- right up to the point something needs a
+    // login, which then fails for a reason the caller cannot see from here.
+    // The live pool on hypercrawl-vm holds ZERO accounts today.
+    //
+    // `available` is computed by asking selectAccount, NOT by re-deriving
+    // eligibility: cooldowns and ban counts are its rules, and a second copy
+    // here would drift and start reporting a capability that does not exist.
+    //
+    // NOTHING SECRET IS RETURNED. proxyUrl carries credentials
+    // (http://user:pass@host), so only its host is reported, and storageState
+    // is never read.
+    accounts: async () => {
+      const metas = await accountStore.listAllMeta(deps.tenantId);
+      const now = Date.now();
+      const platforms = [...new Set(metas.map((m) => m.platform))].sort();
+      return {
+        platforms: platforms.map((platform) => {
+          const forPlatform = metas.filter((m) => m.platform === platform);
+          const counts: Record<string, number> = {};
+          for (const m of forPlatform) counts[m.health] = (counts[m.health] ?? 0) + 1;
+          return {
+            platform,
+            total: forPlatform.length,
+            health: counts,
+            available: selectAccount(forPlatform as readonly PoolAccount[], platform, now) !== null,
+            accounts: forPlatform.map((m) => ({
+              label: m.label,
+              health: m.health,
+              banCount: m.banCount,
+              lastOkAt: m.lastOkAt ?? null,
+              cooldownUntil: m.cooldownUntil ?? null,
+              proxyHost: proxyHost(m.proxyUrl),
+            })),
+          };
+        }),
+        // Stated plainly so an empty pool reads as a cause, not an absence.
+        authenticatedCaptureAvailable: platforms.some(
+          (p) =>
+            selectAccount(
+              metas.filter((m) => m.platform === p) as readonly PoolAccount[],
+              p,
+              now,
+            ) !== null,
+        ),
+      };
+    },
+
     search: async (query, { provider }) => {
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //

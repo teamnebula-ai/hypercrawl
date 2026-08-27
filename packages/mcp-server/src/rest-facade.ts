@@ -23,6 +23,8 @@ export interface RestFacadeDeps {
    * and an authed route then returns 503 (auth unavailable) rather than a 500.
    */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
+  /** Per-platform account-pool state. Absent -> the route answers 503. */
+  accounts?: () => Promise<unknown>;
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
@@ -74,6 +76,10 @@ const ROUTE_SCOPE: Record<string, string> = {
   // scoped separately from the cheap fetch routes: a key allowed to crawl is
   // not automatically allowed to spend proxy budget.
   "/v1/instagram/discover": "instagram",
+  // Read-only pool state. Scoped separately because it answers "can this tenant
+  // authenticate as anyone" -- useful to a caller, and not something a
+  // crawl-only key should enumerate.
+  "/v1/accounts": "accounts",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -105,6 +111,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
 
   // Open routes — no auth, no tenant.
   if (method === "GET" && (path === "/v1/health" || path === "/v1/healthz")) return ok({ ok: true });
+
   if (method === "GET" && path === "/v1/openapi.json") return ok(deps.openApiSpec);
 
   // Everything else is an authed operation. The authDisabled bypass is honored
@@ -131,6 +138,16 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   // Run the matched operation under the resolved tenant.
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
     tenantId ? runWithTenant(tenantId, fn) : fn();
+
+  if (method === "GET" && path === "/v1/accounts") {
+    // Authed and scoped, deliberately: this enumerates which accounts a tenant
+    // can act as and how healthy they are. It was briefly in the open section
+    // above with health and openapi; the compiler caught it as a
+    // use-before-declaration, which is the only reason the auth bypass did not
+    // ship.
+    if (typeof deps.accounts !== "function") return fail(503, "account pool unavailable");
+    return ok(await run(() => deps.accounts!()));
+  }
 
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);

@@ -252,3 +252,71 @@ describe("POST /v1/instagram/discover", () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe("GET /v1/accounts", () => {
+  const authed = {
+    resolveTenant: async () => ({ tenantId: "t1" }),
+    openApiSpec: {},
+  };
+
+  it("is authed and scoped, not an open route", async () => {
+    // It enumerates which accounts a tenant can act as. It briefly sat beside
+    // /v1/health in the open section; only a compiler error stopped that
+    // shipping.
+    const out = await handleRest(
+      { method: "GET", path: "/v1/accounts", headers: {}, body: undefined },
+      { ...authed, accounts: async () => ({ platforms: [] }) } as never,
+    );
+    expect(out.status).toBe(401);
+  });
+
+  it("refuses a key without the accounts scope", async () => {
+    const out = await handleRest(
+      {
+        method: "GET",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: undefined,
+      },
+      {
+        openApiSpec: {},
+        resolveTenant: async () => ({ tenantId: "t1", permissions: ["crawl"] }),
+        accounts: async () => ({ platforms: [] }),
+      } as never,
+    );
+    expect(out.status).toBe(403);
+  });
+
+  it("returns the pool for a scoped key", async () => {
+    const out = await handleRest(
+      {
+        method: "GET",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: undefined,
+      },
+      {
+        openApiSpec: {},
+        resolveTenant: async () => ({ tenantId: "t1", permissions: ["accounts"] }),
+        accounts: async () => ({ platforms: [], authenticatedCaptureAvailable: false }),
+      } as never,
+    );
+    expect(out.status).toBe(200);
+    expect((out.json as { authenticatedCaptureAvailable: boolean }).authenticatedCaptureAvailable).toBe(false);
+  });
+
+  it("answers 503 rather than pretending the pool is empty when it is unwired", async () => {
+    // An empty pool and an absent registry are different facts, and a caller
+    // deciding whether to prompt for a login must not confuse them.
+    const out = await handleRest(
+      {
+        method: "GET",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: undefined,
+      },
+      { openApiSpec: {}, resolveTenant: async () => ({ tenantId: "t1" }) } as never,
+    );
+    expect(out.status).toBe(503);
+  });
+});

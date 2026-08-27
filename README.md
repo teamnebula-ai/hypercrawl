@@ -7,6 +7,28 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## Knowing whether a capture was authenticated: GET /v1/accounts
+
+HyperCrawl's social providers can drive an authenticated account (a pooled
+login pinned to a sticky residential exit) when the platform bans accounts
+rather than IPs -- Instagram, X, Facebook, LinkedIn. When no healthy account
+exists, capture falls back to anonymous browsing and every route still answers
+200. Public profile data comes back, so it looks fine until something needs a
+login.
+
+`GET /v1/accounts` makes that visible: per-platform health counts and a top-level
+`authenticatedCaptureAvailable`. It is authed and scoped (`accounts`), returns
+credentials never (proxies by host only, session state not at all), and answers
+503 -- not an empty pool -- when no registry is configured, because "no accounts"
+and "no registry" are different facts to a caller deciding whether to prompt for
+a login. `available` per platform is computed by asking the pool selector, not by
+re-deriving eligibility, so it cannot drift from the policy that actually picks an
+account.
+
+Accounts are enrolled with the `hypercrawl_account_save` MCP tool, which needs the
+Chrome Collector on the same host and so is not a REST route. The live pool on
+hypercrawl-vm currently holds zero accounts.
+
 ## Search escalates, and will not pass off a non-answer as an empty result
 
 `/v1/search` walks the engines rather than trusting one. Three things it refuses
