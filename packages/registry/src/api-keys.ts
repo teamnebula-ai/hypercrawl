@@ -1,0 +1,132 @@
+/**
+ * API key store — the tenant-resolution boundary for machine callers (the REST
+ * façade, NEBOS, Trigger.dev). A raw key is `hc_<48 hex>`; only its sha256 hash
+ * is stored. `resolveTenant` maps a presented key to its tenant, and every
+ * negative path fails CLOSED (null) — never a fallback tenant. Backed by the
+ * SERVICE client (BYPASSRLS); this store IS how tenant is derived, so it cannot
+ * itself run under a tenant context.
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import { getDb, apiKeys, type Db } from "@hypercrawl/db";
+
+/** sha256 hex of a raw API key — the only form ever persisted. */
+export function hashApiKey(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
+
+/** Generate a fresh raw API key: `hc_` + 24 random bytes as hex (48 chars). */
+export function generateApiKey(): string {
+  return `hc_${randomBytes(24).toString("hex")}`;
+}
+
+export interface ResolvedTenant {
+  tenantId: string;
+  userId: string;
+  permissions: string[];
+}
+
+export interface CreateApiKeyInput {
+  userId: string;
+  name: string;
+  permissions?: string[];
+  expiresAt?: Date;
+}
+
+export class ApiKeyStore {
+  private _db: Db | undefined;
+
+  constructor(db?: Db) {
+    this._db = db;
+  }
+
+  private get db(): Db {
+    if (!this._db) this._db = getDb();
+    return this._db;
+  }
+
+  /**
+   * Mint a new API key for a tenant. Returns the RAW key (shown once — only its
+   * hash is stored) and the row id.
+   */
+  async create(tenantId: string, input: CreateApiKeyInput): Promise<{ apiKey: string; id: string }> {
+    const apiKey = generateApiKey();
+    const [row] = await this.db
+      .insert(apiKeys)
+      .values({
+        keyHash: hashApiKey(apiKey),
+        tenantId,
+        userId: input.userId,
+        name: input.name,
+        permissions: input.permissions ?? [],
+        ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+      })
+      .returning({ id: apiKeys.id });
+    return { apiKey, id: row!.id };
+  }
+
+  /**
+   * Resolve a raw key to its tenant, or null. Fails CLOSED on every negative
+   * path: unknown key, inactive key, or expired key. On success, best-effort
+   * stamps last_used_at (a stamp failure never fails the resolution).
+   */
+  async resolveTenant(rawKey: string, now: Date = new Date()): Promise<ResolvedTenant | null> {
+    const keyHash = hashApiKey(rawKey);
+    const rows = await this.db
+      .select({
+        id: apiKeys.id,
+        tenantId: apiKeys.tenantId,
+        userId: apiKeys.userId,
+        permissions: apiKeys.permissions,
+        isActive: apiKeys.isActive,
+        expiresAt: apiKeys.expiresAt,
+      })
+      .from(apiKeys)
+      .where(eq(apiKeys.keyHash, keyHash))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    if (!row.isActive) return null;
+    if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
+
+    // Best-effort usage stamp — fire-and-forget so it never adds a write
+    // round-trip to the hot auth path, and never fails the resolution.
+    void this.db
+      .update(apiKeys)
+      .set({ lastUsedAt: now })
+      .where(and(eq(apiKeys.id, row.id)))
+      .catch(() => {});
+
+    return {
+      tenantId: row.tenantId,
+      userId: row.userId,
+      permissions: (row.permissions as string[] | null) ?? [],
+    };
+  }
+
+  /** Revoke a key by id (tenant-scoped). Sets is_active = false. */
+  async revoke(tenantId: string, id: string): Promise<void> {
+    await this.db
+      .update(apiKeys)
+      .set({ isActive: false })
+      .where(and(eq(apiKeys.tenantId, tenantId), eq(apiKeys.id, id)));
+  }
+
+  /** List a tenant's keys (metadata only — never the hash). */
+  async list(
+    tenantId: string
+  ): Promise<Array<{ id: string; name: string; isActive: boolean; lastUsedAt: Date | null; expiresAt: Date | null }>> {
+    return this.db
+      .select({
+        id: apiKeys.id,
+        name: apiKeys.name,
+        isActive: apiKeys.isActive,
+        lastUsedAt: apiKeys.lastUsedAt,
+        expiresAt: apiKeys.expiresAt,
+      })
+      .from(apiKeys)
+      .where(eq(apiKeys.tenantId, tenantId))
+      .orderBy(sql`${apiKeys.createdAt} DESC`);
+  }
+}

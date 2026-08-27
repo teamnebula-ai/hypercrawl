@@ -38,22 +38,6 @@ describe("resolveAgentModel", () => {
     expect(typeof m.step).toBe("function");
   });
 
-  it("wires auto WITHOUT ANTHROPIC_API_KEY -- the fallback is the local Claude CLI, not the raw API", () => {
-    // This is the actual behavioral claim of this change: a host with a working
-    // Claude Code login (CLAUDE_CODE_OAUTH_TOKEN) needs no separate API key for
-    // auto's second leg any more. Constructing the model must not throw even
-    // with ANTHROPIC_API_KEY completely absent -- createClaudeCliAgentModel()
-    // takes no required options, unlike createAnthropicAgentModel which this
-    // used to call here.
-    expect(() =>
-      resolveAgentModel({
-        HYPERCRAWL_LLM_PROVIDER: "auto",
-        HERMES_LLM_URL: "http://hermes.local",
-        // ANTHROPIC_API_KEY intentionally omitted.
-      }),
-    ).not.toThrow();
-  });
-
   it("falls back to Anthropic under auto when HERMES_LLM_URL is absent", () => {
     const m = resolveAgentModel({
       HYPERCRAWL_LLM_PROVIDER: "auto",

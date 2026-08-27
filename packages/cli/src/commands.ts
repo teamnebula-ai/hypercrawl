@@ -2,12 +2,11 @@ import { existsSync } from "node:fs";
 import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
-import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
+import { createAnthropicClient, generateTemplate, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import {
   ALL_TOOL_TYPES,
   createAnthropicAgentModel,
-  resolveAgentModel,
   createGuard,
   createPlaywrightDriver,
   createPuppeteerDriver,
@@ -185,15 +184,7 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
   const model: AgentModel =
     typeof opts.model === "object"
       ? opts.model
-      : typeof opts.model === "string" && env.ANTHROPIC_API_KEY
-        ? // An explicit model-id override is an Anthropic-specific knob; honor
-          // it only when the key to use it exists.
-          createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model })
-        : // Same env-driven ladder as the MCP server (Hermes -> local Claude
-          // CLI -> SRC shim under auto). Before this, the CLI agent command was
-          // hard-wired to the raw API even on hosts whose only working Claude
-          // auth is the CLI's OAuth token.
-          resolveAgentModel(env);
+      : createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model });
 
   // Driver: injected fake in tests; otherwise launch a real, session-seeded
   // Playwright page and tear it down after the run.
@@ -244,9 +235,9 @@ export interface GenerateOpts {
 
 export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}): Promise<string> {
   const cfg = loadConfig(env);
-  const llm = opts.llm ?? resolveToolgenClient(env) ?? null;
+  const llm = opts.llm ?? (cfg.hasAnthropicKey && env.ANTHROPIC_API_KEY ? createAnthropicClient(env.ANTHROPIC_API_KEY) : null);
   if (!llm) {
-    return "Cannot generate tools: no LLM backend is configured. Set HERMES_LLM_URL (Hermes/shim path) or ANTHROPIC_API_KEY and retry.";
+    return "Cannot generate tools: ANTHROPIC_API_KEY is not set. Set it in your environment and retry.";
   }
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const html = await fetchHtml(url);

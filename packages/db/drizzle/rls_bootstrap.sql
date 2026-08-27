@@ -49,24 +49,32 @@ END $$;
 -- =============================================================================
 -- 2.  GRANTS
 -- =============================================================================
+--
+-- SCOPED TO THE `hypercrawl` SCHEMA, DELIBERATELY. These grants used to target
+-- `public`. That was safe while HyperCrawl owned its database outright, but
+-- HyperCrawl now runs embedded in a host application's database (EngageMate),
+-- where `GRANT ... ON ALL TABLES IN SCHEMA public` would hand the HyperCrawl
+-- roles full SELECT/INSERT/UPDATE/DELETE on every table the HOST owns — and
+-- the ALTER DEFAULT PRIVILEGES below would extend that to every table the host
+-- creates in future. Keep these schema-qualified.
 
-GRANT USAGE ON SCHEMA public TO hypercrawl_service, hypercrawl_app;
+GRANT USAGE ON SCHEMA hypercrawl TO hypercrawl_service, hypercrawl_app;
 
 -- Current tables
 GRANT SELECT, INSERT, UPDATE, DELETE
-  ON ALL TABLES IN SCHEMA public
+  ON ALL TABLES IN SCHEMA hypercrawl
   TO hypercrawl_service, hypercrawl_app;
 
 GRANT USAGE, SELECT
-  ON ALL SEQUENCES IN SCHEMA public
+  ON ALL SEQUENCES IN SCHEMA hypercrawl
   TO hypercrawl_service, hypercrawl_app;
 
 -- Future tables (created by later migrations after this script runs)
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
+ALTER DEFAULT PRIVILEGES IN SCHEMA hypercrawl
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES
   TO hypercrawl_service, hypercrawl_app;
 
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
+ALTER DEFAULT PRIVILEGES IN SCHEMA hypercrawl
   GRANT USAGE, SELECT ON SEQUENCES
   TO hypercrawl_service, hypercrawl_app;
 
@@ -84,7 +92,7 @@ CREATE OR REPLACE FUNCTION current_tenant_id()
   LANGUAGE sql
   STABLE
   SECURITY DEFINER
-  SET search_path = public
+  SET search_path = hypercrawl
 AS $$
   SELECT NULLIF(current_setting('app.current_tenant_id', true), '')
 $$;
@@ -117,14 +125,14 @@ CREATE OR REPLACE FUNCTION fn_grant_select_except(
   p_except text
 ) RETURNS void
   LANGUAGE plpgsql
-  SET search_path = public
+  SET search_path = hypercrawl
 AS $$
 DECLARE
   col_list text;
 BEGIN
   IF NOT EXISTS (
     SELECT FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name = p_table AND column_name = p_except
+    WHERE table_schema = 'hypercrawl' AND table_name = p_table AND column_name = p_except
   ) THEN
     RETURN; -- table/column not present yet — nothing to do
   END IF;
@@ -150,6 +158,9 @@ SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
 
 -- api_keys.key_hash (sha256 of the raw key — service role only)
 SELECT fn_grant_select_except('api_keys', 'key_hash');
+
+-- platform_accounts.storage_state_encrypted (AES ciphertext — service role only)
+SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
 
 
 -- =============================================================================
