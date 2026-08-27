@@ -60,6 +60,33 @@ describe("instagram parsers resist polynomial ReDoS", () => {
     expect(timed(() => extractEmbeddedUser(html))).toBeLessThan(CEILING_MS);
   });
 
+  it("extractEmbeddedUser stays linear on many unclosed application/json script tags", () => {
+    // The shape CodeQL named: repetitions of `<script type="application/json">a`.
+    // Bounding the quantifiers does NOT fix this one -- the paired regex sends its
+    // lazy body group scanning to end-of-input once per start position. Measured on
+    // the paired form: 2ms at 500 reps, 17ms at 2K, 149ms at 6K. Quadratic.
+    const evil = '<script type="application/json">a'.repeat(40_000);
+    expect(timed(() => extractEmbeddedUser(evil))).toBeLessThan(CEILING_MS);
+  });
+
+  it("still finds a user object in a well-formed application/json blob", () => {
+    const html =
+      '<head><script type="application/json" data-x="1">' +
+      JSON.stringify({ data: { user: { username: "realuser", biography: "bio" } } }) +
+      "</script></head>";
+    const u = extractEmbeddedUser(html);
+    expect(u).toMatchObject({ username: "realuser" });
+  });
+
+  it("still scans past a non-json script tag to a later json blob", () => {
+    const html =
+      "<script>var a=1;</script>" +
+      '<script type="application/json">' +
+      JSON.stringify({ user: { username: "later", biography: "b" } }) +
+      "</script>";
+    expect(extractEmbeddedUser(html)).toMatchObject({ username: "later" });
+  });
+
   it("still parses a real meta description correctly", () => {
     const html =
       '<meta property="og:description" content="104M Followers, 96 Following, 4,889 Posts - See Instagram photos">';

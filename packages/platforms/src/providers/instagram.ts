@@ -320,10 +320,27 @@ export function extractEmbeddedUser(html: string): Record<string, unknown> | nul
   if (typeof html !== "string" || html.length === 0) return null;
 
   // 1) <script type="application/json" ...>{...}</script> blobs.
-  const scriptRe = /<script[^>]{0,400}type=["']application\/json["'][^>]{0,400}>([\s\S]*?)<\/script>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = scriptRe.exec(html)) !== null) {
-    const body = m[1]?.trim();
+  //
+  // An INDEX SCAN, not one paired regex. The paired form
+  //   /<script[^>]*type=...[^>]*>([\s\S]*?)<\/script>/gi
+  // is quadratic on hostile input and bounding its quantifiers does not fix it:
+  // every unclosed `<script type="application/json">` sends the lazy body group
+  // scanning to end-of-input, and there is one such scan per start position.
+  // CodeQL flags precisely that (js/polynomial-redos, "many repetitions of
+  // <script type=\"application/json\">a"). indexOf is linear and cannot
+  // backtrack, so this removes the failure class instead of raising a ceiling.
+  const openTag = /<script[^>]{0,400}>/gi;
+  let om: RegExpExecArray | null;
+  while ((om = openTag.exec(html)) !== null) {
+    const tag = om[0];
+    if (!/type=["']application\/json["']/i.test(tag)) continue;
+    const start = om.index + tag.length;
+    const close = html.indexOf("</script>", start);
+    // Unclosed: no later tag can pair either, so stop rather than rescan.
+    if (close === -1) break;
+    // Never re-examine the body we just consumed.
+    openTag.lastIndex = close;
+    const body = html.slice(start, close).trim();
     if (!body || body[0] !== "{") continue;
     try {
       const user = findUserObject(JSON.parse(body));
