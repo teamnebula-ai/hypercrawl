@@ -35,6 +35,27 @@ never returned. `DELETE /v1/accounts` removes one by `{platform, label}`. The li
 pool on hypercrawl-vm currently holds zero accounts; these routes are how it gets
 filled.
 
+## Private SearXNG is the first search engine, when configured
+
+`HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
+before any public engine. It is our own metasearch instance, so it does not
+rate-limit a datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
+failure the escalation below keeps working around. On hypercrawl-vm it returns a
+`site:instagram.com` query in ~1s where the Brave fallback took ~30-50s.
+
+Two wiring details that are easy to get wrong, both learned by getting them
+wrong here:
+
+- SearXNG is fetched with a plain `fetch()`, NOT the browser-through-proxy path
+  the public engines use. The residential proxy cannot route a loopback address,
+  and a browser wraps a JSON body in `<pre>` so the parse fails. A private node
+  needs neither.
+- Its JSON output is off by default; the instance must set `search.formats:
+  [html, json]`, and the escalation asks for `&format=json`.
+
+When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
+exactly as below.
+
 ## Search escalates, and will not pass off a non-answer as an empty result
 
 `/v1/search` walks the engines rather than trusting one. Three things it refuses

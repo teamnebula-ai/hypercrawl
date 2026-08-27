@@ -417,12 +417,22 @@ export function buildRestFacadeDeps(
       //
       // The others are still tried after Brave, so this is an ordering change
       // and not a restriction -- if Brave is blocked the query still escalates.
+      // A configured SearXNG instance is tried FIRST, ahead of every public
+      // engine. It is our own metasearch node, so it does not rate-limit a
+      // datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
+      // whole failure this path keeps working around. When it is absent the
+      // order is unchanged: brave-first for a site: query (measured to be the
+      // only public engine that honours the operator), default order otherwise.
+      const searxngConfigured = Boolean(process.env.HYPERCRAWL_SEARXNG_URL);
       const all = Object.keys(SERP_PROVIDERS);
+      const publicOrder = siteOperatorHost(query)
+        ? ["brave", ...all.filter((id) => id !== "brave")]
+        : all;
       const order = provider
         ? [provider, ...all.filter((id) => id !== provider)]
-        : siteOperatorHost(query)
-          ? ["brave", ...all.filter((id) => id !== "brave")]
-          : all;
+        : searxngConfigured
+          ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
+          : publicOrder.filter((id) => id !== "searxng");
       const blocked: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
@@ -436,14 +446,30 @@ export function buildRestFacadeDeps(
           // must not be counted as "blocked" -- an unconfigured engine is an
           // operator choice, a blocked one is an engine refusing us, and
           // conflating them would send someone hunting the wrong problem.
-          url = p.searchUrl(query);
+          url = p.searchUrl(query, {
+            ...(process.env.HYPERCRAWL_SEARXNG_URL
+              ? { searxngBaseUrl: process.env.HYPERCRAWL_SEARXNG_URL }
+              : {}),
+          });
         } catch {
           unavailable.push(id);
           continue;
         }
         let body: string;
         try {
-          body = await deps.fetchHtml(url);
+          // SearXNG is fetched DIRECTLY, not through deps.fetchHtml.
+          //
+          // deps.fetchHtml is a real browser through the residential proxy --
+          // correct for public engines, which block datacenter IPs, and wrong
+          // for our loopback SearXNG two ways: the proxy cannot route 127.0.0.1,
+          // and a browser wraps a JSON body in <pre> so JSON.parse fails. This
+          // is exactly why the first deploy fell through to Brave despite
+          // SearXNG being up and answering in under a second. A private node on
+          // loopback needs neither a proxy nor a browser.
+          body =
+            id === "searxng"
+              ? await fetch(url).then((r) => r.text())
+              : await deps.fetchHtml(url);
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);

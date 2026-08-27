@@ -4,7 +4,7 @@
  * search's fetch->parse are verified directly.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
@@ -330,3 +330,84 @@ describe("search engine ordering", () => {
     expect(tried[0]).toBe("html.duckduckgo.com");
   });
 });
+
+describe("search prefers a configured SearXNG instance", () => {
+  const realFetch = globalThis.fetch;
+
+  // SearXNG is fetched via global fetch (loopback, no proxy); every other engine
+  // via deps.fetchHtml (browser + proxy). Both are recorded into one `tried`
+  // list so ordering can be asserted across the boundary.
+  function serpDeps(byHost: Record<string, string>) {
+    const tried: string[] = [];
+    globalThis.fetch = (async (input: string | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const host = new URL(url).host;
+      tried.push(host);
+      const body = byHost[host];
+      if (body === undefined) throw new Error(`no fetch stub for ${host}`);
+      return { text: async () => body } as Response;
+    }) as typeof fetch;
+    const deps = {
+      fetchHtml: async (url: string) => {
+        const host = new URL(url).host;
+        tried.push(host);
+        const body = byHost[host];
+        if (body === undefined) throw new Error(`no stub for ${host}`);
+        return body;
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    return { deps, tried };
+  }
+
+  const SEARX = "http://searx.internal:8888";
+  const searxJson = JSON.stringify({
+    results: [{ url: "https://www.instagram.com/roaster/", title: "Roaster", content: "beans" }],
+  });
+
+  afterEach(() => {
+    delete process.env.HYPERCRAWL_SEARXNG_URL;
+    globalThis.fetch = realFetch;
+  });
+
+  it("tries SearXNG FIRST when HYPERCRAWL_SEARXNG_URL is set, ahead of every public engine", async () => {
+    process.env.HYPERCRAWL_SEARXNG_URL = SEARX;
+    const { deps, tried } = serpDeps({ "searx.internal:8888": searxJson });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee site:instagram.com", {})) as {
+      provider: string;
+      results: { url: string }[];
+    };
+    expect(tried[0]).toBe("searx.internal:8888");
+    expect(out.provider).toBe("searxng");
+    expect(out.results.map((r) => r.url)).toEqual(["https://www.instagram.com/roaster/"]);
+  });
+
+  it("falls through to the public engines when SearXNG is blocked", async () => {
+    process.env.HYPERCRAWL_SEARXNG_URL = SEARX;
+    const { deps, tried } = serpDeps({
+      // A SearXNG returning no results, and not a JSON error -> honest empty,
+      // so escalation continues.
+      "searx.internal:8888": JSON.stringify({ results: [] }),
+      "search.brave.com":
+        '<div class="snippet"><a href="https://www.instagram.com/x/"><span>x</span></a></div>',
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee site:instagram.com", {})) as { provider: string };
+    expect(tried[0]).toBe("searx.internal:8888");
+    expect(out.provider).toBe("brave");
+  });
+
+  it("does not try SearXNG at all when it is not configured", async () => {
+    // No HYPERCRAWL_SEARXNG_URL. An unconfigured searxng must not be walked and
+    // counted 'unavailable' on every search.
+    const { deps, tried } = serpDeps({
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.search("plain query", {});
+    expect(tried.every((h) => !h.includes("searx"))).toBe(true);
+  });
+})
