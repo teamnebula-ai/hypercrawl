@@ -93,3 +93,94 @@ describe("toDiscoveryProfile", () => {
     expect(out).not.toHaveProperty("posts");
   });
 });
+
+/**
+ * search must distinguish THREE outcomes, not two. A rate-limited engine still
+ * answers 200 with an interstitial that parses to zero organic results, so
+ * "blocked" and "nothing matched" arrive looking identical. Reporting the first
+ * as the second is a lie the caller cannot detect.
+ */
+describe("search escalation", () => {
+  /** Serve a different body per SERP host, and record which hosts were tried. */
+  function serpDeps(byHost: Record<string, string | Error>) {
+    const tried: string[] = [];
+    const deps = {
+      fetchHtml: async (url: string) => {
+        const host = new URL(url).host;
+        tried.push(host);
+        const body = byHost[host];
+        if (body === undefined) throw new Error(`no stub for ${host}`);
+        if (body instanceof Error) throw body;
+        return body;
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    return { deps, tried };
+  }
+
+  // A DDG interstitial: engine chrome present, result list absent.
+  const DDG_BLOCKED = "<html><body>Unfortunately, bots use DuckDuckGo too. Please complete the captcha.</body></html>";
+  // A Bing page with one organic result.
+  const BING_OK =
+    '<html><body><li class="b_algo"><h2><a href="https://www.instagram.com/roaster/">Roaster</a></h2><p>beans</p></li></body></html>';
+  // A genuinely empty DDG page: no results, no challenge marker, and -- the part
+  // that matters -- the engine's full chrome still present. A real zero-hit page
+  // runs to kilobytes; the padding stands in for that furniture, because a body
+  // too small to hold it is now itself treated as a failure.
+  const DDG_EMPTY =
+    "<html><body><form id=\"search_form\"></form><div>No results found for your query.</div>" +
+    `<footer>${"about privacy settings help ".repeat(80)}</footer>` +
+    "</body></html>";
+
+  it("escalates past a blocked engine to one that answers", async () => {
+    const { deps, tried } = serpDeps({
+      "html.duckduckgo.com": DDG_BLOCKED,
+      "www.bing.com": BING_OK,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee", {})) as { provider: string; results: unknown[] };
+    expect(out.provider).toBe("bing");
+    expect(out.results).toHaveLength(1);
+    expect(tried[0]).toBe("html.duckduckgo.com");
+  });
+
+  it("returns an honestly empty list without escalating when the engine is NOT blocked", async () => {
+    const { deps, tried } = serpDeps({ "html.duckduckgo.com": DDG_EMPTY });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("asdkjhasd", {})) as { provider: string; results: unknown[] };
+    expect(out.results).toEqual([]);
+    expect(out.provider).toBe("duckduckgo");
+    // Zero results is a real answer here, so no other engine is spent on it.
+    expect(tried).toHaveLength(1);
+  });
+
+  it("throws when every engine is blocked, rather than reporting an empty result", async () => {
+    const { deps } = serpDeps({
+      "html.duckduckgo.com": DDG_BLOCKED,
+      "www.bing.com": DDG_BLOCKED,
+      "search.brave.com": DDG_BLOCKED,
+      "searx.be": DDG_BLOCKED,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    await expect(rest.search("coffee", {})).rejects.toThrow(/no SERP provider could answer/);
+  });
+
+  it("treats an engine that will not answer as unusable and moves on", async () => {
+    const { deps } = serpDeps({
+      "html.duckduckgo.com": new Error("ECONNRESET"),
+      "www.bing.com": BING_OK,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee", {})) as { provider: string };
+    expect(out.provider).toBe("bing");
+  });
+
+  it("honours an explicitly requested provider first", async () => {
+    const { deps, tried } = serpDeps({ "www.bing.com": BING_OK });
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.search("coffee", { provider: "bing" });
+    expect(tried[0]).toBe("www.bing.com");
+  });
+});

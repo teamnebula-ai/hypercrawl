@@ -479,7 +479,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.
-        blocked = hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits));
+        // json: a JSON provider's honest empty answer is `{"results":[]}`, far
+        // under the size floor serpLooksBlocked applies to HTML engines.
+        blocked =
+          hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json }));
         if (!blocked) break;
       }
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];

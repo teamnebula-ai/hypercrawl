@@ -6,7 +6,7 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
-import { htmlToMarkdown, getSerpProvider } from "@hypercrawl/core";
+import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, SERP_PROVIDERS } from "@hypercrawl/core";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
@@ -211,10 +211,62 @@ export function buildRestFacadeDeps(
       };
     },
     search: async (query, { provider }) => {
-      const p = getSerpProvider(provider ?? "duckduckgo") ?? getSerpProvider("duckduckgo")!;
-      const url = p.searchUrl(query);
-      const body = await deps.fetchHtml(url);
-      return { query, provider: p.id, results: p.parse(body, url) };
+      // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
+      //
+      // This used to call one provider and return `p.parse(...)` verbatim. When
+      // DuckDuckGo rate-limits a datacenter IP it still answers 200 with an
+      // interstitial, which parses to zero organic results -- so the route
+      // returned `{ results: [] }` and a blocked engine was indistinguishable
+      // from a query that genuinely matched nothing. Observed on hypercrawl-vm:
+      // every query, including bare "coffee", came back empty in ~31s.
+      //
+      // serp.ts exports serpLooksBlocked for exactly this and nothing was
+      // calling it. The three outcomes are now distinct:
+      //   results found            -> return them
+      //   zero, engine NOT blocked -> genuinely empty, return [] honestly
+      //   zero, engine blocked     -> try the next engine
+      // and if every engine is blocked we THROW, because "" is a lie the caller
+      // cannot detect and would cache as a real answer.
+      const order = provider
+        ? [provider, ...Object.keys(SERP_PROVIDERS).filter((id) => id !== provider)]
+        : Object.keys(SERP_PROVIDERS);
+      const blocked: string[] = [];
+      const unavailable: string[] = [];
+      for (const id of order) {
+        const p = getSerpProvider(id);
+        if (!p) continue;
+        let url: string;
+        try {
+          // searchUrl THROWS for a provider that needs configuration it does
+          // not have (searxng wants a base URL). Skipping it is right, and it
+          // must not be counted as "blocked" -- an unconfigured engine is an
+          // operator choice, a blocked one is an engine refusing us, and
+          // conflating them would send someone hunting the wrong problem.
+          url = p.searchUrl(query);
+        } catch {
+          unavailable.push(id);
+          continue;
+        }
+        let body: string;
+        try {
+          body = await deps.fetchHtml(url);
+        } catch {
+          // An engine that will not answer is as unusable as one that blocks.
+          blocked.push(id);
+          continue;
+        }
+        const results = p.parse(body, url);
+        if (results.length > 0) return { query, provider: p.id, results };
+        if (!serpLooksBlocked(body, results, { json: p.json })) return { query, provider: p.id, results: [] };
+        blocked.push(id);
+      }
+      const detail = [
+        blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
+        unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
+      ]
+        .filter(Boolean)
+        .join("; ");
+      throw new Error(`no SERP provider could answer this query (${detail})`);
     },
   };
 }
