@@ -362,14 +362,27 @@ export function buildRestFacadeDeps(
     enrollAccount: async (input) => {
       // storageState is encrypted at rest inside put() (SESSION_ENC_KEY, AES),
       // so it never reaches the database in the clear and is never logged here.
-      // health defaults to healthy: the caller is asserting a working session,
-      // and the pool's own ok/cooling/banned transitions correct it from the
-      // first real use if that assertion is wrong.
+      //
+      // health: "healthy", EXPLICITLY. put() defaults a new row to "unverified",
+      // and isEligible() excludes everything that is not healthy or cooling, so
+      // an unverified account is NEVER selected -- and the only thing that
+      // promotes unverified -> healthy is markOk after a successful capture,
+      // which never runs because the account was never selected. That is a
+      // deadlock: enrolling would produce a permanently unusable account.
+      //
+      // The Collector flow avoids it with a separate verify step
+      // (hypercrawl_account_verify) that probes the session and writes health
+      // back. There is no REST verify route, so over REST the honest choice is
+      // to trust the session the caller is asserting works and let the pool's
+      // own ok/cooling/banned transitions demote it from the first real use if
+      // that assertion is wrong. A bad session costs one failed capture, not a
+      // dead pool entry.
       await accountStore.put({
         tenantId: deps.tenantId,
         platform: input.platform,
         label: input.label,
         storageState: input.storageState as { cookies: unknown[]; origins: unknown[] },
+        health: "healthy",
         ...(input.proxyUrl ? { proxyUrl: input.proxyUrl } : {}),
       });
     },
