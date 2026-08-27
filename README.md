@@ -176,3 +176,32 @@ To run the full engine (including authed cookie-pull scraping) on a dedicated GC
 auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts and operator
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
+
+### Politeness covers the escalation ladder, not just the crawl
+
+`HYPERCRAWL_CRAWL_DELAY_MS` paces requests per host. It applies to the traversal
+**and** to every rung of the block-escalation ladder — captcha solve, residential
+retry, unblocker, specialist. That matters more than the traversal case: the
+ladder only runs because a host just signalled it is unhappy, so without it the
+one host that blocked us is the one host we hit four times back to back.
+
+The escalation throttle is a single instance shared across rungs. Four rungs each
+holding their own would each see an empty map and none would actually wait.
+
+Politeness stays opt-in — the library never injects latency by default — but note
+what that means: with `HYPERCRAWL_CRAWL_DELAY_MS` unset, **nothing is paced**,
+including the ladder. Set it in the deployment for this to be a fix rather than a
+capability.
+
+`HYPERCRAWL_CRAWL_JITTER_MS` defaults to the delay, so spacing lands in
+`[delay, 2*delay)` and the average gap is 1.5x the configured value. Set it to `0`
+for exact spacing.
+
+Two smaller guarantees:
+
+- The per-host map evicts entries whose slot has passed, swept at most once per
+  interval. It previously held every distinct host for the life of the process,
+  which leaks in a long-lived server.
+- A rung that throws is reported through `onRungError` rather than swallowed. A
+  wrong solver key otherwise makes every blocked page try, fail, and fall through
+  with nothing to say the rung is dead.

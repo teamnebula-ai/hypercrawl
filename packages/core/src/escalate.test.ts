@@ -203,3 +203,68 @@ describe("fetchWithEscalation — captcha rung", () => {
     expect(r.via).toBe("residential");
   });
 });
+
+/**
+ * The ladder only runs because a host just told us it is unhappy, so its rungs
+ * are the requests that most need pacing. Before this, the throttle was awaited
+ * once before the direct fetch and the up-to-four escalation requests went out
+ * back to back as fast as the network allowed.
+ */
+describe("escalation is paced, not just the direct fetch", () => {
+  const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+  const OK = "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";
+
+  it("waits before every rung it actually runs", async () => {
+    const waits: string[] = [];
+    const throttle = { wait: async (u: string) => void waits.push(u) };
+
+    const r = await fetchWithEscalation("https://slow.test/p", {
+      throttle,
+      fetchHtml: async (_u, proxy) => (proxy ? OK : BLOCKED),
+      residentialProxy: "http://proxy.test:8080",
+      env: {},
+    });
+
+    expect(r.via).toBe("residential");
+    // one for the residential rung — the direct fetch is paced by the traversal
+    expect(waits).toEqual(["https://slow.test/p"]);
+  });
+
+  it("paces the unblocker rung too", async () => {
+    let waited = 0;
+    const throttle = { wait: async () => void waited++ };
+
+    await fetchWithEscalation("https://slow.test/p", {
+      throttle,
+      fetchHtml: async () => BLOCKED,
+      unblockerFetch: async () => OK,
+      env: {},
+    });
+
+    expect(waited).toBe(1);
+  });
+});
+
+/**
+ * A failing rung used to be indistinguishable from an absent one: a wrong solver
+ * key made every blocked page try, fail and fall through in silence.
+ */
+describe("a rung that throws is reported, not swallowed", () => {
+  const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+
+  it("calls onRungError and still falls through", async () => {
+    const seen: Array<[string, string]> = [];
+
+    const r = await fetchWithEscalation("https://x.test/p", {
+      fetchHtml: async () => BLOCKED,
+      unblockerFetch: async () => {
+        throw new Error("bad api key");
+      },
+      onRungError: (rung, err) => seen.push([rung, (err as Error).message]),
+      env: {},
+    });
+
+    expect(seen).toEqual([["unblocker", "bad api key"]]);
+    expect(r.blocked).toBe(true);
+  });
+});

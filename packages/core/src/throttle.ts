@@ -40,6 +40,8 @@ export class HostThrottle {
   private readonly rng: () => number;
   /** Earliest time the NEXT request to a host may run. */
   private readonly nextAt = new Map<string, number>();
+  /** Sweep bookkeeping — see `sweep()`. */
+  private sweepAt = 0;
 
   constructor(opts: HostThrottleOptions) {
     this.minIntervalMs = Math.max(0, opts.minIntervalMs);
@@ -49,10 +51,35 @@ export class HostThrottle {
     this.rng = opts.rng ?? Math.random;
   }
 
+  /**
+   * Drop hosts whose next slot is already in the past.
+   *
+   * An entry only carries meaning until its slot passes; after that a fresh
+   * `wait()` for that host computes the same answer from `now()`. Without this
+   * the map holds every distinct host for the life of the process, and this runs
+   * in a long-lived server, so a broad crawl leaks one entry per host forever.
+   *
+   * Swept at most once per interval rather than on every call, so the common
+   * path stays O(1).
+   */
+  private sweep(t: number): void {
+    if (t < this.sweepAt) return;
+    this.sweepAt = t + Math.max(this.minIntervalMs, 60_000);
+    for (const [host, at] of this.nextAt) {
+      if (at <= t) this.nextAt.delete(host);
+    }
+  }
+
+  /** How many hosts are currently tracked. Exposed for tests and diagnostics. */
+  get trackedHosts(): number {
+    return this.nextAt.size;
+  }
+
   /** Resolve once it is polite to request `url`'s host. */
   async wait(url: string): Promise<void> {
     const host = hostKey(url);
     const t = this.now();
+    this.sweep(t);
     const earliest = this.nextAt.get(host) ?? t;
     const slot = Math.max(t, earliest);
     // Reserve the following slot BEFORE awaiting, so a concurrent caller for the

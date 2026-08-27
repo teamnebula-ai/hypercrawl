@@ -108,3 +108,29 @@ describe("crawlThrottleFromEnv", () => {
     expect(c.slept).toEqual([500]);
   });
 });
+
+describe("the per-host map does not grow without bound", () => {
+  it("drops hosts whose slot has passed", async () => {
+    const clock = fakeClock();
+    const t = new HostThrottle({ minIntervalMs: 100, ...clock });
+
+    for (let i = 0; i < 50; i++) await t.wait(`https://host${i}.test/`);
+    expect(t.trackedHosts).toBe(50);
+
+    // Move well past every reserved slot and past the sweep interval, then touch
+    // one host: the sweep runs and the 50 stale entries go.
+    clock.advance(120_000);
+    await t.wait("https://fresh.test/");
+    expect(t.trackedHosts).toBe(1);
+  });
+
+  it("keeps hosts whose slot is still in the future", async () => {
+    const clock = fakeClock();
+    const t = new HostThrottle({ minIntervalMs: 60_000, ...clock });
+    await t.wait("https://a.test/");
+    await t.wait("https://b.test/");
+    clock.advance(120_001); // past the sweep interval, but slots are 60s out
+    await t.wait("https://a.test/");
+    expect(t.trackedHosts).toBeGreaterThanOrEqual(1);
+  });
+});

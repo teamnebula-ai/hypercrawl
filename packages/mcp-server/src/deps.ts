@@ -13,6 +13,7 @@
 import { Registry } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  crawlThrottleFromEnv,
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
@@ -76,8 +77,24 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // unchanged (no wasted work, no accidental paid solves). When present, a blocked
   // page carrying a solvable captcha widget is re-fetched with solving enabled.
   const captchaSolverConfigured = solverFromEnv(env) !== null;
+  // One throttle for the whole server, shared by every escalation. The ladder
+  // fires precisely because a host just signalled it is unhappy, so its rungs
+  // are the requests that most need pacing — and they must share per-host state
+  // with each other, or four rungs each "wait" against an empty map and none of
+  // them actually waits.
+  const escalationThrottle = crawlThrottleFromEnv(env);
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
+      ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
+      onRungError: (rung, error) => {
+        // A failing rung is otherwise indistinguishable from an absent one: a
+        // wrong solver key makes every blocked page try, fail and fall through
+        // in silence, so the rung is dead and nothing says so.
+        console.warn(
+          `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      },
       fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
       env,
       specialistFetch: (uu) => platformFetchHtml(uu, { apifyToken }),
@@ -89,8 +106,11 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         }),
       ...(captchaSolverConfigured
         ? {
+            // No .catch here: fetchWithEscalation's rung wrapper reports the
+            // failure through onRungError and then falls through, so a dead
+            // solver is visible instead of silent.
             captchaFetch: (uu: string) =>
-              fetchRenderedHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
+              fetchRenderedHtml(uu, { ...fopts, solveCaptcha: true }),
           }
         : {}),
     });

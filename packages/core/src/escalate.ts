@@ -84,6 +84,22 @@ export interface EscalateDeps {
    * remove a captcha widget. Omit to disable the rung.
    */
   captchaFetch?: (url: string) => Promise<string | null>;
+
+  /**
+   * Await politeness before EACH escalation rung, not just before the direct
+   * fetch. The ladder can make up to four requests to the same host, and it only
+   * runs because that host just signalled it is unhappy — so it is precisely the
+   * case pacing exists for. Without this the one host that blocked us is the one
+   * host we hit four times back to back, as fast as the network allows.
+   */
+  throttle?: { wait: (url: string) => Promise<void> };
+
+  /**
+   * Called when a rung throws. A failing rung is otherwise indistinguishable
+   * from an absent one: a wrong solver key makes every blocked page try, fail,
+   * and fall through silently, so the rung is dead and nothing says so.
+   */
+  onRungError?: (rung: EscalateVia, error: unknown) => void;
   /**
    * Tier-2 general managed unblocker. Returns HTML, or null when unavailable (no
    * provider/key configured, or the request failed). Tried after the residential
@@ -127,9 +143,20 @@ export interface EscalateResult {
  * are exhausted the best (still-blocked) attempt is returned with blocked:true.
  */
 export async function fetchWithEscalation(url: string, deps: EscalateDeps): Promise<EscalateResult> {
+  // Pace, then run a rung, reporting rather than swallowing a failure.
+  const rung = async (name: EscalateVia, run: () => Promise<string | null>): Promise<string | null> => {
+    if (deps.throttle) await deps.throttle.wait(url);
+    try {
+      return await run();
+    } catch (error) {
+      deps.onRungError?.(name, error);
+      return null;
+    }
+  };
+
   // Tier 3: specialist short-circuit (LinkedIn etc.) — no point trying the browser.
   if (deps.specialistFetch) {
-    const viaSpecialist = await deps.specialistFetch(url).catch(() => null);
+    const viaSpecialist = await rung("specialist", () => deps.specialistFetch!(url));
     if (viaSpecialist) {
       return { html: viaSpecialist, escalated: true, blocked: false, via: "specialist" };
     }
@@ -148,7 +175,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
   // fires on a plain IP-reputation or JS-challenge block.
   if (deps.captchaFetch && detectCaptcha(direct)) {
-    const viaCaptcha = await deps.captchaFetch(url).catch(() => null);
+    const viaCaptcha = await rung("captcha", () => deps.captchaFetch!(url));
     if (viaCaptcha) {
       escalated = true;
       via = "captcha";
@@ -164,6 +191,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   if (proxy) {
     escalated = true;
     via = "residential";
+    if (deps.throttle) await deps.throttle.wait(url);
     const viaResidential = await deps.fetchHtml(url, proxy);
     if (!looksBlocked(viaResidential)) {
       return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
@@ -179,7 +207,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // `via` must reflect that the unblocker actually ran. `null` means the tier was
   // unavailable (no provider/key or a failed request) — leave the prior best untouched.
   if (deps.unblockerFetch) {
-    const viaUnblocker = await deps.unblockerFetch(url).catch(() => null);
+    const viaUnblocker = await rung("unblocker", () => deps.unblockerFetch!(url));
     if (viaUnblocker) {
       escalated = true;
       via = "unblocker";
