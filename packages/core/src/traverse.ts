@@ -8,9 +8,6 @@ export interface TraverseDeps {
   /** Optional: called with each successfully fetched page's HTML, so a caller can
    *  reuse it (e.g. render markdown) without a second fetch. Not called on failures. */
   onVisit?(url: string, html: string): void;
-  /** Optional: awaited immediately before each fetch to pace requests (politeness).
-   *  A per-host throttle spaces same-host requests; absent = no delay. */
-  throttle?(url: string): Promise<void>;
 }
 
 export interface TraverseOpts {
@@ -89,9 +86,6 @@ export async function traverse(seed: string, deps: TraverseDeps, opts: TraverseO
     const settled = await Promise.all(
       batch.map(async (node) => {
         try {
-          // Pace before fetching. A per-host throttle spaces same-host requests,
-          // so concurrent wave members for one host queue into separate slots.
-          if (deps.throttle) await deps.throttle(node.url);
           return { node, html: await deps.fetchPage(node.url), ok: true as const };
         } catch (err) {
           return { node, err, ok: false as const };

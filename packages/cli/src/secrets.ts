@@ -2,7 +2,6 @@ import { readFile as fsReadFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "@hypercrawl/shared";
 import type { StorageState } from "./session.js";
-import { getSession } from "@hypercrawl/registry";
 
 type Env = Record<string, string | undefined>;
 
@@ -90,12 +89,6 @@ async function defaultClient(): Promise<SecretClient> {
 
 export interface PushSessionOpts {
   client?: SecretClient;
-  /**
-   * Override the session source. Defaults to the encrypted per-tenant store,
-   * which is where `auth save` writes.
-   */
-  loadSession?: (tenantId: string, domain: string) => Promise<StorageState | null>;
-  /** @deprecated Legacy plaintext-file reader. Only the fallback path uses it. */
   readFile?: (path: string) => Promise<string>;
 }
 
@@ -112,35 +105,11 @@ export async function pushSession(
 ): Promise<PushSessionResult> {
   const project = requireProject(env);
   const cfg = loadConfig(env);
+  const readFile = opts.readFile ?? ((p: string) => fsReadFile(p, "utf8"));
   const client = opts.client ?? (await defaultClient());
 
   const secretId = secretIdFor(domain);
-
-  // Read from the encrypted per-tenant store, which is where `auth save`
-  // writes. Persistence moved there from a plaintext
-  // <dataDir>/sessions/<domain>.json file and this reader was not moved with
-  // it, so `auth save` followed by `auth push` — the documented two-step —
-  // failed with ENOENT on a path nothing writes any more.
-  const load = opts.loadSession ?? ((t: string, d: string) => getSession(t, d));
-  const tenantId = env.HYPERCRAWL_TENANT_ID || "local";
-  const state = await load(tenantId, domain);
-
-  let payload: string;
-  if (state) {
-    payload = JSON.stringify(state);
-  } else {
-    // Fall back to the legacy file so a session captured before the move is
-    // still pushable, rather than silently unavailable.
-    const readFile = opts.readFile ?? ((p: string) => fsReadFile(p, "utf8"));
-    try {
-      payload = await readFile(join(cfg.dataDir, "sessions", `${domain}.json`));
-    } catch {
-      throw new SessionUnavailableError(
-        `no saved session for ${domain}. Run \`hypercrawl auth save ${domain}\` first ` +
-          `(add --from-browser <name> to read it from a local browser profile).`,
-      );
-    }
-  }
+  const payload = await readFile(join(cfg.dataDir, "sessions", `${domain}.json`));
 
   // Create-if-missing; ignore ALREADY_EXISTS.
   try {

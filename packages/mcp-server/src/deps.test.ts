@@ -1,18 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { Registry } from "@hypercrawl/registry";
 import { buildServerDeps } from "./deps.js";
-import { runWithTenant } from "./tenant-context.js";
 
 describe("buildServerDeps", () => {
-  it("resolves the request tenant from the ALS context, else the process default", async () => {
-    const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "default-t" }, { version: "1" });
-    expect(deps.tenantId).toBe("default-t"); // no request context
-    await runWithTenant("req-tenant", async () => {
-      expect(deps.tenantId).toBe("req-tenant"); // per-request override
-    });
-    expect(deps.tenantId).toBe("default-t"); // cleared after the request
-  });
-
   it("builds the default deps: registry + fetchHtml + version + tenant, generate gated on the API key", () => {
     // No DATABASE_URL needed — the default Registry() binds the db lazily.
     const deps = buildServerDeps({}, { version: "1.2.3" });

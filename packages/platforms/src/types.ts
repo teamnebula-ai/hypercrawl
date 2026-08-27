@@ -39,7 +39,7 @@ export interface PlatformResult {
   html?: string;
   /** USD attributable to this call. 0 for native providers with no metered call. */
   costUsd: number;
-  /** Which engine produced this: "native" | "native:degraded-unblocker". */
+  /** Which engine produced this: "native" | "apify:<actor>" | "native:degraded-unblocker". */
   engine: string;
 }
 
@@ -54,51 +54,15 @@ export interface PlatformRequest {
 }
 
 export interface PlatformContext {
+  /**
+   * Transitional: LinkedIn's Apify engine only. Removed at milestone 7 when
+   * LinkedIn goes native. Absent -> the LinkedIn provider is inert.
+   */
+  apifyToken?: string;
   /** Authenticated browser/session cookies for owned-data platform exports. */
   cookies?: Array<{ name: string; value: string; domain?: string; path?: string }>;
   /** Prebuilt Cookie header for owned-data platform exports. */
   cookieHeader?: string;
-  /**
-   * Sign an unsigned platform-API URL, returning the signed URL. Supplied by the
-   * wiring layer for platforms whose private API requires request signing
-   * (TikTok `X-Bogus`/`msToken`, Facebook `doc_id`). The signer owns ALL signing
-   * params, so a provider just hands it the base URL. Absent -> a provider that
-   * needs signing returns null (INAPPLICABLE) rather than firing an unsigned
-   * request that the platform will block. The real signer executes the
-   * platform's own JS in a browser context; it is the per-platform maintenance
-   * surface, injected here so the provider stays pure and testable.
-   */
-  sign?: (unsignedUrl: string) => Promise<string>;
-  /**
-   * Path-B native capture: load `navigateUrl` in a REAL browser (HyperCrawl's own
-   * hardened browser through a residential/mobile proxy) and return the JSON body
-   * of the first network response whose URL contains `matchUrlSubstring`. The
-   * platform's own JS signs the request (TikTok X-Bogus/msToken, IG csrf, ...), so
-   * we never reverse-engineer a signer — we capture what the page fetches. Supplied
-   * by the wiring layer; absent -> a provider that needs it falls back to a signed
-   * direct fetch (ctx.sign) or returns null.
-   */
-  browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
-  /**
-   * Path-B native capture, MULTI-PAGE variant: same as `browserCapture` but keeps
-   * scrolling and returns EVERY matching XHR body (up to a cap), not just the first.
-   * Providers use it to paginate — TikTok's `item_list`, IG's graphql timeline, and
-   * X's `UserTweets` all fire successive pages as the page scrolls. Returns `[]` when
-   * nothing matched. Absent -> a provider falls back to single-page `browserCapture`.
-   */
-  browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
-  /**
-   * Path-B native capture, HTML variant: load `navigateUrl` in HyperCrawl's own
-   * hardened browser (through a residential/mobile proxy) and return the page's
-   * fully-rendered HTML — for platforms that EMBED their data as JSON in the
-   * document rather than (only) fetching it over XHR. Instagram is the case: the
-   * profile page reliably ships the profile + first page of media inside a
-   * `<script type="application/json">` blob even when the `/api/graphql` XHR is
-   * flaky/IP-gated, so parsing the embedded JSON is the robust primary path and
-   * `browserCapture` (XHR interception) is the pagination secondary. Supplied by
-   * the wiring layer; absent -> a provider that needs it falls back or returns null.
-   */
-  browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
   /** Injected for tests. */
   fetch?: typeof fetch;
 }

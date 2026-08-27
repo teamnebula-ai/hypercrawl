@@ -48,16 +48,16 @@ describe("pushSession", () => {
   it("throws a clear error when HYPERCRAWL_GCP_PROJECT is unset", async () => {
     const { client } = fakeClient();
     await expect(
-      pushSession({}, "linkedin.com", { client, loadSession: async () => sampleState }),
+      pushSession({}, "linkedin.com", { client, readFile: async () => JSON.stringify(sampleState) }),
     ).rejects.toThrow(/HYPERCRAWL_GCP_PROJECT/);
   });
 
-  it("creates the secret then adds a version from the encrypted store", async () => {
+  it("creates the secret then adds a version with the file payload", async () => {
     const { client, calls } = fakeClient({ createBehavior: "ok" });
     const result = await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
       "linkedin.com",
-      { client, loadSession: async () => sampleState },
+      { client, readFile: async () => JSON.stringify(sampleState) },
     );
     expect(result.domain).toBe("linkedin.com");
     expect(result.secretId).toBe("session__linkedin_com");
@@ -77,7 +77,7 @@ describe("pushSession", () => {
     const result = await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
       "x.com",
-      { client, loadSession: async () => sampleState },
+      { client, readFile: async () => JSON.stringify(sampleState) },
     );
     expect(result.secretId).toBe("session__x_com");
     expect(calls.some((c) => c.method === "addSecretVersion")).toBe(true);
@@ -88,67 +88,10 @@ describe("pushSession", () => {
     const result = await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "p" },
       "sub.example.co.uk/path",
-      { client, loadSession: async () => sampleState },
+      { client, readFile: async () => JSON.stringify(sampleState) },
     );
     expect(result.secretId).toBe("session__sub_example_co_uk_path");
   });
-
-  // `auth save` writes the encrypted store; this reader was left on the old
-  // plaintext file when persistence moved, so the documented save-then-push
-  // two-step failed with ENOENT on a path nothing writes any more.
-  it("reads the encrypted store rather than the legacy file", async () => {
-    const { client, calls } = fakeClient({ createBehavior: "ok" });
-    let fileRead = false;
-    await pushSession(
-      { HYPERCRAWL_GCP_PROJECT: "p", HYPERCRAWL_TENANT_ID: "acme" },
-      "linkedin.com",
-      {
-        client,
-        loadSession: async (tenant, domain) => {
-          expect(tenant).toBe("acme");
-          expect(domain).toBe("linkedin.com");
-          return sampleState;
-        },
-        readFile: async () => { fileRead = true; return "{}"; },
-      },
-    );
-    expect(fileRead).toBe(false);
-    const add = calls.find((c) => c.method === "addSecretVersion")!;
-    expect(JSON.parse(String((add.arg as any).payload.data))).toEqual(sampleState);
-  });
-
-  it("falls back to the legacy file when the store has nothing", async () => {
-    const { client, calls } = fakeClient({ createBehavior: "ok" });
-    await pushSession(
-      { HYPERCRAWL_GCP_PROJECT: "p" },
-      "linkedin.com",
-      { client, loadSession: async () => null, readFile: async () => JSON.stringify(sampleState) },
-    );
-    const add = calls.find((c) => c.method === "addSecretVersion")!;
-    expect(JSON.parse(String((add.arg as any).payload.data))).toEqual(sampleState);
-  });
-
-  it("names the fix when neither source has a session", async () => {
-    const { client } = fakeClient({ createBehavior: "ok" });
-    await expect(
-      pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", {
-        client,
-        loadSession: async () => null,
-        readFile: async () => { throw new Error("ENOENT"); },
-      }),
-    ).rejects.toThrow(/auth save linkedin\.com/);
-  });
-
-  it("defaults the tenant to local", async () => {
-    const { client } = fakeClient({ createBehavior: "ok" });
-    let seen = "";
-    await pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", {
-      client,
-      loadSession: async (t) => { seen = t; return sampleState; },
-    });
-    expect(seen).toBe("local");
-  });
-
 });
 
 describe("loadSession", () => {

@@ -26,12 +26,6 @@ export interface UnblockerOptions {
    * placeholders); optional for brightdata/oxylabs (their default REST endpoint).
    */
   endpoint?: string;
-  /**
-   * Provider zone name. Bright Data's `/request` API REQUIRES it (the account can
-   * hold many zones); without it the brightdata tier stays inert. From
-   * HYPERCRAWL_UNBLOCKER_ZONE. Ignored by scrapingbee/oxylabs/generic.
-   */
-  zone?: string;
   /** Render JavaScript on the provider side (most fortresses need it). Default true. */
   renderJs?: boolean;
   /** Injected fetch (tests). */
@@ -87,17 +81,14 @@ function buildProviderRequest(
     }
 
     case "brightdata": {
-      // Bright Data Web Unlocker: POST { zone, url, format:"raw" } -> raw HTML. The
-      // zone is REQUIRED by the API; without it the tier stays inert (null) rather
-      // than firing a request the API rejects. JS rendering is automatic server-side.
-      if (!opts.zone) return null;
+      // Bright Data Web Unblocker: POST the target url; format:"raw" returns raw HTML.
       const endpoint = opts.endpoint || "https://api.brightdata.com/request";
       return {
         url: endpoint,
         init: {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-          body: JSON.stringify({ zone: opts.zone, url, format: "raw" }),
+          body: JSON.stringify({ url, format: "raw", ...(render ? { render: true } : {}) }),
         },
       };
     }

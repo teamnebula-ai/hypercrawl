@@ -168,57 +168,7 @@ export async function waitForChallengeResolved(
   return { solved: false, html };
 }
 
-/**
- * Endpoint of an already-running Chromium to drive instead of launching one.
- *
- * `HYPERCRAWL_BROWSER_CDP` (or the `cdpUrl` option) points at a browser started
- * with `--remote-debugging-port`. Set, we attach to that browser and use its
- * real profile; unset, everything launches as before.
- *
- * The reason this exists is narrow and worth stating: some sites bind a session
- * to the browser that created it and reject the same cookies replayed anywhere
- * else, so copying a session into a fresh context cannot work no matter how
- * good the fingerprint is. Attaching to the browser that already holds the
- * session sidesteps that, because there is nothing to replay.
- */
-export function resolveCdpUrl(cdpUrl?: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const raw = (cdpUrl ?? env.HYPERCRAWL_BROWSER_CDP ?? "").trim();
-  return raw || undefined;
-}
-
-/**
- * Attach to a running browser over CDP.
- *
- * Deliberately does NOT close the browser afterwards — it belongs to whoever
- * started it, and closing a person's own browser out from under them because a
- * crawl finished is not ours to do. Only contexts we open are cleaned up.
- */
-export async function attachBrowser(cdpUrl: string): Promise<Browser> {
-  try {
-    return await chromium.connectOverCDP(cdpUrl);
-  } catch (err) {
-    throw new Error(
-      `could not attach to a browser at ${cdpUrl}. Start one with ` +
-        `--remote-debugging-port=<port> and confirm the port is reachable. ` +
-        `Underlying error: ${(err as Error).message}`,
-    );
-  }
-}
-
-export async function withBrowser<T>(
-  fn: (b: Browser) => Promise<T>,
-  launch?: LaunchOptions & { cdpUrl?: string },
-): Promise<T> {
-  const cdpUrl = resolveCdpUrl(launch?.cdpUrl);
-  if (cdpUrl) {
-    const browser = await attachBrowser(cdpUrl);
-    try {
-      return await fn(browser);
-    } finally {
-      // Detach, never close: the browser is the user's.
-      await browser.close().catch(() => {});
-    }
-  }
+export async function withBrowser<T>(fn: (b: Browser) => Promise<T>, launch?: LaunchOptions): Promise<T> {
   const args = serverBrowserArgs(process.env, launch?.args ?? []);
   const browser = await chromium.launch({ headless: true, ...launch, args });
   try {
@@ -472,14 +422,6 @@ async function applyResourceBlocking(page: Page, blocked: string[]): Promise<voi
 /** Options for {@link withDrivablePage}. */
 export interface DrivablePageOptions {
   /**
-   * Drive a browser that is already running, at this CDP endpoint, using its
-   * own profile. Defaults to HYPERCRAWL_BROWSER_CDP. When set, no browser is
-   * launched and the signed-in state of that browser is what the page sees.
-   */
-  cdpUrl?: string;
-  /** Injectable attach, for tests. Defaults to a real CDP connection. */
-  browserFactory?: (cdpUrl: string) => Promise<Browser>;
-  /**
    * Resource types to abort before they load: "image" | "font" | "media" |
    * "stylesheet". Defaults from HYPERCRAWL_BLOCK_RESOURCES (comma-separated).
    * Cuts page weight sharply, which matters on metered residential bandwidth.
@@ -552,44 +494,6 @@ export interface DrivablePage {
  * unaffected.
  */
 export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
-  // Attach to a browser that is already running, and drive ITS profile.
-  //
-  // The subtle part, and the whole reason this path is separate: on a
-  // CDP-attached browser `newContext()` opens a fresh, isolated context that
-  // shares none of the profile's cookies. Using it would put us back to an
-  // anonymous session — the exact problem attaching was meant to solve. The
-  // signed-in state lives in the browser's EXISTING default context, so we
-  // reuse `contexts()[0]` and never create one.
-  const cdpUrl = resolveCdpUrl(opts.cdpUrl);
-  if (cdpUrl && !opts.browser) {
-    const attach = opts.browserFactory ?? attachBrowser;
-    const browser = await attach(cdpUrl);
-    const contexts = browser.contexts();
-    const context = contexts[0];
-    if (!context) {
-      await browser.close().catch(() => {});
-      throw new Error(
-        `attached to ${cdpUrl} but it has no open context. Open a tab in that browser first.`,
-      );
-    }
-    try {
-      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
-      await applyEvalShim(context as unknown as InitScriptTarget);
-      const page = await context.newPage();
-      await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
-      const close = async (): Promise<void> => {
-        // Close only the tab we opened, then disconnect. The browser and every
-        // tab the person already had stay exactly as they left them.
-        await page.close().catch(() => {});
-        await browser.close().catch(() => {});
-      };
-      return { page, close };
-    } catch (err) {
-      await browser.close().catch(() => {});
-      throw err;
-    }
-  }
-
   // Injected-browser escape hatch: stays on the inline Playwright path so tests that pass
   // `opts.browser` and assert `browser.newContext(...)` keep working, and a reused browser
   // is never closed out from under its owner.

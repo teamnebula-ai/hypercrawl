@@ -39,13 +39,9 @@ function tag(fragment: string, name: string): string | undefined {
 /** Parse RSS 2.0 into records. Regex-based: feeds are machine-generated and flat. */
 export function parseRssItems(xml: string): PlatformRecord[] {
   const items = xml.match(/<item[\s\S]*?<\/item>/gi) ?? [];
-  return items.flatMap((frag) => {
+  return items.map((frag) => {
     const link = tag(frag, "link");
     const guid = tag(frag, "guid");
-    // An item with neither guid nor link has no stable id — drop it rather than
-    // emit a non-conformant `id: ""` record (providers don't self-validate).
-    const id = guid ?? link ?? "";
-    if (id.length === 0) return [];
     const pubDate = tag(frag, "pubDate");
     const parsed = pubDate ? new Date(pubDate) : null;
 
@@ -58,15 +54,13 @@ export function parseRssItems(xml: string): PlatformRecord[] {
     if (author !== undefined) fields.author = author;
     if (link !== undefined) fields.link = link;
 
-    return [
-      {
-        id,
-        url: link,
-        fields,
-        createdAt:
-          parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : undefined,
-      },
-    ];
+    return {
+      id: guid ?? link ?? "",
+      url: link,
+      fields,
+      createdAt:
+        parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : undefined,
+    };
   });
 }
 

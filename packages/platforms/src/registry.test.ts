@@ -172,70 +172,76 @@ describe("platformFetchDefault", () => {
  * not prove the registry stopped guessing.
  */
 describe("platformFetchDefault asks the real linkedinProvider which capability a URL means", () => {
-  // Voyager pages (native path); the provider captures `/voyager/api/` via the pool browser.
-  const COMPANY = [{ included: [{ entityUrn: "urn:li:fsd_company:1", name: "Acme", universalName: "acme", staffCount: 10 }] }];
-  const POSTS = [{ included: [{ entityUrn: "urn:li:activity:1", commentary: { text: { text: "hi" } } }] }];
-  const PROFILE = [{ included: [{ entityUrn: "urn:li:fsd_profile:1", firstName: "Ada", publicIdentifier: "ada" }] }];
+  const okJson = (items: unknown): Response =>
+    ({ ok: true, status: 200, json: async () => items }) as unknown as Response;
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  async function runReal(url: string, pages: unknown[]) {
-    const cap = vi.fn(async () => pages);
+  async function runReal(url: string, items: unknown) {
+    const net = vi.fn().mockResolvedValue(okJson(items));
     const asked = vi.spyOn(linkedinProvider, "fetch");
     const result = await platformFetchDefault(
       url,
-      { browserCaptureAll: cap } as unknown as Parameters<typeof platformFetchDefault>[1],
+      { apifyToken: "T", fetch: net as unknown as typeof fetch },
       [linkedinProvider],
     );
-    return { result, cap, capability: asked.mock.calls[0]?.[0].capability };
+    return { result, net, capability: asked.mock.calls[0]?.[0].capability };
   }
 
   it("requests 'company' for /company/<slug>", async () => {
-    const { result, capability } = await runReal("https://www.linkedin.com/company/acme", COMPANY);
+    const url = "https://www.linkedin.com/company/acme";
+    const { result, capability } = await runReal(url, [{ name: "Acme", linkedinUrl: url }]);
     expect(capability).toBe("company");
+    expect(result).not.toBeNull();
     expect(result!.kind).toBe("company");
     expect(result!.records).toHaveLength(1);
-    expect(result!.engine).toBe("native");
   });
 
   it("requests 'posts' for /company/<slug>/posts", async () => {
-    const { result, capability } = await runReal("https://www.linkedin.com/company/acme/posts", POSTS);
+    const url = "https://www.linkedin.com/company/acme/posts";
+    const { result, capability } = await runReal(url, [{ text: "hi", url: "https://p/1" }]);
     expect(capability).toBe("posts");
+    expect(result).not.toBeNull();
     expect(result!.kind).toBe("posts");
-    expect(result!.engine).toBe("native");
+    expect(result!.engine).toBe("apify:harvestapi~linkedin-company-posts");
   });
 
   it("requests 'posts' for /in/<slug>/recent-activity/all", async () => {
-    const { result, capability } = await runReal("https://www.linkedin.com/in/ada/recent-activity/all", POSTS);
+    const url = "https://www.linkedin.com/in/ada/recent-activity/all";
+    const { result, capability } = await runReal(url, [{ text: "hi", url: "https://p/1" }]);
     expect(capability).toBe("posts");
+    expect(result).not.toBeNull();
     expect(result!.kind).toBe("posts");
-    expect(result!.engine).toBe("native");
+    expect(result!.engine).toBe("apify:harvestapi~linkedin-profile-posts");
   });
 
   it("still requests 'profile' for a bare /in/<slug>", async () => {
-    const { result, capability } = await runReal("https://www.linkedin.com/in/ada", PROFILE);
+    const url = "https://www.linkedin.com/in/ada";
+    const { result, capability } = await runReal(url, [{ firstName: "Ada", linkedinUrl: url }]);
     expect(capability).toBe("profile");
+    expect(result).not.toBeNull();
     expect(result!.kind).toBe("profile");
   });
 
-  it("returns null for an unroutable LinkedIn URL, without opening a browser capture", async () => {
-    const { result, cap, capability } = await runReal("https://www.linkedin.com/feed/update/123", []);
+  it("returns null for an unroutable LinkedIn URL, without billing an actor call", async () => {
+    const { result, net, capability } = await runReal("https://www.linkedin.com/feed/update/123", []);
     expect(result).toBeNull();
     // capabilityForUrl said null, so fetch was never even reached.
     expect(capability).toBeUndefined();
-    expect(cap).not.toHaveBeenCalled();
+    expect(net).not.toHaveBeenCalled();
   });
 
-  it("carries the routing into platformFetchHtml — native emits records, so no html", async () => {
-    const cap = vi.fn(async () => COMPANY);
+  it("carries the same fix into platformFetchHtml (it delegates, not duplicates)", async () => {
+    const url = "https://www.linkedin.com/company/acme";
+    const net = vi.fn().mockResolvedValue(okJson([{ name: "Acme", linkedinUrl: url }]));
     const html = await platformFetchHtml(
-      "https://www.linkedin.com/company/acme",
-      { browserCaptureAll: cap } as unknown as Parameters<typeof platformFetchHtml>[1],
+      url,
+      { apifyToken: "T", fetch: net as unknown as typeof fetch },
       [linkedinProvider],
     );
-    expect(html).toBeNull();
+    expect(html).toContain("<h1>Acme</h1>");
   });
 });
 

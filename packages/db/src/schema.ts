@@ -15,7 +15,7 @@
  */
 
 import {
-  pgSchema,
+  pgTable,
   text,
   timestamp,
   jsonb,
@@ -30,24 +30,6 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { hypercrawlApp } from "./_roles";
-
-// =============================================================================
-// SCHEMA
-// =============================================================================
-
-/**
- * All HyperCrawl tables live in a dedicated `hypercrawl` Postgres schema
- * rather than `public`.
- *
- * This exists so HyperCrawl can be embedded INSIDE a host application's
- * database (EngageMate is the first such consumer) instead of requiring a
- * database of its own. In `public` the table names collide with ordinary
- * application names — `users`, `sessions`, `api_keys`, `tenants` — and the
- * generated DDL is `CREATE TABLE IF NOT EXISTS`, so a collision would not
- * error. It would silently bind HyperCrawl to the host's table and then
- * read and write it. A dedicated schema makes that impossible.
- */
-export const hypercrawlSchema = pgSchema("hypercrawl");
 
 // =============================================================================
 // CUSTOM TYPES
@@ -68,7 +50,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
  * Tenants table. The root of multi-tenancy. `id` IS the tenant id, so the
  * RLS policy matches on `id` directly.
  */
-export const tenants = hypercrawlSchema.table(
+export const tenants = pgTable(
   "tenants",
   {
     id: text("id").primaryKey(),
@@ -99,7 +81,7 @@ export const tenants = hypercrawlSchema.table(
  * Users table. Global — readable by all app-role queries (needed for FK
  * joins), never tenant-scoped on read.
  */
-export const users = hypercrawlSchema.table(
+export const users = pgTable(
   "users",
   {
     id: text("id").primaryKey(),
@@ -126,7 +108,7 @@ export const users = hypercrawlSchema.table(
 // API KEYS
 // =============================================================================
 
-export const apiKeys = hypercrawlSchema.table(
+export const apiKeys = pgTable(
   "api_keys",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -163,7 +145,7 @@ export const apiKeys = hypercrawlSchema.table(
  * Registry entries — the per-tenant learned extraction/crawl registry.
  * Replaces the sqlite registry (later task).
  */
-export const registryEntries = hypercrawlSchema.table(
+export const registryEntries = pgTable(
   "registry_entries",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -200,7 +182,7 @@ export const registryEntries = hypercrawlSchema.table(
 // REQUEST LOG
 // =============================================================================
 
-export const requestLog = hypercrawlSchema.table(
+export const requestLog = pgTable(
   "request_log",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -232,7 +214,7 @@ export const requestLog = hypercrawlSchema.table(
  * (tenant, domain). `storage_state_encrypted` is ciphertext (bytea); the
  * encryption key lives outside the DB (SESSION_ENC_KEY).
  */
-export const sessions = hypercrawlSchema.table(
+export const sessions = pgTable(
   "sessions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -271,7 +253,7 @@ export const sessions = hypercrawlSchema.table(
  * templates, so capability memory has its own home — with tenant_id from day one
  * so one tenant's routing never leaks into another's.
  */
-export const capabilityMemory = hypercrawlSchema.table(
+export const capabilityMemory = pgTable(
   "capability_memory",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -328,7 +310,7 @@ export const capabilityMemory = hypercrawlSchema.table(
  * never mixes markdown and data hashes — an intent mismatch on load is treated
  * as no-baseline and the save overwrites (see the 2026-07-06 design spec).
  */
-export const crawlSnapshots = hypercrawlSchema.table(
+export const crawlSnapshots = pgTable(
   "crawl_snapshots",
   {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -359,59 +341,6 @@ export const crawlSnapshots = hypercrawlSchema.table(
 ).enableRLS();
 
 // =============================================================================
-// PLATFORM ACCOUNTS  (native account pool — spec milestone 5)
-// =============================================================================
-
-/**
- * Pool of authenticated per-platform accounts for native extraction from the
- * ban-heavy platforms (Instagram, LinkedIn, Facebook, X). Deliberately NOT a
- * widening of `sessions`: that table is unique on (tenant, domain) and holds
- * exactly one state per domain, while a pool is many-per-platform with
- * independent health. `storage_state_encrypted` uses the SAME AES-256-GCM +
- * SESSION_ENC_KEY scheme as sessions (see registry/src/accounts.ts), so its
- * ciphertext is likewise revoked from the app role by the RLS bootstrap.
- * `health` is an enum-by-convention: healthy | cooling | banned | unverified.
- */
-export const platformAccounts = hypercrawlSchema.table(
-  "platform_accounts",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    tenantId: text("tenant_id")
-      .notNull()
-      .references(() => tenants.id, { onDelete: "cascade" }),
-    platform: text("platform").notNull(),
-    label: text("label").notNull(),
-    storageStateEncrypted: bytea("storage_state_encrypted").notNull(),
-    // Sticky residential exit this account is pinned to (stable for its lifetime).
-    proxyUrl: text("proxy_url"),
-    // healthy | cooling | banned | unverified — an account is unverified until
-    // its first successful use flips it to healthy.
-    health: text("health").notNull().default("unverified"),
-    banCount: integer("ban_count").notNull().default(0),
-    lastOkAt: timestamp("last_ok_at", { withTimezone: true }),
-    cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    unique("uq_platform_accounts_tenant_platform_label").on(
-      table.tenantId,
-      table.platform,
-      table.label,
-    ),
-    // Supports the pool's per-platform selection scan.
-    index("idx_platform_accounts_selection").on(table.tenantId, table.platform, table.health),
-    pgPolicy("hc_platform_accounts", {
-      as: "permissive",
-      for: "all",
-      to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
-    }),
-  ]
-).enableRLS();
-
-// =============================================================================
 // TYPE EXPORTS
 // =============================================================================
 
@@ -431,5 +360,3 @@ export type CapabilityMemoryRow = typeof capabilityMemory.$inferSelect;
 export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;
 export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
-export type PlatformAccountRow = typeof platformAccounts.$inferSelect;
-export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;

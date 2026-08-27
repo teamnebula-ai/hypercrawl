@@ -57,12 +57,6 @@ export interface AuthSaveResult {
   cookieCount: number;
 }
 
-/** Capture cookies for a domain from the Collector extension via the WS bridge.
- *  Exported so account enrollment reuses the exact same capture path as auth_save. */
-export async function pullCookiesViaBridge(env: Env, domain: string): Promise<Cookie[]> {
-  return pullViaBridge(env, domain);
-}
-
 async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
   // Production path: ephemeral bridge, wait for Collector extension, pull, shut down.
   const cfg = loadConfig(env);
