@@ -197,6 +197,41 @@ unchanged. Before this, `generate` and the CLI `agent` command were hard-wired
 to `ANTHROPIC_API_KEY` — dead on the production VM for months — even when the
 Hermes path was configured and working.
 
+### The vision rung can run on the Claude CLI too
+
+`HYPERCRAWL_VISION_PROVIDER=claude-cli` backs the Computer-Use loop (acquire
+tier 5, and `hypercrawl_agent` with `driver: "vision"`) with the local Claude
+Code CLI instead of `client.beta.messages.create` — the last rung that was
+still hard-wired to the raw API and therefore to this box's long-invalid
+`ANTHROPIC_API_KEY`. Optional `HYPERCRAWL_VISION_CLI_MODEL` overrides the model
+(default `claude-sonnet-5`). Default behavior without the env var is the raw
+API, unchanged.
+
+The CLI has no computer-use beta, so `vision-transport-claude-cli.ts` speaks
+the protocol itself, one step per invocation: it takes the LATEST screenshot
+from the transcript, writes it to a fresh temp dir, invokes `claude -p` with
+a path-scoped permission rule (`--allowed-tools "Read(<tmpdir>/**)"`) so the
+permission engine denies reads outside that dir — a bare `Read` allow is not
+scoped by cwd, and screenshots are attacker-influenced content, so an on-screen
+injection could otherwise exfiltrate host files through the summary — and
+requires exactly one JSON action back — from
+the dispatcher's own `ComputerAction` vocabulary — which it returns as a
+fabricated `computer` tool_use block. One retry on a malformed reply with the
+rejection quoted back, then a loud transport error (which beats spinning to
+`maxSteps` on garbage).
+
+Two caveats, both by construction:
+
+- **`maxUsd` never trips under the CLI transport** — the CLI is flat-rate and
+  reports zero token usage, so `maxSteps` is the effective guard.
+- **A CLI spawn per vision step** (measured ~10s each on the DOM tier's
+  sibling adapter): fine as the ladder's last resort, wrong for anything
+  chatty. The raw-API path remains the default for a reason.
+
+The SoM rung (tier 4) has the same injectable-transport shape and the same
+dead-key coupling; it is NOT yet routed through the CLI — smaller change,
+follow-up.
+
 ## Search at volume: proxy rotation
 
 Search engines rate-limit by **exit IP**, not by query. From one address a run dies after
