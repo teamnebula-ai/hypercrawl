@@ -304,11 +304,23 @@ export function findUserObject(value: unknown, depth = 0): Record<string, unknow
  * the legacy `window._sharedData = {...}` / `__additionalDataLoaded('...',{...})`
  * forms. Returns the `user` object or null. Pure over an HTML string.
  */
+/*
+ * REGEX BOUNDS ARE DELIBERATE — do not "simplify" them back to `+` or `*`.
+ *
+ * Every regex below runs over HTML fetched from Instagram through a proxy, i.e.
+ * fully attacker-influenced input. Unbounded quantifiers next to a literal
+ * (`[^>]*>`, `[\d.,]+\s+Followers`) backtrack polynomially: a page carrying a
+ * long run of commas or non-`>` bytes that never completes the match makes the
+ * matcher quadratic in input size and stalls the worker. CodeQL flagged six of
+ * these as js/polynomial-redos. The upper bounds are far above any real value
+ * (a follower count is never 24 characters), so matching behaviour on genuine
+ * pages is unchanged.
+ */
 export function extractEmbeddedUser(html: string): Record<string, unknown> | null {
   if (typeof html !== "string" || html.length === 0) return null;
 
   // 1) <script type="application/json" ...>{...}</script> blobs.
-  const scriptRe = /<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  const scriptRe = /<script[^>]{0,400}type=["']application\/json["'][^>]{0,400}>([\s\S]*?)<\/script>/gi;
   let m: RegExpExecArray | null;
   while ((m = scriptRe.exec(html)) !== null) {
     const body = m[1]?.trim();
@@ -322,7 +334,7 @@ export function extractEmbeddedUser(html: string): Record<string, unknown> | nul
   }
 
   // 2) Legacy window._sharedData = {...};
-  const shared = html.match(/window\._sharedData\s*=\s*(\{[\s\S]*?\})\s*;<\/script>/);
+  const shared = html.match(/window\._sharedData\s{0,10}=\s{0,10}(\{[\s\S]*?\})\s{0,10};<\/script>/);
   if (shared?.[1]) {
     try {
       const user = findUserObject(JSON.parse(shared[1]));
@@ -350,15 +362,15 @@ export function extractMetaCounts(html: string): {
   posts?: number;
 } {
   if (typeof html !== "string" || html.length === 0) return {};
-  const metas = html.match(/<meta[^>]+>/gi) ?? [];
+  const metas = html.match(/<meta[^>]{1,2000}>/gi) ?? [];
   for (const tag of metas) {
     if (!/og:description|name=["']description["']/i.test(tag)) continue;
     const content = tag.match(/content=["']([^"']*)["']/i)?.[1];
     if (!content) continue;
     const out: { followers?: number; following?: number; posts?: number } = {};
-    const followers = content.match(/([\d.,]+[KMB]?)\s+Followers/i)?.[1];
-    const following = content.match(/([\d.,]+[KMB]?)\s+Following/i)?.[1];
-    const posts = content.match(/([\d.,]+[KMB]?)\s+Posts/i)?.[1];
+    const followers = content.match(/([\d.,]{1,24}[KMB]?)\s{1,8}Followers/i)?.[1];
+    const following = content.match(/([\d.,]{1,24}[KMB]?)\s{1,8}Following/i)?.[1];
+    const posts = content.match(/([\d.,]{1,24}[KMB]?)\s{1,8}Posts/i)?.[1];
     const f = parseCompactCount(followers);
     const g = parseCompactCount(following);
     const p = parseCompactCount(posts);

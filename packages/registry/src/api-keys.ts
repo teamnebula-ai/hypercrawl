@@ -11,7 +11,19 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { getDb, apiKeys, type Db } from "@hypercrawl/db";
 
-/** sha256 hex of a raw API key — the only form ever persisted. */
+/**
+ * sha256 hex of a raw API key — the only form ever persisted.
+ *
+ * Plain SHA-256 is CORRECT here, not a shortcut, and CodeQL's
+ * js/insufficient-password-hash finding on this line is a false positive.
+ * That rule targets human-chosen passwords, which have little entropy and so
+ * need a deliberately slow KDF (bcrypt/argon2) to survive offline guessing.
+ * These keys are not passwords: generateApiKey() below emits 24 CSPRNG bytes,
+ * so there are 2^192 possibilities and brute force is not a threat model.
+ * Using a slow KDF instead would add its cost to EVERY authenticated request
+ * while buying nothing. Do not "upgrade" this without also changing how keys
+ * are generated.
+ */
 export function hashApiKey(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
 }
