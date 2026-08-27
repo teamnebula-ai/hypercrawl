@@ -146,14 +146,35 @@ describe("search escalation", () => {
     expect(tried[0]).toBe("html.duckduckgo.com");
   });
 
-  it("returns an honestly empty list without escalating when the engine is NOT blocked", async () => {
-    const { deps, tried } = serpDeps({ "html.duckduckgo.com": DDG_EMPTY });
+  it("returns empty only after EVERY engine agrees it is empty", async () => {
+    // One engine finding nothing is a weak claim. DuckDuckGo indexes
+    // site:instagram.com poorly and answers zero in ~2s while Brave returns
+    // twenty profiles for the same query, so stopping at the first honest zero
+    // reported "no matches" for queries that had them.
+    const { deps, tried } = serpDeps({
+      "html.duckduckgo.com": DDG_EMPTY,
+      "www.bing.com": DDG_EMPTY,
+      "search.brave.com": DDG_EMPTY,
+      "searx.be": DDG_EMPTY,
+    });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("asdkjhasd", {})) as { provider: string; results: unknown[] };
+    const out = (await rest.search("asdkjhasd", {})) as { results: unknown[] };
     expect(out.results).toEqual([]);
-    expect(out.provider).toBe("duckduckgo");
-    // Zero results is a real answer here, so no other engine is spent on it.
-    expect(tried).toHaveLength(1);
+    expect(tried.length).toBeGreaterThan(1);
+  });
+
+  it("escalates past an honest zero to an engine that has results", async () => {
+    const { deps } = serpDeps({
+      "html.duckduckgo.com": DDG_EMPTY,
+      "www.bing.com":
+        '<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1' +
+        Buffer.from("https://www.instagram.com/roaster/", "utf8").toString("base64url") +
+        '">t</a></h2></li>',
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee", {})) as { provider: string; results: unknown[] };
+    expect(out.provider).toBe("bing");
+    expect(out.results).toHaveLength(1);
   });
 
   it("throws when every engine is blocked, rather than reporting an empty result", async () => {
@@ -182,5 +203,68 @@ describe("search escalation", () => {
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("coffee", { provider: "bing" });
     expect(tried[0]).toBe("www.bing.com");
+  });
+});
+
+describe("search honours the site: operator", () => {
+  function serpDeps(byHost: Record<string, string>) {
+    const tried: string[] = [];
+    const deps = {
+      fetchHtml: async (url: string) => {
+        const host = new URL(url).host;
+        tried.push(host);
+        const body = byHost[host];
+        if (body === undefined) throw new Error(`no stub for ${host}`);
+        return body;
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    return { deps, tried };
+  }
+
+  const bingWith = (...urls: string[]) =>
+    urls
+      .map(
+        (u) =>
+          `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1${Buffer.from(u, "utf8").toString("base64url")}">t</a></h2></li>`,
+      )
+      .join("");
+
+  it("moves past an engine that ignored site: entirely", async () => {
+    const { deps } = serpDeps({
+      // DDG returns rows, none on the requested host -> operator ignored.
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">t</a>`,
+      "www.bing.com": bingWith("https://www.instagram.com/roaster/"),
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee site:instagram.com", {})) as {
+      provider: string;
+      results: { url: string }[];
+    };
+    expect(out.provider).toBe("bing");
+    expect(out.results.map((r) => r.url)).toEqual(["https://www.instagram.com/roaster/"]);
+  });
+
+  it("filters off-host rows out of an engine that partly honoured it", async () => {
+    const { deps } = serpDeps({
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/keep/")}">t</a><a class="result__a" href="/l/?uddg=${encodeURIComponent("https://elsewhere.test/drop")}">t</a>`,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("x site:instagram.com", {})) as { results: { url: string }[] };
+    expect(out.results.map((r) => r.url)).toEqual(["https://www.instagram.com/keep/"]);
+  });
+
+  it("throws when every engine ignores the operator", async () => {
+    const off = `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">t</a>`;
+    const { deps } = serpDeps({
+      "html.duckduckgo.com": off,
+      "www.bing.com": bingWith("https://www.youtube.com/x"),
+      "search.brave.com": off,
+      "searx.be": off,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    await expect(rest.search("x site:instagram.com", {})).rejects.toThrow(/no SERP provider could answer/);
   });
 });

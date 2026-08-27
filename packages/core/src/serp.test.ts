@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked } from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked } from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
@@ -212,5 +212,59 @@ describe("Bing redirect unwrapping", () => {
 
   it("passes a direct non-bing href through untouched", () => {
     expect(unwrapBingHref("https://example.com/x")).toBe("https://example.com/x");
+  });
+});
+
+describe("site: operator enforcement", () => {
+  const r = (url: string) => ({ url, title: "t" });
+
+  it("extracts the host from a site: operator", () => {
+    expect(siteOperatorHost("coffee site:instagram.com")).toBe("instagram.com");
+    expect(siteOperatorHost("site:example.co.uk widgets")).toBe("example.co.uk");
+    expect(siteOperatorHost("plain query")).toBeNull();
+  });
+
+  it("keeps only results on the requested host, subdomains included", () => {
+    const out = enforceSiteOperator("x site:instagram.com", [
+      r("https://www.instagram.com/a/"),
+      r("https://instagram.com/b/"),
+      r("https://evil.com/instagram.com/c"),
+      r("https://youtube.com/watch"),
+    ]);
+    expect(out.results.map((x) => x.url)).toEqual([
+      "https://www.instagram.com/a/",
+      "https://instagram.com/b/",
+    ]);
+    expect(out.ignored).toBe(false);
+  });
+
+  it("flags an engine that returned rows but honoured no site: at all", () => {
+    // Exactly what Bing did through a shared residential exit: ten organic
+    // results, correct title, none on the requested host.
+    const out = enforceSiteOperator("coffee site:instagram.com", [
+      r("https://www.youtube.com/x"),
+      r("https://windy.app/y"),
+    ]);
+    expect(out.results).toEqual([]);
+    expect(out.ignored).toBe(true);
+  });
+
+  it("does not flag an engine that genuinely found nothing", () => {
+    // No rows at all is the zero-hit case, handled elsewhere; it must not be
+    // mistaken for the operator being ignored.
+    expect(enforceSiteOperator("x site:instagram.com", []).ignored).toBe(false);
+  });
+
+  it("passes a query with no site: operator through untouched", () => {
+    const rows = [r("https://a.test/"), r("https://b.test/")];
+    const out = enforceSiteOperator("plain query", rows);
+    expect(out.results).toHaveLength(2);
+    expect(out.ignored).toBe(false);
+  });
+
+  it("is not fooled by the host appearing in a path", () => {
+    const out = enforceSiteOperator("x site:instagram.com", [r("https://spam.test/instagram.com/")]);
+    expect(out.results).toEqual([]);
+    expect(out.ignored).toBe(true);
   });
 });

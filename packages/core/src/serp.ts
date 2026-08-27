@@ -242,6 +242,55 @@ export function serpLooksBlocked(
   return SERP_BLOCK_MARKERS.some((m) => lower.includes(m));
 }
 
+/**
+ * Pull the host out of a `site:<host>` operator, if the query carries one.
+ *
+ * Exists because an engine that IGNORES the operator is indistinguishable, from
+ * the parse alone, from one that honoured it and found other things. Observed
+ * on hypercrawl-vm 2026-08-27: Bing echoed "specialty coffee roaster
+ * site:instagram.com" in the page title and returned ten organic results, none
+ * on instagram.com, and a DIFFERENT unrelated set on each request -- youtube,
+ * then windy.app, then thomsonlinear. Shared residential exits get served
+ * results that are not answers to the query asked.
+ *
+ * `site:` is the one operator whose contract can be checked mechanically from
+ * the results alone, so it is the one enforced.
+ */
+export function siteOperatorHost(query: string): string | null {
+  const m = /(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?:\s|$)/i.exec(query);
+  return m ? m[1]!.toLowerCase() : null;
+}
+
+/** Is this URL on `host`, or a subdomain of it? */
+function onHost(url: string, host: string): boolean {
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    return h === host || h.endsWith(`.${host}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keep only results the `site:` operator actually allows.
+ *
+ * Returns the surviving results, and whether the engine plainly ignored the
+ * operator (it returned results, and NONE of them qualified). The caller treats
+ * that as an unusable engine rather than an empty answer: passing ten
+ * off-target rows to something filtering for instagram.com profiles yields
+ * silence that looks like "no matches", which is the failure this whole path
+ * keeps producing.
+ */
+export function enforceSiteOperator(
+  query: string,
+  results: readonly SerpResult[],
+): { results: SerpResult[]; ignored: boolean } {
+  const host = siteOperatorHost(query);
+  if (!host) return { results: [...results], ignored: false };
+  const kept = results.filter((r) => onHost(r.url, host));
+  return { results: kept, ignored: results.length > 0 && kept.length === 0 };
+}
+
 /** Extra config a provider may need (e.g. a self-hosted SearXNG instance URL). */
 export interface SerpProviderOpts {
   searxngBaseUrl?: string;

@@ -7,6 +7,30 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## Search escalates, and will not pass off a non-answer as an empty result
+
+`/v1/search` walks the engines rather than trusting one. Three things it refuses
+to report as "no matches", each of which it used to:
+
+- **A blocked engine.** `serpLooksBlocked` catches both shapes: a content-rich
+  interstitial (Brave, Google) by marker, and a truncated error stub by size.
+  DuckDuckGo fails the second way -- a 273-byte page with no chrome and no
+  marker. The size floor is HTML-only, because a JSON provider's honest empty
+  answer is `{"results":[]}`.
+- **An engine that ignored `site:`.** Observed: Bing echoed the query in its
+  title and returned ten organic results, none on the requested host, and a
+  different unrelated set on each request through shared residential exits.
+  `site:` is the one operator checkable from the results alone, so it is
+  enforced; an engine that honours none of it is treated as unusable.
+- **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
+  answers zero in ~2s; Brave returns twenty profiles for the same query. An
+  empty result is only returned once EVERY engine agrees, and if all of them
+  were blocked the call throws instead.
+
+Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
+Returning them verbatim gave callers ten `bing.com` strings, so anything
+filtering on the target host matched nothing.
+
 ## Roadmap: native platform providers
 
 Design approved 2026-08-07:

@@ -6,7 +6,7 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
-import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, SERP_PROVIDERS } from "@hypercrawl/core";
+import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, SERP_PROVIDERS } from "@hypercrawl/core";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
@@ -232,6 +232,7 @@ export function buildRestFacadeDeps(
         : Object.keys(SERP_PROVIDERS);
       const blocked: string[] = [];
       const unavailable: string[] = [];
+      const honestlyEmpty: string[] = [];
       for (const id of order) {
         const p = getSerpProvider(id);
         if (!p) continue;
@@ -255,10 +256,39 @@ export function buildRestFacadeDeps(
           blocked.push(id);
           continue;
         }
-        const results = p.parse(body, url);
+        const parsed = p.parse(body, url);
+        // An engine that returned rows but honoured no `site:` in the query did
+        // not answer it. Treat that like a block and move on, rather than hand
+        // the caller ten off-target rows that will filter down to nothing and
+        // read as "no matches".
+        const { results, ignored } = enforceSiteOperator(query, parsed);
+        if (ignored) {
+          blocked.push(id);
+          continue;
+        }
         if (results.length > 0) return { query, provider: p.id, results };
-        if (!serpLooksBlocked(body, results, { json: p.json })) return { query, provider: p.id, results: [] };
+        // Zero results, engine not blocked. This USED to return [] immediately,
+        // which was wrong: one engine finding nothing is a much weaker claim
+        // than every engine finding nothing, and the engines disagree in
+        // practice. DuckDuckGo indexes `site:instagram.com` poorly and honestly
+        // returns zero in ~2s, while Brave answers the same query with twenty
+        // profiles -- so returning DDG's empty answer meant reporting "no
+        // matches" for a query that plainly had them.
+        //
+        // So an honest zero now escalates too, and is only RETURNED once every
+        // engine has agreed. That costs a few extra fetches on a genuinely
+        // empty query, which is the rarer case and the cheaper mistake.
+        if (!serpLooksBlocked(body, parsed, { json: p.json })) {
+          honestlyEmpty.push(id);
+          continue;
+        }
         blocked.push(id);
+      }
+      // Every engine that could answer said "nothing". THAT is a real empty
+      // result, and returning it is honest -- unlike returning the first
+      // engine's silence.
+      if (honestlyEmpty.length > 0) {
+        return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
