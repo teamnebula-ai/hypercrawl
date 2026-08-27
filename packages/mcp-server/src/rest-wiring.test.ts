@@ -268,3 +268,65 @@ describe("search honours the site: operator", () => {
     await expect(rest.search("x site:instagram.com", {})).rejects.toThrow(/no SERP provider could answer/);
   });
 });
+
+describe("search engine ordering", () => {
+  function orderDeps(byHost: Record<string, string>) {
+    const tried: string[] = [];
+    const deps = {
+      fetchHtml: async (url: string) => {
+        const host = new URL(url).host;
+        tried.push(host);
+        const body = byHost[host];
+        if (body === undefined) throw new Error(`no stub for ${host}`);
+        return body;
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    return { deps, tried };
+  }
+
+  const braveHit =
+    '<div class="snippet"><a href="https://www.instagram.com/roaster/"><span>Roaster</span></a></div>';
+
+  it("tries brave FIRST for a site: query", async () => {
+    // Evidence, not preference: DuckDuckGo returns an honest zero for
+    // site:instagram.com and Bing ignores the operator, so the default order
+    // spends ~35s failing before reaching the engine that can answer.
+    const { deps, tried } = orderDeps({ "search.brave.com": braveHit });
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.search("coffee site:instagram.com", {});
+    expect(tried[0]).toBe("search.brave.com");
+  });
+
+  it("keeps the default order for a query with no site: operator", async () => {
+    const { deps, tried } = orderDeps({
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.search("plain coffee query", {});
+    expect(tried[0]).toBe("html.duckduckgo.com");
+  });
+
+  it("still escalates past brave when brave itself is blocked", async () => {
+    // Ordering, not restriction.
+    const { deps, tried } = orderDeps({
+      "search.brave.com": "<html><body>Please complete the CAPTCHA to continue</body></html>",
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">t</a>`,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee site:instagram.com", {})) as { provider: string };
+    expect(tried[0]).toBe("search.brave.com");
+    expect(out.provider).toBe("duckduckgo");
+  });
+
+  it("an explicit provider still wins over the site: preference", async () => {
+    const { deps, tried } = orderDeps({
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">t</a>`,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.search("coffee site:instagram.com", { provider: "duckduckgo" });
+    expect(tried[0]).toBe("html.duckduckgo.com");
+  });
+});

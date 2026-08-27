@@ -30,6 +30,16 @@
 -- 1.  ROLES
 -- =============================================================================
 
+-- The grants further down target SCHEMA hypercrawl, so this file must not assume
+-- the migrations have already run. They have not, in at least one real caller:
+-- the registry test helper applies bootstrap -> migrations -> bootstrap, so the
+-- FIRST bootstrap met a database where nothing had created the schema and died
+-- with 'schema "hypercrawl" does not exist', taking eleven Postgres-backed test
+-- files with it. Declaring the precondition here is idempotent and makes this
+-- file self-sufficient in any order.
+CREATE SCHEMA IF NOT EXISTS hypercrawl;
+
+
 -- Service role — BYPASSRLS, used by background jobs + migrations.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_service') THEN
@@ -140,10 +150,15 @@ BEGIN
   -- Drop the table-wide SELECT so the column grant becomes authoritative.
   EXECUTE format('REVOKE SELECT ON %I FROM hypercrawl_app', p_table);
 
+  -- 'hypercrawl', NOT 'public'. This lookup was missed when the tables moved
+  -- schema, and the consequence was silent and total: the REVOKE above still
+  -- ran, the column query then matched nothing, col_list came back NULL, and
+  -- the re-GRANT was skipped -- so hypercrawl_app lost SELECT on api_keys,
+  -- sessions and platform_accounts outright instead of losing one column.
   SELECT string_agg(quote_ident(column_name), ', ')
     INTO col_list
     FROM information_schema.columns
-   WHERE table_schema = 'public'
+   WHERE table_schema = 'hypercrawl'
      AND table_name = p_table
      AND column_name <> p_except;
 
@@ -174,7 +189,7 @@ BEGIN
   SELECT COUNT(*) INTO rls_count
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
-   WHERE n.nspname = 'public' AND c.relrowsecurity = true;
+   WHERE n.nspname = 'hypercrawl' AND c.relrowsecurity = true;
 
   SELECT COUNT(*) INTO pol_count
     FROM pg_policies

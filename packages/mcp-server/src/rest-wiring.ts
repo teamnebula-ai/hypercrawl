@@ -6,7 +6,7 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
-import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, SERP_PROVIDERS } from "@hypercrawl/core";
+import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, siteOperatorHost, SERP_PROVIDERS } from "@hypercrawl/core";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
@@ -227,9 +227,23 @@ export function buildRestFacadeDeps(
       //   zero, engine blocked     -> try the next engine
       // and if every engine is blocked we THROW, because "" is a lie the caller
       // cannot detect and would cache as a real answer.
+      // Engine order. A `site:` query goes to Brave first, on evidence rather
+      // than preference: measured on hypercrawl-vm 2026-08-27 for
+      // "specialty coffee roaster site:instagram.com", DuckDuckGo returned an
+      // honest zero (it indexes site: on instagram.com poorly) and Bing ignored
+      // the operator outright, answering with ten off-host results. Brave
+      // returned twenty profiles. Walking the default order therefore spent
+      // ~35s on two engines that could not answer before reaching the one that
+      // could, on a request a person is waiting for.
+      //
+      // The others are still tried after Brave, so this is an ordering change
+      // and not a restriction -- if Brave is blocked the query still escalates.
+      const all = Object.keys(SERP_PROVIDERS);
       const order = provider
-        ? [provider, ...Object.keys(SERP_PROVIDERS).filter((id) => id !== provider)]
-        : Object.keys(SERP_PROVIDERS);
+        ? [provider, ...all.filter((id) => id !== provider)]
+        : siteOperatorHost(query)
+          ? ["brave", ...all.filter((id) => id !== "brave")]
+          : all;
       const blocked: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
