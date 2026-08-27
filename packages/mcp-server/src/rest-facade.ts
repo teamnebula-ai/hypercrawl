@@ -25,6 +25,15 @@ export interface RestFacadeDeps {
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   /** Per-platform account-pool state. Absent -> the route answers 503. */
   accounts?: () => Promise<unknown>;
+  /** Enroll an account from a caller-supplied session. Encrypted at rest. */
+  enrollAccount?: (input: {
+    platform: string;
+    label: string;
+    storageState: { cookies: unknown[]; origins: unknown[] };
+    proxyUrl?: string;
+  }) => Promise<void>;
+  /** Remove an account from the pool. Returns rows deleted (0 = not found). */
+  deleteAccount?: (platform: string, label: string) => Promise<number>;
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
@@ -147,6 +156,62 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     // ship.
     if (typeof deps.accounts !== "function") return fail(503, "account pool unavailable");
     return ok(await run(() => deps.accounts!()));
+  }
+
+  if (method === "POST" && path === "/v1/accounts") {
+    // Enroll an account from a session the CALLER already holds. This is what
+    // makes the pool fillable without the Chrome Collector: the Collector only
+    // exists to CAPTURE a storageState from a live browser, and a caller that
+    // already has one (EngageMate has its connected Instagram session) does not
+    // need it. The state is encrypted at rest before it touches the database.
+    if (typeof deps.enrollAccount !== "function") return fail(503, "account pool unavailable");
+    const body = (req.body ?? {}) as {
+      platform?: unknown;
+      label?: unknown;
+      storageState?: unknown;
+      proxy?: unknown;
+    };
+    if (typeof body.platform !== "string" || body.platform.length === 0) {
+      return fail(400, "body requires a 'platform' string");
+    }
+    if (typeof body.label !== "string" || body.label.length === 0) {
+      return fail(400, "body requires a 'label' string");
+    }
+    const state = body.storageState as { cookies?: unknown; origins?: unknown } | undefined;
+    if (
+      !state ||
+      typeof state !== "object" ||
+      !Array.isArray(state.cookies) ||
+      !Array.isArray(state.origins)
+    ) {
+      return fail(400, "body requires a 'storageState' with cookies[] and origins[]");
+    }
+    if (body.proxy !== undefined && typeof body.proxy !== "string") {
+      return fail(400, "'proxy' must be a string");
+    }
+    await run(() =>
+      deps.enrollAccount!({
+        platform: body.platform as string,
+        label: body.label as string,
+        storageState: { cookies: state.cookies as unknown[], origins: state.origins as unknown[] },
+        ...(body.proxy ? { proxyUrl: body.proxy as string } : {}),
+      }),
+    );
+    // Never echo the session back. Report only what was enrolled.
+    return ok({ enrolled: { platform: body.platform, label: body.label } });
+  }
+
+  if (method === "DELETE" && path === "/v1/accounts") {
+    if (typeof deps.deleteAccount !== "function") return fail(503, "account pool unavailable");
+    const body = (req.body ?? {}) as { platform?: unknown; label?: unknown };
+    if (typeof body.platform !== "string" || typeof body.label !== "string") {
+      return fail(400, "body requires 'platform' and 'label' strings");
+    }
+    const removed = await run(() =>
+      deps.deleteAccount!(body.platform as string, body.label as string),
+    );
+    if (removed === 0) return fail(404, "no such account");
+    return ok({ deleted: { platform: body.platform, label: body.label } });
   }
 
   if (method === "POST" && path === "/v1/crawl") {

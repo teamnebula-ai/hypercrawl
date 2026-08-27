@@ -25,9 +25,15 @@ a login. `available` per platform is computed by asking the pool selector, not b
 re-deriving eligibility, so it cannot drift from the policy that actually picks an
 account.
 
-Accounts are enrolled with the `hypercrawl_account_save` MCP tool, which needs the
-Chrome Collector on the same host and so is not a REST route. The live pool on
-hypercrawl-vm currently holds zero accounts.
+Accounts are enrolled two ways. `hypercrawl_account_save` (MCP) CAPTURES a session
+from a live browser and needs the Chrome Collector on the same host. `POST
+/v1/accounts` ENROLLS a session the caller already holds -- a Playwright-shape
+`{cookies, origins}` storageState -- and needs no Collector, which is how a
+consumer like EngageMate (holding its own connected Instagram session) fills the
+pool over REST. The session is encrypted at rest (`SESSION_ENC_KEY`, AES) and is
+never returned. `DELETE /v1/accounts` removes one by `{platform, label}`. The live
+pool on hypercrawl-vm currently holds zero accounts; these routes are how it gets
+filled.
 
 ## Search escalates, and will not pass off a non-answer as an empty result
 

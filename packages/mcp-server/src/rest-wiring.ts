@@ -39,6 +39,63 @@ export const REST_OPENAPI_SPEC = {
       get: { summary: "Liveness probe", security: [], responses: { "200": { description: "ok" } } },
     },
     "/v1/accounts": {
+      post: {
+        summary: "Enroll an account from a caller-supplied session",
+        description:
+          "Add an authenticated account to the pool from a Playwright-shape storageState " +
+          "the caller already holds -- no Chrome Collector required. The session is " +
+          "encrypted at rest and is never returned. Pin it to a sticky residential exit " +
+          "with `proxy`.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["platform", "label", "storageState"],
+                properties: {
+                  platform: { type: "string", description: "instagram | x | facebook | tiktok | linkedin" },
+                  label: { type: "string", description: "distinguishes accounts of one platform" },
+                  storageState: {
+                    type: "object",
+                    required: ["cookies", "origins"],
+                    properties: { cookies: { type: "array" }, origins: { type: "array" } },
+                  },
+                  proxy: { type: "string", description: "sticky residential exit to pin this account to" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "enrolled (platform + label only; never the session)" },
+          "400": { description: "malformed body" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the accounts scope" },
+          "503": { description: "no account registry is configured" },
+        },
+      },
+      delete: {
+        summary: "Remove an account from the pool",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["platform", "label"],
+                properties: { platform: { type: "string" }, label: { type: "string" } },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "deleted" },
+          "404": { description: "no such account" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the accounts scope" },
+        },
+      },
       get: {
         summary: "Per-platform authenticated-account pool state",
         description:
@@ -190,6 +247,9 @@ export function buildRestFacadeDeps(
   let store: AccountStore | undefined;
   const accountStore = {
     listAllMeta: (tenantId: string) => (store ??= new AccountStore()).listAllMeta(tenantId),
+    put: (input: Parameters<AccountStore["put"]>[0]) => (store ??= new AccountStore()).put(input),
+    deleteAccount: (tenantId: string, platform: string, label: string) =>
+      (store ??= new AccountStore()).deleteAccount(tenantId, platform, label),
   };
   return {
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
@@ -298,6 +358,23 @@ export function buildRestFacadeDeps(
         ),
       };
     },
+
+    enrollAccount: async (input) => {
+      // storageState is encrypted at rest inside put() (SESSION_ENC_KEY, AES),
+      // so it never reaches the database in the clear and is never logged here.
+      // health defaults to healthy: the caller is asserting a working session,
+      // and the pool's own ok/cooling/banned transitions correct it from the
+      // first real use if that assertion is wrong.
+      await accountStore.put({
+        tenantId: deps.tenantId,
+        platform: input.platform,
+        label: input.label,
+        storageState: input.storageState as { cookies: unknown[]; origins: unknown[] },
+        ...(input.proxyUrl ? { proxyUrl: input.proxyUrl } : {}),
+      });
+    },
+    deleteAccount: (platform, label) =>
+      accountStore.deleteAccount(deps.tenantId, platform, label),
 
     search: async (query, { provider }) => {
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.

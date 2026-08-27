@@ -320,3 +320,111 @@ describe("GET /v1/accounts", () => {
     expect(out.status).toBe(503);
   });
 });
+
+describe("POST /v1/accounts (enroll from a caller-supplied session)", () => {
+  const scoped = {
+    openApiSpec: {},
+    resolveTenant: async () => ({ tenantId: "t1", permissions: ["accounts"] }),
+  };
+  const goodBody = {
+    platform: "instagram",
+    label: "connected-1",
+    storageState: { cookies: [{ name: "sessionid", value: "SECRET_SESSION" }], origins: [] },
+    proxy: "http://user:pass@exit.example:8000",
+  };
+
+  it("enrolls and NEVER echoes the session back", async () => {
+    let captured: unknown;
+    const out = await handleRest(
+      { method: "POST", path: "/v1/accounts", headers: { authorization: "Bearer k" }, body: goodBody },
+      { ...scoped, enrollAccount: async (i: unknown) => { captured = i; } } as never,
+    );
+    expect(out.status).toBe(200);
+    // The enroll happened with the real session...
+    expect((captured as { storageState: { cookies: unknown[] } }).storageState.cookies).toHaveLength(1);
+    // ...but the RESPONSE carries only what was enrolled, never the credential.
+    const serialized = JSON.stringify(out.json);
+    expect(serialized).not.toContain("SECRET_SESSION");
+    expect(serialized).not.toContain("sessionid");
+    expect(out.json).toEqual({ enrolled: { platform: "instagram", label: "connected-1" } });
+  });
+
+  it("refuses a key without the accounts scope", async () => {
+    const out = await handleRest(
+      { method: "POST", path: "/v1/accounts", headers: { authorization: "Bearer k" }, body: goodBody },
+      {
+        openApiSpec: {},
+        resolveTenant: async () => ({ tenantId: "t1", permissions: ["crawl"] }),
+        enrollAccount: async () => {},
+      } as never,
+    );
+    expect(out.status).toBe(403);
+  });
+
+  it("rejects a body with no valid storageState", async () => {
+    const out = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { platform: "instagram", label: "x", storageState: { cookies: "not-an-array" } },
+      },
+      { ...scoped, enrollAccount: async () => {} } as never,
+    );
+    expect(out.status).toBe(400);
+  });
+
+  it("requires platform and label", async () => {
+    const out = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { storageState: { cookies: [], origins: [] } },
+      },
+      { ...scoped, enrollAccount: async () => {} } as never,
+    );
+    expect(out.status).toBe(400);
+  });
+
+  it("answers 503 when no registry is wired", async () => {
+    const out = await handleRest(
+      { method: "POST", path: "/v1/accounts", headers: { authorization: "Bearer k" }, body: goodBody },
+      scoped as never,
+    );
+    expect(out.status).toBe(503);
+  });
+});
+
+describe("DELETE /v1/accounts", () => {
+  const scoped = {
+    openApiSpec: {},
+    resolveTenant: async () => ({ tenantId: "t1", permissions: ["accounts"] }),
+  };
+
+  it("removes an account", async () => {
+    const out = await handleRest(
+      {
+        method: "DELETE",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { platform: "instagram", label: "connected-1" },
+      },
+      { ...scoped, deleteAccount: async () => 1 } as never,
+    );
+    expect(out.status).toBe(200);
+  });
+
+  it("is 404 when the account does not exist", async () => {
+    const out = await handleRest(
+      {
+        method: "DELETE",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { platform: "instagram", label: "gone" },
+      },
+      { ...scoped, deleteAccount: async () => 0 } as never,
+    );
+    expect(out.status).toBe(404);
+  });
+});
