@@ -24,7 +24,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
-import { existsSync, copyFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir, platform } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -116,9 +116,57 @@ export function encryptionKey(spec: BrowserSpec, plat = platform(), readPassword
     }
     return pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
   }
-  // Linux. A desktop keyring would give a per-install password; without one
-  // Chromium falls back to this constant, which is the common server case.
+
+  // Anything that is not darwin or Linux is refused outright rather than
+  // guessed at. Windows is the one that matters: Chromium there wraps the key
+  // with DPAPI and encrypts values as AES-256-GCM under a key stored in Local
+  // State, which has nothing to do with the PBKDF2 path below. Falling through
+  // would derive a key that decrypts to bytes, pass the httpOnly guard (that
+  // flag is read from the DB, not from the plaintext), and produce a session
+  // that looks captured and is logged out — the exact failure this command
+  // exists to prevent.
+  if (plat !== "linux") {
+    throw new Error(
+      `capturing cookies from a local browser profile is not supported on ${plat}. ` +
+        `Only macOS and Linux are implemented. On Windows, Chromium encrypts cookie values with ` +
+        `DPAPI + AES-256-GCM, which needs a different implementation — decrypting with the Linux ` +
+        `scheme would silently produce a logged-out session that still looks valid. ` +
+        `Use \`hypercrawl auth save\` from a live browser session instead.`,
+    );
+  }
+
+  // Linux, and only the no-keyring case. With a desktop keyring (GNOME Keyring,
+  // KWallet) Chromium stores a random per-install password there and the
+  // constant below is wrong, so refuse rather than derive a key that decrypts
+  // to garbage. Headless servers — the case this command is actually for — have
+  // no keyring and do use the constant.
+  if (linuxKeyringPresent()) {
+    throw new Error(
+      `${spec.label} on this machine stores its cookie encryption key in the desktop keyring, ` +
+        `which this command cannot read. Decrypting with the no-keyring constant would produce a ` +
+        `session that looks valid and is logged out. Run this on a headless profile (no keyring), ` +
+        `or use \`hypercrawl auth save\` from a live browser session. ` +
+        `Set HYPERCRAWL_ASSUME_NO_KEYRING=1 to override if you know this profile was written ` +
+        `without a keyring.`,
+    );
+  }
   return pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+}
+
+/**
+ * Is a desktop secret service likely holding this profile's key?
+ *
+ * Deliberately conservative: a false positive costs a clear error and an
+ * override flag, a false negative costs a silently logged-out session. So any
+ * sign of a session bus with a secret service counts, and the caller has to opt
+ * out explicitly.
+ */
+export function linuxKeyringPresent(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.HYPERCRAWL_ASSUME_NO_KEYRING === "1") return false;
+  // No session bus at all is the headless server case this command targets.
+  if (!env.DBUS_SESSION_BUS_ADDRESS) return false;
+  // A session bus plus a desktop session is the desktop case.
+  return Boolean(env.XDG_CURRENT_DESKTOP || env.GNOME_KEYRING_CONTROL || env.KDE_FULL_SESSION);
 }
 
 /**
@@ -224,8 +272,14 @@ export function rowToCookie(row: RawCookieRow, key: Buffer): Cookie {
  * reading it while the browser is open either fails or returns a torn page.
  */
 export function readRows(dbPath: string, domain: string): RawCookieRow[] {
-  const copy = join(tmpdir(), `hypercrawl-cookies-${process.pid}-${Date.now()}.db`);
+  // 0700 directory, random name. The previous path was predictable and carried
+  // default perms, so on a shared Linux box another local user could read a
+  // decryptable copy of the cookie database for as long as this call ran.
+  const dir = mkdtempSync(join(tmpdir(), "hypercrawl-cookies-"), { mode: 0o700 } as never);
+  chmodSync(dir, 0o700);
+  const copy = join(dir, "cookies.db");
   copyFileSync(dbPath, copy);
+  chmodSync(copy, 0o600);
   try {
     const db = new DatabaseSync(copy, { readOnly: true });
     try {
@@ -245,7 +299,9 @@ export function readRows(dbPath: string, domain: string): RawCookieRow[] {
       db.close();
     }
   } finally {
-    rmSync(copy, { force: true });
+    // Remove the directory, not just the file: the temp dir is ours and would
+    // otherwise accumulate one empty 0700 dir per invocation.
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

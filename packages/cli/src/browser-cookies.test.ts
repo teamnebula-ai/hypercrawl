@@ -6,6 +6,7 @@ import {
   decryptValue,
   domainMatches,
   encryptionKey,
+  linuxKeyringPresent,
   findBrowser,
   rowToCookie,
   stripDomainHash,
@@ -160,5 +161,64 @@ describe("findBrowser", () => {
   it("covers the Chromium forks in common use", () => {
     const ids = BROWSERS.map((b) => b.id);
     for (const id of ["chrome", "comet", "brave", "edge", "arc", "vivaldi"]) expect(ids).toContain(id);
+  });
+});
+
+
+/**
+ * The failure this guards against is the quiet one: a key derived with the
+ * wrong scheme still decrypts to *bytes*, and `httpOnly` is read from the
+ * database rather than from the plaintext, so the existing guard still passes.
+ * The captured session then looks valid and is logged out.
+ */
+describe("unsupported platforms are refused, not guessed at", () => {
+  const spec = BROWSERS[0];
+
+  it("refuses Windows instead of deriving a Linux key", () => {
+    expect(() => encryptionKey(spec, "win32")).toThrow(/not supported on win32/);
+    expect(() => encryptionKey(spec, "win32")).toThrow(/DPAPI/);
+  });
+
+  it("refuses other platforms too", () => {
+    for (const plat of ["freebsd", "aix", "sunos"] as const) {
+      expect(() => encryptionKey(spec, plat)).toThrow(/not supported on/);
+    }
+  });
+
+  it("still derives the no-keyring Linux key, which is the headless case", () => {
+    const prev = process.env.DBUS_SESSION_BUS_ADDRESS;
+    delete process.env.DBUS_SESSION_BUS_ADDRESS;
+    try {
+      const key = encryptionKey(spec, "linux");
+      expect(key).toEqual(pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1"));
+    } finally {
+      if (prev === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS;
+      else process.env.DBUS_SESSION_BUS_ADDRESS = prev;
+    }
+  });
+});
+
+describe("linuxKeyringPresent errs toward refusing", () => {
+  it("is false with no session bus — the headless server case", () => {
+    expect(linuxKeyringPresent({})).toBe(false);
+  });
+
+  it("is true for a desktop session, where the key lives in the keyring", () => {
+    expect(
+      linuxKeyringPresent({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus", XDG_CURRENT_DESKTOP: "GNOME" }),
+    ).toBe(true);
+    expect(
+      linuxKeyringPresent({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus", KDE_FULL_SESSION: "true" }),
+    ).toBe(true);
+  });
+
+  it("can be overridden explicitly, because a false positive should cost only a flag", () => {
+    expect(
+      linuxKeyringPresent({
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus",
+        XDG_CURRENT_DESKTOP: "GNOME",
+        HYPERCRAWL_ASSUME_NO_KEYRING: "1",
+      }),
+    ).toBe(false);
   });
 });

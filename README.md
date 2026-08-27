@@ -167,3 +167,32 @@ To run the full engine (including authed cookie-pull scraping) on a dedicated GC
 auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts and operator
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
+
+### Only macOS and no-keyring Linux are supported, and that is enforced
+
+Chromium's cookie encryption differs per platform, and getting it wrong fails
+*quietly*: a key derived with the wrong scheme still decrypts to bytes, and
+`httpOnly` is read from the database rather than from the plaintext, so the
+existing guard still passes. The result is a captured session that looks valid
+and is logged out — the exact failure this command exists to prevent.
+
+So unsupported platforms are refused rather than guessed at:
+
+- **Windows** throws. Chromium there wraps the key with DPAPI and encrypts
+  values as AES-256-GCM under a key in `Local State`, which shares nothing with
+  the PBKDF2 path used here.
+- **Desktop Linux** throws when a session bus and a desktop session are both
+  present, because the key then lives in GNOME Keyring or KWallet rather than
+  being the constant `peanuts`. Override with `HYPERCRAWL_ASSUME_NO_KEYRING=1`
+  if you know the profile was written without one.
+- **Headless Linux** — no session bus — is the supported case and uses the
+  constant, as Chromium does.
+
+The detection errs toward refusing: a false positive costs a clear error and an
+override flag, a false negative costs a silently logged-out session.
+
+The temporary copy of the cookie database is made inside a `mkdtemp` directory
+created 0700, with the copy itself 0600, and the whole directory is removed in a
+`finally`. The previous path was predictable and carried default permissions, so
+on a shared machine another local user could read a decryptable copy of the
+cookie database for as long as the call ran.
