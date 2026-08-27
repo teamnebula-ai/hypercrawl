@@ -302,8 +302,8 @@ export interface CreateShimComputerUseTransportOptions {
  * /llm/generate (imageB64). Same one-JSON-action protocol as the CLI
  * transport — the difference is only WHERE the Claude CLI runs: on the shim's
  * host instead of this one. In production this is the src-llm-shim on
- * screddy-consult, the universal 2nd backup: a different host, provider, and
- * network path from both the primary and this box.
+ * screddy-consult, wired as the PRIMARY vision leg (`HYPERCRAWL_VISION_PROVIDER=shim`,
+ * see packages/mcp-server/src/index.ts), with the local Claude Code CLI as the fallback.
  */
 export function createShimComputerUseTransport(
   opts: CreateShimComputerUseTransportOptions,
