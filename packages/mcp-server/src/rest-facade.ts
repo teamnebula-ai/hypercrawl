@@ -89,6 +89,7 @@ const ROUTE_SCOPE: Record<string, string> = {
   // authenticate as anyone" -- useful to a caller, and not something a
   // crawl-only key should enumerate.
   "/v1/accounts": "accounts",
+  "/v1/analyze": "analyze",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -233,6 +234,54 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
     const provider = (req.body as { provider?: string }).provider;
     return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+  }
+
+  if (method === "POST" && path === "/v1/analyze") {
+    // Unified prompt-to-data route: search -> select source -> extract JSON
+    const body = req.body as { prompt?: string; sources?: unknown[] | null; intent?: string; format?: "json" | "markdown" | "table"; maxResults?: number };
+    if (typeof body.prompt !== "string" || body.prompt.length === 0) return fail(400, "body requires a 'prompt' string");
+
+    const sources = Array.isArray(body.sources) ? body.sources : []; // Convert to array
+    const intent = (body.intent ?? "data") as string;
+    const outputFormat = (body.format as any) ?? "json";
+    const maxResults = (body.maxResults ?? 5) as number;
+
+    const opts = { sources, intent, outputFormat, maxResults };
+
+    // Search first to gather candidate URLs
+    const searchResponse = await run(() => deps.search((body.prompt ?? "" as string), {}));
+    if (!searchResponse) return fail(500, "search failed");
+
+    const results = Array.isArray(searchResponse) ? searchResponse : [];
+
+    // Select a source from the provided list or default to first result
+    let selectedUrl: string;
+    if (opts.sources && opts.sources.length > 0) {
+      // Use provided source list, validate URLs exist in search results
+      const sourceMatches = opts.sources.filter((s: any) => typeof s === "string");
+      if (sourceMatches.length > 0) {
+        const found = results.find((r: any) => r.url && sourceMatches.some(src => src.includes(r.url)));
+        selectedUrl = found?.url ?? "";
+      } else {
+        // Single URL string or object with url field
+        selectedUrl = typeof opts.sources[0] === "string" ? opts.sources[0] : ((opts.sources[0] as any)?.url || "");
+      }
+    } else if (results.length > 0) {
+      // Default to first result
+      selectedUrl = results[0].url || "";
+    } else {
+      return fail(404, "no sources found for prompt");
+    }
+
+    // Extract data from the selected source
+    const extractResponse = await run(() => deps.acquire(selectedUrl, {}));
+
+    return ok({
+      success: true,
+      sourcesChecked: results.length,
+      selectedSource: selectedUrl,
+      extractedData: extractResponse,
+    });
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {
