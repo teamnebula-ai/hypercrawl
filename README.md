@@ -425,6 +425,13 @@ So unsupported platforms are refused rather than guessed at:
 The detection errs toward refusing: a false positive costs a clear error and an
 override flag, a false negative costs a silently logged-out session.
 
+The CLI loads `node:sqlite` only after a caller selects `--from-browser`, so
+Node 20 can still run every command that does not inspect a Chromium profile.
+Profile capture needs a Node release that provides `node:sqlite` (22.5 or
+newer). After decryption, HyperCrawl rejects non-printable cookie values;
+this catches a stale or mismatched key before the encrypted session store can
+accept a logged-out session that appears valid.
+
 The temporary copy of the cookie database is made inside a `mkdtemp` directory
 created 0700, with the copy itself 0600, and the whole directory is removed in a
 `finally`. The previous path was predictable and carried default permissions, so

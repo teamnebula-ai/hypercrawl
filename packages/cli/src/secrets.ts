@@ -135,7 +135,7 @@ export async function pushSession(
     try {
       payload = await readFile(join(cfg.dataDir, "sessions", `${domain}.json`));
     } catch {
-      throw new SessionUnavailableError(
+      throw new Error(
         `no saved session for ${domain}. Run \`hypercrawl auth save ${domain}\` first ` +
           `(add --from-browser <name> to read it from a local browser profile).`,
       );

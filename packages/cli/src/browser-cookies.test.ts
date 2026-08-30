@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createCipheriv, pbkdf2Sync } from "node:crypto";
 import {
@@ -66,6 +67,19 @@ describe("decryptValue", () => {
 
   it("returns empty for an empty blob rather than throwing", () => {
     expect(decryptValue(Buffer.alloc(0), KEY)).toBe("");
+  });
+
+  it("refuses unreadable output from the wrong encryption key", () => {
+    const wrongKey = pbkdf2Sync("wrong-password", "saltysalt", 1003, 16, "sha1");
+    expect(() => decryptValue(seal("AQEDATxx-session-token"), wrongKey)).toThrow(/unreadable|encryption key/i);
+  });
+});
+
+describe("Node 20 compatibility", () => {
+  it("loads node:sqlite only when a browser profile is read", () => {
+    const source = readFileSync(new URL("./browser-cookies.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/^import\s+\{[^}]*DatabaseSync[^}]*\}\s+from\s+["']node:sqlite["'];?$/m);
+    expect(source).toContain('await import("node:sqlite")');
   });
 });
 

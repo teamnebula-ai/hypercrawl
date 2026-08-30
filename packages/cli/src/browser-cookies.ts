@@ -27,7 +27,6 @@ import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir, platform } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import type { Cookie } from "@hypercrawl/bridge";
 
 /** A Chromium-family browser we know how to read. */
@@ -193,7 +192,13 @@ export function decryptValue(encrypted: Buffer, key: Buffer): string {
   const pad = out[out.length - 1] ?? 0;
   if (pad > 0 && pad <= 16 && pad <= out.length) out = out.subarray(0, out.length - pad);
 
-  return stripDomainHash(out).toString("utf8");
+  const value = stripDomainHash(out).toString("utf8");
+  if (!looksLikeRealCookieValue(value)) {
+    throw new Error(
+      "decrypted an unreadable cookie value; the browser encryption key is wrong for this profile",
+    );
+  }
+  return value;
 }
 
 /**
@@ -207,6 +212,15 @@ export function stripDomainHash(plain: Buffer): Buffer {
   const head = plain.subarray(0, 32);
   const printable = head.every((b) => b >= 0x20 && b < 0x7f);
   return printable ? plain : plain.subarray(32);
+}
+
+/** Cookie values must stay inside Chromium's printable ASCII storage form. */
+export function looksLikeRealCookieValue(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
 }
 
 /**
@@ -270,7 +284,7 @@ export function rowToCookie(row: RawCookieRow, key: Buffer): Cookie {
  * The database is copied first: Chromium holds a lock on the live file, and
  * reading it while the browser is open either fails or returns a torn page.
  */
-export function readRows(dbPath: string, domain: string): RawCookieRow[] {
+export async function readRows(dbPath: string, domain: string): Promise<RawCookieRow[]> {
   // 0700 directory, random name. The previous path was predictable and carried
   // default perms, so on a shared Linux box another local user could read a
   // decryptable copy of the cookie database for as long as this call ran.
@@ -280,6 +294,9 @@ export function readRows(dbPath: string, domain: string): RawCookieRow[] {
   copyFileSync(dbPath, copy);
   chmodSync(copy, 0o600);
   try {
+    // Node 20 does not expose node:sqlite. Keep the optional builtin out of
+    // every other CLI command and load it only for --from-browser capture.
+    const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(copy, { readOnly: true });
     try {
       const cols = db.prepare("PRAGMA table_info(cookies)").all() as Array<{ name: string }>;
@@ -316,10 +333,10 @@ export interface ReadOpts {
  * Shaped to drop straight into `authSave`'s `pullCookies` hook, so the save,
  * encryption and per-tenant storage path is exactly the one the bridge uses.
  */
-export function readBrowserCookies(browserId: string, domain: string, opts: ReadOpts = {}): Cookie[] {
+export async function readBrowserCookies(browserId: string, domain: string, opts: ReadOpts = {}): Promise<Cookie[]> {
   const spec = findBrowser(browserId);
   const dbPath = cookieDbPath(spec, opts.profile ?? "Default", opts.home, opts.plat);
-  const rows = readRows(dbPath, domain);
+  const rows = await readRows(dbPath, domain);
   if (rows.length === 0) {
     throw new Error(
       `${spec.label} has no cookies for ${domain}. Sign in to ${domain} in ${spec.label} first, then run this again.`,
