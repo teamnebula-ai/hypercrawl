@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { redditProvider, mapListing } from "./reddit.js";
+import { redditProvider, mapListing, mapUserAbout, redditUser } from "./reddit.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 
 const listing = {
@@ -139,6 +139,16 @@ describe("redditProvider.fetch", () => {
     expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/test.json?limit=25");
   });
 
+  it("appends .json to the PATH and preserves an existing query (sort/time param)", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(listing));
+    await redditProvider.fetch(
+      { capability: "posts", url: "https://www.reddit.com/r/aww/top/?t=week" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    // The old string-replace produced `?t=week.json?limit=25` (Reddit 404s that).
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/r/aww/top.json?t=week&limit=25");
+  });
+
   it("builds a search URL for a direct search request", async () => {
     const f = vi.fn().mockResolvedValue(okJson(listing));
     await redditProvider.fetch(
@@ -201,5 +211,67 @@ describe("redditProvider.fetch", () => {
       { fetch: f as unknown as typeof fetch },
     );
     expect(r).toBeNull();
+  });
+
+  const ABOUT = {
+    kind: "t2",
+    data: {
+      id: "u1",
+      name: "alice",
+      total_karma: 1234,
+      link_karma: 200,
+      comment_karma: 1034,
+      created_utc: 1785940800,
+      verified: true,
+      subreddit: { public_description: "hi there" },
+    },
+  };
+
+  it("fetches /user/<name>/about.json and maps a profile record (URL-addressed)", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(ABOUT));
+    const r = await redditProvider.fetch(
+      { capability: "profile", url: "https://www.reddit.com/user/alice" },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/user/alice/about.json");
+    expect(r!.kind).toBe("profile");
+    expect(r!.engine).toBe("native");
+    expect(r!.records[0]!.id).toBe("u1");
+    expect(r!.records[0]!.url).toBe("https://www.reddit.com/user/alice");
+    expect(r!.records[0]!.fields.total_karma).toBe(1234);
+    expect(checkResultShape(r!)).toEqual([]);
+  });
+
+  it("resolves the username from direct input for a profile request", async () => {
+    const f = vi.fn().mockResolvedValue(okJson(ABOUT));
+    await redditProvider.fetch(
+      { capability: "profile", input: { platform: "reddit", username: "bob" } },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(f.mock.calls[0]![0]).toBe("https://www.reddit.com/user/bob/about.json");
+  });
+
+  it("returns null for a profile request with no resolvable username", async () => {
+    const f = vi.fn();
+    const r = await redditProvider.fetch(
+      { capability: "profile", input: { platform: "reddit" } },
+      { fetch: f as unknown as typeof fetch },
+    );
+    expect(r).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe("mapUserAbout / redditUser", () => {
+  it("maps an about payload and returns [] on a bad shape", () => {
+    expect(mapUserAbout({ data: { name: "x", id: "i" } })[0]!.id).toBe("i");
+    expect(mapUserAbout(null)).toEqual([]);
+    expect(mapUserAbout({ data: {} })).toEqual([]);
+  });
+  it("extracts a username from /user and /u URLs", () => {
+    expect(redditUser("https://www.reddit.com/user/alice")).toBe("alice");
+    expect(redditUser("https://www.reddit.com/u/bob/")).toBe("bob");
+    expect(redditUser("https://www.reddit.com/r/test")).toBeNull();
+    expect(redditUser(undefined)).toBeNull();
   });
 });
