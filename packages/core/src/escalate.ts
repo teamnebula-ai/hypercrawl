@@ -84,7 +84,6 @@ export interface EscalateDeps {
    * remove a captcha widget. Omit to disable the rung.
    */
   captchaFetch?: (url: string) => Promise<string | null>;
-
   /**
    * Await politeness before EACH escalation rung, not just before the direct
    * fetch. The ladder can make up to four requests to the same host, and it only

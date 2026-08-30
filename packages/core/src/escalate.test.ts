@@ -203,7 +203,6 @@ describe("fetchWithEscalation — captcha rung", () => {
     expect(r.via).toBe("residential");
   });
 });
-
 /**
  * The ladder only runs because a host just told us it is unhappy, so its rungs
  * are the requests that most need pacing. Before this, the throttle was awaited

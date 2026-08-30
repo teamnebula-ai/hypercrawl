@@ -108,7 +108,6 @@ describe("crawlThrottleFromEnv", () => {
     expect(c.slept).toEqual([500]);
   });
 });
-
 describe("the per-host map does not grow without bound", () => {
   it("drops hosts whose slot has passed", async () => {
     const clock = fakeClock();

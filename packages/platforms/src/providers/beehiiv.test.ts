@@ -59,6 +59,14 @@ describe("parseRssItems", () => {
   it("returns an empty array for a feed with no items", () => {
     expect(parseRssItems("<rss><channel></channel></rss>")).toEqual([]);
   });
+
+  it("drops an item with neither guid nor link (no id) instead of emitting id:''", () => {
+    const noId = "<rss><channel><item><title>Orphan</title></item></channel></rss>";
+    const recs = parseRssItems(noId);
+    expect(recs).toEqual([]);
+    // and every emitted record is conformant (non-empty id)
+    expect(recs.every((r) => r.id.length > 0)).toBe(true);
+  });
 });
 
 describe("beehiivProvider.matches", () => {
