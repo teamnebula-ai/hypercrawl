@@ -145,7 +145,7 @@ export function startRunWorkers(
     store: webhookStore,
     fetch: async (url, init) => {
       const res = await fetch(url, init);
-      return { status: res.status };
+      return { status: res.status, body: res.body };
     },
   });
 

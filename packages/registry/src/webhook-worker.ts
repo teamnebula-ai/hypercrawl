@@ -11,16 +11,23 @@ import { sign, nextAttemptAt } from "./webhook-delivery.js";
 import { assertSafeWebhookUrl } from "./webhook-url-guard.js";
 
 /** Minimal fetch shape — the real global fetch satisfies it. */
+export interface DeliveryResponse {
+  status: number;
+  body?: { cancel(): Promise<void> } | null;
+}
+
 export type DeliveryFetch = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string }
-) => Promise<{ status: number }>;
+  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }
+) => Promise<DeliveryResponse>;
 
 export interface WebhookWorkerOptions {
   store: WebhookStore;
   fetch: DeliveryFetch;
   /** Max due deliveries to process per tick (default 50). */
   batchSize?: number;
+  /** Per-attempt network timeout in milliseconds (default 10 seconds). */
+  timeoutMs?: number;
 }
 
 export interface TickSummary {
@@ -44,6 +51,7 @@ export class WebhookWorker {
   private readonly store: WebhookStore;
   private readonly fetch: DeliveryFetch;
   private readonly batchSize: number;
+  private readonly timeoutMs: number;
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticking = false;
@@ -52,6 +60,7 @@ export class WebhookWorker {
     this.store = opts.store;
     this.fetch = opts.fetch;
     this.batchSize = opts.batchSize ?? 50;
+    this.timeoutMs = opts.timeoutMs ?? 10_000;
   }
 
   /** Deliver every due webhook at `now`, advancing each along its lifecycle. */
@@ -74,8 +83,12 @@ export class WebhookWorker {
             "X-HyperCrawl-Event": delivery.event,
           },
           body,
+          signal: AbortSignal.timeout(this.timeoutMs),
         });
         status = res.status;
+        // The delivery contract uses only the status. Cancel the stream so a
+        // webhook endpoint cannot make the worker buffer an unbounded body.
+        await res.body?.cancel().catch(() => {});
       } catch {
         status = undefined; // network error — treat as a failed attempt
       }

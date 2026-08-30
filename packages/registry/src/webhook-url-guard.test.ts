@@ -49,13 +49,27 @@ describe("assertSafeWebhookUrl", () => {
     );
   });
 
+  it("rejects non-public shared, benchmark, multicast, and reserved IPv4 literals", async () => {
+    for (const address of ["100.64.0.1", "198.18.0.1", "224.0.0.1", "240.0.0.1"]) {
+      await expect(assertSafeWebhookUrl(`https://${address}/hook`)).rejects.toThrow(
+        UnsafeWebhookUrlError
+      );
+    }
+  });
+
+  it("rejects hexadecimal IPv4-mapped IPv6 literals that embed a private address", async () => {
+    await expect(assertSafeWebhookUrl("https://[::ffff:a00:1]/hook")).rejects.toThrow(
+      UnsafeWebhookUrlError
+    );
+  });
+
   it("allows a public IP literal over https", async () => {
     await expect(assertSafeWebhookUrl("https://93.184.216.34/hook")).resolves.toBeUndefined();
   });
 
-  it("does not reject an unresolvable hostname (nothing to block; delivery fails on its own)", async () => {
+  it("rejects an unresolvable hostname because its destination cannot be verified", async () => {
     await expect(
       assertSafeWebhookUrl("https://this-host-does-not-exist.invalid/hook")
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(UnsafeWebhookUrlError);
   });
 });
