@@ -419,8 +419,10 @@ retry, unblocker, specialist. That matters more than the traversal case: the
 ladder only runs because a host just signalled it is unhappy, so without it the
 one host that blocked us is the one host we hit four times back to back.
 
-The escalation throttle is a single instance shared across rungs. Four rungs each
-holding their own would each see an empty map and none would actually wait.
+The server builds one throttle from its injected environment and shares it across
+robots.txt, the root sitemap, child sitemaps, traversed pages, and escalation
+rungs. Separate instances would each see an empty host map and would not enforce
+spacing across request paths.
 
 Politeness stays opt-in — the library never injects latency by default — but note
 what that means: with `HYPERCRAWL_CRAWL_DELAY_MS` unset, **nothing is paced**,

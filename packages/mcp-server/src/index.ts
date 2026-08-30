@@ -133,6 +133,8 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /** Shared per-host throttle for traversal metadata, pages, and escalation rungs. */
+  crawlThrottle?: { wait: (url: string) => Promise<void> };
   /**
    * Path-B capture seams: HyperCrawl's own hardened browser through a
    * residential proxy. Built by the dep builders and previously kept local to
@@ -910,6 +912,7 @@ export function createServer(deps: ServerDeps): McpServer {
   const snapshotStore = process.env.DATABASE_URL ? new SnapshotStore() : undefined;
   registerSiteTools(server, {
     fetchHtml: deps.fetchHtml,
+    ...(deps.crawlThrottle ? { crawlThrottle: deps.crawlThrottle } : {}),
     registry: deps.registry,
     tenantId: deps.tenantId,
     runAcquire: acquireRunner,

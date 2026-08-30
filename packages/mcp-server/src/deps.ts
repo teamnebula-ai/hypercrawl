@@ -181,6 +181,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   return {
     fetchHtml,
     fetchPage,
+    ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     registry,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled
     // platform without building a second browser stack. Spread-conditional

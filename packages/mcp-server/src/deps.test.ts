@@ -4,6 +4,14 @@ import { buildServerDeps } from "./deps.js";
 import { runWithTenant } from "./tenant-context.js";
 
 describe("buildServerDeps", () => {
+  it("builds crawl pacing from the injected environment", () => {
+    const deps = buildServerDeps(
+      { HYPERCRAWL_CRAWL_DELAY_MS: "250", HYPERCRAWL_CRAWL_JITTER_MS: "0" },
+      { version: "test" }
+    );
+
+    expect(deps.crawlThrottle).toBeDefined();
+  });
   it("resolves the request tenant from the ALS context, else the process default", async () => {
     const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "default-t" }, { version: "1" });
     expect(deps.tenantId).toBe("default-t"); // no request context

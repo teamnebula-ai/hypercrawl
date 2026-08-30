@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -28,6 +28,8 @@ export interface CrawlSnapshotLike {
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
   fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
+  /** Shared throttle built from the server's injected environment. */
+  crawlThrottle?: { wait: (url: string) => Promise<void> };
   /** Like fetchHtml but keeps the escalation verdict, so search can tell a challenge page
    *  apart from a genuinely empty result set and retry the former on the next proxy exit.
    *  Optional: callers that only supply fetchHtml lose retries, not correctness. */
@@ -222,7 +224,9 @@ async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilt
   if (!a.respectRobots) return undefined;
   try {
     const origin = new URL(a.url).origin;
-    const txt = await deps.fetchHtml(`${origin}/robots.txt`, fetchOptsOf(a));
+    const robotsUrl = `${origin}/robots.txt`;
+    await deps.crawlThrottle?.wait(robotsUrl);
+    const txt = await deps.fetchHtml(robotsUrl, fetchOptsOf(a));
     return parseRobots(txt, "hypercrawl");
   } catch {
     return undefined; // no/failed robots.txt -> allow all
@@ -251,12 +255,11 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       return true;
     }
   };
-  // Per-host politeness (opt-in via HYPERCRAWL_CRAWL_DELAY_MS). One throttle per
-  // crawl so its per-host spacing state is scoped to this traversal.
-  const throttle = crawlThrottleFromEnv();
   return {
     fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
-    ...(throttle ? { throttle: (url: string) => throttle.wait(url) } : {}),
+    ...(deps.crawlThrottle
+      ? { throttle: (url: string) => deps.crawlThrottle!.wait(url) }
+      : {}),
     discoverLinks: (html, base) => extractLinks(html, base, scope).filter(robotsOk),
     seedUrls: async (seed) => {
       // Apply the same scope to sitemap entries as to on-page links: wrap each in a
@@ -265,7 +268,9 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       const inScope = (u: string): boolean => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0;
       try {
         const origin = new URL(seed).origin;
-        const root = parseSitemap(await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts));
+        const sitemapUrl = `${origin}/sitemap.xml`;
+        await deps.crawlThrottle?.wait(sitemapUrl);
+        const root = parseSitemap(await deps.fetchHtml(sitemapUrl, fetchOpts));
         const collected = [...root.urls];
         // One level of sitemap-index recursion: a sitemapindex points at child sitemaps
         // rather than pages, so fetch each child and merge its URLs (bounded so a huge
@@ -273,6 +278,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
         const MAX_CHILDREN = 25;
         for (const child of root.sitemaps.slice(0, MAX_CHILDREN)) {
           try {
+            await deps.crawlThrottle?.wait(child);
             collected.push(...parseSitemap(await deps.fetchHtml(child, fetchOpts)).urls);
           } catch {
             // unreachable child sitemap -> skip

@@ -80,6 +80,49 @@ describe("site tools", () => {
     expect(out.count).toBe(4);
   });
 
+  it("paces robots, root sitemap, child sitemaps, and traversed pages with one throttle", async () => {
+    const events: string[] = [];
+    const docs: Record<string, string> = {
+      "https://paced.test/robots.txt": "User-agent: *\nAllow: /",
+      "https://paced.test/sitemap.xml":
+        "<sitemapindex><sitemap><loc>https://paced.test/child.xml</loc></sitemap></sitemapindex>",
+      "https://paced.test/child.xml":
+        "<urlset><url><loc>https://paced.test/page</loc></url></urlset>",
+      "https://paced.test/": "<h1>Home</h1>",
+      "https://paced.test/page": "<h1>Page</h1>",
+    };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => {
+        events.push(`fetch:${url}`);
+        return docs[url] ?? "";
+      },
+      crawlThrottle: {
+        wait: async (url) => {
+          events.push(`wait:${url}`);
+        },
+      },
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+
+    await c.callTool({
+      name: "hypercrawl_map",
+      arguments: { url: "https://paced.test/", respectRobots: true, maxPages: 2 },
+    });
+
+    const fetched = events.filter((event) => event.startsWith("fetch:"));
+    const waited = events.filter((event) => event.startsWith("wait:"));
+    for (const event of fetched) {
+      expect(waited).toContain(event.replace("fetch:", "wait:"));
+    }
+    expect(waited).toHaveLength(fetched.length);
+    expect(events).toContain("wait:https://paced.test/child.xml");
+  });
+
   it("hypercrawl_crawl_site returns markdown per discovered page", async () => {
     const out = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 } }));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
