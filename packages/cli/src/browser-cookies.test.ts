@@ -164,7 +164,6 @@ describe("findBrowser", () => {
   });
 });
 
-
 /**
  * The failure this guards against is the quiet one: a key derived with the
  * wrong scheme still decrypts to *bytes*, and `httpOnly` is read from the
@@ -172,7 +171,7 @@ describe("findBrowser", () => {
  * The captured session then looks valid and is logged out.
  */
 describe("unsupported platforms are refused, not guessed at", () => {
-  const spec = BROWSERS[0];
+  const spec = findBrowser("chrome");
 
   it("refuses Windows instead of deriving a Linux key", () => {
     expect(() => encryptionKey(spec, "win32")).toThrow(/not supported on win32/);
