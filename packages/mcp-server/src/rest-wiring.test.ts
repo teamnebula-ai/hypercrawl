@@ -4,9 +4,11 @@
  * search's fetch->parse are verified directly.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { ResponseCache } from "@hypercrawl/core";
 import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { handleRest } from "./rest-facade.js";
+import { currentTenant } from "./tenant-context.js";
 import type { ServerDeps } from "./index.js";
 
 function fakeDeps(html: string): ServerDeps {
@@ -50,10 +52,114 @@ describe("buildRestFacadeDeps", () => {
     expect(out.results[0]!.url).toContain("ex.com");
   });
 
+  it("passes caller cancellation into browser-backed search", async () => {
+    const ddg = `<a class="result__a" href="https://ex.com/a">Example A</a>`;
+    const deps = fakeDeps(ddg);
+    deps.fetchHtml = vi.fn(async () => ddg);
+    const rest = buildRestFacadeDeps(deps, {});
+    const controller = new AbortController();
+
+    await rest.search("hello", { signal: controller.signal });
+
+    expect(deps.fetchHtml).toHaveBeenCalledWith(
+      expect.stringContaining("duckduckgo"),
+      { signal: controller.signal },
+    );
+  });
+
   it("exposes the OpenAPI spec as the façade's openApiSpec", () => {
     const rest = buildRestFacadeDeps(fakeDeps(""), {});
     expect(rest.openApiSpec).toBe(REST_OPENAPI_SPEC);
     expect(REST_OPENAPI_SPEC.paths).toHaveProperty("/v1/analyze");
+  });
+
+  it("acquires analyze sources from the DNS-pinned response body", async () => {
+    const deps = fakeDeps("unsafe browser body");
+    deps.fetchHtml = vi.fn(async () => "unsafe browser body");
+    deps.registry = {
+      get: async () => null,
+      recordRequest: async () => undefined,
+    } as unknown as ServerDeps["registry"];
+    const fetchPublicSource = vi.fn(async () => ({
+      url: "https://public.test/final",
+      status: 200,
+      contentType: "text/html",
+      body: "<h1>Safe document</h1>",
+    }));
+    const rest = buildRestFacadeDeps(deps, { fetchPublicSource });
+    const out = await rest.acquirePublicSource!("https://public.test/start", { needle: "Safe" });
+    expect(fetchPublicSource).toHaveBeenCalledWith("https://public.test/start");
+    expect(out.url).toBe("https://public.test/final");
+    expect(out.result).toMatchObject({
+      passages: [expect.stringContaining("Safe document")],
+      via: "safe-http-prompt",
+    });
+    expect(deps.fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it("applies a learned selector only when its URL pattern matches the fetched document", async () => {
+    const selectorTool = (name: string, urlPattern: string, selector: string) => ({
+      name,
+      description: name,
+      inputSchema: {},
+      _ghost_meta: {
+        type: "extract" as const,
+        domain: "public.test",
+        url_pattern: urlPattern,
+        version: 1,
+        generated_at: "2026-08-30T00:00:00.000Z",
+        selectors: {
+          title: {
+            primary: { method: "by_context" as const, selector, confidence: 1 },
+            fallbacks: [],
+          },
+        },
+      },
+    });
+    const mismatched = selectorTool("category", "public.test/category", ".wrong");
+    const matching = selectorTool("product", "public.test/products/42", ".right");
+    const deps = fakeDeps("");
+    deps.registry = {
+      get: async (_tenantId: string, _domain: string, urlPattern: string) =>
+        urlPattern === "public.test/products/42"
+          ? { domain: "public.test", url_pattern: urlPattern, tools: [mismatched, matching] }
+          : null,
+      recordRequest: async () => undefined,
+    } as unknown as ServerDeps["registry"];
+    const rest = buildRestFacadeDeps(deps, {
+      fetchPublicSource: async () => ({
+        url: "https://public.test/products/42?ref=search",
+        status: 200,
+        contentType: "text/html",
+        body: '<h1 class="wrong">Category</h1><h1 class="right">Product 42</h1>',
+      }),
+    });
+
+    const out = await rest.acquirePublicSource!("https://public.test/start", { needle: "Product" });
+
+    expect(out.result).toMatchObject({
+      via: "safe-http-extract",
+      fields: { title: ["Product 42"] },
+    });
+  });
+
+  it("rejects a source that contains no prompt-relevant answer", async () => {
+    const deps = fakeDeps("");
+    deps.registry = {
+      get: async () => null,
+      recordRequest: async () => undefined,
+    } as unknown as ServerDeps["registry"];
+    const rest = buildRestFacadeDeps(deps, {
+      fetchPublicSource: async () => ({
+        url: "https://public.test/page",
+        status: 200,
+        contentType: "text/html",
+        body: "<p>Unrelated page copy</p>",
+      }),
+    });
+
+    await expect(rest.acquirePublicSource!("https://public.test/page", { needle: "quantum widgets" }))
+      .rejects.toThrow("no prompt-relevant content");
   });
 
   it("returns 503 on an authed route when no resolveTenant is wired (auth unavailable)", async () => {
@@ -64,6 +170,64 @@ describe("buildRestFacadeDeps", () => {
       rest,
     );
     expect(res.status).toBe(503);
+  });
+
+  it("partitions the production replay cache with the live request tenant getter", async () => {
+    const replayApi = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      data: { tenant: currentTenant() },
+    }));
+    const registry = {
+      findApiTemplate: async () => ({
+        meta: {
+          domain: "shop.test",
+          url_pattern: "/account",
+          type: "api" as const,
+          version: 1,
+          generated_at: "2026-08-30T00:00:00.000Z",
+          request: {
+            url: "https://api.shop.test/account",
+            method: "GET",
+            headers: { accept: "application/json" },
+          },
+        },
+        template: { url_pattern: "/account" },
+      }),
+      get: async () => null,
+      recordRequest: async () => undefined,
+    } as unknown as ServerDeps["registry"];
+    const serverDeps = {
+      fetchHtml: async () => "unused",
+      registry,
+      get tenantId() {
+        return currentTenant() ?? "process-default";
+      },
+      version: "test",
+      replayApi,
+      responseCache: new ResponseCache({ ttlMs: 1_000, maxEntries: 10 }),
+    } as ServerDeps;
+    const rest = buildRestFacadeDeps(serverDeps, {
+      resolveTenant: async (key) => ({ tenantId: key }),
+    });
+    const request = (tenantId: string) => handleRest(
+      {
+        method: "POST",
+        path: "/v1/acquire",
+        headers: { authorization: `Bearer ${tenantId}` },
+        body: { url: "https://shop.test/account", intent: "data" },
+      },
+      rest,
+    );
+
+    const acmeFirst = await request("acme");
+    const acmeSecond = await request("acme");
+    const beta = await request("beta");
+
+    expect(acmeFirst.json).toMatchObject({ data: { tenant: "acme" } });
+    expect(acmeSecond.json).toMatchObject({ data: { tenant: "acme" } });
+    expect(beta.json).toMatchObject({ data: { tenant: "beta" } });
+    expect(replayApi).toHaveBeenCalledTimes(2);
   });
 });
 

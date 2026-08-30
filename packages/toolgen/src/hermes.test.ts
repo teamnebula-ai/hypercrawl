@@ -64,6 +64,21 @@ describe("createHermesClient", () => {
     expect(body).toEqual({ system: "", prompt: "prompt-only" });
   });
 
+  it("cancels the Hermes request when the caller aborts", async () => {
+    const controller = new AbortController();
+    const fetchImpl = ((_input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      })) as typeof fetch;
+    const client = createHermesClient({ baseUrl: "https://hermes.example.com", fetchImpl });
+
+    const pending = client.complete("slow prompt", controller.signal);
+    const reason = new Error("request cancelled");
+    controller.abort(reason);
+
+    await expect(pending).rejects.toBe(reason);
+  });
+
   it("throws with status and truncated body on non-2xx", async () => {
     const longBody = "x".repeat(500);
     const { fetchImpl } = fakeFetch(() => ({ status: 500, body: longBody }));

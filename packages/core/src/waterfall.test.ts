@@ -106,6 +106,29 @@ describe("acquireData waterfall", () => {
     expect(cache.size()).toBe(0);
   });
 
+  it("bypasses caching for a stored mixed-case Cookie header", async () => {
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({
+      ok: true,
+      status: 200,
+      data: { private: true },
+    }));
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const deps: AcquireDeps = {
+      replay,
+      responseCache: cache,
+      cacheScope: "tenant-a",
+      extractionSchema: { private: "boolean" },
+      fetchHtml: vi.fn(async () => "unused"),
+      findApiTemplate: () => ({ request: { ...REQ, headers: { CoOkIe: "sid=stored" } } }),
+    };
+
+    await acquireData("https://shop.com/account", "", deps);
+    await acquireData("https://shop.com/account", "", deps);
+
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(cache.size()).toBe(0);
+  });
+
   it("refreshes corrupt cache data and returns non-serializable replay data", async () => {
     const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
     const key = apiReplayCacheKey("https://shop.com/p", { scope: "tenant-a", schema: { title: "string" } });

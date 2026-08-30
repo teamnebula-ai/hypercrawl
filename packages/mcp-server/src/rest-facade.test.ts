@@ -7,11 +7,17 @@
 
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
-import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
+import {
+  ANALYZE_MAX_RESULT_BYTES,
+  ANALYZE_MAX_PROMPT_CHARS,
+  handleRest,
+  createRestFacade,
+  type RestFacadeDeps,
+} from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
-  return {
+  const built: RestFacadeDeps = {
     resolveTenant: async (key) =>
       key === "hc_good" ? { tenantId: "acme" } : null,
     crawl: async (url) => ({ url, tenantSeen: currentTenant(), markdown: `# ${url}` }),
@@ -24,6 +30,13 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     openApiSpec: { openapi: "3.1.0", info: { title: "HyperCrawl", version: "1" }, paths: {} },
     ...overrides,
   };
+  if (!Object.prototype.hasOwnProperty.call(overrides, "acquirePublicSource")) {
+    built.acquirePublicSource = async (url, { needle }) => ({
+      url,
+      result: await built.acquire(url, { intent: "data", needle }),
+    });
+  }
+  return built;
 }
 
 const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
@@ -448,6 +461,21 @@ describe("POST /v1/analyze", () => {
     return { search, acquire };
   };
 
+  it("fails closed when the DNS-pinned source adapter is unavailable", async () => {
+    const acquire = vi.fn(async () => ({ data: { unsafe: true } }));
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "widget", sources: ["https://one.test/product"] },
+      },
+      deps({ acquire, acquirePublicSource: undefined }),
+    );
+    expect(res).toEqual({ status: 503, json: { error: "safe source acquisition unavailable" } });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
   it("reads the real search response shape and acquires bounded sources", async () => {
     const { search, acquire } = analyzeDeps();
     const res = await handleRest(
@@ -472,6 +500,35 @@ describe("POST /v1/analyze", () => {
       sources: ["https://one.test/product"],
       output: [{ url: "https://one.test/product" }],
     });
+  });
+
+  it("bounds source discovery and passes the disconnect signal into search", async () => {
+    const controller = new AbortController();
+    const permitCalls = vi.fn();
+    const withAnalyzePermit = async <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+      permitCalls(signal);
+      expect(signal).toBe(controller.signal);
+      return task();
+    };
+    const search = vi.fn(async (_query: string, opts: { signal?: AbortSignal }) => {
+      expect(opts.signal).toBe(controller.signal);
+      return { results: [{ url: "https://one.test/product" }] };
+    });
+    const acquirePublicSource = vi.fn(async (url: string) => ({ url, result: { ok: true } }));
+
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "widget" },
+        signal: controller.signal,
+      },
+      deps({ search, acquirePublicSource, withAnalyzePermit }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(permitCalls).toHaveBeenCalledTimes(2);
   });
 
   it("uses caller sources without searching and formats a table", async () => {
@@ -506,19 +563,6 @@ describe("POST /v1/analyze", () => {
     }
   });
 
-  it.each([
-    "http://127.0.0.1/admin", "http://169.254.169.254/latest/meta-data",
-    "http://[::1]/", "http://10.0.0.1/",
-  ])("rejects non-public analyze source %s", async (source) => {
-    const acquire = vi.fn();
-    const res = await handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "x", sources: [source] } },
-      deps({ acquire, validateSourceUrl: async () => false }),
-    );
-    expect(res.status).toBe(400);
-    expect(acquire).not.toHaveBeenCalled();
-  });
-
   it("returns 404 when search yields no usable URL", async () => {
     const res = await handleRest(
       {
@@ -530,6 +574,25 @@ describe("POST /v1/analyze", () => {
       deps({ search: async () => ({ query: "nothing", provider: "x", results: [] }) }),
     );
     expect(res.status).toBe(404);
+  });
+
+  it("uses the DNS-pinned acquisition seam", async () => {
+    const acquirePublicSource = vi.fn(async () => ({
+      url: "https://public.test/final",
+      result: { data: { title: "safe" } },
+    }));
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "title", sources: ["https://public.test/start"] },
+      },
+      deps({ acquirePublicSource }),
+    );
+    expect(res.status).toBe(200);
+    expect(acquirePublicSource).toHaveBeenCalledWith("https://public.test/start", { needle: "title" });
+    expect((res.json as { sources: string[] }).sources).toEqual(["https://public.test/final"]);
   });
 
   it("enforces the analyze permission scope", async () => {
@@ -556,6 +619,7 @@ describe("POST /v1/analyze", () => {
     { prompt: "widget", sources: "https://one.test" },
     { prompt: "widget", maxResults: 0 },
     { prompt: "widget", maxResults: 1.5 },
+    { prompt: "x".repeat(ANALYZE_MAX_PROMPT_CHARS + 1) },
   ])("rejects malformed analyze body %#", async (body) => {
     const res = await handleRest(
       { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body },
@@ -635,5 +699,146 @@ describe("POST /v1/analyze", () => {
     const res = await pending;
     expect(peak).toBe(3);
     expect((res.json as { sources: string[] }).sources).toEqual(sources);
+  });
+
+  it("shares the three-work cap across simultaneous analyze requests", async () => {
+    let active = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    const acquire = vi.fn(async (url: string) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active -= 1;
+      return { url };
+    });
+    const makeRequest = (prefix: string) => handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "x", sources: Array.from({ length: 3 }, (_, i) => `https://${prefix}-${i}.test/`) },
+      },
+      deps({ acquire }),
+    );
+
+    const pending = Promise.all([makeRequest("a"), makeRequest("b")]);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(3));
+    releases.splice(0).forEach((release) => release());
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(6));
+    releases.splice(0).forEach((release) => release());
+    await pending;
+    expect(peak).toBe(3);
+  });
+
+  it("stops scheduling analyze sources after the request is aborted", async () => {
+    const controller = new AbortController();
+    const acquirePublicSource = vi.fn(async (
+      url: string,
+      opts: { signal?: AbortSignal },
+    ) => new Promise<{ url: string; result: unknown }>((_resolve, reject) => {
+      opts.signal?.addEventListener(
+        "abort",
+        () => reject(opts.signal?.reason ?? new Error("aborted")),
+        { once: true },
+      );
+    }));
+    const sources = Array.from({ length: 10 }, (_, index) => `https://${index}.test/`);
+    const pending = handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "x", sources },
+        signal: controller.signal,
+      },
+      deps({ acquirePublicSource }),
+    );
+
+    await vi.waitFor(() => expect(acquirePublicSource).toHaveBeenCalledTimes(3));
+    controller.abort(new Error("client disconnected"));
+    await expect(pending).rejects.toThrow("client disconnected");
+    expect(acquirePublicSource).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns successful sources plus explicit per-source failures", async () => {
+    const acquire = vi.fn(async (url: string) => {
+      if (url.includes("bad")) throw new Error("upstream timeout");
+      return { data: { title: "ok" } };
+    });
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "x", sources: ["https://good.test/", "https://bad.test/"] },
+      },
+      deps({ acquire }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({
+      sourcesSucceeded: 1,
+      sourcesFailed: 1,
+      failures: [{ url: "https://bad.test/", ok: false, error: "source acquisition failed" }],
+    });
+  });
+
+  it("bounds aggregate retained analyze output", async () => {
+    const acquirePublicSource = vi.fn(async (url: string) => ({
+      url,
+      result: { body: "x".repeat(ANALYZE_MAX_RESULT_BYTES) },
+    }));
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "x", sources: ["https://large.test/"] },
+      },
+      deps({ acquirePublicSource }),
+    );
+
+    expect(res.status).toBe(502);
+    expect(res.json).toMatchObject({
+      error: "all source acquisitions failed",
+      failures: [{ url: "https://large.test/", error: "source acquisition failed" }],
+    });
+  });
+
+  it("releases the process-wide analyze permit when a source rejects", async () => {
+    const starts: string[] = [];
+    const sources = Array.from({ length: 4 }, (_, index) => `https://${index}.test/`);
+    const acquirePublicSource = vi.fn(async (url: string) => {
+      starts.push(url);
+      if (url === sources[0]) throw new Error("failed");
+      return { url, result: { ok: true } };
+    });
+    const res = await handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "x", sources } },
+      deps({ acquirePublicSource }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(starts).toEqual(sources);
+    expect(res.json).toMatchObject({ sourcesChecked: 4, sourcesSucceeded: 3, sourcesFailed: 1 });
+  });
+
+  it("returns 502 with source details when every acquisition fails", async () => {
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "x", sources: ["https://bad.test/"] },
+      },
+      deps({ acquire: async () => { throw new Error("blocked"); } }),
+    );
+    expect(res).toEqual({
+      status: 502,
+      json: {
+        error: "all source acquisitions failed",
+        failures: [{ url: "https://bad.test/", ok: false, error: "source acquisition failed" }],
+      },
+    });
   });
 });

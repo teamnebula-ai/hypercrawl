@@ -27,6 +27,19 @@ describe("createClaudeCliClient", () => {
     expect(await createClaudeCliClient({ exec }).complete("p")).toBe("out");
     expect(exec).toHaveBeenCalledWith("p");
   });
+
+  it("forwards cancellation to the CLI execution seam", async () => {
+    const controller = new AbortController();
+    const exec = vi.fn(async (_prompt: string, signal?: AbortSignal) => {
+      if (signal?.aborted) throw signal.reason;
+      return "out";
+    });
+    controller.abort(new Error("stop CLI"));
+
+    await expect(createClaudeCliClient({ exec }).complete("p", controller.signal))
+      .rejects.toThrow("stop CLI");
+    expect(exec).toHaveBeenCalledWith("p", controller.signal);
+  });
 });
 
 describe("resolveToolgenClient chaining", () => {

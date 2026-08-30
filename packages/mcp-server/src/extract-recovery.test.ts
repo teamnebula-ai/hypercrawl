@@ -47,7 +47,7 @@ describe("extractor regeneration", () => {
   it("promotes a regenerated tool only when it preserves and improves the schema", async () => {
     const current = tool(".old-title", ".old-price");
     const candidate = template(tool(".new-title", ".new-price"));
-    const promote = vi.fn(async (_candidate: Template) => undefined);
+    const promote = vi.fn(async (_candidate: ToolDef) => undefined);
     const out = await regenerateExtractor({
       url: "https://shop.test/p/1",
       html: '<h1 class="new-title">Widget</h1><span class="new-price">$10</span>',
@@ -58,12 +58,7 @@ describe("extractor regeneration", () => {
       promote,
     });
     expect(out).toMatchObject({ attempted: true, promoted: true, reason: "promoted" });
-    expect(promote).toHaveBeenCalledWith(
-      expect.objectContaining({
-        version: 2,
-        tools: [candidate.tools[0]],
-      }),
-    );
+    expect(promote).toHaveBeenCalledWith(candidate.tools[0]);
   });
 
   it("rejects a candidate that drops a stored field", async () => {
@@ -72,7 +67,7 @@ describe("extractor regeneration", () => {
     const meta = changed.tools[0]!._ghost_meta;
     if (!("selectors" in meta)) throw new Error("expected selector metadata");
     delete meta.selectors.price;
-    const promote = vi.fn(async (_candidate: Template) => undefined);
+    const promote = vi.fn(async (_candidate: ToolDef) => undefined);
     const out = await regenerateExtractor({
       url: "https://shop.test/p/1",
       html: '<h1 class="new-title">Widget</h1>',
@@ -163,13 +158,75 @@ describe("extractor regeneration", () => {
     expect(promote).not.toHaveBeenCalled();
   });
 
-  it("preserves sibling tools and template metadata during promotion", async () => {
+  it("rejects a generated tool with a different behavior type", async () => {
+    const candidate = tool(".new-title", ".new-price");
+    candidate._ghost_meta.type = "click";
+    const promote = vi.fn();
+    const out = await regenerateExtractor({
+      url: "https://shop.test/p/1",
+      html: '<h1 class="new-title">Widget</h1><span class="new-price">$10</span>',
+      currentTemplate: template(tool(".old-title", ".old-price")),
+      toolName: "product",
+      currentResult: { fields: {}, misses: ["title", "price"], healed: {} },
+      generate: async () => template(candidate),
+      promote,
+    });
+
+    expect(out.reason).toBe("schema-changed");
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("does not treat added fields as repairs for broken stored fields", async () => {
+    const candidateTool = tool(".missing-new-title", ".missing-new-price");
+    const meta = candidateTool._ghost_meta;
+    if (!("selectors" in meta)) throw new Error("expected selector metadata");
+    meta.selectors.badge = {
+      primary: { method: "by_context", selector: ".badge", confidence: 1 },
+      fallbacks: [],
+    };
+    meta.selectors.sku = {
+      primary: { method: "by_context", selector: ".sku", confidence: 1 },
+      fallbacks: [],
+    };
+    const promote = vi.fn();
+    const out = await regenerateExtractor({
+      url: "https://shop.test/p/1",
+      html: '<span class="badge">Sale</span><span class="sku">SKU-1</span>',
+      currentTemplate: template(tool(".old-title", ".old-price")),
+      toolName: "product",
+      currentResult: { fields: {}, misses: ["title", "price"], healed: {} },
+      generate: async () => template(candidateTool),
+      promote,
+    });
+
+    expect(out.reason).toBe("schema-changed");
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("requires an independently fetched page to confirm the repair", async () => {
+    const promote = vi.fn();
+    const out = await regenerateExtractor({
+      url: "https://shop.test/p/1",
+      html: '<h1 class="new-title">Widget</h1><span class="new-price">$10</span>',
+      currentTemplate: template(tool(".old-title", ".old-price")),
+      toolName: "product",
+      currentResult: { fields: {}, misses: ["title", "price"], healed: {} },
+      generate: async () => template(tool(".new-title", ".new-price")),
+      verifyHtml: async () => '<h1 class="old-title">Widget</h1><span class="old-price">$10</span>',
+      promote,
+    });
+
+    expect(out.reason).toBe("verification-failed");
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("promotes only the regenerated tool so storage can merge sibling changes atomically", async () => {
     const current = template(tool(".old-title", ".old-price"));
     const sibling = { ...tool(".sibling-title", ".sibling-price"), name: "sibling" };
     current.tools.push(sibling);
     const candidate = template(tool(".new-title", ".new-price"));
     candidate.domain = "untrusted-candidate.test";
-    const promote = vi.fn(async (_candidate: Template) => undefined);
+    const promote = vi.fn(async (_candidate: ToolDef) => undefined);
     await regenerateExtractor({
       url: "https://shop.test/p/1",
       html: '<h1 class="new-title">Widget</h1><span class="new-price">$10</span>',
@@ -179,8 +236,10 @@ describe("extractor regeneration", () => {
       generate: async () => candidate,
       promote,
     });
-    const promoted = promote.mock.calls[0]![0];
-    expect(promoted.domain).toBe("shop.test");
-    expect(promoted.tools).toEqual([candidate.tools[0], sibling]);
+    expect(promote).toHaveBeenCalledWith(expect.objectContaining({
+      name: "product",
+      description: "product",
+      inputSchema: {},
+    }));
   });
 });

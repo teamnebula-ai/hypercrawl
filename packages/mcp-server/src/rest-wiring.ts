@@ -6,18 +6,65 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
-import { htmlToMarkdown, getSerpProvider, serpLooksBlocked, enforceSiteOperator, siteOperatorHost, serpOptsFromEnv, SERP_PROVIDERS } from "@hypercrawl/core";
+import { htmlToMarkdown, getSerpProvider, runExtractTool, serpLooksBlocked, enforceSiteOperator, siteOperatorHost, serpOptsFromEnv, SERP_PROVIDERS } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
-import type { RestFacadeDeps } from "./rest-facade.js";
-import { resolvePublicSourceUrl } from "./source-policy.js";
+import {
+  ANALYZE_CONCURRENCY,
+  ANALYZE_DEFAULT_MAX_RESULTS,
+  ANALYZE_MAX_PROMPT_CHARS,
+  ANALYZE_MAX_RESULTS,
+  type RestFacadeDeps,
+} from "./rest-facade.js";
+import { fetchPublicSource as fetchPublicSourceReal } from "./source-policy.js";
 
 export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
+  /** Inject the DNS-pinned source fetcher for tests. */
+  fetchPublicSource?: typeof fetchPublicSourceReal;
+}
+
+const ANALYZE_PASSAGE_LIMIT = 8;
+const ANALYZE_PASSAGE_BYTES = 16_000;
+const ANALYZE_DOCUMENT_CHARS = 1_000_000;
+const ANALYZE_PROMPT_TERM_LIMIT = 64;
+const PROMPT_STOP_WORDS = new Set([
+  "about", "and", "are", "for", "from", "into", "that", "the", "this", "with",
+]);
+
+function promptTerms(prompt: string): string[] {
+  const words = prompt.toLowerCase().match(/[a-z0-9][a-z0-9_-]+/g) ?? [];
+  const useful = words.filter((word) => word.length >= 3 && !PROMPT_STOP_WORDS.has(word));
+  return [...new Set(useful.length > 0 ? useful : words)].slice(0, ANALYZE_PROMPT_TERM_LIMIT);
+}
+
+function promptScore(text: string, terms: string[]): number {
+  const vocabulary = new Set(text.toLowerCase().match(/[a-z0-9][a-z0-9_-]+/g) ?? []);
+  return terms.reduce((score, term) => score + (vocabulary.has(term) ? 1 : 0), 0);
+}
+
+function promptRelevantPassages(html: string, prompt: string): string[] {
+  const terms = promptTerms(prompt);
+  const ranked = htmlToMarkdown(html.slice(0, ANALYZE_DOCUMENT_CHARS))
+    .split(/\n{2,}|\n(?=#{1,6}\s)/)
+    .map((passage, index) => ({ passage: passage.trim(), index }))
+    .filter(({ passage }) => passage.length > 0)
+    .map((entry) => ({ ...entry, score: promptScore(entry.passage, terms) }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+  const selected: string[] = [];
+  let bytes = 0;
+  for (const { passage } of ranked) {
+    const size = Buffer.byteLength(passage);
+    if (selected.length >= ANALYZE_PASSAGE_LIMIT || bytes + size > ANALYZE_PASSAGE_BYTES) break;
+    selected.push(passage);
+    bytes += size;
+  }
+  return selected;
 }
 
 /** The static OpenAPI 3.1 document for the /v1 surface. */
@@ -159,8 +206,9 @@ export const REST_OPENAPI_SPEC = {
       post: {
         summary: "Turn a prompt into extracted data",
         description:
-          "Uses caller-supplied HTTP(S) sources or searches for candidates, then runs the " +
-          "tenant-scoped acquire ladder for up to ten unique URLs.",
+          `Uses caller-supplied HTTP(S) sources or searches for candidates, then fetches up to ${ANALYZE_MAX_RESULTS} ` +
+          `unique URLs through a DNS-pinned public-network transport. Work is capped at ${ANALYZE_CONCURRENCY} ` +
+          "concurrent fetches across the process.",
         requestBody: {
           required: true,
           content: {
@@ -169,10 +217,15 @@ export const REST_OPENAPI_SPEC = {
                 type: "object",
                 required: ["prompt"],
                 properties: {
-                  prompt: { type: "string" },
+                  prompt: { type: "string", minLength: 1, maxLength: ANALYZE_MAX_PROMPT_CHARS },
                   sources: { type: "array", items: { type: "string", format: "uri" } },
                   format: { type: "string", enum: ["json", "markdown", "table"], default: "json" },
-                  maxResults: { type: "integer", minimum: 1, maximum: 10, default: 5 },
+                  maxResults: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: ANALYZE_MAX_RESULTS,
+                    default: ANALYZE_DEFAULT_MAX_RESULTS,
+                  },
                 },
               },
             },
@@ -184,6 +237,8 @@ export const REST_OPENAPI_SPEC = {
           "401": { description: "bad API key" },
           "403": { description: "key lacks the analyze scope" },
           "404": { description: "no usable source URL was found" },
+          "502": { description: "every selected source failed acquisition" },
+          "503": { description: "safe source acquisition is unavailable" },
         },
       },
     },
@@ -275,6 +330,7 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const fetchPublicSource = opts.fetchPublicSource ?? fetchPublicSourceReal;
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
@@ -291,7 +347,39 @@ export function buildRestFacadeDeps(
     ...(opts.resolveTenant ? { resolveTenant: opts.resolveTenant } : {}),
     ...(opts.authDisabled ? { authDisabled: true } : {}),
     openApiSpec: REST_OPENAPI_SPEC,
-    resolveSourceUrl: resolvePublicSourceUrl,
+    acquirePublicSource: async (url, { needle, signal }) => {
+      const document = signal
+        ? await fetchPublicSource(url, undefined, undefined, { signal })
+        : await fetchPublicSource(url);
+      if (!document || document.status >= 400) {
+        throw new Error("public source could not be fetched");
+      }
+
+      const fetchedUrl = new URL(document.url);
+      const domain = fetchedUrl.hostname.replace(/^www\./, "");
+      const urlPattern = `${domain}${fetchedUrl.pathname}`;
+      const template = await deps.registry.get(deps.tenantId, domain, urlPattern);
+      const terms = promptTerms(needle);
+      const learned = template?.tools
+        .filter((tool) => "selectors" in tool._ghost_meta && tool._ghost_meta.url_pattern === urlPattern)
+        .map((tool) => {
+          const meta = tool._ghost_meta;
+          const fields = "selectors" in meta ? Object.keys(meta.selectors).join(" ") : "";
+          return { tool, score: promptScore(`${tool.name} ${tool.description} ${fields}`, terms) };
+        })
+        .sort((a, b) => b.score - a.score)
+        .find(({ score }) => score > 0)?.tool;
+      if (learned) {
+        const extracted = runExtractTool(learned, document.body);
+        if (Object.values(extracted.fields).some((values) => values.length > 0)) {
+          return { url: document.url, result: { ...extracted, via: "safe-http-extract" } };
+        }
+      }
+
+      const passages = promptRelevantPassages(document.body, needle);
+      if (passages.length === 0) throw new Error("source contains no prompt-relevant content");
+      return { url: document.url, result: { passages, via: "safe-http-prompt" } };
+    },
     crawl: async (url, { format }) => {
       const html = await deps.fetchHtml(url);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
@@ -425,7 +513,7 @@ export function buildRestFacadeDeps(
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider }) => {
+    search: async (query, { provider, signal }) => {
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -503,8 +591,8 @@ export function buildRestFacadeDeps(
           // provider gets this right for free, and it matches how the MCP search
           // path (site-tools.ts) already decides.
           body = p.json
-            ? await fetch(url).then((r) => r.text())
-            : await deps.fetchHtml(url);
+            ? await fetch(url, signal ? { signal } : undefined).then((r) => r.text())
+            : await deps.fetchHtml(url, signal ? { signal } : undefined);
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);

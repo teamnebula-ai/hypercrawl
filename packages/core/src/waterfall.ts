@@ -13,7 +13,7 @@
  * falls through to the next instead of throwing out of acquireData.
  */
 
-import { replayApi, type CapturedRequest } from "./api-replay.js";
+import { isCacheSafeReplayRequest, replayApi, type CapturedRequest } from "./api-replay.js";
 import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
 import { findDataResponse, type CapturedResponse } from "./network.js";
 import { htmlToMarkdown } from "./markdown.js";
@@ -68,15 +68,13 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
     try {
       const found = deps.findApiTemplate(loc.host, loc.path);
       if (found) {
-        const credentialedReplay = Boolean(
-          deps.cookies ||
-          Object.keys(found.request.headers).some((header) =>
-            header.toLowerCase() === "cookie" || header.toLowerCase() === "authorization"
-          )
-        );
+        const credentialedReplay = Boolean(deps.cookies || !isCacheSafeReplayRequest(found.request));
         const cacheKey = apiReplayCacheKey(url, {
           scope: deps.cacheScope ?? "",
-          schema: deps.extractionSchema ?? null,
+          schema: {
+            extraction: deps.extractionSchema ?? null,
+            replay: found.request,
+          },
         });
         const cached = credentialedReplay ? null : deps.responseCache?.get(cacheKey);
         if (cached !== null && cached !== undefined) {

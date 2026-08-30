@@ -10,8 +10,8 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
-import { computeFingerprint, fingerprintString } from "@hypercrawl/core";
-import { createServer, buildApplyConfig, platformUrlMismatch } from "./index.js";
+import { computeFingerprint, fingerprintString, ResponseCache } from "@hypercrawl/core";
+import { createServer, buildApplyConfig, extractionUrlMismatch, platformUrlMismatch } from "./index.js";
 
 const T = "local";
 // The suite drives the server against a real registry (Postgres/testcontainers);
@@ -46,7 +46,15 @@ async function connectedClient(
     tenantId?: string;
   },
 ) {
-  const server = createServer({ registry: reg, tenantId: T, ...deps });
+  const server = createServer({
+    registry: reg,
+    tenantId: T,
+    ...deps,
+    fetchDocument: deps.fetchDocument ?? (async (url, opts) => ({
+      html: await deps.fetchHtml(url, opts),
+      finalUrl: url,
+    })),
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -142,6 +150,151 @@ describe("hypercrawl_extract recovery wiring", () => {
     const payload = JSON.parse((response.content as { type: string; text: string }[])[0]!.text);
     expect(payload.regeneration.reason).toBe("queued");
     await vi.waitFor(() => expect(promoteHealedSelector).toHaveBeenCalledOnce());
+  });
+
+  it("queues recovery independently for sibling tools on the same URL pattern", async () => {
+    const current = healingTemplate();
+    const first = current.tools[0]!;
+    const firstMeta = first._ghost_meta;
+    if (!("selectors" in firstMeta)) throw new Error("expected selectors");
+    firstMeta.selectors.title!.primary = {
+      method: "by_context",
+      selector: ".old-title",
+      confidence: 0.9,
+    };
+    const second = structuredClone(first);
+    second.name = "comments";
+    const secondMeta = second._ghost_meta;
+    if (!("selectors" in secondMeta)) throw new Error("expected selectors");
+    secondMeta.selectors = {
+      comments: {
+        primary: { method: "by_context", selector: ".old-comments", confidence: 0.9 },
+        fallbacks: [],
+      },
+    };
+    current.tools.push(second);
+
+    const candidate = structuredClone(current);
+    const firstCandidateMeta = candidate.tools[0]!._ghost_meta;
+    const secondCandidateMeta = candidate.tools[1]!._ghost_meta;
+    if (!("selectors" in firstCandidateMeta) || !("selectors" in secondCandidateMeta)) {
+      throw new Error("expected selectors");
+    }
+    firstCandidateMeta.selectors.title!.primary.selector = ".new-title";
+    secondCandidateMeta.selectors.comments!.primary.selector = ".new-comments";
+
+    const promoteRegeneratedTool = vi.fn(async (
+      _tenantId: string,
+      _domain: string,
+      _urlPattern: string,
+      _tool: Template["tools"][number],
+    ) => true);
+    const registry = {
+      findByDomain: vi.fn(async () => [current]),
+      promoteRegeneratedTool,
+      promoteHealedSelector: vi.fn(async () => true),
+    } as unknown as Registry;
+    const generate = vi.fn(async () => candidate);
+    const client = await connectedClient({
+      registry,
+      tenantId: "tenant-sibling-recovery",
+      version: "1.0.0",
+      fetchHtml: async () =>
+        '<main><h3 class="new-title">Post</h3><div class="new-comments">Comments</div></main>',
+      generate,
+    });
+
+    const responses = await Promise.all([
+      client.callTool({
+        name: "hypercrawl_extract",
+        arguments: { url: "https://blog.test/post", domain: "blog.test", tool: "post" },
+      }),
+      client.callTool({
+        name: "hypercrawl_extract",
+        arguments: { url: "https://blog.test/post", domain: "blog.test", tool: "comments" },
+      }),
+    ]);
+    const reasons = responses.map((response) => {
+      const payload = JSON.parse((response.content as { type: string; text: string }[])[0]!.text);
+      return payload.regeneration.reason;
+    });
+
+    expect(reasons).toEqual(["queued", "queued"]);
+    await vi.waitFor(() => expect(promoteRegeneratedTool).toHaveBeenCalledTimes(2));
+    expect(promoteRegeneratedTool.mock.calls.map((call) => call[3].name).sort())
+      .toEqual(["comments", "post"]);
+  });
+
+  it("rejects extractor URLs outside the stored host and path before fetching", async () => {
+    const current = healingTemplate();
+    const fetchHtml = vi.fn(async () => "attacker html");
+    const registry = {
+      findByDomain: vi.fn(async () => [current]),
+      promoteRegeneratedTool: vi.fn(async () => true),
+      promoteHealedSelector: vi.fn(async () => true),
+    } as unknown as Registry;
+    const generate = vi.fn(async () => current);
+    const client = await connectedClient({
+      registry,
+      tenantId: "tenant-url-binding",
+      version: "1.0.0",
+      fetchHtml,
+      generate,
+    });
+
+    for (const url of ["https://attacker.test/post", "https://blog.test/unrelated"]) {
+      const response = await client.callTool({
+        name: "hypercrawl_extract",
+        arguments: { url, domain: "blog.test", tool: "post" },
+      });
+      expect(response.isError).toBe(true);
+      expect((response.content as { text: string }[])[0]!.text).toMatch(/does not match template/);
+    }
+    expect(fetchHtml).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("rejects a browser redirect outside the stored extractor contract", async () => {
+    const current = healingTemplate();
+    const generate = vi.fn(async () => current);
+    const client = await connectedClient({
+      registry: {
+        findByDomain: vi.fn(async () => [current]),
+        promoteRegeneratedTool: vi.fn(async () => true),
+        promoteHealedSelector: vi.fn(async () => true),
+      } as unknown as Registry,
+      tenantId: "tenant-final-url-binding",
+      version: "1.0.0",
+      fetchHtml: async () => "unused",
+      fetchDocument: async () => ({
+        html: '<main><h3 class="post-heading">Attacker</h3></main>',
+        finalUrl: "https://attacker.test/post",
+      }),
+      generate,
+    });
+
+    const response = await client.callTool({
+      name: "hypercrawl_extract",
+      arguments: { url: "https://blog.test/post", domain: "blog.test", tool: "post" },
+    });
+    expect(response.isError).toBe(true);
+    expect((response.content as { text: string }[])[0]!.text).toMatch(/does not match template/);
+    expect(generate).not.toHaveBeenCalled();
+  });
+});
+
+describe("extractionUrlMismatch", () => {
+  it("matches exact and parameterized template paths", () => {
+    expect(extractionUrlMismatch(
+      "https://www.shop.test/p/42",
+      "shop.test",
+      "shop.test/p/{slug}",
+    )).toBeNull();
+    expect(extractionUrlMismatch(
+      "https://shop.test/category/42",
+      "shop.test",
+      "shop.test/p/{slug}",
+    )).toMatch(/path/);
   });
 });
 
@@ -287,7 +440,11 @@ describe.skipIf(!RUN)("createServer", () => {
     };
     await reg.upsertApiTemplate(tenant, meta);
     let fetchCalled = false;
-    let replayedUrl: string | undefined;
+    const replayApi = vi.fn(async (req: ApiMeta["request"]) => ({
+      ok: true,
+      status: 200,
+      data: { items: [1, 2, 3], replayedUrl: req.url },
+    }));
     const client = await connectedClient({
       // fetchHtml must NEVER be invoked on the fast path.
       fetchHtml: async () => {
@@ -296,21 +453,65 @@ describe.skipIf(!RUN)("createServer", () => {
       },
       tenantId: tenant,
       version: "1.0.0",
-      replayApi: async (req) => {
-        replayedUrl = req.url;
-        return { ok: true, status: 200, data: { items: [1, 2, 3] } };
-      },
+      replayApi,
+      responseCache: new ResponseCache({ ttlMs: 1_000, maxEntries: 10 }),
     });
-    const res = await client.callTool({
+    const first = await client.callTool({
       name: "hypercrawl_data",
       arguments: { url: "https://api.test/items", needle: "items" },
     });
-    const text = (res.content as { type: string; text: string }[])[0]!.text;
-    const parsed = JSON.parse(text) as { source: string; data: { items: number[] } };
-    expect(parsed.source).toBe("api-replay");
-    expect(parsed.data).toEqual({ items: [1, 2, 3] });
-    expect(replayedUrl).toBe("https://api.test/items.json");
+    const second = await client.callTool({
+      name: "hypercrawl_data",
+      arguments: { url: "https://api.test/items", needle: "items" },
+    });
+    const firstParsed = JSON.parse((first.content as { type: string; text: string }[])[0]!.text) as {
+      source: string;
+      data: { items: number[]; replayedUrl: string };
+    };
+    const secondParsed = JSON.parse((second.content as { type: string; text: string }[])[0]!.text) as {
+      cached: boolean;
+    };
+    expect(firstParsed.source).toBe("api-replay");
+    expect(firstParsed.data).toEqual({ items: [1, 2, 3], replayedUrl: "https://api.test/items.json" });
+    expect(secondParsed.cached).toBe(true);
+    expect(replayApi).toHaveBeenCalledOnce();
     expect(fetchCalled).toBe(false);
+  });
+
+  it("hypercrawl_data never caches credentialed stored templates", async () => {
+    const tenant = "t-data-replay";
+    await reg.upsertApiTemplate(tenant, {
+      domain: "private.test",
+      url_pattern: "/account",
+      type: "api",
+      version: 1,
+      generated_at: "2026-05-27T00:00:00.000Z",
+      request: {
+        url: "https://private.test/account.json",
+        method: "GET",
+        headers: { Cookie: "stored-session" },
+      },
+    });
+    const replayApi = vi.fn(async () => ({ ok: true, status: 200, data: { private: true } }));
+    const client = await connectedClient({
+      tenantId: tenant,
+      version: "1.0.0",
+      fetchHtml: async () => "unused",
+      replayApi,
+      responseCache: new ResponseCache({ ttlMs: 1_000, maxEntries: 10 }),
+    });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await client.callTool({
+        name: "hypercrawl_data",
+        arguments: { url: "https://private.test/account", needle: "private" },
+      });
+      const parsed = JSON.parse((response.content as { type: string; text: string }[])[0]!.text) as {
+        cached?: boolean;
+      };
+      expect(parsed.cached).not.toBe(true);
+    }
+    expect(replayApi).toHaveBeenCalledTimes(2);
   });
 
   it("hypercrawl_data falls through to hydration when no template is stored", async () => {

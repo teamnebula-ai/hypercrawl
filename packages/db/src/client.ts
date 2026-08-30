@@ -54,6 +54,37 @@ let _db: Db | null = null;
  */
 let _pool: Pool | null = null;
 
+export const DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS = 10_000;
+export const DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS = 30_000;
+export const DEFAULT_DATABASE_QUERY_TIMEOUT_MS = 35_000;
+
+function positiveMilliseconds(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Bound pool acquisition and SQL execution so background jobs cannot hold a worker forever. */
+export function databasePoolTimeouts(env: NodeJS.ProcessEnv = process.env): {
+  connectionTimeoutMillis: number;
+  statement_timeout: number;
+  query_timeout: number;
+} {
+  return {
+    connectionTimeoutMillis: positiveMilliseconds(
+      env.DATABASE_CONNECTION_TIMEOUT_MS,
+      DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS,
+    ),
+    statement_timeout: positiveMilliseconds(
+      env.DATABASE_STATEMENT_TIMEOUT_MS,
+      DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
+    ),
+    query_timeout: positiveMilliseconds(
+      env.DATABASE_QUERY_TIMEOUT_MS,
+      DEFAULT_DATABASE_QUERY_TIMEOUT_MS,
+    ),
+  };
+}
+
 export function getDb(): Db {
   if (_db) return _db;
   const connectionString = process.env.DATABASE_URL;
@@ -62,6 +93,7 @@ export function getDb(): Db {
   }
   _pool = new Pool({
     connectionString,
+    ...databasePoolTimeouts(process.env),
     ssl: isSupabaseConnectionString(connectionString)
       ? { rejectUnauthorized: false }
       : undefined,

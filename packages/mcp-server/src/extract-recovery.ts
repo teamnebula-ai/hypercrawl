@@ -7,6 +7,8 @@ export interface ExtractionDrift {
   score: number;
 }
 
+export const DEFAULT_EXTRACTION_DRIFT_THRESHOLD = 0.3;
+
 function selectorFields(tool: ToolDef): string[] {
   return "selectors" in tool._ghost_meta ? Object.keys(tool._ghost_meta.selectors).sort() : [];
 }
@@ -33,14 +35,23 @@ export interface RegenerateExtractorInput {
   toolName: string;
   currentResult: ExtractResult;
   threshold?: number;
-  generate: (input: { url: string; html: string }) => Promise<Template>;
-  promote: (template: Template) => Promise<void>;
+  generate: (input: { url: string; html: string; signal?: AbortSignal }) => Promise<Template>;
+  signal?: AbortSignal;
+  /** Independent page sample used to keep one poisoned snapshot from self-validating. */
+  verifyHtml?: () => Promise<string>;
+  promote: (tool: ToolDef) => Promise<void>;
 }
 
 export interface RegenerateExtractorResult {
   attempted: boolean;
   promoted: boolean;
-  reason: "below-threshold" | "no-selector-contract" | "schema-changed" | "not-improved" | "promoted";
+  reason:
+    | "below-threshold"
+    | "no-selector-contract"
+    | "schema-changed"
+    | "not-improved"
+    | "verification-failed"
+    | "promoted";
   driftScore: number;
 }
 
@@ -59,34 +70,78 @@ export async function regenerateExtractor(
   if (drift.expectedFields.length === 0) {
     return { attempted: false, promoted: false, reason: "no-selector-contract", driftScore: 0 };
   }
-  if (drift.score < (input.threshold ?? 0.3)) {
+  if (drift.score < (input.threshold ?? DEFAULT_EXTRACTION_DRIFT_THRESHOLD)) {
     return { attempted: false, promoted: false, reason: "below-threshold", driftScore: drift.score };
   }
 
-  const candidateTemplate = await input.generate({ url: input.url, html: input.html });
+  const candidateTemplate = await input.generate({
+    url: input.url,
+    html: input.html,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  input.signal?.throwIfAborted();
   const candidateTool = candidateTemplate.tools.find((tool) => tool.name === input.toolName);
   if (!candidateTool) {
     return { attempted: true, promoted: false, reason: "schema-changed", driftScore: drift.score };
   }
-  const candidateFields = new Set(selectorFields(candidateTool));
-  if (drift.expectedFields.some((field) => !candidateFields.has(field))) {
+  const candidateMeta = candidateTool._ghost_meta;
+  const currentMeta = currentTool._ghost_meta;
+  if (!("selectors" in candidateMeta) || !("selectors" in currentMeta)) {
+    return { attempted: true, promoted: false, reason: "schema-changed", driftScore: drift.score };
+  }
+  const candidateFields = new Set(Object.keys(candidateMeta.selectors));
+  if (
+    candidateMeta.type !== "extract" ||
+    currentMeta.type !== "extract" ||
+    candidateMeta.domain !== currentMeta.domain ||
+    candidateMeta.url_pattern !== currentMeta.url_pattern ||
+    candidateFields.size !== drift.expectedFields.length ||
+    drift.expectedFields.some((field) => !candidateFields.has(field))
+  ) {
     return { attempted: true, promoted: false, reason: "schema-changed", driftScore: drift.score };
   }
 
-  const candidateResult = runExtractTool(candidateTool, input.html);
-  const candidateDrift = detectExtractionDrift(candidateTool, candidateResult);
-  if (candidateDrift.score >= drift.score) {
+  const promotedTool: ToolDef = {
+    ...currentTool,
+    _ghost_meta: {
+      ...currentMeta,
+      selectors: candidateMeta.selectors,
+      version: candidateMeta.version,
+      generated_at: candidateMeta.generated_at,
+    },
+  };
+  const candidateResult = runExtractTool(promotedTool, input.html);
+  const missingOriginalFields = drift.expectedFields.filter(
+    (field) => !candidateResult.fields[field]?.length,
+  );
+  const candidateScore = missingOriginalFields.length / drift.expectedFields.length;
+  if (candidateScore >= drift.score) {
     return { attempted: true, promoted: false, reason: "not-improved", driftScore: drift.score };
   }
 
-  const promotedTemplate: Template = {
-    ...input.currentTemplate,
-    version: input.currentTemplate.version + 1,
-    updated_at: new Date().toISOString(),
-    tools: input.currentTemplate.tools.map((tool) =>
-      tool.name === input.toolName ? candidateTool : tool,
-    ),
-  };
-  await input.promote(promotedTemplate);
+  if (input.verifyHtml) {
+    input.signal?.throwIfAborted();
+    let verificationHtml: string;
+    try {
+      verificationHtml = await input.verifyHtml();
+    } catch {
+      return { attempted: true, promoted: false, reason: "verification-failed", driftScore: drift.score };
+    }
+    input.signal?.throwIfAborted();
+    const verificationCurrent = detectExtractionDrift(
+      currentTool,
+      runExtractTool(currentTool, verificationHtml),
+    );
+    const verificationCandidate = detectExtractionDrift(
+      promotedTool,
+      runExtractTool(promotedTool, verificationHtml),
+    );
+    if (verificationCandidate.score >= verificationCurrent.score) {
+      return { attempted: true, promoted: false, reason: "verification-failed", driftScore: drift.score };
+    }
+  }
+
+  input.signal?.throwIfAborted();
+  await input.promote(promotedTool);
   return { attempted: true, promoted: true, reason: "promoted", driftScore: drift.score };
 }

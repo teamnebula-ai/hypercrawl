@@ -13,6 +13,7 @@
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  fetchRenderedDocument,
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
@@ -37,6 +38,8 @@ export interface BuildServerDepsOptions {
   version: string;
   /** Override the rendered-HTML fetcher (e.g. a session-seeded one). */
   fetchHtml?: ServerDeps["fetchHtml"];
+  /** Redirect-aware override. Omit when an injected fetcher cannot report its final URL. */
+  fetchDocument?: ServerDeps["fetchDocument"];
   /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
   registry?: Registry;
   /**
@@ -153,6 +156,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     : escalatePage;
   const fetchHtml: ServerDeps["fetchHtml"] =
     injected ?? (async (u, fopts) => (await fetchPage(u, fopts)).html);
+  const fetchDocument: ServerDeps["fetchDocument"] | undefined =
+    opts.fetchDocument ?? (injected ? undefined : fetchRenderedDocument);
 
   // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
   // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
@@ -163,6 +168,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
 
   return {
     fetchHtml,
+    ...(fetchDocument ? { fetchDocument } : {}),
     fetchPage,
     registry,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled

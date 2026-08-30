@@ -99,8 +99,12 @@ import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
-import { detectExtractionDrift, regenerateExtractor } from "./extract-recovery.js";
-import { RecoveryQueue } from "./recovery-queue.js";
+import {
+  DEFAULT_EXTRACTION_DRIFT_THRESHOLD,
+  detectExtractionDrift,
+  regenerateExtractor,
+} from "./extract-recovery.js";
+import { RecoveryQueue, type RecoveryQueueStatus } from "./recovery-queue.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -113,6 +117,7 @@ export interface FetchOpts {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  signal?: AbortSignal;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -137,6 +142,11 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /** Redirect-aware browser fetch used before any persistent extractor repair. */
+  fetchDocument?: (
+    url: string,
+    opts?: FetchOpts,
+  ) => Promise<{ html: string; finalUrl: string }>;
   /**
    * Path-B capture seams: HyperCrawl's own hardened browser through a
    * residential proxy. Built by the dep builders and previously kept local to
@@ -173,7 +183,7 @@ export interface ServerDeps {
    */
   tenantId: string;
   version: string;
-  generate?: (input: { url: string; html: string }) => Promise<Template>;
+  generate?: (input: { url: string; html: string; signal?: AbortSignal }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
   /**
    * Capture / inspect stored authenticated sessions. INJECTED rather than
@@ -675,6 +685,43 @@ export function platformUrlMismatch(platform: string, url?: string): string | nu
   );
 }
 
+/** Bind a learned extractor to the host/path contract it was generated for. */
+export function extractionUrlMismatch(
+  url: string,
+  domain: string,
+  urlPattern: string,
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "hypercrawl_extract: url must be a valid HTTP(S) URL.";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "hypercrawl_extract: url must use HTTP(S).";
+  }
+  const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+  const expectedHost = domain.replace(/^www\./i, "").toLowerCase();
+  if (host !== expectedHost) {
+    return `hypercrawl_extract: url host "${host}" does not match template domain "${expectedHost}".`;
+  }
+
+  let expectedPath = urlPattern;
+  for (const prefix of [domain, expectedHost, `www.${expectedHost}`]) {
+    if (expectedPath.toLowerCase().startsWith(prefix.toLowerCase())) {
+      expectedPath = expectedPath.slice(prefix.length);
+      break;
+    }
+  }
+  if (!expectedPath.startsWith("/")) expectedPath = `/${expectedPath}`;
+  const escaped = expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matcher = new RegExp(`^${escaped.replace(/\\\{[^/{}]+\\\}/g, "[^/]+")}$`);
+  if (!matcher.test(parsed.pathname)) {
+    return `hypercrawl_extract: url path "${parsed.pathname}" does not match template pattern "${expectedPath}".`;
+  }
+  return null;
+}
+
 /**
  * Open a live page and wrap it in the backend-neutral driver.
  *
@@ -716,6 +763,49 @@ function registerForShutdown(store: BrowserSessionStore): void {
   process.once("beforeExit", () => {
     for (const s of shutdownStores) void s.closeAll();
   });
+}
+
+function scheduleSelectorRecovery(
+  queue: RecoveryQueue,
+  input: {
+    tenantId: string;
+    domain: string;
+    urlPattern: string;
+    toolName: string;
+  },
+  recover: (signal: AbortSignal) => Promise<void>,
+  retainedBytes = 0,
+): RecoveryQueueStatus {
+  const key = `${input.tenantId}\n${input.domain}\n${input.urlPattern}\n${input.toolName}`;
+  return queue.schedule(
+    key,
+    recover,
+    { group: input.tenantId, retainedBytes },
+  );
+}
+
+async function persistSelectorHeals(
+  registry: Pick<Registry, "promoteHealedSelector">,
+  input: {
+    tenantId: string;
+    domain: string;
+    urlPattern: string;
+    healed: ReturnType<typeof runExtractTool>["healed"];
+  },
+): Promise<void> {
+  try {
+    for (const [field, healed] of Object.entries(input.healed)) {
+      await registry.promoteHealedSelector(
+        input.tenantId,
+        input.domain,
+        input.urlPattern,
+        field,
+        healed,
+      );
+    }
+  } catch (error) {
+    console.error("hypercrawl_extract: selector promotion failed (non-fatal)", error);
+  }
 }
 
 export function createServer(deps: ServerDeps): McpServer {
@@ -1213,37 +1303,74 @@ export function createServer(deps: ServerDeps): McpServer {
       const templates = await deps.registry.findByDomain(deps.tenantId, domain);
       const sourceTemplate = templates.find((t) => t.tools.some((candidate) => candidate.name === tool));
       const def = sourceTemplate?.tools.find((candidate) => candidate.name === tool);
-      if (!def) {
+      if (!sourceTemplate || !def) {
         return { isError: true, content: [{ type: "text" as const, text: `Tool ${tool} not found for ${domain}.` }] };
       }
-      const html = await deps.fetchHtml(url, {
+      const mismatch = extractionUrlMismatch(url, sourceTemplate.domain, def._ghost_meta.url_pattern);
+      if (mismatch) {
+        return { isError: true, content: [{ type: "text" as const, text: mismatch }] };
+      }
+      const captureOpts = {
         ...(backend ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
-      });
+      };
+      const document = deps.fetchDocument
+        ? await deps.fetchDocument(url, captureOpts)
+        : { html: await deps.fetchHtml(url, captureOpts), finalUrl: undefined };
+      if (document.finalUrl) {
+        const finalMismatch = extractionUrlMismatch(
+          document.finalUrl,
+          sourceTemplate.domain,
+          def._ghost_meta.url_pattern,
+        );
+        if (finalMismatch) {
+          return { isError: true, content: [{ type: "text" as const, text: finalMismatch }] };
+        }
+      }
+      const html = document.html;
       const result = runExtractTool(def, html);
       let regeneration;
       if (deps.generate && sourceTemplate) {
         const drift = detectExtractionDrift(def, result);
         if (drift.expectedFields.length === 0) {
           regeneration = { attempted: false, promoted: false, reason: "no-selector-contract", driftScore: 0 };
-        } else if (drift.score < 0.3) {
+        } else if (drift.score < DEFAULT_EXTRACTION_DRIFT_THRESHOLD) {
           regeneration = { attempted: false, promoted: false, reason: "below-threshold", driftScore: drift.score };
-          if (Object.keys(result.healed).length > 0) {
+          if (document.finalUrl && Object.keys(result.healed).length > 0) {
             const tenantId = deps.tenantId;
-            const key = `${tenantId}\n${domain}\n${sourceTemplate.url_pattern}\n${tool}`;
-            recoveryQueue.schedule(key, async () => {
-              for (const [field, healed] of Object.entries(result.healed)) {
-                await deps.registry.promoteHealedSelector(
-                  tenantId, domain, def._ghost_meta.url_pattern, field, healed,
-                );
-              }
+            await persistSelectorHeals(deps.registry, {
+              tenantId,
+              domain,
+              urlPattern: def._ghost_meta.url_pattern,
+              healed: result.healed,
             });
           }
+        } else if (!document.finalUrl || !deps.fetchDocument) {
+          regeneration = {
+            attempted: false,
+            promoted: false,
+            reason: "final-url-unverified",
+            driftScore: drift.score,
+          };
         } else {
           const tenantId = deps.tenantId;
-          const key = `${tenantId}\n${domain}\n${sourceTemplate.url_pattern}\n${tool}`;
-          const status = recoveryQueue.schedule(key, async () => {
-            try {
+          if (Object.keys(result.healed).length > 0) {
+            await persistSelectorHeals(deps.registry, {
+              tenantId,
+              domain,
+              urlPattern: def._ghost_meta.url_pattern,
+              healed: result.healed,
+            });
+          }
+          const status = scheduleSelectorRecovery(
+            recoveryQueue,
+            {
+              tenantId,
+              domain,
+              urlPattern: def._ghost_meta.url_pattern,
+              toolName: tool,
+            },
+            async (signal) => {
               await regenerateExtractor({
                 url,
                 html,
@@ -1251,30 +1378,46 @@ export function createServer(deps: ServerDeps): McpServer {
                 toolName: tool,
                 currentResult: result,
                 generate: deps.generate!,
-                promote: (candidate) => deps.registry.upsert(tenantId, candidate),
+                signal,
+                verifyHtml: async () => {
+                  signal.throwIfAborted();
+                  const verification = await deps.fetchDocument!(url, { ...captureOpts, signal });
+                  signal.throwIfAborted();
+                  const verificationMismatch = extractionUrlMismatch(
+                    verification.finalUrl,
+                    sourceTemplate.domain,
+                    def._ghost_meta.url_pattern,
+                  );
+                  if (verificationMismatch) throw new Error(verificationMismatch);
+                  return verification.html;
+                },
+                promote: async (candidateTool) => {
+                  signal.throwIfAborted();
+                  const promoted = await deps.registry.promoteRegeneratedTool(
+                    tenantId,
+                    sourceTemplate.domain,
+                    sourceTemplate.url_pattern,
+                    candidateTool,
+                    { signal },
+                  );
+                  if (!promoted) throw new Error("extractor promotion lost its template");
+                },
               });
-            } finally {
-              // Apply structural heals even when the generator or its upsert
-              // fails. The current extraction already proved these selectors.
-              for (const [field, healed] of Object.entries(result.healed)) {
-                await deps.registry.promoteHealedSelector(
-                  tenantId, domain, def._ghost_meta.url_pattern, field, healed,
-                );
-              }
-            }
-          });
+            },
+            Buffer.byteLength(html),
+          );
           regeneration = { attempted: false, promoted: false, reason: status, driftScore: drift.score };
         }
       } else if (Object.keys(result.healed).length > 0) {
         const tenantId = deps.tenantId;
-        const key = `${tenantId}\n${domain}\n${sourceTemplate?.url_pattern ?? def._ghost_meta.url_pattern}\n${tool}`;
-        recoveryQueue.schedule(key, async () => {
-          for (const [field, healed] of Object.entries(result.healed)) {
-            await deps.registry.promoteHealedSelector(
-              tenantId, domain, def._ghost_meta.url_pattern, field, healed,
-            );
-          }
-        });
+        if (document.finalUrl) {
+          await persistSelectorHeals(deps.registry, {
+            tenantId,
+            domain,
+            urlPattern: def._ghost_meta.url_pattern,
+            healed: result.healed,
+          });
+        }
       }
       return {
         content: [

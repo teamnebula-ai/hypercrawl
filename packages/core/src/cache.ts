@@ -89,8 +89,10 @@ function canonicalize(value: unknown): unknown {
 
 /** Build a cache from env: HYPERCRAWL_CACHE_TTL_MS, HYPERCRAWL_CACHE_MAX_ENTRIES. */
 export function cacheFromEnv(env: NodeJS.ProcessEnv = process.env): ResponseCache {
+  const ttlRaw = Number(env.HYPERCRAWL_CACHE_TTL_MS ?? 0);
+  const maxRaw = Number(env.HYPERCRAWL_CACHE_MAX_ENTRIES ?? 200);
   return new ResponseCache({
-    ttlMs: Number(env.HYPERCRAWL_CACHE_TTL_MS ?? 0),
-    maxEntries: Number(env.HYPERCRAWL_CACHE_MAX_ENTRIES ?? 200),
+    ttlMs: Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : 0,
+    maxEntries: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 200,
   });
 }

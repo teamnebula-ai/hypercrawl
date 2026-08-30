@@ -75,6 +75,9 @@ there is no element target and no horizontal axis.
 | `HYPERCRAWL_BLOCK_RESOURCES` | *(empty)* | Comma-separated resource types to abort (`image,font,media,stylesheet`). Playwright only. Do not block `stylesheet` when you need a screenshot |
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |
 | `HYPERCRAWL_CB_RESET_MS` | 60000 | How long a tripped proxy stays skipped |
+| `DATABASE_CONNECTION_TIMEOUT_MS` | 10000 | Maximum wait for a service-pool connection |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | 30000 | PostgreSQL limit for one service-role SQL statement |
+| `DATABASE_QUERY_TIMEOUT_MS` | 35000 | Client-side limit for one service-role query |
 
 ## Cookie Collector extension
 The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chrome on demand. Load it once:

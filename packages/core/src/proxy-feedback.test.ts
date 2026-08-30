@@ -100,4 +100,83 @@ describe("withContextPage proxy feedback loop", () => {
     ).rejects.toThrow();
     expect(proxies[3]).toBeUndefined();
   });
+
+  it("closes a context acquired after the caller already aborted", async () => {
+    const controller = new AbortController();
+    const close = vi.fn().mockResolvedValue(undefined);
+    let releaseContext!: () => void;
+    const contextReady = new Promise<void>((resolve) => { releaseContext = resolve; });
+    const context = {
+      newPage: vi.fn().mockResolvedValue({
+        goto: vi.fn().mockResolvedValue(undefined),
+        content: vi.fn().mockResolvedValue("<html>late</html>"),
+        waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      }),
+      addInitScript: vi.fn().mockResolvedValue(undefined),
+      close,
+    };
+    const browser = {
+      newContext: vi.fn(async () => {
+        await contextReady;
+        return context;
+      }),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+
+    const pending = fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    });
+    controller.abort(new Error("caller stopped"));
+    releaseContext();
+
+    await expect(pending).rejects.toThrow("caller stopped");
+    expect(close).toHaveBeenCalled();
+    expect(context.newPage).not.toHaveBeenCalled();
+  });
+
+  it("does not penalize a healthy proxy when the caller aborts", async () => {
+    for (let i = 0; i < 3; i += 1) {
+      const controller = new AbortController();
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      const page = {
+        goto: vi.fn(async () => {
+          markStarted();
+          await new Promise<never>((_resolve, reject) => {
+            controller.signal.addEventListener(
+              "abort",
+              () => reject(controller.signal.reason),
+              { once: true },
+            );
+          });
+        }),
+        content: vi.fn().mockResolvedValue(""),
+        waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      };
+      const browser = {
+        newContext: vi.fn().mockResolvedValue({
+          newPage: vi.fn().mockResolvedValue(page),
+          addInitScript: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+        }),
+        newPage: vi.fn(),
+        close: vi.fn(),
+      } as unknown as Browser;
+      const pending = fetchRenderedHtml("https://example.com", {
+        browser,
+        solveChallenge: false,
+        signal: controller.signal,
+      });
+      await started;
+      controller.abort(new Error("caller stopped"));
+      await expect(pending).rejects.toThrow("caller stopped");
+    }
+
+    const { browser, proxies } = fakeBrowser("<html><h1>still healthy</h1></html>");
+    await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
+    expect(proxies).toEqual([{ server: "http://a:1" }]);
+  });
 });

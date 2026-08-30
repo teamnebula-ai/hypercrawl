@@ -35,15 +35,21 @@ export interface RestFacadeDeps {
   /** Remove an account from the pool. Returns rows deleted (0 = not found). */
   deleteAccount?: (platform: string, label: string) => Promise<number>;
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string }) => Promise<unknown>;
+  search: (
+    query: string,
+    opts: { provider?: string; signal?: AbortSignal },
+  ) => Promise<unknown>;
   acquire: (
     url: string,
     opts: { intent?: "markdown" | "data"; needle?: string },
   ) => Promise<unknown>;
-  /** Resolve and enforce the public-network egress policy for analyze sources. */
-  validateSourceUrl?: (url: string) => Promise<boolean>;
-  /** Follow and validate redirect destinations, returning the terminal public URL. */
-  resolveSourceUrl?: (url: string) => Promise<string | null>;
+  /** DNS-pinned acquisition used by /v1/analyze for caller-controlled URLs. */
+  acquirePublicSource?: (
+    url: string,
+    opts: { needle: string; signal?: AbortSignal },
+  ) => Promise<{ url: string; result: unknown }>;
+  /** Process-wide permit shared by source validation and acquisition work. */
+  withAnalyzePermit?: <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -71,6 +77,8 @@ export interface RestRequest {
   path: string;
   headers: Record<string, string | undefined>;
   body: unknown;
+  /** Aborts queued and in-flight work when the HTTP client disconnects. */
+  signal?: AbortSignal;
   /** Peer address (req.socket.remoteAddress); gates the authDisabled bypass. */
   remoteAddress?: string;
 }
@@ -79,6 +87,8 @@ export interface RestResponse {
   status: number;
   json: unknown;
 }
+
+class AnalyzeCapacityError extends Error {}
 
 const ok = (json: unknown): RestResponse => ({ status: 200, json });
 const fail = (status: number, message: string): RestResponse => ({ status, json: { error: message } });
@@ -170,11 +180,13 @@ async function mapWithConcurrency<T, U>(
   values: readonly T[],
   limit: number,
   mapper: (value: T) => Promise<U>,
+  signal?: AbortSignal,
 ): Promise<U[]> {
   const output = new Array<U>(values.length);
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < values.length) {
+      if (signal?.aborted) throw signal.reason ?? new Error("request aborted");
       const index = next++;
       output[index] = await mapper(values[index]!);
     }
@@ -182,6 +194,80 @@ async function mapWithConcurrency<T, U>(
   await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
   return output;
 }
+
+class AsyncSemaphore {
+  private active = 0;
+  private readonly waiters: Array<{ grant: () => void; reject: (error: unknown) => void }> = [];
+
+  constructor(
+    private readonly limit: number,
+    private readonly maxWaiters: number,
+    private readonly queueTimeoutMs: number,
+  ) {}
+
+  async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw signal.reason ?? new Error("request aborted");
+    await new Promise<void>((resolve, reject) => {
+      if (this.active < this.limit) {
+        this.active += 1;
+        resolve();
+      } else {
+        if (this.waiters.length >= this.maxWaiters) {
+          throw new AnalyzeCapacityError("analyze capacity exhausted");
+        }
+        let timer: ReturnType<typeof setTimeout>;
+        const onAbort = () => {
+          const index = this.waiters.indexOf(waiter);
+          if (index >= 0) this.waiters.splice(index, 1);
+          clearTimeout(timer);
+          reject(signal?.reason ?? new Error("request aborted"));
+        };
+        const waiter = {
+          grant: () => {
+            signal?.removeEventListener("abort", onAbort);
+            clearTimeout(timer);
+            resolve();
+          },
+          reject,
+        };
+        timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          const index = this.waiters.indexOf(waiter);
+          if (index >= 0) this.waiters.splice(index, 1);
+          reject(new AnalyzeCapacityError("analyze queue deadline exceeded"));
+        }, this.queueTimeoutMs);
+        timer.unref?.();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        this.waiters.push(waiter);
+      }
+    });
+    try {
+      return await task();
+    } finally {
+      const next = this.waiters.shift();
+      if (next) next.grant();
+      else this.active -= 1;
+    }
+  }
+}
+
+export const ANALYZE_CONCURRENCY = 3;
+export const ANALYZE_DEFAULT_MAX_RESULTS = 5;
+export const ANALYZE_MAX_RESULTS = 10;
+export const ANALYZE_MAX_RESULT_BYTES = 5_000_000;
+export const ANALYZE_MAX_PROMPT_CHARS = 4_096;
+export const ANALYZE_MAX_WAITERS = 100;
+export const ANALYZE_QUEUE_TIMEOUT_MS = 10_000;
+
+const analyzeWork = new AsyncSemaphore(
+  ANALYZE_CONCURRENCY,
+  ANALYZE_MAX_WAITERS,
+  ANALYZE_QUEUE_TIMEOUT_MS,
+);
+
+type AnalyzeItem =
+  | { url: string; ok: true; result: unknown }
+  | { url: string; ok: false; error: string };
 
 /** Pure request handler — routing, auth, validation, dispatch. */
 export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promise<RestResponse> {
@@ -301,7 +387,10 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const query = (req.body as { query?: unknown })?.query;
     if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
     const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+    return ok(await run(() => deps.search(query, {
+      ...(provider ? { provider } : {}),
+      ...(req.signal ? { signal: req.signal } : {}),
+    })));
   }
 
   if (method === "POST" && path === "/v1/analyze") {
@@ -314,6 +403,9 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof body.prompt !== "string" || body.prompt.trim().length === 0) {
       return fail(400, "body requires a 'prompt' string");
     }
+    if (body.prompt.length > ANALYZE_MAX_PROMPT_CHARS) {
+      return fail(400, `'prompt' must be at most ${ANALYZE_MAX_PROMPT_CHARS} characters`);
+    }
     if (body.sources !== undefined && !Array.isArray(body.sources)) {
       return fail(400, "'sources' must be an array of HTTP(S) URLs");
     }
@@ -321,16 +413,20 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (format !== "json" && format !== "markdown" && format !== "table") {
       return fail(400, "'format' must be json, markdown, or table");
     }
-    const maxResults = body.maxResults ?? 5;
+    const maxResults = body.maxResults ?? ANALYZE_DEFAULT_MAX_RESULTS;
     if (
       typeof maxResults !== "number" ||
       !Number.isInteger(maxResults) ||
       maxResults < 1 ||
-      maxResults > 10
+      maxResults > ANALYZE_MAX_RESULTS
     ) {
-      return fail(400, "'maxResults' must be an integer from 1 to 10");
+      return fail(400, `'maxResults' must be an integer from 1 to ${ANALYZE_MAX_RESULTS}`);
+    }
+    if (typeof deps.acquirePublicSource !== "function") {
+      return fail(503, "safe source acquisition unavailable");
     }
 
+    const withPermit = deps.withAnalyzePermit ?? ((task, signal) => analyzeWork.run(task, signal));
     let candidates: string[];
     if (Array.isArray(body.sources) && body.sources.length > 0) {
       candidates = body.sources.map(httpUrl).filter((url): url is string => url !== null);
@@ -338,39 +434,63 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
         return fail(400, "every source must be an HTTP(S) URL");
       }
     } else {
-      const searchResponse = await run(() => deps.search(body.prompt as string, {}));
+      const searchResponse = await withPermit(
+        () => run(() => deps.search(body.prompt as string, {
+          ...(req.signal ? { signal: req.signal } : {}),
+        })),
+        req.signal,
+      );
       candidates = searchResultUrls(searchResponse);
     }
 
     const selected = [...new Set(candidates)].slice(0, maxResults);
     if (selected.length === 0) return fail(404, "no sources found for prompt");
 
-    let acquireSources = selected;
-    if (deps.resolveSourceUrl) {
-      const resolved = await Promise.all(selected.map((url) => deps.resolveSourceUrl!(url)));
-      if (resolved.some((url) => url === null)) {
-        return fail(400, "every source and redirect must resolve to a public HTTP(S) address");
+    let retainedResultBytes = 0;
+    const items = await mapWithConcurrency(selected, ANALYZE_CONCURRENCY, async (url): Promise<AnalyzeItem> => {
+      try {
+        if (req.signal?.aborted) throw req.signal.reason ?? new Error("request aborted");
+        const acquired = await withPermit(() =>
+          run(() => deps.acquirePublicSource!(url, {
+            needle: body.prompt as string,
+            ...(req.signal ? { signal: req.signal } : {}),
+          })),
+          req.signal,
+        );
+        const serialized = JSON.stringify(acquired.result);
+        const resultBytes = Buffer.byteLength(serialized ?? "null");
+        if (
+          resultBytes > ANALYZE_MAX_RESULT_BYTES ||
+          retainedResultBytes + resultBytes > ANALYZE_MAX_RESULT_BYTES
+        ) {
+          throw new Error("analyze result byte budget exceeded");
+        }
+        retainedResultBytes += resultBytes;
+        return { url: acquired.url, ok: true, result: acquired.result };
+      } catch (error) {
+        console.error("rest-facade: analyze source failed", error);
+        return { url, ok: false, error: "source acquisition failed" };
       }
-      acquireSources = resolved as string[];
-    } else if (deps.validateSourceUrl) {
-      const allowed = await Promise.all(selected.map((url) => deps.validateSourceUrl!(url)));
-      if (allowed.some((value) => !value)) {
-        return fail(400, "every source must resolve to a public HTTP(S) address");
-      }
+    }, req.signal);
+
+    const successes = items.filter((item): item is Extract<AnalyzeItem, { ok: true }> => item.ok);
+    const failures = items.filter((item): item is Extract<AnalyzeItem, { ok: false }> => !item.ok);
+    if (successes.length === 0) {
+      return {
+        status: 502,
+        json: { error: "all source acquisitions failed", failures },
+      };
     }
-    const items = await mapWithConcurrency(acquireSources, 3, async (url) => {
-      const result = await run(() =>
-        deps.acquire(url, { intent: "data", needle: body.prompt as string }),
-      );
-      return { url, result };
-    });
 
     return ok({
       prompt: body.prompt,
       format,
       sourcesChecked: items.length,
-      sources: acquireSources,
-      output: renderAnalyzeOutput(format, items),
+      sourcesSucceeded: successes.length,
+      sourcesFailed: failures.length,
+      sources: items.map((item) => item.url),
+      failures,
+      output: renderAnalyzeOutput(format, successes),
     });
   }
 
@@ -412,11 +532,16 @@ export function createRestFacade(
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false; // guards against acting twice after a 413 / stream error
+    const requestAbort = new AbortController();
+    const abort = () => requestAbort.abort(new Error("client disconnected"));
 
     // A stream error (aborted/reset connection) must not leak the socket.
     req.on("error", () => {
       done = true;
+      abort();
     });
+    req.once("aborted", abort);
+    res.once?.("close", abort);
 
     req.on("data", (c: Buffer) => {
       if (done) return;
@@ -454,6 +579,7 @@ export function createRestFacade(
               path,
               headers: req.headers as Record<string, string | undefined>,
               body,
+              signal: requestAbort.signal,
               ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
             },
             deps,
