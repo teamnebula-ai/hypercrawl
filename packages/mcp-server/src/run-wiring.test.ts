@@ -26,7 +26,7 @@ describe("buildRunSeams", () => {
         list: async () => [],
       },
       webhookStore: {
-        create: async (_tenantId: string, input: { event: string; url: string }) => ({
+        createValidated: async (_tenantId: string, input: { event: string; url: string }) => ({
           id: "webhook-1",
           event: input.event,
           url: input.url,

@@ -9,7 +9,7 @@
 --
 --   1. Roles     hypercrawl_service (BYPASSRLS) + hypercrawl_app (RLS-bound)
 --   2. Grants    privileges on existing + future tables / sequences
---   3. Helper    current_tenant_id() reads app.current_tenant_id session var
+--   3. Helper    hypercrawl.current_tenant_id() reads app.current_tenant_id session var
 --   4. Revokes   column-level: sessions.storage_state_encrypted, api_keys.key_hash
 --
 -- The ENABLE RLS statements and CREATE POLICY statements live in the Drizzle
@@ -21,8 +21,9 @@
 --   - This script owns role DDL (roles are cluster-level, not schema-level)
 --     plus the GUC helper and column REVOKEs Drizzle can't express.
 --
--- ORDER: run the generated migration FIRST (creates the tables), then this
--- script (the REVOKEs below target columns that must already exist).
+-- ORDER: run this script, then migrations, then this script again. Policies
+-- need the roles on the first pass; grants and column revokes need the tables
+-- on the second pass.
 -- =============================================================================
 
 
@@ -53,6 +54,16 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_app') THEN
     CREATE ROLE hypercrawl_app NOLOGIN NOINHERIT;
   END IF;
+END $$;
+
+-- The login running this bootstrap is also the runtime login for external
+-- databases. Grant explicit membership so its pools can SET ROLE to the
+-- BYPASSRLS worker boundary and the RLS-constrained request boundary.
+DO $$ BEGIN
+  EXECUTE format(
+    'GRANT hypercrawl_service, hypercrawl_app TO %I',
+    session_user
+  );
 END $$;
 
 
@@ -97,17 +108,15 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA hypercrawl
 -- (treated as false in WHERE clauses), so hypercrawl_app sees zero rows when no
 -- tenant context is active. Fail-closed, not fail-open.
 
-CREATE OR REPLACE FUNCTION current_tenant_id()
+CREATE OR REPLACE FUNCTION hypercrawl.current_tenant_id()
   RETURNS text
   LANGUAGE sql
   STABLE
-  SECURITY DEFINER
-  SET search_path = hypercrawl
 AS $$
   SELECT NULLIF(current_setting('app.current_tenant_id', true), '')
 $$;
 
-GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_app;
+GRANT EXECUTE ON FUNCTION hypercrawl.current_tenant_id() TO hypercrawl_service, hypercrawl_app;
 
 
 -- =============================================================================
@@ -130,7 +139,7 @@ GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_
 -- fn_grant_select_except() rebuilds the column grant idempotently, so this is
 -- safe to re-run and resilient to columns being added to these tables later.
 
-CREATE OR REPLACE FUNCTION fn_grant_select_except(
+CREATE OR REPLACE FUNCTION hypercrawl.fn_grant_select_except(
   p_table  text,
   p_except text
 ) RETURNS void
@@ -148,7 +157,7 @@ BEGIN
   END IF;
 
   -- Drop the table-wide SELECT so the column grant becomes authoritative.
-  EXECUTE format('REVOKE SELECT ON %I FROM hypercrawl_app', p_table);
+  EXECUTE format('REVOKE SELECT ON hypercrawl.%I FROM hypercrawl_app', p_table);
 
   -- 'hypercrawl', NOT 'public'. This lookup was missed when the tables moved
   -- schema, and the consequence was silent and total: the REVOKE above still
@@ -163,19 +172,22 @@ BEGIN
      AND column_name <> p_except;
 
   IF col_list IS NOT NULL THEN
-    EXECUTE format('GRANT SELECT (%s) ON %I TO hypercrawl_app', col_list, p_table);
+    EXECUTE format('GRANT SELECT (%s) ON hypercrawl.%I TO hypercrawl_app', col_list, p_table);
   END IF;
 END;
 $$;
 
 -- sessions.storage_state_encrypted (AES ciphertext — service role only)
-SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
+SELECT hypercrawl.fn_grant_select_except('sessions', 'storage_state_encrypted');
 
 -- api_keys.key_hash (sha256 of the raw key — service role only)
-SELECT fn_grant_select_except('api_keys', 'key_hash');
+SELECT hypercrawl.fn_grant_select_except('api_keys', 'key_hash');
 
 -- platform_accounts.storage_state_encrypted (AES ciphertext — service role only)
-SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
+SELECT hypercrawl.fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
+
+-- webhooks.secret signs outbound deliveries and is never request-readable.
+SELECT hypercrawl.fn_grant_select_except('webhooks', 'secret');
 
 
 -- =============================================================================

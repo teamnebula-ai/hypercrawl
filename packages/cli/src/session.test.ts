@@ -108,7 +108,11 @@ describe.skipIf(!RUN)("authSave", () => {
         { name: "JSESSIONID", value: "j", domain: ".linkedin.com", path: "/" },
       ];
     };
-    const result = await authSave({ HYPERCRAWL_TENANT_ID: tenant }, "linkedin.com", { pullCookies });
+    const result = await authSave(
+      { HYPERCRAWL_TENANT_ID: "wrong" },
+      "linkedin.com",
+      { pullCookies, tenantId: tenant },
+    );
     expect(result.domain).toBe("linkedin.com");
     expect(result.cookieCount).toBe(2);
 
@@ -135,7 +139,10 @@ describe.skipIf(!RUN)("authList", () => {
         { name: "b", value: "2", domain: "x.com", path: "/" },
       ],
     });
-    const out = await authList({ HYPERCRAWL_TENANT_ID: tenant });
+    const out = await authList(
+      { HYPERCRAWL_TENANT_ID: "wrong" },
+      { tenantId: tenant },
+    );
     expect(out).toHaveLength(1);
     expect(out[0]!.domain).toBe("x.com");
     expect(out[0]!.cookieCount).toBe(2);

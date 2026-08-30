@@ -6,7 +6,9 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { RunHandlerError } from "@hypercrawl/registry";
 import { buildRunHandlers } from "./run-handlers.js";
+import { currentTenant } from "./tenant-context.js";
 
 describe("buildRunHandlers", () => {
   it("crawl fetches a URL and lands one markdown item", async () => {
@@ -16,12 +18,40 @@ describe("buildRunHandlers", () => {
         throw new Error("unused");
       },
     });
-    const result = await handlers.crawl!({ url: "https://x.test/" }, { tenantId: "t", runId: "r" });
+    const result = await handlers.crawl!(
+      { url: "https://x.test/" },
+      { tenantId: "t", runId: "r" },
+    );
     expect(result.items).toHaveLength(1);
     const item = result.items[0] as { url: string; markdown: string };
     expect(item.url).toBe("https://x.test/");
     expect(item.markdown).toContain("Hello");
     expect(item.markdown).toContain("World");
+  });
+
+  it("runs background crawl and acquire dependencies in the queued tenant context", async () => {
+    const seen: Array<string | undefined> = [];
+    const handlers = buildRunHandlers({
+      fetchHtml: async () => {
+        seen.push(currentTenant());
+        return "<p>ok</p>";
+      },
+      runAcquire: async () => {
+        seen.push(currentTenant());
+        return { data: [], blocked: false, costUsd: 0 };
+      },
+    });
+
+    await handlers.crawl!(
+      { url: "https://x.test/" },
+      { tenantId: "tenant-a", runId: "r1" },
+    );
+    await handlers.acquire!(
+      { url: "https://x.test/" },
+      { tenantId: "tenant-b", runId: "r2" },
+    );
+
+    expect(seen).toEqual(["tenant-a", "tenant-b"]);
   });
 
   it("acquire lands each structured record as an item with the run's cost", async () => {
@@ -37,7 +67,10 @@ describe("buildRunHandlers", () => {
         attempts: [],
       }),
     });
-    const result = await handlers.acquire!({ url: "https://x/" }, { tenantId: "t", runId: "r" });
+    const result = await handlers.acquire!(
+      { url: "https://x/" },
+      { tenantId: "t", runId: "r" },
+    );
     expect(result.items).toEqual([{ a: 1 }, { a: 2 }]);
     expect(result.costUsd).toBeCloseTo(0.03);
   });
@@ -55,7 +88,10 @@ describe("buildRunHandlers", () => {
         attempts: [],
       }),
     });
-    const result = await handlers.acquire!({ url: "https://x/" }, { tenantId: "t", runId: "r" });
+    const result = await handlers.acquire!(
+      { url: "https://x/" },
+      { tenantId: "t", runId: "r" },
+    );
     expect(result.items).toEqual([{ only: true }]);
   });
 
@@ -72,9 +108,15 @@ describe("buildRunHandlers", () => {
         attempts: [],
       }),
     });
-    await expect(
-      handlers.acquire!({ url: "https://x/" }, { tenantId: "t", runId: "r" })
-    ).rejects.toThrow(/authwall/);
+    const failure = await handlers.acquire!(
+      { url: "https://x/" },
+      { tenantId: "t", runId: "r" },
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RunHandlerError);
+    expect(failure).toMatchObject({
+      message: expect.stringMatching(/authwall/),
+      costUsd: 0.1,
+    });
   });
 
   it("crawl requires a url in its input", async () => {
@@ -85,7 +127,7 @@ describe("buildRunHandlers", () => {
       },
     });
     await expect(
-      handlers.crawl!({}, { tenantId: "t", runId: "r" })
+      handlers.crawl!({}, { tenantId: "t", runId: "r" }),
     ).rejects.toThrow(/url/i);
   });
 });

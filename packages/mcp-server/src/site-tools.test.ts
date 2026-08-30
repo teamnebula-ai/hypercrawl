@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerSiteTools } from "./site-tools.js";
+import { currentTenant, runWithTenant } from "./tenant-context.js";
 
 const SITE: Record<string, string> = {
   "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
@@ -37,16 +38,22 @@ interface FakeSnapshotOpts {
 function fakeSnapshots(opts: FakeSnapshotOpts = {}) {
   const savedCalls: import("./site-tools.js").CrawlSnapshotLike[] = [];
   const loads: string[] = [];
+  const loadTenants: string[] = [];
+  const saveTenants: string[] = [];
   return {
     savedCalls,
     loads,
+    loadTenants,
+    saveTenants,
     seam: {
-      load: async (_t: string, stream: string) => {
+      load: async (tenantId: string, stream: string) => {
+        loadTenants.push(tenantId);
         loads.push(stream);
         if (opts.loadError) throw new Error(opts.loadError);
         return opts.baseline ?? null;
       },
-      save: async (_t: string, snap: import("./site-tools.js").CrawlSnapshotLike) => {
+      save: async (tenantId: string, snap: import("./site-tools.js").CrawlSnapshotLike) => {
+        saveTenants.push(tenantId);
         if (opts.saveError) throw new Error(opts.saveError);
         savedCalls.push(snap);
       },
@@ -429,6 +436,39 @@ describe("site tools", () => {
   });
 
   describe("stateful change tracking (track/trackAs)", () => {
+    it("keeps concurrent request tenants separate for snapshot loads and saves", async () => {
+      const fake = fakeSnapshots();
+      const server = new McpServer({ name: "t", version: "0" });
+      registerSiteTools(server, {
+        fetchHtml: async (url) => SITE[url] ?? "",
+        registry: { recordRequest: async () => undefined },
+        tenantId: () => currentTenant() ?? "default",
+        snapshots: fake.seam,
+      });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const c = new Client({ name: "c", version: "0" });
+      await Promise.all([server.connect(a), c.connect(b)]);
+
+      await Promise.all(
+        ["tenant-a", "tenant-b"].map((tenantId) =>
+          runWithTenant(tenantId, () =>
+            c.callTool({
+              name: "hypercrawl_crawl_site",
+              arguments: {
+                url: "https://x.test/",
+                maxPages: 1,
+                track: true,
+                trackAs: tenantId,
+              },
+            }),
+          ),
+        ),
+      );
+
+      expect(fake.loadTenants.sort()).toEqual(["tenant-a", "tenant-b"]);
+      expect(fake.saveTenants.sort()).toEqual(["tenant-a", "tenant-b"]);
+    });
+
     it("first run: all pages new, empty removed, snapshot saved under the default stream key", async () => {
       const fake = fakeSnapshots();
       const c = await connectTracked(fake.seam);

@@ -155,18 +155,40 @@ modes:
   for the database and schema. The peer-authenticated `hypercrawl` login has no
   superuser, role-management, database-creation, or BYPASSRLS rights. Service
   connections assume `hypercrawl_service` for global workers. Request
-  transactions switch to `hypercrawl_app`. The installer grants owner
-  membership for migrations and revokes it before systemd starts the service.
-  Local peer auth needs no password.
-- **External.** Set instance metadata `HYPERCRAWL_DATABASE_URL` to a Neon or
-  Cloud SQL connection string. Startup uses that database and skips local
-  Postgres provisioning.
+  transactions switch to `hypercrawl_app`. The local Postgres administrator
+  runs migrations. The runtime login receives the service and app roles, with
+  no membership in `hypercrawl_owner`. Local peer auth needs no password.
+- **External.** Set `HYPERCRAWL_DATABASE_URL` to a least-privileged runtime
+  login. Put the administrator connection in the root-only
+  `/run/hypercrawl/database-admin-url` file before startup, or export it as the
+  one-shot `HYPERCRAWL_DATABASE_ADMIN_URL` process variable. Startup uses the admin connection to create the
+  `hypercrawl_service` and `hypercrawl_app` roles, grant them to the runtime
+  login, and apply migrations. The systemd service receives the runtime URL.
+  The admin login must be able to create roles, including the BYPASSRLS service
+  role. Startup exits before service installation when the admin lacks that
+  authority.
 
   ```bash
   gcloud compute instances add-metadata hypercrawl-vm --zone <zone> \
-    --metadata HYPERCRAWL_DATABASE_URL='postgresql://user:pass@host/db?sslmode=require'
+    --metadata HYPERCRAWL_DATABASE_URL='postgresql://runtime:pass@host/db?sslmode=require',HYPERCRAWL_BOOTSTRAP_FIREBASE_UID='<firebase-uid>'
+  sudo install -d -m 0700 /run/hypercrawl
+  sudo install -m 0600 /path/to/database-admin-url /run/hypercrawl/database-admin-url
   # then re-run startup (recreate the VM) or run the provision + migrate steps by hand.
   ```
+
+For both modes, startup fetches one commit into the root-owned bare mirror at
+`/var/lib/hypercrawl/migration-source.git`. Set `HYPERCRAWL_RELEASE_COMMIT` to a
+full commit ID to pin a release. Without a pin, startup resolves the remote
+`HEAD` once and uses that ID for the service checkout and migration archive. It
+rejects service-owned changes before installation. The migration release uses
+`npm ci --ignore-scripts`; the runtime account does not execute migration code
+or receive the administrator URL.
+
+Private SSH repositories need read-only Git credentials for root and the
+`hypercrawl` user because each identity fetches the pinned commit. Store each
+private key in that identity's `.ssh` directory with mode `0600`. An HTTPS
+`REPO_URL` with a fine-grained read token also serves both fetches; keep it out
+of metadata logs.
 
 The installer writes database URLs to `/etc/hypercrawl/hypercrawl.env` with mode
 `0600`; the systemd unit reads that file before dropping to the service user.
@@ -174,12 +196,16 @@ The unit file and startup logs never contain an external database password.
 `HYPERCRAWL_RUN_WORKERS=1` starts the executor, scheduler, and webhook delivery
 loops in the hosted process.
 
-The startup script is idempotent. Re-run it to provision an existing VM, apply
-migrations, refresh role ownership, rewrite the private environment file, and
-restart the service:
+Startup enrolls `HYPERCRAWL_BOOTSTRAP_FIREBASE_UID` into the `local` tenant.
+HTTP MCP authentication resolves each Firebase UID through
+`users.active_tenant_id` and returns 403 for users without an enrollment.
+
+The startup script supports reruns. It stops the existing worker before package
+or schema changes, applies migrations, rewrites the private environment file,
+and restarts the service:
 
 ```bash
-sudo bash ~hypercrawl/hypercrawl/deploy/gcp/vm-startup.sh
+sudo google_metadata_script_runner startup
 ```
 
 The migrate step is idempotent (drizzle tracks applied migrations; the RLS
@@ -189,20 +215,18 @@ new migration.
 ## Update the deployed code
 
 ```bash
-# on the VM, as the hypercrawl user:
-cd ~/hypercrawl
-git fetch && git reset --hard origin/main   # robust vs a diverged working tree
-npm install                                  # REQUIRED when deps/lockfile changed
-npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
-                                             #   else scraping fails with "Executable doesn't exist"
-sudo bash deploy/gcp/vm-startup.sh             # applies migrations and refreshes the unit
-sudo systemctl restart hypercrawl.service
-# verify (service cold-starts via xvfb-run+tsx; poll for about 30 seconds):
-curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 401)
+# From a trusted checkout, choose the reviewed commit.
+release_commit="$(git rev-parse HEAD)"
+gcloud compute instances add-metadata <vm-name> --zone <zone> \
+  --metadata HYPERCRAWL_RELEASE_COMMIT="${release_commit}"
+gcloud compute ssh <vm-name> --zone <zone> \
+  --command 'sudo google_metadata_script_runner startup'
+
+# After startup, verify the loopback service.
+gcloud compute ssh <vm-name> --zone <zone> \
+  --command 'curl -sS http://127.0.0.1:9967/health'
 ```
 
-Skipping `npm install` leaves the running service on stale dependencies; skipping
-`npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
-so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime even though `/health` is 200.
-Skipping `db-migrate.sh` after a schema change leaves the service running against an
-out-of-date database (a new run-primitive table missing, etc.).
+The startup runner checks out the pinned commit, runs `npm ci`, installs the
+Playwright browser, applies migrations, and restarts the service. It exits on a
+dirty source checkout or a commit mismatch.

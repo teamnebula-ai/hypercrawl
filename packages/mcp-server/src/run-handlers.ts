@@ -13,13 +13,20 @@
  */
 
 import { htmlToMarkdown } from "@hypercrawl/core";
-import type { RunHandler } from "@hypercrawl/registry";
+import { RunHandlerError, type RunHandler } from "@hypercrawl/registry";
+import { runWithTenant } from "./tenant-context.js";
 
 export interface RunHandlerDeps {
   fetchHtml: (url: string, opts?: { waitUntil?: string }) => Promise<string>;
   runAcquire: (
-    url: string
-  ) => Promise<{ data?: unknown; markdown?: string; blocked: boolean; reason?: string; costUsd: number }>;
+    url: string,
+  ) => Promise<{
+    data?: unknown;
+    markdown?: string;
+    blocked: boolean;
+    reason?: string;
+    costUsd: number;
+  }>;
 }
 
 function requireUrl(input: unknown): string {
@@ -30,34 +37,43 @@ function requireUrl(input: unknown): string {
   return url;
 }
 
-export function buildRunHandlers(deps: RunHandlerDeps): Record<string, RunHandler> {
-  const crawl: RunHandler = async (input) => {
-    const url = requireUrl(input);
-    const format = (input as { format?: string }).format;
-    const html = await deps.fetchHtml(url);
-    const item =
-      format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
-    return { items: [item] };
-  };
+export function buildRunHandlers(
+  deps: RunHandlerDeps,
+): Record<string, RunHandler> {
+  const crawl: RunHandler = async (input, ctx) =>
+    runWithTenant(ctx.tenantId, async () => {
+      const url = requireUrl(input);
+      const format = (input as { format?: string }).format;
+      const html = await deps.fetchHtml(url);
+      const item =
+        format === "html"
+          ? { url, html }
+          : { url, markdown: htmlToMarkdown(html) };
+      return { items: [item] };
+    });
 
-  const acquire: RunHandler = async (input) => {
-    const url = requireUrl(input);
-    const outcome = await deps.runAcquire(url);
-    if (outcome.blocked) {
-      throw new Error(`acquire blocked for ${url}: ${outcome.reason ?? "unknown reason"}`);
-    }
-    let items: unknown[];
-    if (Array.isArray(outcome.data)) {
-      items = outcome.data;
-    } else if (outcome.data !== undefined && outcome.data !== null) {
-      items = [outcome.data];
-    } else if (outcome.markdown) {
-      items = [{ url, markdown: outcome.markdown }];
-    } else {
-      items = [];
-    }
-    return { items, costUsd: outcome.costUsd };
-  };
+  const acquire: RunHandler = async (input, ctx) =>
+    runWithTenant(ctx.tenantId, async () => {
+      const url = requireUrl(input);
+      const outcome = await deps.runAcquire(url);
+      if (outcome.blocked) {
+        throw new RunHandlerError(
+          `acquire blocked for ${url}: ${outcome.reason ?? "unknown reason"}`,
+          outcome.costUsd,
+        );
+      }
+      let items: unknown[];
+      if (Array.isArray(outcome.data)) {
+        items = outcome.data;
+      } else if (outcome.data !== undefined && outcome.data !== null) {
+        items = [outcome.data];
+      } else if (outcome.markdown) {
+        items = [{ url, markdown: outcome.markdown }];
+      } else {
+        items = [];
+      }
+      return { items, costUsd: outcome.costUsd };
+    });
 
   return { crawl, acquire };
 }

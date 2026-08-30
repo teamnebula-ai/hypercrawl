@@ -13,6 +13,53 @@ import { isIP } from "node:net";
 
 export class UnsafeWebhookUrlError extends Error {}
 
+export interface ResolvedWebhookAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+export interface ResolvedWebhookTarget {
+  hostname: string;
+  addresses: ResolvedWebhookAddress[];
+}
+
+declare const validatedWebhookUrlBrand: unique symbol;
+export type ValidatedWebhookUrl = string & {
+  readonly [validatedWebhookUrlBrand]: true;
+};
+
+export type WebhookResolver = (hostname: string) => Promise<ResolvedWebhookAddress[]>;
+
+const DEFAULT_DNS_TIMEOUT_MS = 10_000;
+
+const defaultResolver: WebhookResolver = async (hostname) =>
+  (await lookup(hostname, { all: true })).map(({ address, family }) => ({
+    address,
+    family: family as 4 | 6,
+  }));
+
+async function resolveWithDeadline(
+  resolver: WebhookResolver,
+  hostname: string,
+  timeoutMs: number
+): Promise<ResolvedWebhookAddress[]> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      resolver(hostname),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`DNS lookup timed out after ${timeoutMs}ms`)),
+          timeoutMs
+        );
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function isDisallowedIPv4(ip: string): boolean {
   const octets = ip.split(".").map(Number);
   const [a, b] = octets;
@@ -31,7 +78,8 @@ function isDisallowedIPv4(ip: string): boolean {
 function isDisallowedIPv6(ip: string): boolean {
   const lower = ip.toLowerCase();
   if (lower === "::" || lower === "::1") return true; // unspecified / loopback
-  if (lower.startsWith("fe80:")) return true; // link-local
+  const firstHextet = Number.parseInt(lower.split(":", 1)[0] || "0", 16);
+  if ((firstHextet & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
   if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // unique local (fc00::/7)
   if (lower.startsWith("ff")) return true; // multicast
   const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
@@ -55,7 +103,11 @@ function isDisallowedAddress(ip: string): boolean {
 }
 
 /** Reject a webhook url that isn't https, or that targets a private/loopback/link-local address. */
-export async function assertSafeWebhookUrl(url: string): Promise<void> {
+export async function resolveSafeWebhookUrl(
+  url: string,
+  resolver: WebhookResolver = defaultResolver,
+  timeoutMs = DEFAULT_DNS_TIMEOUT_MS
+): Promise<ResolvedWebhookTarget> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -73,19 +125,40 @@ export async function assertSafeWebhookUrl(url: string): Promise<void> {
     if (isDisallowedAddress(hostname)) {
       throw new UnsafeWebhookUrlError(`webhook url targets a disallowed address: '${url}'`);
     }
-    return;
+    return { hostname, addresses: [{ address: hostname, family: isIP(hostname) as 4 | 6 }] };
   }
 
-  let addresses: string[];
+  let addresses: ResolvedWebhookAddress[];
   try {
-    addresses = (await lookup(hostname, { all: true })).map((a) => a.address);
+    addresses = await resolveWithDeadline(resolver, hostname, timeoutMs);
   } catch (error) {
+    const detail = error instanceof Error ? `: ${error.message}` : "";
     throw new UnsafeWebhookUrlError(
-      `webhook hostname could not be resolved: '${hostname}'`,
+      `webhook hostname could not be resolved: '${hostname}'${detail}`,
       { cause: error }
     );
   }
-  if (addresses.some(isDisallowedAddress)) {
+  if (addresses.length === 0 || addresses.some(({ address }) => isDisallowedAddress(address))) {
     throw new UnsafeWebhookUrlError(`webhook url resolves to a disallowed address: '${url}'`);
   }
+  return { hostname, addresses };
+}
+
+/** Reject unsafe targets while preserving the original validation-only API. */
+export async function assertSafeWebhookUrl(
+  url: string,
+  resolver: WebhookResolver = defaultResolver,
+  timeoutMs = DEFAULT_DNS_TIMEOUT_MS
+): Promise<void> {
+  await resolveSafeWebhookUrl(url, resolver, timeoutMs);
+}
+
+/** Validate a URL and brand the value accepted by the raw insert seam. */
+export async function validateWebhookUrl(
+  url: string,
+  resolver: WebhookResolver = defaultResolver,
+  timeoutMs = DEFAULT_DNS_TIMEOUT_MS,
+): Promise<ValidatedWebhookUrl> {
+  await assertSafeWebhookUrl(url, resolver, timeoutMs);
+  return url as ValidatedWebhookUrl;
 }

@@ -36,8 +36,15 @@ describe("accountSave", () => {
       return COOKIES;
     });
     const r = await accountSave(
-      { HYPERCRAWL_TENANT_ID: "t1" },
-      { platform: "instagram", label: "burner-1", proxyUrl: "http://exit-1", pullCookies, store },
+      { HYPERCRAWL_TENANT_ID: "wrong" },
+      {
+        tenantId: "t1",
+        platform: "instagram",
+        label: "burner-1",
+        proxyUrl: "http://exit-1",
+        pullCookies,
+        store,
+      },
     );
     expect(r).toEqual({ platform: "instagram", label: "burner-1", cookieCount: 2 });
     expect(store.put).toHaveBeenCalledTimes(1);
@@ -133,7 +140,10 @@ describe("accountList", () => {
       { id: "3", platform: "instagram", label: "a", health: "healthy", banCount: 0 },
     ];
     const store = fakeStore({ listAllMeta: vi.fn(async () => rows) });
-    const out = await accountList({ HYPERCRAWL_TENANT_ID: "t1" }, { store });
+    const out = await accountList(
+      { HYPERCRAWL_TENANT_ID: "wrong" },
+      { store, tenantId: "t1" },
+    );
     expect(out.map((m) => `${m.platform}/${m.label}`)).toEqual(["instagram/a", "instagram/z", "x/b"]);
     expect(store.listAllMeta).toHaveBeenCalledWith("t1");
   });

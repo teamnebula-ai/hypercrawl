@@ -5,11 +5,13 @@
  * RLS roles, grants, the current_tenant_id() helper, and column-level revokes
  * for sensitive credentials (sessions.storage_state_encrypted, api_keys.key_hash).
  *
- * Run AFTER the generated migration (the REVOKEs target columns that must
- * already exist):
+ * Run before and after the generated migration. The first pass creates the
+ * roles referenced by policy DDL; the second applies grants and column revokes
+ * to tables that now exist:
  *
- *   npm run db:migrate        # creates tables + policies
- *   npm run db:rls-bootstrap  # creates roles + helper + revokes (this script)
+ *   npm run db:rls-bootstrap
+ *   npm run db:migrate
+ *   npm run db:rls-bootstrap
  *
  * Safe to re-run: all statements are idempotent.
  *

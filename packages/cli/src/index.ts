@@ -3,8 +3,9 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, runWithTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
+import { resolveUserTenant } from "@hypercrawl/db";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
@@ -384,13 +385,16 @@ async function main(): Promise<void> {
         // The session store lives here in the CLI; mcp-server takes these as
         // injected deps because it cannot import from this package (the CLI
         // depends on mcp-server, so the import would be a cycle).
-        authSave: (domain: string) => authSave(process.env, domain),
-        authList: () => authList(process.env),
-        accountSave: (input) => accountSave(process.env, input),
-        accountList: () => accountList(process.env),
-        accountVerify: (input) =>
+        authSave: (tenantId: string, domain: string) =>
+          authSave(process.env, domain, { tenantId }),
+        authList: (tenantId: string) => authList(process.env, { tenantId }),
+        accountSave: (tenantId, input) =>
+          accountSave(process.env, { ...input, tenantId }),
+        accountList: (tenantId) => accountList(process.env, { tenantId }),
+        accountVerify: (tenantId, input) =>
           verifyAccount(process.env, {
             ...input,
+            tenantId,
             probe: (p) => probeAccount(process.env, p.platform, p.storageState, p.proxyUrl),
           }),
         // doctor() returns one blob; ops-tools wants lines.
@@ -414,11 +418,26 @@ async function main(): Promise<void> {
               "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
           );
         }
-        const mcpHandler: GatedHandler = async (req, res, parsed) => {
+        const mcpHandler: GatedHandler = async (req, res, parsed, uid) => {
+          const tenantId = uid ? await resolveUserTenant(uid) : undefined;
+          if (uid && !tenantId) {
+            res.statusCode = 403;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32003, message: "authenticated user has no active tenant" },
+              id: null,
+            }));
+            return;
+          }
           // Stateless: a fresh transport per request (SDK enforces single-use).
           const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
           await server.connect(transport);
-          await transport.handleRequest(req, res, parsed);
+          if (tenantId) {
+            await runWithTenant(tenantId, () => transport.handleRequest(req, res, parsed));
+          } else {
+            await transport.handleRequest(req, res, parsed);
+          }
           res.on("close", () => { void transport.close(); });
         };
         const gated = withFirebaseAuth(

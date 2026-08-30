@@ -8,7 +8,8 @@
  * service client.
  */
 
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
 import {
   getDb,
   webhooks,
@@ -17,10 +18,16 @@ import {
   type WebhookRow,
   type WebhookDeliveryRow,
 } from "@hypercrawl/db";
-import { assertSafeWebhookUrl } from "./webhook-url-guard.js";
+import {
+  validateWebhookUrl,
+  type ValidatedWebhookUrl,
+} from "./webhook-url-guard.js";
+
+export type WebhookEvent = "run.succeeded" | "run.failed";
+export type PublicWebhook = Omit<WebhookRow, "secret">;
 
 export interface CreateWebhookInput {
-  event: string;
+  event: WebhookEvent;
   url: string;
   secret: string;
   enabled?: boolean;
@@ -33,6 +40,7 @@ export interface PendingDelivery {
   webhookId: string;
   runId: string | null;
   attempt: number;
+  claimToken: string;
   event: string;
   url: string;
   secret: string;
@@ -51,8 +59,22 @@ export class WebhookStore {
   }
 
   /** Create a webhook subscription. */
-  async create(tenantId: string, input: CreateWebhookInput): Promise<WebhookRow> {
-    await assertSafeWebhookUrl(input.url);
+  async create(
+    tenantId: string,
+    input: CreateWebhookInput,
+  ): Promise<PublicWebhook> {
+    if (input.event !== "run.succeeded" && input.event !== "run.failed") {
+      throw new Error(`unsupported webhook event '${input.event as string}'`);
+    }
+    const url = await validateWebhookUrl(input.url);
+    return this.createValidated(tenantId, { ...input, url });
+  }
+
+  /** Insert a subscription after the caller supplies a branded, validated URL. */
+  async createValidated(
+    tenantId: string,
+    input: Omit<CreateWebhookInput, "url"> & { url: ValidatedWebhookUrl },
+  ): Promise<PublicWebhook> {
     const [row] = await this.db
       .insert(webhooks)
       .values({
@@ -62,7 +84,14 @@ export class WebhookStore {
         secret: input.secret,
         enabled: input.enabled ?? true,
       })
-      .returning();
+      .returning({
+        id: webhooks.id,
+        tenantId: webhooks.tenantId,
+        event: webhooks.event,
+        url: webhooks.url,
+        enabled: webhooks.enabled,
+        createdAt: webhooks.createdAt,
+      });
     return row!;
   }
 
@@ -75,18 +104,26 @@ export class WebhookStore {
         and(
           eq(webhooks.tenantId, tenantId),
           eq(webhooks.event, event),
-          eq(webhooks.enabled, true)
-        )
+          eq(webhooks.enabled, true),
+        ),
       );
   }
 
   /** The tenant's webhooks, newest first. */
-  async list(tenantId: string): Promise<WebhookRow[]> {
+  async list(tenantId: string, limit = 100): Promise<PublicWebhook[]> {
     return this.db
-      .select()
+      .select({
+        id: webhooks.id,
+        tenantId: webhooks.tenantId,
+        event: webhooks.event,
+        url: webhooks.url,
+        enabled: webhooks.enabled,
+        createdAt: webhooks.createdAt,
+      })
       .from(webhooks)
       .where(eq(webhooks.tenantId, tenantId))
-      .orderBy(sql`${webhooks.createdAt} DESC`);
+      .orderBy(sql`${webhooks.createdAt} DESC`)
+      .limit(limit);
   }
 
   /**
@@ -99,7 +136,7 @@ export class WebhookStore {
   async enqueue(
     tenantId: string,
     input: { webhookId: string; runId: string | null },
-    now: Date = new Date()
+    now: Date = new Date(),
   ): Promise<WebhookDeliveryRow> {
     const [row] = await this.db
       .insert(webhookDeliveries)
@@ -119,44 +156,105 @@ export class WebhookStore {
    * Due pending deliveries (next_attempt_at <= now) joined with their webhook,
    * across all tenants — the worker's claim scan (service role).
    */
-  async claimDue(now: Date, limit = 50): Promise<PendingDelivery[]> {
-    return this.db
-      .select({
-        id: webhookDeliveries.id,
-        tenantId: webhookDeliveries.tenantId,
-        webhookId: webhookDeliveries.webhookId,
-        runId: webhookDeliveries.runId,
-        attempt: webhookDeliveries.attempt,
-        event: webhooks.event,
-        url: webhooks.url,
-        secret: webhooks.secret,
-      })
-      .from(webhookDeliveries)
-      .innerJoin(webhooks, eq(webhookDeliveries.webhookId, webhooks.id))
-      .where(
-        and(
-          eq(webhookDeliveries.status, "pending"),
-          lte(webhookDeliveries.nextAttemptAt, now)
+  async claimDue(
+    now: Date,
+    limit = 50,
+    leaseMs = 30_000,
+  ): Promise<PendingDelivery[]> {
+    return this.db.transaction(async (tx) => {
+      const picked = await tx
+        .select({ id: webhookDeliveries.id })
+        .from(webhookDeliveries)
+        .where(
+          or(
+            and(
+              eq(webhookDeliveries.status, "pending"),
+              lte(webhookDeliveries.nextAttemptAt, now),
+            ),
+            and(
+              eq(webhookDeliveries.status, "processing"),
+              lte(webhookDeliveries.claimExpiresAt, now),
+            ),
+          ),
         )
-      )
-      .orderBy(asc(webhookDeliveries.nextAttemptAt))
-      .limit(limit);
+        .orderBy(asc(webhookDeliveries.nextAttemptAt))
+        .limit(limit)
+        .for("update", { skipLocked: true });
+      if (picked.length === 0) return [];
+
+      const claimToken = randomUUID();
+      await tx
+        .update(webhookDeliveries)
+        .set({
+          status: "processing",
+          claimToken,
+          claimExpiresAt: new Date(now.getTime() + leaseMs),
+        })
+        .where(
+          inArray(
+            webhookDeliveries.id,
+            picked.map((row) => row.id),
+          ),
+        );
+
+      return tx
+        .select({
+          id: webhookDeliveries.id,
+          tenantId: webhookDeliveries.tenantId,
+          webhookId: webhookDeliveries.webhookId,
+          runId: webhookDeliveries.runId,
+          attempt: webhookDeliveries.attempt,
+          claimToken: webhookDeliveries.claimToken,
+          event: webhooks.event,
+          url: webhooks.url,
+          secret: webhooks.secret,
+        })
+        .from(webhookDeliveries)
+        .innerJoin(webhooks, eq(webhookDeliveries.webhookId, webhooks.id))
+        .where(
+          and(
+            inArray(
+              webhookDeliveries.id,
+              picked.map((row) => row.id),
+            ),
+            eq(webhookDeliveries.claimToken, claimToken),
+          ),
+        )
+        .orderBy(asc(webhookDeliveries.nextAttemptAt))
+        .limit(limit) as Promise<PendingDelivery[]>;
+    });
   }
 
   /** Mark a delivery delivered, recording the response status. */
-  async markDelivered(deliveryId: string, responseStatus: number): Promise<void> {
+  async markDelivered(
+    deliveryId: string,
+    claimToken: string,
+    responseStatus: number,
+  ): Promise<void> {
     await this.db
       .update(webhookDeliveries)
-      .set({ status: "delivered", responseStatus })
-      .where(eq(webhookDeliveries.id, deliveryId));
+      .set({
+        status: "delivered",
+        responseStatus,
+        claimToken: null,
+        claimExpiresAt: null,
+      })
+      .where(
+        and(
+          eq(webhookDeliveries.id, deliveryId),
+          eq(webhookDeliveries.status, "processing"),
+          eq(webhookDeliveries.claimToken, claimToken),
+        ),
+      );
   }
 
   /** Keep a delivery pending for another attempt at `nextAttemptAt`. */
   async reschedule(
     deliveryId: string,
+    claimToken: string,
     attempt: number,
     nextAttemptAt: Date,
-    responseStatus?: number
+    responseStatus?: number,
   ): Promise<void> {
     await this.db
       .update(webhookDeliveries)
@@ -164,26 +262,55 @@ export class WebhookStore {
         status: "pending",
         attempt,
         nextAttemptAt,
+        claimToken: null,
+        claimExpiresAt: null,
         ...(responseStatus !== undefined ? { responseStatus } : {}),
       })
-      .where(eq(webhookDeliveries.id, deliveryId));
+      .where(
+        and(
+          eq(webhookDeliveries.id, deliveryId),
+          eq(webhookDeliveries.status, "processing"),
+          eq(webhookDeliveries.claimToken, claimToken),
+        ),
+      );
   }
 
   /** Mark a delivery terminally failed. */
-  async markFailed(deliveryId: string, responseStatus?: number): Promise<void> {
+  async markFailed(
+    deliveryId: string,
+    claimToken: string,
+    responseStatus?: number,
+  ): Promise<void> {
     await this.db
       .update(webhookDeliveries)
-      .set({ status: "failed", ...(responseStatus !== undefined ? { responseStatus } : {}) })
-      .where(eq(webhookDeliveries.id, deliveryId));
+      .set({
+        status: "failed",
+        claimToken: null,
+        claimExpiresAt: null,
+        ...(responseStatus !== undefined ? { responseStatus } : {}),
+      })
+      .where(
+        and(
+          eq(webhookDeliveries.id, deliveryId),
+          eq(webhookDeliveries.status, "processing"),
+          eq(webhookDeliveries.claimToken, claimToken),
+        ),
+      );
   }
 
   /** A single delivery scoped to its tenant, or null. */
-  async getDelivery(tenantId: string, deliveryId: string): Promise<WebhookDeliveryRow | null> {
+  async getDelivery(
+    tenantId: string,
+    deliveryId: string,
+  ): Promise<WebhookDeliveryRow | null> {
     const rows = await this.db
       .select()
       .from(webhookDeliveries)
       .where(
-        and(eq(webhookDeliveries.tenantId, tenantId), eq(webhookDeliveries.id, deliveryId))
+        and(
+          eq(webhookDeliveries.tenantId, tenantId),
+          eq(webhookDeliveries.id, deliveryId),
+        ),
       )
       .limit(1);
     return rows[0] ?? null;

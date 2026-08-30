@@ -1,5 +1,5 @@
 /**
- * Dataset store — the append-only result container a run lands in. One dataset
+ * Dataset store — the result container a run lands in. One dataset
  * per run; items carry a per-dataset monotonic `seq` so pagination is a stable
  * `ORDER BY seq`. Tenant-facing reads inject the RLS app transaction. Executor
  * writes omit it and use the service client.
@@ -34,13 +34,47 @@ export class DatasetStore {
     return this._db;
   }
 
-  /** Create an empty dataset for a run. */
+  /** Create an empty dataset for a run, or return the existing retry target. */
   async create(tenantId: string, input: { name: string; runId: string }): Promise<DatasetRow> {
-    const [row] = await this.db
+    const [inserted] = await this.db
       .insert(datasets)
       .values({ tenantId, name: input.name, runId: input.runId })
+      .onConflictDoNothing({ target: datasets.runId })
       .returning();
-    return row!;
+    if (inserted) return inserted;
+
+    const [existing] = await this.db
+      .select()
+      .from(datasets)
+      .where(and(eq(datasets.tenantId, tenantId), eq(datasets.runId, input.runId)))
+      .limit(1);
+    if (!existing) throw new Error(`dataset for run ${input.runId} not found for tenant ${tenantId}`);
+    return existing;
+  }
+
+  /**
+   * Atomically replace a dataset's result set. Executor retries use this so a
+   * failure after persistence cannot append duplicate or stale results.
+   */
+  async replace(tenantId: string, datasetId: string, items: unknown[]): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const [ds] = await tx
+        .select({ id: datasets.id })
+        .from(datasets)
+        .where(and(eq(datasets.tenantId, tenantId), eq(datasets.id, datasetId)))
+        .limit(1)
+        .for("update");
+      if (!ds) throw new Error(`dataset ${datasetId} not found for tenant ${tenantId}`);
+
+      await tx.delete(datasetItems).where(eq(datasetItems.datasetId, datasetId));
+      if (items.length > 0) {
+        await tx.insert(datasetItems).values(
+          items.map((data, i) => ({ tenantId, datasetId, seq: i + 1, data }))
+        );
+      }
+      await tx.update(datasets).set({ itemCount: items.length }).where(eq(datasets.id, datasetId));
+      return items.length;
+    });
   }
 
   /**

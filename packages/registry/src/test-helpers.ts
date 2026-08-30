@@ -148,15 +148,7 @@ export async function startRegistryTestDb(tenants: string[] = ["local"]): Promis
   }
   await admin.query(bootstrap);
 
-  // Only NOW point unqualified names at the hypercrawl schema.
-  //
-  // AFTER the migrations, deliberately. Migration 0004 moves the tables from
-  // `public` into `hypercrawl`, but 0000-0003 create them unqualified and then
-  // add foreign keys that name `"public"."tenants"` explicitly. Setting the
-  // path before they run sends `CREATE TABLE tenants` into `hypercrawl`, and
-  // those FKs then fail with `relation "public.tenants" does not exist`. The
-  // migrations must see the default path; only the seeding below needs the new
-  // one.
+  // Seeding below uses short table names; migrations are schema-qualified.
   await admin.query("SET search_path TO hypercrawl, public");
 
   // Seed tenants (+ a user per tenant for FK completeness). Superuser bypasses RLS.

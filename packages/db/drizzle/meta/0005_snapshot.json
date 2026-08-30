@@ -1,6 +1,6 @@
 {
   "id": "e9e8dc63-088d-4198-913d-18a63211e2a8",
-  "prevId": "00000000-0000-0000-0000-000000000000",
+  "prevId": "a55b550c-2427-4a4d-9835-8eed3016c786",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -122,8 +122,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -279,8 +279,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -385,8 +385,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -507,8 +507,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -579,21 +579,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "idx_datasets_run": {
-          "name": "idx_datasets_run",
-          "columns": [
-            {
-              "expression": "run_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -627,7 +612,15 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "uq_datasets_run": {
+          "name": "uq_datasets_run",
+          "nullsNotDistinct": false,
+          "columns": [
+            "run_id"
+          ]
+        }
+      },
       "policies": {
         "hc_datasets": {
           "name": "hc_datasets",
@@ -636,8 +629,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -790,8 +783,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -941,8 +934,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1034,8 +1027,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1100,6 +1093,18 @@
         },
         "started_at": {
           "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claim_token": {
+          "name": "claim_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claim_expires_at": {
+          "name": "claim_expires_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -1194,8 +1199,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1320,8 +1325,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1413,8 +1418,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1506,8 +1511,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "id = current_tenant_id()",
-          "withCheck": "id = current_tenant_id()"
+          "using": "id = hypercrawl.current_tenant_id()",
+          "withCheck": "id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1638,6 +1643,18 @@
           "notNull": true,
           "default": "now()"
         },
+        "claim_token": {
+          "name": "claim_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claim_expires_at": {
+          "name": "claim_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "response_status": {
           "name": "response_status",
           "type": "integer",
@@ -1720,7 +1737,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "uq_webhook_deliveries_webhook_run": {
+          "name": "uq_webhook_deliveries_webhook_run",
+          "nullsNotDistinct": false,
+          "columns": [
+            "webhook_id",
+            "run_id"
+          ]
+        }
+      },
       "policies": {
         "hc_webhook_deliveries": {
           "name": "hc_webhook_deliveries",
@@ -1729,8 +1755,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},
@@ -1835,8 +1861,8 @@
           "to": [
             "hypercrawl_app"
           ],
-          "using": "tenant_id = current_tenant_id()",
-          "withCheck": "tenant_id = current_tenant_id()"
+          "using": "tenant_id = hypercrawl.current_tenant_id()",
+          "withCheck": "tenant_id = hypercrawl.current_tenant_id()"
         }
       },
       "checkConstraints": {},

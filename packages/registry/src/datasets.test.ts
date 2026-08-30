@@ -47,6 +47,14 @@ describe.skipIf(!RUN)("DatasetStore (append-only result store)", () => {
     expect(ds.itemCount).toBe(0);
   });
 
+  it("returns the same dataset when a retried executor creates one for the same run", async () => {
+    const runId = await seedRun("local");
+    const first = await store.create("local", { name: "first", runId });
+    const retry = await store.create("local", { name: "retry", runId });
+
+    expect(retry.id).toBe(first.id);
+  });
+
   it("append assigns monotonic seq and maintains item_count", async () => {
     const runId = await seedRun("local");
     const ds = await store.create("local", { name: "seqd", runId });

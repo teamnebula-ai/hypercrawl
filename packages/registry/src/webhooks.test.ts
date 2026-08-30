@@ -68,13 +68,15 @@ describe.skipIf(!RUN)("WebhookStore", () => {
     expect(due[0]!.event).toBe("run.succeeded");
     expect(due[0]!.runId).toBe(run.id);
     expect(due[0]!.attempt).toBe(0);
+    expect(due[0]!.claimToken).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
   it("claimDue excludes deliveries whose next_attempt_at is in the future", async () => {
     const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const d = await store.enqueue("local", { webhookId: wh.id, runId: null });
     const future = new Date(Date.now() + 60_000);
-    await store.reschedule(d.id, 1, future);
+    const [claimed] = await store.claimDue(new Date(), 10);
+    await store.reschedule(d.id, claimed!.claimToken, 1, future);
     expect(await store.claimDue(new Date(), 10)).toHaveLength(0);
     expect(await store.claimDue(new Date(Date.now() + 120_000), 10)).toHaveLength(1);
   });
@@ -82,7 +84,8 @@ describe.skipIf(!RUN)("WebhookStore", () => {
   it("markDelivered records the response status and ends the lifecycle", async () => {
     const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const d = await store.enqueue("local", { webhookId: wh.id, runId: null });
-    await store.markDelivered(d.id, 200);
+    const [claimed] = await store.claimDue(new Date(), 10);
+    await store.markDelivered(d.id, claimed!.claimToken, 200);
     const row = await store.getDelivery("local", d.id);
     expect(row!.status).toBe("delivered");
     expect(row!.responseStatus).toBe(200);
@@ -92,9 +95,22 @@ describe.skipIf(!RUN)("WebhookStore", () => {
   it("markFailed ends the lifecycle without further retries", async () => {
     const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const d = await store.enqueue("local", { webhookId: wh.id, runId: null });
-    await store.markFailed(d.id, 500);
+    const [claimed] = await store.claimDue(new Date(), 10);
+    await store.markFailed(d.id, claimed!.claimToken, 500);
     const row = await store.getDelivery("local", d.id);
     expect(row!.status).toBe("failed");
     expect(await store.claimDue(new Date(Date.now() + 1e9), 10)).toHaveLength(0);
+  });
+
+  it("leases a due delivery to only one concurrent worker", async () => {
+    const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
+    await store.enqueue("local", { webhookId: wh.id, runId: null });
+
+    const claims = await Promise.all([
+      store.claimDue(new Date(), 10),
+      store.claimDue(new Date(), 10),
+    ]);
+
+    expect(claims.flat()).toHaveLength(1);
   });
 });

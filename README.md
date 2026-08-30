@@ -156,21 +156,26 @@ database, the engine keeps its earlier synchronous behavior.
 
 **The async model.** `hypercrawl_run` enqueues a run and returns a `runId`
 immediately. An in-process executor claims queued runs off a Postgres queue
-(`FOR UPDATE SKIP LOCKED`, so splitting into a separate worker later needs no
-code change), dispatches by kind, appends the output to a fresh dataset, and
-marks the run terminal. A throwing run is retried twice before it fails. Poll
+with `FOR UPDATE SKIP LOCKED` and an expiring, fenced lease. The executor runs
+the handler under the queued tenant's context. It commits the dataset, terminal
+run state, and webhook outbox in one transaction, so a retry cannot overwrite
+another worker's result or create duplicate datasets. A throwing run is retried twice before it fails. Poll
 `hypercrawl_run_get` for status and the dataset id, then read the results with
 `hypercrawl_dataset_get` (paginated by a stable per-item `seq`).
 
 **Scheduling.** `hypercrawl_schedule_create` stores a cron expression in an IANA
 timezone. A tick turns each due schedule into a run and re-arms it from the cron,
-so DST is handled at the wall-clock level rather than by a fixed offset.
+so DST follows the wall clock instead of a fixed offset. The scheduler locks each
+due row and commits its run plus the next fire time in one transaction. Concurrent
+workers cannot enqueue the same occurrence.
 
 **Webhooks.** `hypercrawl_webhook_create` subscribes a URL to `run.succeeded` or
 `run.failed`. HyperCrawl accepts HTTPS targets whose DNS records resolve only to
 public addresses. It repeats that check before each delivery, which blocks DNS
 rebinding to loopback, private, link-local, shared, multicast, or reserved
-networks. Each signed POST has a 10-second timeout. The worker cancels the
+networks. The HTTP connector pins the vetted DNS address while preserving the
+original hostname for TLS. It rejects redirects. One 10-second deadline covers
+DNS validation and the signed POST. The worker leases one delivery at a time and cancels the
 response stream after reading its status, so an endpoint cannot make it buffer
 an unbounded body. Failed deliveries follow a fixed backoff of 1 minute,
 5 minutes, 25 minutes, 2 hours, and 10 hours. Tools never return the signing
@@ -575,12 +580,15 @@ cannot handle fabricated.
 The route is scoped as `instagram`, separately from `crawl`, so a key allowed to fetch pages cannot
 by itself spend residential-proxy budget.
 
-**Auth is per-request, by API key.** The bearer key resolves to a tenant, and the operation runs
-under *that* tenant — so the same handlers serve many tenants from one process. This closes the old
-`TODO P1`: tenant was a process-wide constant; it is now a live per-request value carried in an
-`AsyncLocalStorage` and read through `deps.tenantId`. Resolution **fails closed** — an absent or
-unknown key on an authed route is `401`, never a fallback tenant. Only the API key's sha256 hash is
-stored; the raw key is shown once at creation.
+**Auth resolves a tenant for each request.** A REST bearer key resolves through
+`api_keys`; an MCP Firebase UID resolves through `users.active_tenant_id`. The
+server carries that tenant in `AsyncLocalStorage`, and each handler reads
+`deps.tenantId` when it runs. Site snapshots, saved browser sessions, pooled
+accounts, registry requests, and run tools use the same request tenant during
+parallel calls. REST rejects an absent or unknown key with `401`. MCP rejects a
+Firebase user without an active tenant with `403`. The server does not fall back
+to the process tenant after either authentication boundary. The database stores
+the API key's SHA-256 hash and shows the raw key once at creation.
 
 ```bash
 # mint a key (needs DATABASE_URL — the api_keys table lives in Postgres)
@@ -593,10 +601,10 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
-`HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
-request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
-public bind cannot open the surface. Runs/datasets endpoints are additive once the run-primitives work
-lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+`HYPERCRAWL_AUTH_DISABLED=1` skips auth for local development and applies only
+to loopback peers. A request from a non-loopback address still requires a key,
+so the flag cannot open a public bind. Runs and datasets become available when
+the run-primitives schema exists.
 
 The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
 (413) before the auth check** (so no key is needed to exhaust memory), API keys carry **per-route
@@ -674,11 +682,12 @@ would find out from corrupted data, not from a failed deploy.
 
 Two changes protect that boundary:
 
-**Migration 0004 moves tables only in databases HyperCrawl owns.** It checks for
-`public.registry_entries` and `public.capability_memory`, two names no host application shares,
-and moves the nine tables only when it finds both. In a host database the check fails and the
-migration leaves `public` alone. It uses `ALTER TABLE ... SET SCHEMA`, which carries rows, indexes,
-constraints and policies across, so hypercrawl-prod keeps its data.
+**Fresh installs create tables in `hypercrawl` from migration 0000.** Migration
+0004 moves legacy tables only when the schema-qualified baseline does not exist
+and both legacy ownership markers exist in `public`. Existing HyperCrawl databases
+keep their rows, indexes, constraints, and policies. New shared databases leave
+host-owned `public.users`, `public.tenants`, `public.api_keys`, and `public.sessions`
+in place.
 
 **The RLS bootstrap grants against `hypercrawl`.** These grants used to target `public`, which was
 safe while HyperCrawl owned its database. Inside a host database, `GRANT ... ON ALL TABLES IN
@@ -690,6 +699,7 @@ Order matters, as before:
 
 ```bash
 export DATABASE_URL='postgresql://.../host_db'
-npm run db:migrate        # creates the schema and the tables inside it
-npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
+npm run --workspace @hypercrawl/db db:rls-bootstrap
+npm run --workspace @hypercrawl/db db:migrate
+npm run --workspace @hypercrawl/db db:rls-bootstrap
 ```

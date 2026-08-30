@@ -36,7 +36,7 @@ export interface SiteToolDeps {
     opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean },
   ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: { recordRequest: (tenantId: string, host: string, status: string) => Promise<unknown> };
-  tenantId: string;
+  tenantId: string | (() => string);
   /** Run the acquire() ladder on one URL (buildAcquireRunner). Enables crawl_site's data intent. */
   runAcquire?: (
     url: string,
@@ -51,6 +51,10 @@ export interface SiteToolDeps {
     load: (tenantId: string, streamKey: string) => Promise<CrawlSnapshotLike | null>;
     save: (tenantId: string, snap: CrawlSnapshotLike) => Promise<void>;
   };
+}
+
+function tenantIdOf(deps: SiteToolDeps): string {
+  return typeof deps.tenantId === "function" ? deps.tenantId() : deps.tenantId;
 }
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
@@ -167,7 +171,7 @@ async function beginTracking(
     return { report }; // baseline undefined -> classification off
   }
   try {
-    const snap = await deps.snapshots.load(deps.tenantId, stream);
+    const snap = await deps.snapshots.load(tenantIdOf(deps), stream);
     if (!snap) return { report, baseline: {} }; // genuine first run -> all "new"
     if (snap.intent !== intent) {
       appendNote(report, "note", `baseline intent '${snap.intent}' != '${intent}': baseline reset`);
@@ -202,7 +206,7 @@ async function finishTracking(
   }
   if (!deps.snapshots) return; // saved stays false; error already set in beginTracking
   try {
-    await deps.snapshots.save(deps.tenantId, {
+    await deps.snapshots.save(tenantIdOf(deps), {
       streamKey: ctx.report.stream,
       intent,
       seedUrl: a.url,
@@ -310,7 +314,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     async (a: ScopeArgs) => {
       const robots = await buildRobots(deps, a);
       const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
-      await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
+      await deps.registry.recordRequest(tenantIdOf(deps), new URL(a.url).hostname, "ok");
       return {
         content: [
           { type: "text" as const, text: JSON.stringify({ urls: r.urls, count: r.urls.length, stoppedReason: r.stoppedReason }, null, 2) },
@@ -347,7 +351,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const robots = await buildRobots(deps, a);
       if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
         const out = await crawlData(deps, a, robots);
-        await deps.registry.recordRequest(deps.tenantId, host, "ok");
+        await deps.registry.recordRequest(tenantIdOf(deps), host, "ok");
         return { content: [{ type: "text" as const, text: JSON.stringify(out, null, 2) }] };
       }
       // markdown intent: capture each page's HTML during traversal so we render markdown
@@ -376,7 +380,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         await finishTracking(deps, tracking, a, "markdown", thisHashes, seen, pages.map((p) => p.change));
       }
       const removed = removedUrls(a.previousHashes, seen);
-      await deps.registry.recordRequest(deps.tenantId, host, "ok");
+      await deps.registry.recordRequest(tenantIdOf(deps), host, "ok");
       return {
         content: [
           {
@@ -499,7 +503,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
         }
       }
-      await deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, blocked ? "blocked" : "ok");
+      await deps.registry.recordRequest(
+        tenantIdOf(deps),
+        new URL(searchUrl).hostname,
+        blocked ? "blocked" : "ok",
+      );
       // Surface the block instead of returning a bare empty list: an interstitial and a
       // zero-hit query are the same `{results: [], count: 0}` to a caller, and silently
       // conflating them makes a rate-limited run look like an exhaustively-searched one.

@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
-import { WebhookWorker } from "./webhook-worker.js";
+import { createPinnedDeliveryFetch, WebhookWorker } from "./webhook-worker.js";
 import { WebhookStore, type PendingDelivery } from "./webhooks.js";
 import { sign } from "./webhook-delivery.js";
 import {
@@ -29,8 +29,15 @@ interface Call {
 }
 
 function fakeFetch(status: number, calls: Call[]) {
-  return async (url: string, init: { headers: Record<string, string>; body: string }) => {
-    calls.push({ url, body: init.body, signature: init.headers["X-HyperCrawl-Signature"]! });
+  return async (
+    url: string,
+    init: { headers: Record<string, string>; body: string },
+  ) => {
+    calls.push({
+      url,
+      body: init.body,
+      signature: init.headers["X-HyperCrawl-Signature"]!,
+    });
     return { status };
   };
 }
@@ -44,14 +51,20 @@ const pendingDelivery: PendingDelivery = {
   webhookId: "webhook-1",
   runId: "run-1",
   attempt: 0,
+  claimToken: "11111111-1111-1111-1111-111111111111",
   event: "run.succeeded",
   url: PUBLIC_WEBHOOK_URL,
   secret: "whsec_1",
 };
 
 function fakeStore(overrides: Partial<WebhookStore> = {}): WebhookStore {
+  let claimed = false;
   return {
-    claimDue: async () => [pendingDelivery],
+    claimDue: async () => {
+      if (claimed) return [];
+      claimed = true;
+      return [pendingDelivery];
+    },
     markDelivered: async () => {},
     reschedule: async () => {},
     markFailed: async () => {},
@@ -103,7 +116,11 @@ describe.skipIf(!RUN)("WebhookWorker", () => {
       url: PUBLIC_WEBHOOK_URL,
       secret: "s",
     });
-    const d = await store.enqueue("local", { webhookId: wh.id, runId: null }, T);
+    const d = await store.enqueue(
+      "local",
+      { webhookId: wh.id, runId: null },
+      T,
+    );
 
     const worker = new WebhookWorker({ store, fetch: fakeFetch(500, []) });
     const summary = await worker.tick(T);
@@ -122,9 +139,16 @@ describe.skipIf(!RUN)("WebhookWorker", () => {
       url: PUBLIC_WEBHOOK_URL,
       secret: "s",
     });
-    const d = await store.enqueue("local", { webhookId: wh.id, runId: null }, T);
+    const d = await store.enqueue(
+      "local",
+      { webhookId: wh.id, runId: null },
+      T,
+    );
     // Fast-forward to the last scheduled attempt: 5 attempts already made, due now.
-    await store.reschedule(d.id, 5, T);
+    await env.admin.query(
+      "UPDATE webhook_deliveries SET attempt = 5, next_attempt_at = $1 WHERE id = $2",
+      [T, d.id],
+    );
 
     const worker = new WebhookWorker({ store, fetch: fakeFetch(500, []) });
     const summary = await worker.tick(T);
@@ -136,11 +160,159 @@ describe.skipIf(!RUN)("WebhookWorker", () => {
 
   it("does nothing when no delivery is due", async () => {
     const worker = new WebhookWorker({ store, fetch: fakeFetch(200, []) });
-    expect(await worker.tick(T)).toEqual({ delivered: 0, rescheduled: 0, failed: 0 });
+    expect(await worker.tick(T)).toEqual({
+      delivered: 0,
+      rescheduled: 0,
+      failed: 0,
+    });
   });
 });
 
 describe("WebhookWorker delivery bounds", () => {
+  it("takes a fresh clock reading before each serial delivery claim", async () => {
+    const later = new Date(T.getTime() + 31_000);
+    const clockReadings = [T, later, later];
+    const claimTimes: Date[] = [];
+    const deliveries = [
+      pendingDelivery,
+      {
+        ...pendingDelivery,
+        id: "delivery-2",
+        claimToken: "22222222-2222-2222-2222-222222222222",
+      },
+    ];
+    const worker = new WebhookWorker({
+      store: {
+        claimDue: async (now: Date) => {
+          claimTimes.push(now);
+          const delivery = deliveries.shift();
+          return delivery ? [delivery] : [];
+        },
+        markDelivered: async () => {},
+      } as unknown as WebhookStore,
+      concurrency: 1,
+      clock: () => clockReadings.shift() ?? later,
+      fetch: async () => ({ status: 204 }),
+    });
+
+    expect(await worker.tick()).toEqual({
+      delivered: 2,
+      rescheduled: 0,
+      failed: 0,
+    });
+    expect(claimTimes.map((value) => value.toISOString())).toEqual([
+      T.toISOString(),
+      later.toISOString(),
+      later.toISOString(),
+    ]);
+  });
+
+  it("processes deliveries with bounded concurrency", async () => {
+    const deliveries = Array.from({ length: 4 }, (_, index) => ({
+      ...pendingDelivery,
+      id: `delivery-${index}`,
+      claimToken: `00000000-0000-0000-0000-00000000000${index}`,
+    }));
+    let active = 0;
+    let maxActive = 0;
+    const worker = new WebhookWorker({
+      store: {
+        claimDue: async () => {
+          const delivery = deliveries.shift();
+          return delivery ? [delivery] : [];
+        },
+        markDelivered: async () => {},
+      } as unknown as WebhookStore,
+      concurrency: 2,
+      fetch: async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active--;
+        return { status: 204 };
+      },
+    });
+
+    expect(await worker.tick(T)).toEqual({
+      delivered: 4,
+      rescheduled: 0,
+      failed: 0,
+    });
+    expect(maxActive).toBe(2);
+  });
+
+  it("falls back across vetted addresses and closes every pinned agent", async () => {
+    const targets: string[] = [];
+    const closeCounts = [0, 0];
+    const agents = closeCounts.map((_count, index) => ({
+      close: async () => {
+        closeCounts[index] = closeCounts[index]! + 1;
+      },
+    }));
+    let attempt = 0;
+    const fetch = createPinnedDeliveryFetch(
+      async () => {
+        if (attempt++ === 0) throw new Error("unreachable");
+        return { status: 204, body: { cancel: async () => {} } };
+      },
+      (target) => {
+        targets.push(target.address);
+        return agents[targets.length - 1]!;
+      },
+    );
+    const response = await fetch("https://hook.example/x", {
+      method: "POST",
+      headers: {},
+      body: "{}",
+      signal: new AbortController().signal,
+      redirect: "error",
+      addresses: [
+        { address: "2001:db8::1", family: 6 },
+        { address: "93.184.216.34", family: 4 },
+      ],
+    });
+    await response.body?.cancel();
+
+    expect(targets).toEqual(["2001:db8::1", "93.184.216.34"]);
+    expect(closeCounts).toEqual([1, 1]);
+  });
+
+  it("rejects redirects so a public endpoint cannot bounce the POST to an internal host", async () => {
+    let redirectMode: string | undefined;
+    const worker = new WebhookWorker({
+      store: fakeStore(),
+      fetch: async (_url, init) => {
+        redirectMode = init.redirect;
+        return { status: 204 };
+      },
+    });
+
+    expect(await worker.tick(T)).toEqual({
+      delivered: 1,
+      rescheduled: 0,
+      failed: 0,
+    });
+    expect(redirectMode).toBe("error");
+  });
+
+  it("passes the validated DNS answer to the delivery transport for connection pinning", async () => {
+    let pinned: Array<{ address: string; family: 4 | 6 }> | undefined;
+    const worker = new WebhookWorker({
+      store: fakeStore(),
+      resolve: async () => ({
+        hostname: "hook.example",
+        addresses: [{ address: "93.184.216.34", family: 4 }],
+      }),
+      fetch: async (_url, init) => {
+        pinned = init.addresses;
+        return { status: 204 };
+      },
+    });
+
+    await worker.tick(T);
+    expect(pinned).toEqual([{ address: "93.184.216.34", family: 4 }]);
+  });
+
   it("aborts a webhook request after the configured timeout", async () => {
     let observedSignal: AbortSignal | undefined;
     const worker = new WebhookWorker({
@@ -150,7 +322,11 @@ describe("WebhookWorker delivery bounds", () => {
         observedSignal = init.signal;
         await new Promise<never>((_resolve, reject) => {
           if (init.signal) {
-            init.signal.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+            init.signal.addEventListener(
+              "abort",
+              () => reject(init.signal!.reason),
+              { once: true },
+            );
           } else {
             setTimeout(() => reject(new Error("missing abort signal")), 20);
           }
@@ -159,7 +335,11 @@ describe("WebhookWorker delivery bounds", () => {
       },
     });
 
-    expect(await worker.tick(T)).toEqual({ delivered: 0, rescheduled: 1, failed: 0 });
+    expect(await worker.tick(T)).toEqual({
+      delivered: 0,
+      rescheduled: 1,
+      failed: 0,
+    });
     expect(observedSignal).toBeDefined();
     expect(observedSignal!.aborted).toBe(true);
   });
@@ -178,7 +358,11 @@ describe("WebhookWorker delivery bounds", () => {
       }),
     });
 
-    expect(await worker.tick(T)).toEqual({ delivered: 1, rescheduled: 0, failed: 0 });
+    expect(await worker.tick(T)).toEqual({
+      delivered: 1,
+      rescheduled: 0,
+      failed: 0,
+    });
     expect(cancelled).toBe(true);
   });
 });

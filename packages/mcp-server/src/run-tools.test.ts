@@ -11,6 +11,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 
+const RUN_ID = "11111111-1111-4111-8111-111111111111";
+const DATASET_ID = "22222222-2222-4222-8222-222222222222";
+const SCHEDULE_ID = "33333333-3333-4333-8333-333333333333";
+const WEBHOOK_ID = "44444444-4444-4444-8444-444444444444";
+const UNKNOWN_RUN_ID = "99999999-9999-4999-8999-999999999999";
+const WEBHOOK_SECRET = "0123456789abcdef0123456789abcdef";
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function parse(res: any) {
   return JSON.parse(res.content[0].text);
@@ -25,7 +32,11 @@ function isError(res: any): boolean {
 }
 
 function fakes(overrides: Partial<RunToolsDeps> = {}) {
-  const calls: { enqueueRun: unknown[]; createSchedule: unknown[]; createWebhook: unknown[] } = {
+  const calls: {
+    enqueueRun: unknown[];
+    createSchedule: unknown[];
+    createWebhook: unknown[];
+  } = {
     enqueueRun: [],
     createSchedule: [],
     createWebhook: [],
@@ -35,16 +46,28 @@ function fakes(overrides: Partial<RunToolsDeps> = {}) {
     knownKinds: ["crawl", "crawl_site"],
     enqueueRun: async (tenantId, kind, input) => {
       calls.enqueueRun.push({ tenantId, kind, input });
-      return { id: "run-1", status: "queued", kind };
+      return { id: RUN_ID, status: "queued", kind };
     },
     getRun: async (_t, runId) =>
-      runId === "run-1"
-        ? { id: "run-1", kind: "crawl", status: "succeeded", datasetId: "ds-1", error: null, costUsd: 0.02 }
+      runId === RUN_ID
+        ? {
+            id: RUN_ID,
+            kind: "crawl",
+            status: "succeeded",
+            datasetId: DATASET_ID,
+            error: null,
+            costUsd: 0.02,
+          }
         : null,
     getDataset: async (_t, datasetId, q) =>
-      datasetId === "ds-1"
+      datasetId === DATASET_ID
         ? {
-            dataset: { id: "ds-1", name: "crawl-run-1", itemCount: 3, runId: "run-1" },
+            dataset: {
+              id: DATASET_ID,
+              name: "crawl-run-1",
+              itemCount: 3,
+              runId: RUN_ID,
+            },
             items: [
               { seq: 1, data: { a: 1 } },
               { seq: 2, data: { a: 2 } },
@@ -55,7 +78,7 @@ function fakes(overrides: Partial<RunToolsDeps> = {}) {
     createSchedule: async (tenantId, input) => {
       calls.createSchedule.push({ tenantId, input });
       return {
-        id: "sch-1",
+        id: SCHEDULE_ID,
         cron: input.cron,
         timezone: input.timezone ?? "UTC",
         runKind: input.runKind,
@@ -64,13 +87,32 @@ function fakes(overrides: Partial<RunToolsDeps> = {}) {
       };
     },
     listSchedules: async () => [
-      { id: "sch-1", cron: "0 * * * *", timezone: "UTC", runKind: "crawl", enabled: true, nextRunAt: "2026-06-01T01:00:00.000Z" },
+      {
+        id: SCHEDULE_ID,
+        cron: "0 * * * *",
+        timezone: "UTC",
+        runKind: "crawl",
+        enabled: true,
+        nextRunAt: "2026-06-01T01:00:00.000Z",
+      },
     ],
     createWebhook: async (tenantId, input) => {
       calls.createWebhook.push({ tenantId, input });
-      return { id: "wh-1", event: input.event, url: input.url, enabled: input.enabled ?? true };
+      return {
+        id: WEBHOOK_ID,
+        event: input.event,
+        url: input.url,
+        enabled: input.enabled ?? true,
+      };
     },
-    listWebhooks: async () => [{ id: "wh-1", event: "run.succeeded", url: "https://h/", enabled: true }],
+    listWebhooks: async () => [
+      {
+        id: WEBHOOK_ID,
+        event: "run.succeeded",
+        url: "https://h/",
+        enabled: true,
+      },
+    ],
     ...overrides,
   };
   return { deps, calls };
@@ -94,8 +136,10 @@ describe("run-tools", () => {
       arguments: { kind: "crawl", input: { url: "https://x/" } },
     });
     expect(isError(res)).toBe(false);
-    expect(parse(res).runId).toBe("run-1");
-    expect(calls.enqueueRun).toEqual([{ tenantId: "t", kind: "crawl", input: { url: "https://x/" } }]);
+    expect(parse(res).runId).toBe(RUN_ID);
+    expect(calls.enqueueRun).toEqual([
+      { tenantId: "t", kind: "crawl", input: { url: "https://x/" } },
+    ]);
   });
 
   it("resolves the request tenant when the tool runs instead of when it registers", async () => {
@@ -104,15 +148,23 @@ describe("run-tools", () => {
     const client = await connect(deps);
 
     currentTenant = "tenant-b";
-    await client.callTool({ name: "hypercrawl_run", arguments: { kind: "crawl" } });
+    await client.callTool({
+      name: "hypercrawl_run",
+      arguments: { kind: "crawl" },
+    });
 
-    expect(calls.enqueueRun).toEqual([{ tenantId: "tenant-b", kind: "crawl", input: {} }]);
+    expect(calls.enqueueRun).toEqual([
+      { tenantId: "tenant-b", kind: "crawl", input: {} },
+    ]);
   });
 
   it("hypercrawl_run rejects an unknown kind and names the known ones", async () => {
     const { deps, calls } = fakes();
     const client = await connect(deps);
-    const res = await client.callTool({ name: "hypercrawl_run", arguments: { kind: "nope" } });
+    const res = await client.callTool({
+      name: "hypercrawl_run",
+      arguments: { kind: "nope" },
+    });
     expect(isError(res)).toBe(true);
     expect(text(res)).toMatch(/crawl_site/);
     expect(calls.enqueueRun).toHaveLength(0); // never enqueued
@@ -121,17 +173,40 @@ describe("run-tools", () => {
   it("hypercrawl_run_get returns the run status and dataset", async () => {
     const { deps } = fakes();
     const client = await connect(deps);
-    const res = await client.callTool({ name: "hypercrawl_run_get", arguments: { runId: "run-1" } });
+    const res = await client.callTool({
+      name: "hypercrawl_run_get",
+      arguments: { runId: RUN_ID },
+    });
     const out = parse(res);
     expect(out.status).toBe("succeeded");
-    expect(out.datasetId).toBe("ds-1");
+    expect(out.datasetId).toBe(DATASET_ID);
   });
 
   it("hypercrawl_run_get errors on an unknown run", async () => {
     const { deps } = fakes();
     const client = await connect(deps);
-    const res = await client.callTool({ name: "hypercrawl_run_get", arguments: { runId: "ghost" } });
+    const res = await client.callTool({
+      name: "hypercrawl_run_get",
+      arguments: { runId: UNKNOWN_RUN_ID },
+    });
     expect(isError(res)).toBe(true);
+  });
+
+  it("rejects malformed run and dataset ids before they reach Postgres", async () => {
+    const { deps } = fakes();
+    const client = await connect(deps);
+
+    const run = await client.callTool({
+      name: "hypercrawl_run_get",
+      arguments: { runId: "not-a-uuid" },
+    });
+    const dataset = await client.callTool({
+      name: "hypercrawl_dataset_get",
+      arguments: { datasetId: "not-a-uuid" },
+    });
+
+    expect(isError(run)).toBe(true);
+    expect(isError(dataset)).toBe(true);
   });
 
   it("hypercrawl_dataset_get returns paginated items", async () => {
@@ -139,7 +214,7 @@ describe("run-tools", () => {
     const client = await connect(deps);
     const res = await client.callTool({
       name: "hypercrawl_dataset_get",
-      arguments: { datasetId: "ds-1", limit: 2, offset: 1 },
+      arguments: { datasetId: DATASET_ID, limit: 2, offset: 1 },
     });
     const out = parse(res);
     expect(out.itemCount).toBe(3);
@@ -151,12 +226,18 @@ describe("run-tools", () => {
     const client = await connect(deps);
     const res = await client.callTool({
       name: "hypercrawl_schedule_create",
-      arguments: { cron: "0 * * * *", kind: "crawl_site", input: { seed: "https://x/" } },
+      arguments: {
+        cron: "0 * * * *",
+        kind: "crawl_site",
+        input: { seed: "https://x/" },
+      },
     });
     expect(isError(res)).toBe(false);
-    expect(parse(res).id).toBe("sch-1");
+    expect(parse(res).id).toBe(SCHEDULE_ID);
     expect(calls.createSchedule).toHaveLength(1);
-    expect((calls.createSchedule[0] as { input: { runKind: string } }).input.runKind).toBe("crawl_site");
+    expect(
+      (calls.createSchedule[0] as { input: { runKind: string } }).input.runKind,
+    ).toBe("crawl_site");
   });
 
   it("hypercrawl_webhook_create never echoes the secret back", async () => {
@@ -164,19 +245,50 @@ describe("run-tools", () => {
     const client = await connect(deps);
     const res = await client.callTool({
       name: "hypercrawl_webhook_create",
-      arguments: { event: "run.succeeded", url: "https://h/", secret: "whsec_top" },
+      arguments: {
+        event: "run.succeeded",
+        url: "https://h/",
+        secret: WEBHOOK_SECRET,
+      },
     });
     const out = parse(res);
-    expect(out.id).toBe("wh-1");
-    expect(JSON.stringify(out)).not.toContain("whsec_top");
+    expect(out.id).toBe(WEBHOOK_ID);
+    expect(JSON.stringify(out)).not.toContain(WEBHOOK_SECRET);
+  });
+
+  it("hypercrawl_webhook_create rejects weak signing secrets", async () => {
+    const { deps, calls } = fakes();
+    const client = await connect(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_webhook_create",
+      arguments: { event: "run.succeeded", url: "https://h/", secret: "short" },
+    });
+
+    expect(isError(res)).toBe(true);
+    expect(calls.createWebhook).toHaveLength(0);
+  });
+
+  it("hypercrawl_webhook_create rejects events that the executor never emits", async () => {
+    const { deps, calls } = fakes();
+    const client = await connect(deps);
+    const res = await client.callTool({
+      name: "hypercrawl_webhook_create",
+      arguments: { event: "run.typo", url: "https://h/", secret: "s" },
+    });
+
+    expect(isError(res)).toBe(true);
+    expect(calls.createWebhook).toHaveLength(0);
   });
 
   it("hypercrawl_webhook_list omits secrets", async () => {
     const { deps } = fakes();
     const client = await connect(deps);
-    const res = await client.callTool({ name: "hypercrawl_webhook_list", arguments: {} });
+    const res = await client.callTool({
+      name: "hypercrawl_webhook_list",
+      arguments: {},
+    });
     const out = parse(res);
-    expect(out[0].id).toBe("wh-1");
+    expect(out[0].id).toBe(WEBHOOK_ID);
     expect(JSON.stringify(out)).not.toMatch(/secret/i);
   });
 });

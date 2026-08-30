@@ -29,7 +29,7 @@ if (RUN) {
     env = await startRegistryTestDb(["local"]);
     scheduleStore = new ScheduleStore(env.db);
     runStore = new RunStore(env.db);
-    scheduler = new Scheduler({ scheduleStore, runStore });
+    scheduler = new Scheduler({ scheduleStore });
   }, 180_000);
 
   beforeEach(async () => {
@@ -81,5 +81,20 @@ describe.skipIf(!RUN)("Scheduler", () => {
     expect(await runStore.list("local")).toHaveLength(2);
     // A second tick at the same instant fires nothing (all re-armed to 02:00Z).
     expect(await scheduler.tick(new Date("2026-06-01T01:00:00Z"))).toBe(0);
+  });
+
+  it("creates one run when two scheduler instances race the same occurrence", async () => {
+    await scheduleStore.create(
+      "local",
+      { cron: "0 * * * *", timezone: "UTC", runKind: "crawl" },
+      T0
+    );
+    const peer = new Scheduler({ scheduleStore });
+    const fireAt = new Date("2026-06-01T01:00:00Z");
+
+    const counts = await Promise.all([scheduler.tick(fireAt), peer.tick(fireAt)]);
+
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1);
+    expect(await runStore.list("local")).toHaveLength(1);
   });
 });

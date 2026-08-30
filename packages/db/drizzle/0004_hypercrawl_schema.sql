@@ -31,6 +31,15 @@ DECLARE
   t text;
   is_legacy_hypercrawl_db boolean;
 BEGIN
+  -- Fresh installations create directly in hypercrawl from migration 0000.
+  -- In that case, similarly named host tables in public are never legacy
+  -- HyperCrawl tables and must remain untouched.
+  IF EXISTS (SELECT FROM information_schema.tables
+             WHERE table_schema = 'hypercrawl' AND table_name = 'registry_entries') THEN
+    RAISE NOTICE 'hypercrawl: schema-qualified baseline already exists; leaving public untouched.';
+    RETURN;
+  END IF;
+
   SELECT
     EXISTS (SELECT FROM information_schema.tables
             WHERE table_schema = 'public' AND table_name = 'registry_entries')

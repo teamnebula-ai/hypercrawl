@@ -38,6 +38,8 @@ export interface WebhookView {
   enabled: boolean;
 }
 
+export type WebhookEvent = "run.succeeded" | "run.failed";
+
 export interface RunToolsDeps {
   tenantId: string | (() => string);
   /** Run kinds the executor can dispatch — used to reject a bad kind up front. */
@@ -45,15 +47,20 @@ export interface RunToolsDeps {
   enqueueRun: (
     tenantId: string,
     kind: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
   ) => Promise<{ id: string; status: string; kind: string }>;
   getRun: (tenantId: string, runId: string) => Promise<RunView | null>;
   getDataset: (
     tenantId: string,
     datasetId: string,
-    q: { limit?: number; offset?: number }
+    q: { limit?: number; offset?: number },
   ) => Promise<{
-    dataset: { id: string; name: string; itemCount: number; runId: string } | null;
+    dataset: {
+      id: string;
+      name: string;
+      itemCount: number;
+      runId: string;
+    } | null;
     items: Array<{ seq: number; data: unknown }>;
   }>;
   createSchedule: (
@@ -64,14 +71,19 @@ export interface RunToolsDeps {
       runKind: string;
       runInput?: Record<string, unknown>;
       enabled?: boolean;
-    }
+    },
   ) => Promise<ScheduleView>;
-  listSchedules: (tenantId: string) => Promise<ScheduleView[]>;
+  listSchedules: (tenantId: string, limit?: number) => Promise<ScheduleView[]>;
   createWebhook: (
     tenantId: string,
-    input: { event: string; url: string; secret: string; enabled?: boolean }
+    input: {
+      event: WebhookEvent;
+      url: string;
+      secret: string;
+      enabled?: boolean;
+    },
   ) => Promise<WebhookView>;
-  listWebhooks: (tenantId: string) => Promise<WebhookView[]>;
+  listWebhooks: (tenantId: string, limit?: number) => Promise<WebhookView[]>;
 }
 
 const ok = (payload: unknown) => ({
@@ -93,17 +105,23 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
         "Enqueue an async run (a crawl that persists its results). Returns a runId immediately; " +
         "poll hypercrawl_run_get for status and the dataset it lands in.",
       inputSchema: {
-        kind: z.string().describe(`Run kind — one of: ${deps.knownKinds.join(", ")}`),
+        kind: z
+          .string()
+          .describe(`Run kind — one of: ${deps.knownKinds.join(", ")}`),
         input: z
           .record(z.unknown())
           .optional()
-          .describe("Kind-specific input, e.g. { url } for crawl or { seed } for crawl_site"),
+          .describe(
+            "Kind-specific input, e.g. { url } for crawl or { seed } for crawl_site",
+          ),
       },
     },
     async ({ kind, input }) => {
       const t = tenantId();
       if (!deps.knownKinds.includes(kind)) {
-        return err(`unknown run kind '${kind}'. Known kinds: ${deps.knownKinds.join(", ")}.`);
+        return err(
+          `unknown run kind '${kind}'. Known kinds: ${deps.knownKinds.join(", ")}.`,
+        );
       }
       try {
         const run = await deps.enqueueRun(t, kind, input ?? {});
@@ -111,29 +129,31 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       } catch (e) {
         return err(`hypercrawl_run failed: ${(e as Error).message}`);
       }
-    }
+    },
   );
 
   server.registerTool(
     "hypercrawl_run_get",
     {
-      description: "Get a run's status, its dataset id (when finished), cost, and any error.",
-      inputSchema: { runId: z.string() },
+      description:
+        "Get a run's status, its dataset id (when finished), cost, and any error.",
+      inputSchema: { runId: z.string().uuid() },
     },
     async ({ runId }) => {
       const t = tenantId();
       const run = await deps.getRun(t, runId);
       if (!run) return err(`run '${runId}' not found`);
       return ok(run);
-    }
+    },
   );
 
   server.registerTool(
     "hypercrawl_dataset_get",
     {
-      description: "Read a dataset's items (paginated by seq), plus its item count.",
+      description:
+        "Read a dataset's items (paginated by seq), plus its item count.",
       inputSchema: {
-        datasetId: z.string(),
+        datasetId: z.string().uuid(),
         limit: z.number().int().positive().max(1000).optional(),
         offset: z.number().int().min(0).optional(),
       },
@@ -152,7 +172,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
         itemCount: dataset.itemCount,
         items,
       });
-    }
+    },
   );
 
   server.registerTool(
@@ -163,7 +183,9 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
         "given IANA timezone.",
       inputSchema: {
         cron: z.string().describe("Standard cron expression, e.g. '0 * * * *'"),
-        kind: z.string().describe(`Run kind — one of: ${deps.knownKinds.join(", ")}`),
+        kind: z
+          .string()
+          .describe(`Run kind — one of: ${deps.knownKinds.join(", ")}`),
         input: z.record(z.unknown()).optional(),
         timezone: z.string().optional().describe("IANA timezone (default UTC)"),
         enabled: z.boolean().optional(),
@@ -172,7 +194,9 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
     async ({ cron, kind, input, timezone, enabled }) => {
       const t = tenantId();
       if (!deps.knownKinds.includes(kind)) {
-        return err(`unknown run kind '${kind}'. Known kinds: ${deps.knownKinds.join(", ")}.`);
+        return err(
+          `unknown run kind '${kind}'. Known kinds: ${deps.knownKinds.join(", ")}.`,
+        );
       }
       try {
         const schedule = await deps.createSchedule(t, {
@@ -184,15 +208,20 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
         });
         return ok(schedule);
       } catch (e) {
-        return err(`hypercrawl_schedule_create failed: ${(e as Error).message}`);
+        return err(
+          `hypercrawl_schedule_create failed: ${(e as Error).message}`,
+        );
       }
-    }
+    },
   );
 
   server.registerTool(
     "hypercrawl_schedule_list",
-    { description: "List this tenant's cron schedules.", inputSchema: {} },
-    async () => ok(await deps.listSchedules(tenantId()))
+    {
+      description: "List this tenant's cron schedules.",
+      inputSchema: { limit: z.number().int().positive().max(100).optional() },
+    },
+    async ({ limit }) => ok(await deps.listSchedules(tenantId(), limit)),
   );
 
   server.registerTool(
@@ -202,9 +231,18 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
         "Subscribe a URL to a run-lifecycle event (run.succeeded | run.failed). Deliveries are " +
         "POSTed with an HMAC-SHA256 signature over the body using your secret.",
       inputSchema: {
-        event: z.string().describe("run.succeeded | run.failed"),
+        event: z
+          .enum(["run.succeeded", "run.failed"])
+          .describe("run.succeeded | run.failed"),
         url: z.string().url(),
-        secret: z.string().min(1).describe("Signing secret (never echoed back)"),
+        secret: z
+          .string()
+          .refine((value) => new TextEncoder().encode(value).byteLength >= 32, {
+            message: "signing secret must contain at least 32 bytes",
+          })
+          .describe(
+            "Signing secret with at least 32 bytes (never echoed back)",
+          ),
         enabled: z.boolean().optional(),
       },
     },
@@ -222,12 +260,16 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       } catch (e) {
         return err(`hypercrawl_webhook_create failed: ${(e as Error).message}`);
       }
-    }
+    },
   );
 
   server.registerTool(
     "hypercrawl_webhook_list",
-    { description: "List this tenant's webhook subscriptions (secrets omitted).", inputSchema: {} },
-    async () => ok(await deps.listWebhooks(tenantId()))
+    {
+      description:
+        "List this tenant's webhook subscriptions (secrets omitted).",
+      inputSchema: { limit: z.number().int().positive().max(100).optional() },
+    },
+    async ({ limit }) => ok(await deps.listWebhooks(tenantId(), limit)),
   );
 }

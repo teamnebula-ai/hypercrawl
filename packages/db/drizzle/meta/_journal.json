@@ -43,6 +43,13 @@
       "when": 1788120000001,
       "tag": "0005_run_primitives",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1788128886357,
+      "tag": "0006_light_zemo",
+      "breakpoints": true
     }
   ]
 }

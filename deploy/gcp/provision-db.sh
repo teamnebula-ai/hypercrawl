@@ -8,13 +8,13 @@
 # script fixes that, idempotently, as part of vm-startup.sh.
 #
 # Two modes:
-#   - EXTERNAL: if HYPERCRAWL_DATABASE_URL is set (e.g. Neon or Cloud SQL), use
-#     it verbatim and provision nothing locally. This is the escape hatch for
-#     moving the DB off-box later without a code change.
+#   - EXTERNAL: HYPERCRAWL_DATABASE_URL is the runtime login. vm-startup also
+#     reads a one-shot root-only admin URL to create roles, grant membership,
+#     and migrate without putting the admin credential in metadata or systemd.
 #   - LOCAL (default): install Postgres on the VM and create a `hypercrawl`
 #     database owned by a NOLOGIN schema-owner role. The peer-authenticated
-#     `hypercrawl` login can assume the NOLOGIN service and app roles, but never
-#     runs as a superuser or carries BYPASSRLS itself.
+#     `hypercrawl` login can assume the NOLOGIN service and app roles. Migration
+#     authority stays with the local Postgres administrator.
 #
 # The resolved URL is written to DATABASE_URL_OUTPUT_FILE with mode 0600. It is
 # never printed, since an external URL can contain credentials.
@@ -46,10 +46,11 @@ write_database_url() {
 }
 
 # ---------------------------------------------------------------------------
-# EXTERNAL mode — operator supplied a connection string; use it as-is.
+# EXTERNAL mode: persist the runtime connection string. vm-startup uses the
+# separate administrator connection only during bootstrap and migration.
 # ---------------------------------------------------------------------------
 if [ -n "${HYPERCRAWL_DATABASE_URL:-}" ]; then
-  log "using operator-supplied HYPERCRAWL_DATABASE_URL (external DB); skipping local Postgres"
+  log "using operator-supplied runtime database URL (external DB); skipping local Postgres"
   write_database_url "${HYPERCRAWL_DATABASE_URL}"
   exit 0
 fi
@@ -77,8 +78,8 @@ done
 
 # Cluster roles are created by the local Postgres administrator. The runtime
 # login may assume the BYPASSRLS service role for global workers or the
-# RLS-constrained app role for request transactions. The owner grant is
-# temporary; vm-startup revokes it after migrations finish.
+# RLS-constrained app role for request transactions. The runtime login never
+# receives membership in the schema-owner role.
 sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL
 DO \$\$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${PG_OWNER_ROLE}') THEN
@@ -95,7 +96,7 @@ DO \$\$ BEGIN
   END IF;
 END \$\$;
 ALTER ROLE ${PG_ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT;
-GRANT ${PG_SERVICE_ROLE}, ${PG_APP_ROLE}, ${PG_OWNER_ROLE} TO ${PG_ROLE};
+GRANT ${PG_SERVICE_ROLE}, ${PG_APP_ROLE} TO ${PG_ROLE};
 SQL
 
 # Database owned by that role. `CREATE DATABASE` can't run inside a DO block or a

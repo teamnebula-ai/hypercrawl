@@ -1,12 +1,15 @@
 /**
  * Webhook URL guard — pure, no database or network. Covers the SSRF-relevant
  * cases: scheme enforcement and IP-literal loopback/private/link-local
- * blocking. Hostname resolution (the DNS-rebind case) is exercised
- * indirectly by WebhookStore/WebhookWorker tests against real hostnames.
+ * blocking plus injected hostname resolution, including mixed answers.
  */
 
 import { describe, it, expect } from "vitest";
-import { assertSafeWebhookUrl, UnsafeWebhookUrlError } from "./webhook-url-guard.js";
+import {
+  assertSafeWebhookUrl,
+  resolveSafeWebhookUrl,
+  UnsafeWebhookUrlError,
+} from "./webhook-url-guard.js";
 
 describe("assertSafeWebhookUrl", () => {
   it("rejects non-https schemes", async () => {
@@ -47,6 +50,11 @@ describe("assertSafeWebhookUrl", () => {
     await expect(assertSafeWebhookUrl("https://169.254.169.254/hook")).rejects.toThrow(
       UnsafeWebhookUrlError
     );
+    for (const address of ["fe80::1", "fe90::1", "fea0::1", "febf::1"]) {
+      await expect(assertSafeWebhookUrl(`https://[${address}]/hook`)).rejects.toThrow(
+        UnsafeWebhookUrlError
+      );
+    }
   });
 
   it("rejects non-public shared, benchmark, multicast, and reserved IPv4 literals", async () => {
@@ -67,9 +75,37 @@ describe("assertSafeWebhookUrl", () => {
     await expect(assertSafeWebhookUrl("https://93.184.216.34/hook")).resolves.toBeUndefined();
   });
 
+  it("rejects private and mixed DNS answers and returns vetted public addresses", async () => {
+    const privateResolver = async () => [{ address: "10.0.0.1", family: 4 as const }];
+    const mixedResolver = async () => [
+      { address: "93.184.216.34", family: 4 as const },
+      { address: "169.254.169.254", family: 4 as const },
+    ];
+    const publicResolver = async () => [{ address: "93.184.216.34", family: 4 as const }];
+
+    await expect(assertSafeWebhookUrl("https://hook.example/x", privateResolver)).rejects.toThrow(
+      UnsafeWebhookUrlError
+    );
+    await expect(assertSafeWebhookUrl("https://hook.example/x", mixedResolver)).rejects.toThrow(
+      UnsafeWebhookUrlError
+    );
+    await expect(resolveSafeWebhookUrl("https://hook.example/x", publicResolver)).resolves.toEqual({
+      hostname: "hook.example",
+      addresses: [{ address: "93.184.216.34", family: 4 }],
+    });
+  });
+
   it("rejects an unresolvable hostname because its destination cannot be verified", async () => {
     await expect(
       assertSafeWebhookUrl("https://this-host-does-not-exist.invalid/hook")
     ).rejects.toThrow(UnsafeWebhookUrlError);
+  });
+
+  it("rejects a hostname when DNS resolution exceeds its deadline", async () => {
+    const hangingResolver = () => new Promise<never>(() => {});
+
+    await expect(
+      assertSafeWebhookUrl("https://hook.example/x", hangingResolver, 5)
+    ).rejects.toThrow("DNS lookup timed out");
   });
 });

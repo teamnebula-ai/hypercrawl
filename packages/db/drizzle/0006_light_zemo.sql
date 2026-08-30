@@ -1,0 +1,4 @@
+CREATE INDEX "idx_runs_expired_claims" ON "hypercrawl"."runs" USING btree ("claim_expires_at","created_at") WHERE status = 'running';--> statement-breakpoint
+CREATE INDEX "idx_schedules_tenant_created" ON "hypercrawl"."schedules" USING btree ("tenant_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "idx_webhook_deliveries_expired_claims" ON "hypercrawl"."webhook_deliveries" USING btree ("claim_expires_at") WHERE status = 'processing';--> statement-breakpoint
+CREATE INDEX "idx_webhooks_tenant_created" ON "hypercrawl"."webhooks" USING btree ("tenant_id","created_at" DESC NULLS LAST);

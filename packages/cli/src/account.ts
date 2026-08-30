@@ -30,8 +30,8 @@ const PLATFORM_DOMAINS: Record<string, string> = {
   linkedin: "linkedin.com",
 };
 
-function tenantOf(env: Env): string {
-  return env.HYPERCRAWL_TENANT_ID || "local";
+function tenantOf(env: Env, tenantId?: string): string {
+  return tenantId ?? env.HYPERCRAWL_TENANT_ID ?? "local";
 }
 
 /**
@@ -78,6 +78,8 @@ export interface AccountStoreLike {
 }
 
 export interface AccountSaveOpts {
+  /** Request-scoped tenant supplied by the authenticated server boundary. */
+  tenantId?: string;
   /** Platform id: instagram | x | facebook | tiktok | linkedin. */
   platform: string;
   /** Human label distinguishing accounts of the same platform (e.g. "burner-1"). */
@@ -116,7 +118,7 @@ export async function accountSave(env: Env, opts: AccountSaveOpts): Promise<Acco
   const state = cookiesToStorageState(cookies);
   const store = opts.store ?? new AccountStore();
   await store.put({
-    tenantId: tenantOf(env),
+    tenantId: tenantOf(env, opts.tenantId),
     platform,
     label: opts.label,
     storageState: state,
@@ -128,12 +130,13 @@ export async function accountSave(env: Env, opts: AccountSaveOpts): Promise<Acco
 
 export interface AccountListOpts {
   store?: AccountStoreLike;
+  tenantId?: string;
 }
 
 /** List all pooled accounts for the current tenant (health / ban / cooldown / proxy). */
 export async function accountList(env: Env, opts: AccountListOpts = {}): Promise<AccountMeta[]> {
   const store = opts.store ?? new AccountStore();
-  const metas = await store.listAllMeta(tenantOf(env));
+  const metas = await store.listAllMeta(tenantOf(env, opts.tenantId));
   return metas
     .map((m) => (m.proxyUrl ? { ...m, proxyUrl: maskProxyUrl(m.proxyUrl) } : m))
     .sort((a, b) => a.platform.localeCompare(b.platform) || a.label.localeCompare(b.label));
@@ -147,6 +150,7 @@ export type AccountProbe = (input: {
 }) => Promise<boolean>;
 
 export interface AccountVerifyOpts {
+  tenantId?: string;
   platform: string;
   label: string;
   /** The live probe — the CLI wires the real one (browser capture); tests pass a fake. */
@@ -177,7 +181,7 @@ const VERIFY_COOLDOWN_MS = 30 * 60_000;
 export async function verifyAccount(env: Env, opts: AccountVerifyOpts): Promise<AccountVerifyResult> {
   if (!opts.platform || !opts.label) throw new Error("account verify: --platform and --label are required");
   const store = opts.store ?? new AccountStore();
-  const tenantId = tenantOf(env);
+  const tenantId = tenantOf(env, opts.tenantId);
   const meta = (await store.listAllMeta(tenantId)).find(
     (m) => m.platform === opts.platform && m.label === opts.label,
   );
@@ -202,6 +206,7 @@ export async function verifyAccount(env: Env, opts: AccountVerifyOpts): Promise<
 }
 
 export interface AccountRemoveOpts {
+  tenantId?: string;
   platform: string;
   label: string;
   store?: AccountStoreLike;
@@ -211,5 +216,9 @@ export interface AccountRemoveOpts {
 export async function accountRemove(env: Env, opts: AccountRemoveOpts): Promise<number> {
   if (!opts.platform || !opts.label) throw new Error("account remove: --platform and --label are required");
   const store = opts.store ?? new AccountStore();
-  return store.deleteAccount(tenantOf(env), opts.platform, opts.label);
+  return store.deleteAccount(
+    tenantOf(env, opts.tenantId),
+    opts.platform,
+    opts.label,
+  );
 }

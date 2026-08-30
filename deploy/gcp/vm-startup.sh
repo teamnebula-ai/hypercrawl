@@ -81,10 +81,10 @@ fi
 #    NOTE — PRIVATE REPO: teamnebula-ai/hypercrawl is private, so an unauthed
 #    HTTPS clone WILL fail on a fresh VM. Provision access ONE of these ways
 #    before/at boot:
-#      a) Deploy key (recommended): create a read-only deploy key on the repo,
-#         drop the private half at ${HYPERCRAWL_HOME}/.ssh/id_ed25519 (mode 600,
-#         owned by ${HYPERCRAWL_USER}), and set REPO_URL to the SSH form
-#         git@github.com:teamnebula-ai/hypercrawl.git
+#      a) Deploy key (recommended): create a read-only deploy key on the repo.
+#         Root and ${HYPERCRAWL_USER} both fetch the pinned commit, so install a
+#         mode-600 copy for each identity and set REPO_URL to the SSH form
+#         git@github.com:teamnebula-ai/hypercrawl.git.
 #      b) Fine-grained PAT with `contents:read`, embedded in REPO_URL as
 #         https://x-access-token:<TOKEN>@github.com/teamnebula-ai/hypercrawl.git
 #    Keep any token/key OUT of this script and out of metadata logs — inject it
@@ -95,9 +95,63 @@ if [ ! -d "${REPO_DIR}/.git" ]; then
   sudo -u "${HYPERCRAWL_USER}" git clone "${REPO_URL}" "${REPO_DIR}" \
     || { echo "clone failed — see PRIVATE REPO note in vm-startup.sh (deploy key / PAT needed)" >&2; exit 1; }
 else
-  echo "    repo already present — pulling latest"
-  sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" pull --ff-only || true
+  echo "    repo already present"
 fi
+
+# Resolve one remote commit through a root-owned bare mirror. Root later reads
+# migration code only from this mirror, so a compromised service account cannot
+# replace a migration or redirect its Git remote before an administrator runs it.
+MIGRATION_SOURCE_DIR="${MIGRATION_SOURCE_DIR:-/var/lib/hypercrawl/migration-source.git}"
+HYPERCRAWL_RELEASE_COMMIT="${HYPERCRAWL_RELEASE_COMMIT:-$(metadata HYPERCRAWL_RELEASE_COMMIT)}"
+install -d -o root -g root -m 0700 "$(dirname "${MIGRATION_SOURCE_DIR}")"
+if [ -e "${MIGRATION_SOURCE_DIR}" ]; then
+  if [ "$(stat -c '%u' "${MIGRATION_SOURCE_DIR}")" != "0" ] \
+    || find "${MIGRATION_SOURCE_DIR}" \( ! -user root -o -perm /022 \) -print -quit | grep -q .; then
+    echo "ERROR: migration source must remain root-owned and non-writable by the service account" >&2
+    exit 1
+  fi
+  git -C "${MIGRATION_SOURCE_DIR}" remote set-url origin "${REPO_URL}"
+else
+  git clone --mirror "${REPO_URL}" "${MIGRATION_SOURCE_DIR}"
+  chmod -R go-w "${MIGRATION_SOURCE_DIR}"
+fi
+
+if [ -n "${HYPERCRAWL_RELEASE_COMMIT}" ]; then
+  if [[ ! "${HYPERCRAWL_RELEASE_COMMIT}" =~ ^[0-9a-f]{40,64}$ ]]; then
+    echo "ERROR: HYPERCRAWL_RELEASE_COMMIT must be a full Git object ID" >&2
+    exit 1
+  fi
+  git -C "${MIGRATION_SOURCE_DIR}" fetch --depth=1 origin "${HYPERCRAWL_RELEASE_COMMIT}"
+else
+  git -C "${MIGRATION_SOURCE_DIR}" fetch --depth=1 origin HEAD
+  HYPERCRAWL_RELEASE_COMMIT="$(git -C "${MIGRATION_SOURCE_DIR}" rev-parse 'FETCH_HEAD^{commit}')"
+fi
+FETCHED_RELEASE_COMMIT="$(git -C "${MIGRATION_SOURCE_DIR}" rev-parse 'FETCH_HEAD^{commit}')"
+if [ "${FETCHED_RELEASE_COMMIT}" != "${HYPERCRAWL_RELEASE_COMMIT}" ]; then
+  echo "ERROR: fetched release commit does not match HYPERCRAWL_RELEASE_COMMIT" >&2
+  exit 1
+fi
+
+# Pin the service checkout to the same authenticated commit. Checkout refuses
+# to overwrite local tracked changes, and the status check rejects untracked
+# source files before dependency installation.
+sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" fetch --depth=1 origin "${HYPERCRAWL_RELEASE_COMMIT}"
+sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" checkout --detach "${HYPERCRAWL_RELEASE_COMMIT}"
+if [ -n "$(sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" status --porcelain --untracked-files=normal)" ]; then
+  echo "ERROR: runtime checkout contains local source changes" >&2
+  exit 1
+fi
+
+# Root executes scripts and dependency tools only from this release. The
+# service-owned checkout remains an application runtime and cannot replace code
+# after the commit check.
+ROOT_RELEASE_DIR="$(mktemp -d /run/hypercrawl-root-release.XXXXXX)"
+cleanup_root_release() { rm -rf -- "${ROOT_RELEASE_DIR}"; }
+trap cleanup_root_release EXIT
+git -C "${MIGRATION_SOURCE_DIR}" archive "${HYPERCRAWL_RELEASE_COMMIT}" \
+  | tar -x -C "${ROOT_RELEASE_DIR}"
+( cd "${ROOT_RELEASE_DIR}" && npm ci --ignore-scripts )
+chmod -R go-w "${ROOT_RELEASE_DIR}"
 
 # ----------------------------------------------------------------------------
 # 5) npm install + Playwright Chromium with its OS deps (headful-capable).
@@ -107,12 +161,15 @@ fi
 #    node_modules ownership is correct, and the Playwright deps as root.
 # ----------------------------------------------------------------------------
 echo "==> [5/7] npm install + Playwright Chromium"
-sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm install"
+# Stop an existing worker before changing packages or schema. A rerun must not
+# leave old code claiming jobs while migrations change its tables.
+systemctl stop hypercrawl.service >/dev/null 2>&1 || true
+sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm ci"
 # Install Chromium + its apt deps. PLAYWRIGHT_BROWSERS_PATH defaults to the
 # invoking user's cache; run the browser download as the service user so the
 # binary is where the service will look for it, and let --with-deps pull OS libs.
 sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npx playwright install chromium"
-( cd "${REPO_DIR}" && npx playwright install-deps chromium )
+( cd "${ROOT_RELEASE_DIR}" && npx playwright install-deps chromium )
 
 # ----------------------------------------------------------------------------
 # 5.5) Postgres + schema (milestone 0). Provision a database (local by default,
@@ -122,26 +179,58 @@ sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npx playwright instal
 # ----------------------------------------------------------------------------
 echo "==> [5.5/7] Postgres + schema"
 HYPERCRAWL_DATABASE_URL="${HYPERCRAWL_DATABASE_URL:-$(metadata HYPERCRAWL_DATABASE_URL)}"
+HYPERCRAWL_DATABASE_ADMIN_URL_FILE="${HYPERCRAWL_DATABASE_ADMIN_URL_FILE:-/run/hypercrawl/database-admin-url}"
+HYPERCRAWL_BOOTSTRAP_FIREBASE_UID="${HYPERCRAWL_BOOTSTRAP_FIREBASE_UID:-$(metadata HYPERCRAWL_BOOTSTRAP_FIREBASE_UID)}"
 export HYPERCRAWL_DATABASE_URL
 DATABASE_IS_EXTERNAL=0
 if [ -n "${HYPERCRAWL_DATABASE_URL}" ]; then DATABASE_IS_EXTERNAL=1; fi
 DATABASE_URL_OUTPUT_FILE="/run/hypercrawl/database-url"
 HYPERCRAWL_USER="${HYPERCRAWL_USER}" \
   DATABASE_URL_OUTPUT_FILE="${DATABASE_URL_OUTPUT_FILE}" \
-  bash "${REPO_DIR}/deploy/gcp/provision-db.sh"
+  bash "${ROOT_RELEASE_DIR}/deploy/gcp/provision-db.sh"
 DATABASE_URL="$(< "${DATABASE_URL_OUTPUT_FILE}")"
 echo "    database connection configured"
-# Apply migrations + RLS bootstrap + tenant seed as the service user (peer auth
-# over the loopback socket for the local DB; a URL with credentials for external).
-sudo -u "${HYPERCRAWL_USER}" \
-  env REPO_DIR="${REPO_DIR}" DATABASE_URL="${DATABASE_URL}" \
-    PGOPTIONS="$([ "${DATABASE_IS_EXTERNAL}" -eq 0 ] && printf '%s' '-c role=hypercrawl_owner')" \
-  bash "${REPO_DIR}/deploy/gcp/db-migrate.sh"
-if [ "${DATABASE_IS_EXTERNAL}" -eq 0 ]; then
-  sudo -u postgres psql -v ON_ERROR_STOP=1 -d hypercrawl \
-    -c "REASSIGN OWNED BY hypercrawl TO hypercrawl_owner" \
-    -c "REVOKE hypercrawl_owner FROM hypercrawl"
+if [ "${DATABASE_IS_EXTERNAL}" -eq 1 ]; then
+  if [ -z "${HYPERCRAWL_DATABASE_ADMIN_URL:-}" ] && [ -r "${HYPERCRAWL_DATABASE_ADMIN_URL_FILE}" ]; then
+    HYPERCRAWL_DATABASE_ADMIN_URL="$(< "${HYPERCRAWL_DATABASE_ADMIN_URL_FILE}")"
+  fi
+  if [ -z "${HYPERCRAWL_DATABASE_ADMIN_URL:-}" ]; then
+    echo "ERROR: external Postgres requires a one-shot admin URL in HYPERCRAWL_DATABASE_ADMIN_URL or ${HYPERCRAWL_DATABASE_ADMIN_URL_FILE}" >&2
+    exit 1
+  fi
+
+  # Ask Postgres for the runtime login instead of parsing a credential-bearing
+  # URL. psql identifier quoting keeps the membership grant data-only.
+  RUNTIME_DATABASE_ROLE="$(PGDATABASE="${DATABASE_URL}" psql -v ON_ERROR_STOP=1 -Atc 'SELECT current_user')"
+  if [[ ! "${RUNTIME_DATABASE_ROLE}" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]]; then
+    echo "ERROR: external Postgres returned an invalid runtime role" >&2
+    exit 1
+  fi
+  PGDATABASE="${HYPERCRAWL_DATABASE_ADMIN_URL}" psql -v ON_ERROR_STOP=1 \
+    -v runtime_role="${RUNTIME_DATABASE_ROLE}" <<'SQL'
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_service') THEN
+    CREATE ROLE hypercrawl_service NOLOGIN BYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_app') THEN
+    CREATE ROLE hypercrawl_app NOLOGIN NOINHERIT;
+  END IF;
+END $$;
+GRANT hypercrawl_service, hypercrawl_app TO :"runtime_role";
+SQL
 fi
+if [ -z "${HYPERCRAWL_BOOTSTRAP_FIREBASE_UID}" ]; then
+  echo "ERROR: HYPERCRAWL_BOOTSTRAP_FIREBASE_UID must identify the first MCP tenant administrator" >&2
+  exit 1
+fi
+export MIGRATION_SOURCE_DIR
+export MIGRATION_COMMIT="${HYPERCRAWL_RELEASE_COMMIT}"
+export DATABASE_IS_EXTERNAL DATABASE_URL HYPERCRAWL_BOOTSTRAP_FIREBASE_UID
+export HYPERCRAWL_DATABASE_ADMIN_URL HYPERCRAWL_USER
+bash "${ROOT_RELEASE_DIR}/deploy/gcp/run-db-migrations.sh"
+unset HYPERCRAWL_DATABASE_ADMIN_URL
+cleanup_root_release
+trap - EXIT
 
 # systemd reads credentials before dropping to the service user. Keep the URL
 # out of the world-readable unit file and reject line breaks that could inject
@@ -227,7 +316,8 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now hypercrawl.service
+systemctl enable hypercrawl.service
+systemctl restart hypercrawl.service
 systemctl status --no-pager hypercrawl.service | head -10 || true
 
 echo "==> vm-startup complete."

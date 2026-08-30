@@ -7,7 +7,13 @@
  */
 
 import { and, asc, eq, lte, sql } from "drizzle-orm";
-import { getDb, schedules, type Db, type ScheduleRow } from "@hypercrawl/db";
+import {
+  getDb,
+  runs,
+  schedules,
+  type Db,
+  type ScheduleRow,
+} from "@hypercrawl/db";
 import { nextRun } from "./cron.js";
 
 export interface CreateScheduleInput {
@@ -37,7 +43,7 @@ export class ScheduleStore {
   async create(
     tenantId: string,
     input: CreateScheduleInput,
-    now: Date = new Date()
+    now: Date = new Date(),
   ): Promise<ScheduleRow> {
     const timezone = input.timezone ?? "UTC";
     // nextRun throws on an invalid cron — surface it before we insert.
@@ -69,6 +75,39 @@ export class ScheduleStore {
       .orderBy(asc(schedules.nextRunAt));
   }
 
+  /**
+   * Atomically claim due occurrences, enqueue their runs, and re-arm them.
+   * Row locks prevent peer schedulers from firing the same occurrence, while
+   * one transaction prevents a crash from committing only the enqueue.
+   */
+  async fireDue(now: Date, limit = 100): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const due = await tx
+        .select()
+        .from(schedules)
+        .where(and(eq(schedules.enabled, true), lte(schedules.nextRunAt, now)))
+        .orderBy(asc(schedules.nextRunAt))
+        .limit(limit)
+        .for("update", { skipLocked: true });
+
+      for (const schedule of due) {
+        await tx.insert(runs).values({
+          tenantId: schedule.tenantId,
+          kind: schedule.runKind,
+          input: (schedule.runInput as Record<string, unknown>) ?? {},
+        });
+        await tx
+          .update(schedules)
+          .set({
+            lastRunAt: now,
+            nextRunAt: nextRun(schedule.cron, schedule.timezone, now),
+          })
+          .where(eq(schedules.id, schedule.id));
+      }
+      return due.length;
+    });
+  }
+
   /** Record a fire at `firedAt` and re-arm next_run_at from the cron. */
   async advance(scheduleId: string, firedAt: Date): Promise<void> {
     const rows = await this.db
@@ -90,25 +129,34 @@ export class ScheduleStore {
     const rows = await this.db
       .select()
       .from(schedules)
-      .where(and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)))
+      .where(
+        and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)),
+      )
       .limit(1);
     return rows[0] ?? null;
   }
 
   /** The tenant's schedules, newest first. */
-  async list(tenantId: string): Promise<ScheduleRow[]> {
+  async list(tenantId: string, limit = 100): Promise<ScheduleRow[]> {
     return this.db
       .select()
       .from(schedules)
       .where(eq(schedules.tenantId, tenantId))
-      .orderBy(sql`${schedules.createdAt} DESC`);
+      .orderBy(sql`${schedules.createdAt} DESC`)
+      .limit(limit);
   }
 
   /** Enable or disable a schedule (tenant-scoped). */
-  async setEnabled(tenantId: string, scheduleId: string, enabled: boolean): Promise<void> {
+  async setEnabled(
+    tenantId: string,
+    scheduleId: string,
+    enabled: boolean,
+  ): Promise<void> {
     await this.db
       .update(schedules)
       .set({ enabled })
-      .where(and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)));
+      .where(
+        and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)),
+      );
   }
 }

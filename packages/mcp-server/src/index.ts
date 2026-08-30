@@ -181,21 +181,29 @@ export interface ServerDeps {
    * close a dependency cycle. The CLI wires both at its createServer call,
    * exactly as it wires getCookies. Unwired, the tools say so.
    */
-  authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
-  authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  authSave?: (
+    tenantId: string,
+    domain: string,
+  ) => Promise<{ domain: string; cookieCount: number }>;
+  authList?: (
+    tenantId: string,
+  ) => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
    * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
    * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
    * account tools say so.
    */
-  accountSave?: (input: {
-    platform: string;
-    label: string;
-    proxyUrl?: string;
-    domain?: string;
-  }) => Promise<{ platform: string; label: string; cookieCount: number }>;
-  accountList?: () => Promise<
+  accountSave?: (
+    tenantId: string,
+    input: {
+      platform: string;
+      label: string;
+      proxyUrl?: string;
+      domain?: string;
+    },
+  ) => Promise<{ platform: string; label: string; cookieCount: number }>;
+  accountList?: (tenantId: string) => Promise<
     Array<{
       platform: string;
       label: string;
@@ -207,10 +215,13 @@ export interface ServerDeps {
     }>
   >;
   /** Live-verify a pooled account (probe capture) and write its health back. */
-  accountVerify?: (input: {
-    platform: string;
-    label: string;
-  }) => Promise<{ platform: string; label: string; found: boolean; ok: boolean }>;
+  accountVerify?: (
+    tenantId: string,
+    input: {
+      platform: string;
+      label: string;
+    },
+  ) => Promise<{ platform: string; label: string; found: boolean; ok: boolean }>;
   /**
    * Capability report backing hypercrawl_setup. Injected for the same reason as
    * the auth pair: the report is built in @hypercrawl/cli, which depends on this
@@ -754,7 +765,7 @@ export function createServer(deps: ServerDeps): McpServer {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
       try {
-        const result = await deps.authSave(domain);
+        const result = await deps.authSave(deps.tenantId, domain);
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
       } catch (err) {
         return {
@@ -778,7 +789,7 @@ export function createServer(deps: ServerDeps): McpServer {
       if (!deps.authList) {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
-      const entries = await deps.authList();
+      const entries = await deps.authList(deps.tenantId);
       return { content: [{ type: "text" as const, text: JSON.stringify(entries, null, 2) }] };
     },
   );
@@ -804,7 +815,7 @@ export function createServer(deps: ServerDeps): McpServer {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
       try {
-        const result = await deps.accountSave({
+        const result = await deps.accountSave(deps.tenantId, {
           platform,
           label,
           ...(proxy ? { proxyUrl: proxy } : {}),
@@ -834,7 +845,7 @@ export function createServer(deps: ServerDeps): McpServer {
       if (!deps.accountList) {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
-      const accounts = await deps.accountList();
+      const accounts = await deps.accountList(deps.tenantId);
       return { content: [{ type: "text" as const, text: JSON.stringify(accounts, null, 2) }] };
     },
   );
@@ -856,7 +867,10 @@ export function createServer(deps: ServerDeps): McpServer {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
       try {
-        const result = await deps.accountVerify({ platform, label });
+        const result = await deps.accountVerify(deps.tenantId, {
+          platform,
+          label,
+        });
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
       } catch (err) {
         return {
@@ -914,7 +928,7 @@ export function createServer(deps: ServerDeps): McpServer {
   registerSiteTools(server, {
     fetchHtml: deps.fetchHtml,
     registry: deps.registry,
-    tenantId: deps.tenantId,
+    tenantId: () => deps.tenantId,
     runAcquire: acquireRunner,
     ...(snapshotStore
       ? {

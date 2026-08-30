@@ -102,6 +102,20 @@ if (RUN) beforeAll(async () => {
   admin = new Client({ connectionString: uri });
   await admin.connect();
 
+  // Model an embedding host that already owns colliding public objects. Fresh
+  // HyperCrawl migrations must create only in hypercrawl and leave these intact.
+  await admin.query(`
+    CREATE TABLE public.users (id text PRIMARY KEY, host_value text NOT NULL);
+    CREATE TABLE public.tenants (id text PRIMARY KEY, host_value text NOT NULL);
+    CREATE TABLE public.api_keys (id text PRIMARY KEY, host_value text NOT NULL);
+    CREATE TABLE public.sessions (id text PRIMARY KEY, host_value text NOT NULL);
+    CREATE TABLE public.registry_entries (id text PRIMARY KEY, host_value text NOT NULL);
+    CREATE TABLE public.capability_memory (id text PRIMARY KEY, host_value text NOT NULL);
+    INSERT INTO public.users VALUES ('host-user', 'preserve-me');
+    CREATE FUNCTION public.current_tenant_id() RETURNS text
+      LANGUAGE sql IMMUTABLE AS 'SELECT ''host-tenant''::text';
+  `);
+
   const bootstrap = readFileSync(resolve(PKG_ROOT, "drizzle", "rls_bootstrap.sql"), "utf8");
 
   // 1. Run the bootstrap once up front so the roles exist — the generated
@@ -120,12 +134,8 @@ if (RUN) beforeAll(async () => {
   //    just-created sessions / api_keys tables.
   await admin.query(bootstrap);
 
-  // Only NOW point unqualified names at the hypercrawl schema, and only after
-  // the migrations. Migration 0004 moves the tables out of `public`, but
-  // 0000-0003 create them unqualified and then add foreign keys naming
-  // `"public"."tenants"` explicitly -- setting the path any earlier sends
-  // CREATE TABLE into `hypercrawl` and those FKs fail. The seeding below is
-  // what needs the new path. Mirrors registry/src/test-helpers.ts.
+  // Point unqualified test queries at HyperCrawl. Migrations themselves are
+  // schema-qualified from 0000 so they cannot bind to host-owned public tables.
   await admin.query("SET search_path TO hypercrawl, public");
 
   // 3. Seed two tenants (A, B), each with a registry entry, an api key, a session.
@@ -136,9 +146,10 @@ if (RUN) beforeAll(async () => {
       `Tenant ${t}`,
       `tenant-${t.toLowerCase()}`,
     ]);
-    await admin.query(`INSERT INTO users (id, email) VALUES ($1, $2)`, [
+    await admin.query(`INSERT INTO users (id, email, active_tenant_id) VALUES ($1, $2, $3)`, [
       `user-${t}`,
       `${t.toLowerCase()}@example.com`,
+      t,
     ]);
     await admin.query(
       `INSERT INTO registry_entries (tenant_id, domain, url_pattern, data)
@@ -168,6 +179,18 @@ if (RUN) afterAll(async () => {
 });
 
 describe.skipIf(!RUN)("RLS cross-tenant isolation", () => {
+  it("fresh migrations preserve colliding host tables and functions in public", async () => {
+    const table = await admin.query<{ host_value: string }>(
+      "SELECT host_value FROM public.users WHERE id = 'host-user'"
+    );
+    const fn = await admin.query<{ tenant: string }>(
+      "SELECT public.current_tenant_id() AS tenant"
+    );
+
+    expect(table.rows).toEqual([{ host_value: "preserve-me" }]);
+    expect(fn.rows).toEqual([{ tenant: "host-tenant" }]);
+  });
+
   /**
    * Run a query as the constrained hypercrawl_app role with a given tenant GUC,
    * inside a single transaction (so SET LOCAL ROLE / GUC are scoped + reset).
@@ -299,6 +322,12 @@ describe.skipIf(!RUN)("RLS cross-tenant isolation", () => {
     );
 
     expect(result.rows[0]!.currentUser).toBe("hypercrawl_service");
+  });
+
+  it("resolves an authenticated user to the stored active tenant", async () => {
+    const { resolveUserTenant } = await import("../user-tenant.js");
+    expect(await resolveUserTenant("user-A")).toBe("A");
+    expect(await resolveUserTenant("missing-user")).toBeNull();
   });
 
   it("tenant A sees only its own webhook_deliveries (B invisible)", async () => {

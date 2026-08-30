@@ -44,12 +44,13 @@ export function cookiesToStorageState(cookies: Cookie[]): StorageState {
  * whole process, defaulted at the boundary.
  * TODO P1 — derive tenant from the authed api-key / Firebase context.
  */
-function tenantOf(env: Env): string {
-  return env.HYPERCRAWL_TENANT_ID || "local";
+function tenantOf(env: Env, tenantId?: string): string {
+  return tenantId ?? env.HYPERCRAWL_TENANT_ID ?? "local";
 }
 
 export interface AuthSaveOpts {
   pullCookies?: (domain: string) => Promise<Cookie[]>;
+  tenantId?: string;
 }
 
 export interface AuthSaveResult {
@@ -95,7 +96,7 @@ export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}
   const pull = opts.pullCookies ?? ((d: string) => pullViaBridge(env, d));
   const cookies = await pull(domain);
   const state = cookiesToStorageState(cookies);
-  await putSession(tenantOf(env), domain, state);
+  await putSession(tenantOf(env, opts.tenantId), domain, state);
   return { domain, cookieCount: state.cookies.length };
 }
 
@@ -109,8 +110,11 @@ export interface AuthListEntry {
  * List sessions saved for the current tenant. Each entry decrypts to count its
  * cookies (an explicit, tenant-scoped listing command). Ordered by domain.
  */
-export async function authList(env: Env): Promise<AuthListEntry[]> {
-  const tenantId = tenantOf(env);
+export async function authList(
+  env: Env,
+  opts: { tenantId?: string } = {},
+): Promise<AuthListEntry[]> {
+  const tenantId = tenantOf(env, opts.tenantId);
   const rows = await listSessions(tenantId);
   const entries: AuthListEntry[] = [];
   for (const row of rows) {

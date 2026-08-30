@@ -10,23 +10,19 @@
  */
 
 import type { ScheduleStore } from "./schedules.js";
-import type { RunStore } from "./runs.js";
 
 export interface SchedulerOptions {
   scheduleStore: ScheduleStore;
-  runStore: RunStore;
 }
 
 export class Scheduler {
   private readonly scheduleStore: ScheduleStore;
-  private readonly runStore: RunStore;
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticking = false;
 
   constructor(opts: SchedulerOptions) {
     this.scheduleStore = opts.scheduleStore;
-    this.runStore = opts.runStore;
   }
 
   /**
@@ -34,18 +30,7 @@ export class Scheduler {
    * Returns how many runs were created.
    */
   async tick(now: Date = new Date()): Promise<number> {
-    const due = await this.scheduleStore.due(now);
-    let created = 0;
-    for (const schedule of due) {
-      await this.runStore.enqueue(
-        schedule.tenantId,
-        schedule.runKind,
-        (schedule.runInput as Record<string, unknown>) ?? {}
-      );
-      await this.scheduleStore.advance(schedule.id, now);
-      created++;
-    }
-    return created;
+    return this.scheduleStore.fireDue(now);
   }
 
   /** Start ticking every intervalMs. Idempotent. */

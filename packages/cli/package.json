@@ -11,6 +11,7 @@
     "@hypercrawl/agent": "*",
     "@hypercrawl/bridge": "*",
     "@hypercrawl/core": "*",
+    "@hypercrawl/db": "*",
     "@hypercrawl/mcp-server": "*",
     "@hypercrawl/registry": "*",
     "@hypercrawl/shared": "*",

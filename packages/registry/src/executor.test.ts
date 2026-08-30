@@ -8,9 +8,10 @@
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
-import { RunExecutor, type RunHandler } from "./executor.js";
+import { RunExecutor, RunHandlerError, type RunHandler } from "./executor.js";
 import { RunStore } from "./runs.js";
 import { DatasetStore } from "./datasets.js";
+import { WebhookStore } from "./webhooks.js";
 import {
   startRegistryTestDb,
   stopRegistryTestDb,
@@ -22,12 +23,14 @@ const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let runStore: RunStore;
 let datasetStore: DatasetStore;
+let webhookStore: WebhookStore;
 
 if (RUN) {
   beforeAll(async () => {
     env = await startRegistryTestDb(["local"]);
     runStore = new RunStore(env.db);
     datasetStore = new DatasetStore(env.db);
+    webhookStore = new WebhookStore(env.db);
   }, 180_000);
 
   // Each test drives the claim queue, so start every one from an empty queue —
@@ -35,6 +38,7 @@ if (RUN) {
   // processed instead of the one under test. Deleting runs cascades to datasets.
   beforeEach(async () => {
     await env.admin.query("DELETE FROM runs");
+    await env.admin.query("DELETE FROM webhooks");
   });
 
   afterAll(async () => {
@@ -42,8 +46,11 @@ if (RUN) {
   });
 }
 
-function makeExecutor(handlers: Record<string, RunHandler>, maxAttempts = 3): RunExecutor {
-  return new RunExecutor({ runStore, datasetStore, handlers, maxAttempts });
+function makeExecutor(
+  handlers: Record<string, RunHandler>,
+  maxAttempts = 3,
+): RunExecutor {
+  return new RunExecutor({ runStore, handlers, maxAttempts });
 }
 
 describe.skipIf(!RUN)("RunExecutor", () => {
@@ -58,7 +65,9 @@ describe.skipIf(!RUN)("RunExecutor", () => {
       costUsd: 0.01,
     });
     const exec = makeExecutor({ crawl: handler });
-    const run = await runStore.enqueue("local", "crawl", { url: "https://x.test/" });
+    const run = await runStore.enqueue("local", "crawl", {
+      url: "https://x.test/",
+    });
 
     expect(await exec.runOnce()).toBe("ran");
 
@@ -73,7 +82,14 @@ describe.skipIf(!RUN)("RunExecutor", () => {
   });
 
   it("requeues a throwing run while attempts remain", async () => {
-    const exec = makeExecutor({ crawl: async () => { throw new Error("boom"); } }, 3);
+    const exec = makeExecutor(
+      {
+        crawl: async () => {
+          throw new Error("boom");
+        },
+      },
+      3,
+    );
     const run = await runStore.enqueue("local", "crawl", {});
     await exec.runOnce();
     const after = await runStore.get("local", run.id);
@@ -81,13 +97,163 @@ describe.skipIf(!RUN)("RunExecutor", () => {
     expect(after!.attempt).toBe(1);
   });
 
+  it("reuses and replaces the dataset when completion fails after results land", async () => {
+    let handlerAttempt = 0;
+    let failComplete = true;
+    const flakyRunStore = {
+      claimNext: () => runStore.claimNext(),
+      completeWithResults: async (
+        ...args: Parameters<RunStore["completeWithResults"]>
+      ) => {
+        if (failComplete) {
+          failComplete = false;
+          throw new Error("transient complete failure");
+        }
+        return runStore.completeWithResults(...args);
+      },
+      fail: (...args: Parameters<RunStore["fail"]>) => runStore.fail(...args),
+      requeue: (...args: Parameters<RunStore["requeue"]>) =>
+        runStore.requeue(...args),
+    } as unknown as RunStore;
+    const exec = new RunExecutor({
+      runStore: flakyRunStore,
+      handlers: {
+        crawl: async () => ({
+          items: [{ handlerAttempt: ++handlerAttempt }],
+          costUsd: 0.02,
+        }),
+      },
+    });
+    const run = await runStore.enqueue("local", "crawl", {});
+
+    await exec.runOnce();
+    await exec.runOnce();
+
+    const datasets = await env.admin.query<{ id: string }>(
+      "SELECT id FROM hypercrawl.datasets WHERE run_id = $1",
+      [run.id],
+    );
+    expect(datasets.rows).toHaveLength(1);
+    const items = await datasetStore.items("local", datasets.rows[0]!.id, {});
+    expect(items.map((item) => item.data)).toEqual([{ handlerAttempt: 2 }]);
+    expect((await runStore.get("local", run.id))!.costUsd).toBeCloseTo(0.04);
+  });
+
   it("terminally fails a run once attempts are exhausted", async () => {
-    const exec = makeExecutor({ crawl: async () => { throw new Error("always"); } }, 1);
+    const exec = makeExecutor(
+      {
+        crawl: async () => {
+          throw new Error("always");
+        },
+      },
+      1,
+    );
     const run = await runStore.enqueue("local", "crawl", {});
     await exec.runOnce(); // attempt 1 >= maxAttempts 1 -> failed
     const after = await runStore.get("local", run.id);
     expect(after!.status).toBe("failed");
     expect(after!.error).toBe("always");
+  });
+
+  it("keeps the cost of failed attempts in the run ledger across retries", async () => {
+    let attempt = 0;
+    const exec = makeExecutor({
+      acquire: async () => {
+        attempt++;
+        if (attempt < 3) throw new RunHandlerError("blocked", 0.02);
+        return { items: [{ ok: true }], costUsd: 0.01 };
+      },
+    });
+    const run = await runStore.enqueue("local", "acquire", {});
+
+    await exec.runOnce();
+    expect((await runStore.get("local", run.id))!.costUsd).toBeCloseTo(0.02);
+    await exec.runOnce();
+    expect((await runStore.get("local", run.id))!.costUsd).toBeCloseTo(0.04);
+    await exec.runOnce();
+
+    const finished = await runStore.get("local", run.id);
+    expect(finished!.status).toBe("succeeded");
+    expect(finished!.costUsd).toBeCloseTo(0.05);
+  });
+
+  it("renews the fenced claim while a handler is still running", async () => {
+    let renewals = 0;
+    const renewingStore = {
+      claimNext: (...args: Parameters<RunStore["claimNext"]>) =>
+        runStore.claimNext(...args),
+      renewClaim: async (...args: Parameters<RunStore["renewClaim"]>) => {
+        renewals++;
+        return runStore.renewClaim(...args);
+      },
+      completeWithResults: (
+        ...args: Parameters<RunStore["completeWithResults"]>
+      ) => runStore.completeWithResults(...args),
+      fail: (...args: Parameters<RunStore["fail"]>) => runStore.fail(...args),
+      requeue: (...args: Parameters<RunStore["requeue"]>) =>
+        runStore.requeue(...args),
+    } as unknown as RunStore;
+    const exec = new RunExecutor({
+      runStore: renewingStore,
+      handlers: {
+        crawl: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          return { items: [] };
+        },
+      },
+      leaseMs: 60,
+      heartbeatMs: 5,
+    });
+    await runStore.enqueue("local", "crawl", {});
+
+    await exec.runOnce();
+
+    expect(renewals).toBeGreaterThan(0);
+  });
+
+  it("does not treat one heartbeat database error as proof that the claim was lost", async () => {
+    let renewals = 0;
+    let releaseHandler: (() => void) | undefined;
+    const uncertainStore = {
+      claimNext: (...args: Parameters<RunStore["claimNext"]>) =>
+        runStore.claimNext(...args),
+      renewClaim: async (...args: Parameters<RunStore["renewClaim"]>) => {
+        renewals++;
+        if (renewals === 1) throw new Error("transient heartbeat failure");
+        return runStore.renewClaim(...args);
+      },
+      completeWithResults: (
+        ...args: Parameters<RunStore["completeWithResults"]>
+      ) => runStore.completeWithResults(...args),
+      fail: (...args: Parameters<RunStore["fail"]>) => runStore.fail(...args),
+      requeue: (...args: Parameters<RunStore["requeue"]>) =>
+        runStore.requeue(...args),
+    } as unknown as RunStore;
+    const exec = new RunExecutor({
+      runStore: uncertainStore,
+      handlers: {
+        crawl: async () => {
+          await new Promise<void>((resolve) => {
+            releaseHandler = resolve;
+          });
+          return { items: [{ ok: true }], costUsd: 0.01 };
+        },
+      },
+      leaseMs: 60,
+      heartbeatMs: 5,
+    });
+    const run = await runStore.enqueue("local", "crawl", {});
+    const running = exec.runOnce();
+    for (let i = 0; i < 100 && renewals === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(renewals).toBe(1);
+    releaseHandler!();
+    await running;
+
+    const finished = await runStore.get("local", run.id);
+    expect(finished!.status).toBe("succeeded");
+    expect(finished!.costUsd).toBeCloseTo(0.01);
   });
 
   it("drain runs every queued job and reports how many ran", async () => {
@@ -99,40 +265,24 @@ describe.skipIf(!RUN)("RunExecutor", () => {
     expect(await exec.runOnce()).toBe("idle");
   });
 
-  it("emits run.succeeded on completion (for webhook fan-out)", async () => {
-    const events: Array<{ event: string; runId: string }> = [];
-    const exec = new RunExecutor({
-      runStore,
-      datasetStore,
-      handlers: { crawl: async () => ({ items: [] }) },
-      onFinish: (event, run) => {
-        events.push({ event, runId: run.id });
-      },
+  it("commits a succeeded run and its webhook delivery outbox together", async () => {
+    const hook = await webhookStore.create("local", {
+      event: "run.succeeded",
+      url: "https://93.184.216.34/hook",
+      secret: "s",
     });
+    const exec = makeExecutor({ crawl: async () => ({ items: [] }) });
     const run = await runStore.enqueue("local", "crawl", {});
-    await exec.runOnce();
-    expect(events).toEqual([{ event: "run.succeeded", runId: run.id }]);
-  });
 
-  it("emits run.failed only on terminal failure, not on a retry", async () => {
-    const events: string[] = [];
-    const throwing: RunHandler = async () => {
-      throw new Error("x");
-    };
-    // maxAttempts 2: first failure requeues (no event), second is terminal.
-    const exec = new RunExecutor({
-      runStore,
-      datasetStore,
-      handlers: { crawl: throwing },
-      maxAttempts: 2,
-      onFinish: (event) => {
-        events.push(event);
-      },
-    });
-    await runStore.enqueue("local", "crawl", {});
-    await exec.runOnce(); // attempt 1 -> requeue, no emit
-    expect(events).toEqual([]);
-    await exec.runOnce(); // attempt 2 -> terminal fail, emit
-    expect(events).toEqual(["run.failed"]);
+    await exec.runOnce();
+
+    const deliveries = await env.admin.query<{
+      webhook_id: string;
+      run_id: string;
+    }>(
+      "SELECT webhook_id, run_id FROM hypercrawl.webhook_deliveries WHERE run_id = $1",
+      [run.id],
+    );
+    expect(deliveries.rows).toEqual([{ webhook_id: hook.id, run_id: run.id }]);
   });
 });

@@ -14,6 +14,8 @@ import {
   RunExecutor,
   Scheduler,
   WebhookWorker,
+  pinnedDeliveryFetch,
+  validateWebhookUrl,
   type RunHandler,
 } from "@hypercrawl/registry";
 import { withTenantContext, type Db } from "@hypercrawl/db";
@@ -38,7 +40,7 @@ export function buildRunStores(db?: Db): RunStores {
 
 export type WithTenantStores = <T>(
   tenantId: string,
-  fn: (stores: RunStores) => Promise<T>
+  fn: (stores: RunStores) => Promise<T>,
 ) => Promise<T>;
 
 /** Build tenant stores from the RLS-constrained transaction for one request. */
@@ -67,7 +69,7 @@ function scheduleView(s: {
 export function buildRunSeams(
   tenantId: string | (() => string),
   handlers: Record<string, RunHandler>,
-  inTenant: WithTenantStores = withTenantStores
+  inTenant: WithTenantStores = withTenantStores,
 ): RunToolsDeps {
   return {
     tenantId,
@@ -97,27 +99,38 @@ export function buildRunSeams(
         if (!ds) return { dataset: null, items: [] };
         const items = await datasetStore.items(t, datasetId, q);
         return {
-          dataset: { id: ds.id, name: ds.name, itemCount: ds.itemCount, runId: ds.runId },
+          dataset: {
+            id: ds.id,
+            name: ds.name,
+            itemCount: ds.itemCount,
+            runId: ds.runId,
+          },
           items,
         };
       }),
     createSchedule: (t, input) =>
-      inTenant(t, async ({ scheduleStore }) => scheduleView(await scheduleStore.create(t, input))),
-    listSchedules: (t) =>
-      inTenant(t, async ({ scheduleStore }) => (await scheduleStore.list(t)).map(scheduleView)),
-    createWebhook: (t, input) =>
-      inTenant(t, async ({ webhookStore }) => {
-        const w = await webhookStore.create(t, input);
+      inTenant(t, async ({ scheduleStore }) =>
+        scheduleView(await scheduleStore.create(t, input)),
+      ),
+    listSchedules: (t, limit) =>
+      inTenant(t, async ({ scheduleStore }) =>
+        (await scheduleStore.list(t, limit)).map(scheduleView),
+      ),
+    createWebhook: async (t, input) => {
+      const url = await validateWebhookUrl(input.url);
+      return inTenant(t, async ({ webhookStore }) => {
+        const w = await webhookStore.createValidated(t, { ...input, url });
         return { id: w.id, event: w.event, url: w.url, enabled: w.enabled };
-      }),
-    listWebhooks: (t) =>
+      });
+    },
+    listWebhooks: (t, limit) =>
       inTenant(t, async ({ webhookStore }) =>
-        (await webhookStore.list(t)).map((w) => ({
+        (await webhookStore.list(t, limit)).map((w) => ({
           id: w.id,
           event: w.event,
           url: w.url,
           enabled: w.enabled,
-        }))
+        })),
       ),
   };
 }
@@ -142,28 +155,18 @@ export interface RunWorkerIntervals {
 export function startRunWorkers(
   stores: RunStores,
   handlers: Record<string, RunHandler>,
-  intervals: RunWorkerIntervals = {}
+  intervals: RunWorkerIntervals = {},
 ): RunWorkers {
-  const { runStore, datasetStore, scheduleStore, webhookStore } = stores;
+  const { runStore, scheduleStore, webhookStore } = stores;
 
   const executor = new RunExecutor({
     runStore,
-    datasetStore,
     handlers,
-    onFinish: async (event, run) => {
-      const hooks = await webhookStore.forEvent(run.tenantId, event);
-      for (const hook of hooks) {
-        await webhookStore.enqueue(run.tenantId, { webhookId: hook.id, runId: run.id });
-      }
-    },
   });
-  const scheduler = new Scheduler({ scheduleStore, runStore });
+  const scheduler = new Scheduler({ scheduleStore });
   const webhookWorker = new WebhookWorker({
     store: webhookStore,
-    fetch: async (url, init) => {
-      const res = await fetch(url, init);
-      return { status: res.status, body: res.body };
-    },
+    fetch: pinnedDeliveryFetch,
   });
 
   executor.start(intervals.executorMs);
@@ -181,5 +184,8 @@ export function startRunWorkers(
 
 /** Whether an env var reads as truthy (1/true/yes/on). */
 export function envFlag(value: string | undefined): boolean {
-  return value !== undefined && ["1", "true", "yes", "on"].includes(value.toLowerCase());
+  return (
+    value !== undefined &&
+    ["1", "true", "yes", "on"].includes(value.toLowerCase())
+  );
 }

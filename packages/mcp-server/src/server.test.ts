@@ -9,7 +9,13 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
-import { createServer, buildApplyConfig, platformUrlMismatch } from "./index.js";
+import {
+  buildApplyConfig,
+  buildServerDeps,
+  createServer,
+  platformUrlMismatch,
+  runWithTenant,
+} from "./index.js";
 
 const T = "local";
 // The suite drives the server against a real registry (Postgres/testcontainers);
@@ -800,6 +806,47 @@ describe.skipIf(!RUN)("auth tools", () => {
     expect(names).toContain("hypercrawl_auth_list");
   });
 
+  it("threads concurrent request tenants into auth and account seams", async () => {
+    const authTenants: string[] = [];
+    const accountTenants: string[] = [];
+    const deps = buildServerDeps({}, {
+      version: "1.0.0",
+      tenantId: "default",
+      registry: reg,
+      fetchHtml: async () => "<html></html>",
+      authList: async (tenantId) => {
+        authTenants.push(tenantId);
+        return [];
+      },
+      accountList: async (tenantId) => {
+        accountTenants.push(tenantId);
+        return [];
+      },
+    });
+    const server = createServer(deps);
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    await Promise.all(
+      ["tenant-a", "tenant-b"].map((tenantId) =>
+        runWithTenant(tenantId, () =>
+          Promise.all([
+            client.callTool({ name: "hypercrawl_auth_list", arguments: {} }),
+            client.callTool({ name: "hypercrawl_account_list", arguments: {} }),
+          ]),
+        ),
+      ),
+    );
+
+    expect(authTenants.sort()).toEqual(["tenant-a", "tenant-b"]);
+    expect(accountTenants.sort()).toEqual(["tenant-a", "tenant-b"]);
+  });
+
   it("auth_list returns a string payload without throwing", async () => {
     const client = await connectedClient({
       ...base,
@@ -823,7 +870,10 @@ describe.skipIf(!RUN)("auth tools", () => {
   it("auth_save reports the captured cookie count", async () => {
     const client = await connectedClient({
       ...base,
-      authSave: async (domain: string) => ({ domain, cookieCount: 7 }),
+      authSave: async (_tenantId: string, domain: string) => ({
+        domain,
+        cookieCount: 7,
+      }),
     });
     const res = await client.callTool({
       name: "hypercrawl_auth_save",
