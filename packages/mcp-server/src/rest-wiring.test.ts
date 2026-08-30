@@ -53,6 +53,7 @@ describe("buildRestFacadeDeps", () => {
   it("exposes the OpenAPI spec as the façade's openApiSpec", () => {
     const rest = buildRestFacadeDeps(fakeDeps(""), {});
     expect(rest.openApiSpec).toBe(REST_OPENAPI_SPEC);
+    expect(REST_OPENAPI_SPEC.paths).toHaveProperty("/v1/analyze");
   });
 
   it("returns 503 on an authed route when no resolveTenant is wired (auth unavailable)", async () => {

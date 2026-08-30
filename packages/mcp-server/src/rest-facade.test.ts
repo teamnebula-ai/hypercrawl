@@ -429,3 +429,211 @@ describe("DELETE /v1/accounts", () => {
   });
 });
 
+describe("POST /v1/analyze", () => {
+  const analyzeDeps = () => {
+    const search = vi.fn(async () => ({
+      query: "widget",
+      provider: "searxng",
+      results: [
+        { url: "https://one.test/product", title: "One" },
+        { url: "https://two.test/product", title: "Two" },
+      ],
+    }));
+    const acquire = vi.fn(async (url: string, opts: { intent?: string; needle?: string }) => ({
+      url,
+      data: { title: url.includes("one") ? "One" : "Two" },
+      via: "api-replay",
+      opts,
+    }));
+    return { search, acquire };
+  };
+
+  it("reads the real search response shape and acquires bounded sources", async () => {
+    const { search, acquire } = analyzeDeps();
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "widget", maxResults: 1 },
+      },
+      deps({ search, acquire }),
+    );
+    expect(res.status).toBe(200);
+    expect(search).toHaveBeenCalledWith("widget", {});
+    expect(acquire).toHaveBeenCalledWith("https://one.test/product", {
+      intent: "data",
+      needle: "widget",
+    });
+    expect(res.json).toMatchObject({
+      prompt: "widget",
+      format: "json",
+      sourcesChecked: 1,
+      sources: ["https://one.test/product"],
+      output: [{ url: "https://one.test/product" }],
+    });
+  });
+
+  it("uses caller sources without searching and formats a table", async () => {
+    const { search, acquire } = analyzeDeps();
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "widget", sources: ["https://one.test/product"], format: "table" },
+      },
+      deps({ search, acquire }),
+    );
+    expect(res.status).toBe(200);
+    expect(search).not.toHaveBeenCalled();
+    expect((res.json as { output: string }).output).toContain("| Source | Result |");
+  });
+
+  it("rejects unsafe source URLs, invalid formats, and out-of-range limits", async () => {
+    const { search, acquire } = analyzeDeps();
+    const d = deps({ search, acquire });
+    for (const body of [
+      { prompt: "widget", sources: ["file:///etc/passwd"] },
+      { prompt: "widget", format: "csv" },
+      { prompt: "widget", maxResults: 11 },
+    ]) {
+      const res = await handleRest(
+        { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body },
+        d,
+      );
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it.each([
+    "http://127.0.0.1/admin", "http://169.254.169.254/latest/meta-data",
+    "http://[::1]/", "http://10.0.0.1/",
+  ])("rejects non-public analyze source %s", async (source) => {
+    const acquire = vi.fn();
+    const res = await handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "x", sources: [source] } },
+      deps({ acquire, validateSourceUrl: async () => false }),
+    );
+    expect(res.status).toBe(400);
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when search yields no usable URL", async () => {
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/analyze",
+        headers: auth("hc_good"),
+        body: { prompt: "nothing" },
+      },
+      deps({ search: async () => ({ query: "nothing", provider: "x", results: [] }) }),
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it("enforces the analyze permission scope", async () => {
+    const { search, acquire } = analyzeDeps();
+    const resolveTenant = async (key: string) =>
+      key === "hc_analyze"
+        ? { tenantId: "acme", permissions: ["analyze"] }
+        : { tenantId: "acme", permissions: ["search"] };
+    const denied = await handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_search"), body: { prompt: "widget" } },
+      deps({ resolveTenant, search, acquire }),
+    );
+    const allowed = await handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_analyze"), body: { prompt: "widget" } },
+      deps({ resolveTenant, search, acquire }),
+    );
+    expect(denied.status).toBe(403);
+    expect(allowed.status).toBe(200);
+  });
+
+  it.each([
+    { prompt: "" },
+    { prompt: "   " },
+    { prompt: "widget", sources: "https://one.test" },
+    { prompt: "widget", maxResults: 0 },
+    { prompt: "widget", maxResults: 1.5 },
+  ])("rejects malformed analyze body %#", async (body) => {
+    const res = await handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body },
+      deps(),
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("deduplicates search URLs and ignores malformed rows", async () => {
+    const acquire = vi.fn(async (url: string) => ({ url }));
+    const search = vi.fn(async () => ({
+      query: "widget",
+      provider: "test",
+      results: [
+        { url: "https://one.test/product" },
+        { url: "https://one.test/product" },
+        { url: "file:///etc/passwd" },
+        { title: "missing URL" },
+      ],
+    }));
+    const res = await handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "widget" } },
+      deps({ search, acquire }),
+    );
+    expect(res.status).toBe(200);
+    expect(acquire).toHaveBeenCalledOnce();
+  });
+
+  it("renders markdown fields and JSON fallbacks", async () => {
+    const acquire = vi
+      .fn()
+      .mockResolvedValueOnce({ markdown: "# Product" })
+      .mockResolvedValueOnce({ data: { title: "Widget" } });
+    const res = await handleRest(
+      {
+        method: "POST", path: "/v1/analyze", headers: auth("hc_good"),
+        body: { prompt: "widget", sources: ["https://one.test/", "https://two.test/"], format: "markdown" },
+      },
+      deps({ acquire }),
+    );
+    const output = (res.json as { output: string }).output;
+    expect(output).toContain("# Product");
+    expect(output).toContain('"title": "Widget"');
+  });
+
+  it("escapes table pipes and newlines", async () => {
+    const res = await handleRest(
+      {
+        method: "POST", path: "/v1/analyze", headers: auth("hc_good"),
+        body: { prompt: "widget", sources: ["https://one.test/"], format: "table" },
+      },
+      deps({ acquire: async () => ({ value: "a|b\nc" }) }),
+    );
+    expect((res.json as { output: string }).output).toContain("a\\|b\\nc");
+  });
+
+  it("caps acquisition concurrency at three and preserves source order", async () => {
+    let active = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    const acquire = vi.fn(async (url: string) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active -= 1;
+      return { url };
+    });
+    const sources = Array.from({ length: 5 }, (_, i) => `https://${i}.test/`);
+    const pending = handleRest(
+      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "x", sources } },
+      deps({ acquire }),
+    );
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(3));
+    releases.splice(0).forEach((release) => release());
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(5));
+    releases.splice(0).forEach((release) => release());
+    const res = await pending;
+    expect(peak).toBe(3);
+    expect((res.json as { sources: string[] }).sources).toEqual(sources);
+  });
+});

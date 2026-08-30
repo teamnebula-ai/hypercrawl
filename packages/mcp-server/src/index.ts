@@ -21,6 +21,8 @@ import {
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
+  cacheFromEnv,
+  type ResponseCache,
 } from "@hypercrawl/core";
 // platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
 // (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
@@ -97,6 +99,8 @@ import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
+import { detectExtractionDrift, regenerateExtractor } from "./extract-recovery.js";
+import { RecoveryQueue } from "./recovery-queue.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -274,6 +278,8 @@ export interface ServerDeps {
    * when called with learn=true.
    */
   learnApi?: (url: string, needle: string) => Promise<CapturedRequest | null>;
+  /** Shared successful API-replay cache. Built from env when omitted. */
+  responseCache?: ResponseCache;
 }
 
 /**
@@ -496,6 +502,7 @@ export interface AcquireRunnerOpts {
  * Returns the AcquireOutcome (the tool wraps it in MCP content; the crawl aggregates it).
  */
 export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: AcquireRunnerOpts) => Promise<AcquireOutcome> {
+  const responseCache = deps.responseCache ?? cacheFromEnv(process.env);
   // Path-B native capture (puppeteer-stealth + residential proxy); undefined
   // without a proxy, so native providers fall back rather than launching one.
   const anonCapture = buildBrowserCapture(process.env);
@@ -608,6 +615,9 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                 .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
                 .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
             },
+            responseCache,
+            extractionSchema: { needle: needle ?? null },
+            cacheScope: deps.tenantId,
           }),
         runSpecialist: (u) =>
           platformFetchDefault(u, {
@@ -709,6 +719,8 @@ function registerForShutdown(store: BrowserSessionStore): void {
 }
 
 export function createServer(deps: ServerDeps): McpServer {
+  const responseCache = deps.responseCache ?? cacheFromEnv(process.env);
+  const recoveryQueue = new RecoveryQueue();
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const anonCapture = buildBrowserCapture(process.env);
@@ -895,6 +907,7 @@ export function createServer(deps: ServerDeps): McpServer {
   // defeating per-request tenancy. The prototype chain keeps the read live, and
   // emitAcquireMetric is set as an own property over it.
   const acquireDeps: ServerDeps = Object.create(deps);
+  acquireDeps.responseCache = responseCache;
   acquireDeps.emitAcquireMetric = (r: AcquireRecord) => {
     eventRing.push(r);
     baseEmit(r);
@@ -1120,6 +1133,9 @@ export function createServer(deps: ServerDeps): McpServer {
             .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
             .catch((err) => console.error("hypercrawl_data: upsertApiTemplate failed (non-fatal)", err));
         },
+        responseCache,
+        extractionSchema: { needle: needle ?? null },
+        cacheScope: deps.tenantId,
         ...learnDeps,
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
@@ -1195,7 +1211,8 @@ export function createServer(deps: ServerDeps): McpServer {
     },
     async ({ url, domain, tool, backend, headless }) => {
       const templates = await deps.registry.findByDomain(deps.tenantId, domain);
-      const def = templates.flatMap((t) => t.tools).find((t) => t.name === tool);
+      const sourceTemplate = templates.find((t) => t.tools.some((candidate) => candidate.name === tool));
+      const def = sourceTemplate?.tools.find((candidate) => candidate.name === tool);
       if (!def) {
         return { isError: true, content: [{ type: "text" as const, text: `Tool ${tool} not found for ${domain}.` }] };
       }
@@ -1204,15 +1221,69 @@ export function createServer(deps: ServerDeps): McpServer {
         ...(headless !== undefined ? { headless } : {}),
       });
       const result = runExtractTool(def, html);
-      // Self-repair: persist any heal-recovered selectors back into the template
-      // so the repair survives across requests. Non-fatal — a write failure must
-      // not break the extract response.
-      for (const [field, h] of Object.entries(result.healed)) {
-        deps.registry
-          .promoteHealedSelector(deps.tenantId, domain, def._ghost_meta.url_pattern, field, h)
-          .catch((err) => console.error("hypercrawl_extract: promoteHealedSelector failed (non-fatal)", err));
+      let regeneration;
+      if (deps.generate && sourceTemplate) {
+        const drift = detectExtractionDrift(def, result);
+        if (drift.expectedFields.length === 0) {
+          regeneration = { attempted: false, promoted: false, reason: "no-selector-contract", driftScore: 0 };
+        } else if (drift.score < 0.3) {
+          regeneration = { attempted: false, promoted: false, reason: "below-threshold", driftScore: drift.score };
+          if (Object.keys(result.healed).length > 0) {
+            const tenantId = deps.tenantId;
+            const key = `${tenantId}\n${domain}\n${sourceTemplate.url_pattern}\n${tool}`;
+            recoveryQueue.schedule(key, async () => {
+              for (const [field, healed] of Object.entries(result.healed)) {
+                await deps.registry.promoteHealedSelector(
+                  tenantId, domain, def._ghost_meta.url_pattern, field, healed,
+                );
+              }
+            });
+          }
+        } else {
+          const tenantId = deps.tenantId;
+          const key = `${tenantId}\n${domain}\n${sourceTemplate.url_pattern}\n${tool}`;
+          const status = recoveryQueue.schedule(key, async () => {
+            try {
+              await regenerateExtractor({
+                url,
+                html,
+                currentTemplate: sourceTemplate,
+                toolName: tool,
+                currentResult: result,
+                generate: deps.generate!,
+                promote: (candidate) => deps.registry.upsert(tenantId, candidate),
+              });
+            } finally {
+              // Apply structural heals even when the generator or its upsert
+              // fails. The current extraction already proved these selectors.
+              for (const [field, healed] of Object.entries(result.healed)) {
+                await deps.registry.promoteHealedSelector(
+                  tenantId, domain, def._ghost_meta.url_pattern, field, healed,
+                );
+              }
+            }
+          });
+          regeneration = { attempted: false, promoted: false, reason: status, driftScore: drift.score };
+        }
+      } else if (Object.keys(result.healed).length > 0) {
+        const tenantId = deps.tenantId;
+        const key = `${tenantId}\n${domain}\n${sourceTemplate?.url_pattern ?? def._ghost_meta.url_pattern}\n${tool}`;
+        recoveryQueue.schedule(key, async () => {
+          for (const [field, healed] of Object.entries(result.healed)) {
+            await deps.registry.promoteHealedSelector(
+              tenantId, domain, def._ghost_meta.url_pattern, field, healed,
+            );
+          }
+        });
       }
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({ ...result, ...(regeneration ? { regeneration } : {}) }, null, 2),
+          },
+        ],
+      };
     },
   );
 

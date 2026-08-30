@@ -7,6 +7,32 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## Artifact gap status
+
+The August 2026 gap review produced five concrete items. Four now run through
+existing HyperCrawl paths:
+
+| Gap | Status | Production path |
+|---|---|---|
+| API-replay response cache | implemented | Successful replay payloads use a canonical URL-plus-extraction-schema key with a tenant boundary. Replays that carry cookies or stored authorization headers bypass the cache. Configure `HYPERCRAWL_CACHE_TTL_MS`; `0` disables caching. `HYPERCRAWL_CACHE_MAX_ENTRIES` defaults to `200`. |
+| Self-healing extraction | implemented | Selector misses run the structural heal cascade first. When at least 30% of the stored fields still miss and an LLM generator is configured, HyperCrawl queues one regeneration job per tenant and tool. A one-minute cooldown prevents repeated model calls. HyperCrawl promotes a candidate only when it keeps every stored field and extracts more of them. Proven selector heals persist even if regeneration fails. |
+| Deep fingerprint evasion | implemented | Browser contexts use the supported init-script layer in `packages/core/src/stealth.ts`: coherent rotating device profiles, Canvas and audio noise, WebGL vendor/renderer masking, WebRTC leak blocking, screen/device properties, and browser shims. HyperCrawl does not claim that JavaScript or request headers can change Chromium's TLS fingerprint. |
+| Unified prompt-to-data route | implemented | `POST /v1/analyze` accepts a prompt plus optional HTTP(S) sources. Without sources it reads the real `/v1/search` response, selects up to ten unique URLs, and runs at most three tenant-scoped acquisition ladders at once. Before acquisition, HyperCrawl checks every redirect and rejects URL credentials or DNS answers in loopback, private, link-local, multicast, or reserved ranges. Output supports `json`, `markdown`, and `table`. OpenAPI documents the route at `/v1/openapi.json`. |
+| Horizontal browser workers | deferred | Add remote workers after sustained queue depth, browser saturation, or customer latency proves that the current in-process claim queue cannot keep up. The run store already uses claim semantics that support that split. |
+
+The REST façade checks per-route API-key scopes, validates request bodies, and
+serves the same contracts through OpenAPI. Session state stays encrypted at
+rest, and neither account routes nor cache keys expose credentials.
+
+Example prompt-to-data request:
+
+```bash
+curl -sS https://hypercrawl.example/v1/analyze \
+  -H "Authorization: Bearer $HYPERCRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"current product name and price","sources":["https://example.com/product"],"format":"json"}'
+```
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -635,4 +661,3 @@ export DATABASE_URL='postgresql://.../host_db'
 npm run db:migrate        # creates the schema and the tables inside it
 npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
 ```
-

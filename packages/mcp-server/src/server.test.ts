@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import * as cheerio from "cheerio";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Registry } from "@hypercrawl/registry";
@@ -9,6 +10,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
+import { computeFingerprint, fingerprintString } from "@hypercrawl/core";
 import { createServer, buildApplyConfig, platformUrlMismatch } from "./index.js";
 
 const T = "local";
@@ -50,6 +52,98 @@ async function connectedClient(
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return client;
 }
+
+function healingTemplate(): Template {
+  const original = cheerio.load('<main><h3 class="title">Recovered Title</h3></main>');
+  const fingerprint = fingerprintString(computeFingerprint(original, original("h3.title").get(0)!));
+  const now = "2026-08-30T00:00:00.000Z";
+  return {
+    domain: "blog.test",
+    url_pattern: "blog.test/post",
+    template_version: "1.0.0",
+    version: 1,
+    hit_count: 0,
+    created_at: now,
+    updated_at: now,
+    tools: [{
+      name: "post",
+      description: "post",
+      inputSchema: {},
+      _ghost_meta: {
+        type: "extract",
+        domain: "blog.test",
+        url_pattern: "blog.test/post",
+        version: 1,
+        generated_at: now,
+        selectors: {
+          title: {
+            primary: { method: "by_context", selector: "h3.title", confidence: 0.9, fingerprint },
+            fallbacks: [],
+          },
+        },
+      },
+    }],
+  };
+}
+
+describe("hypercrawl_extract recovery wiring", () => {
+  it("persists a proven below-threshold heal when a generator is configured", async () => {
+    const template = healingTemplate();
+    const promoteHealedSelector = vi.fn(async () => true);
+    const registry = {
+      findByDomain: vi.fn(async () => [template]),
+      promoteHealedSelector,
+    } as unknown as Registry;
+    const generate = vi.fn(async () => template);
+    const client = await connectedClient({
+      registry,
+      tenantId: "tenant-heal",
+      version: "1.0.0",
+      fetchHtml: async () => '<main><h3 class="post-heading">Recovered Title</h3></main>',
+      generate,
+    });
+
+    const response = await client.callTool({
+      name: "hypercrawl_extract",
+      arguments: { url: "https://blog.test/post", domain: "blog.test", tool: "post" },
+    });
+    const payload = JSON.parse((response.content as { type: string; text: string }[])[0]!.text);
+    expect(payload.regeneration.reason).toBe("below-threshold");
+    expect(generate).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(promoteHealedSelector).toHaveBeenCalledOnce());
+  });
+
+  it("persists a proven heal when queued regeneration fails", async () => {
+    const template = healingTemplate();
+    const selectors = template.tools[0]!._ghost_meta;
+    if (!("selectors" in selectors)) throw new Error("expected selectors");
+    selectors.selectors.price = {
+      primary: { method: "by_context", selector: ".missing-price", confidence: 0.9 },
+      fallbacks: [],
+    };
+    const promoteHealedSelector = vi.fn(async () => true);
+    const registry = {
+      findByDomain: vi.fn(async () => [template]),
+      promoteHealedSelector,
+      upsert: vi.fn(),
+    } as unknown as Registry;
+    const client = await connectedClient({
+      registry,
+      tenantId: "tenant-failed-regeneration",
+      version: "1.0.0",
+      fetchHtml: async () => '<main><h3 class="post-heading">Recovered Title</h3></main>',
+      generate: async () => { throw new Error("generator unavailable"); },
+    });
+
+    const response = await client.callTool({
+      name: "hypercrawl_extract",
+      arguments: { url: "https://blog.test/post", domain: "blog.test", tool: "post" },
+    });
+    const payload = JSON.parse((response.content as { type: string; text: string }[])[0]!.text);
+    expect(payload.regeneration.reason).toBe("queued");
+    await vi.waitFor(() => expect(promoteHealedSelector).toHaveBeenCalledOnce());
+  });
+});
 
 describe.skipIf(!RUN)("createServer", () => {
   it("exposes hypercrawl_status reporting the version", async () => {

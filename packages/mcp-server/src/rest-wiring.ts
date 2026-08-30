@@ -12,6 +12,7 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { resolvePublicSourceUrl } from "./source-policy.js";
 
 export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
@@ -154,6 +155,38 @@ export const REST_OPENAPI_SPEC = {
         responses: { "200": { description: "the acquired payload" }, "401": { description: "bad API key" } },
       },
     },
+    "/v1/analyze": {
+      post: {
+        summary: "Turn a prompt into extracted data",
+        description:
+          "Uses caller-supplied HTTP(S) sources or searches for candidates, then runs the " +
+          "tenant-scoped acquire ladder for up to ten unique URLs.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["prompt"],
+                properties: {
+                  prompt: { type: "string" },
+                  sources: { type: "array", items: { type: "string", format: "uri" } },
+                  format: { type: "string", enum: ["json", "markdown", "table"], default: "json" },
+                  maxResults: { type: "integer", minimum: 1, maximum: 10, default: 5 },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "prompt, selected sources, and formatted extraction output" },
+          "400": { description: "malformed prompt, sources, format, or limit" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the analyze scope" },
+          "404": { description: "no usable source URL was found" },
+        },
+      },
+    },
     "/v1/instagram/discover": {
       post: {
         summary: "Instagram profile (and audience candidates) for one reference account",
@@ -258,13 +291,16 @@ export function buildRestFacadeDeps(
     ...(opts.resolveTenant ? { resolveTenant: opts.resolveTenant } : {}),
     ...(opts.authDisabled ? { authDisabled: true } : {}),
     openApiSpec: REST_OPENAPI_SPEC,
+    resolveSourceUrl: resolvePublicSourceUrl,
     crawl: async (url, { format }) => {
       const html = await deps.fetchHtml(url);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
       return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
     },
-    acquire: async (url, { intent }) => {
-      const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
+    acquire: async (url, { intent, needle }) => {
+      const o = await acquireRunner(url, {
+        ...(intent === "data" && needle !== undefined ? { needle } : {}),
+      });
       return {
         url,
         ...(o.data !== undefined ? { data: o.data } : {}),

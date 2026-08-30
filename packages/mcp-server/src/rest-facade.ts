@@ -36,7 +36,14 @@ export interface RestFacadeDeps {
   deleteAccount?: (platform: string, label: string) => Promise<number>;
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
-  acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
+  acquire: (
+    url: string,
+    opts: { intent?: "markdown" | "data"; needle?: string },
+  ) => Promise<unknown>;
+  /** Resolve and enforce the public-network egress policy for analyze sources. */
+  validateSourceUrl?: (url: string) => Promise<boolean>;
+  /** Follow and validate redirect destinations, returning the terminal public URL. */
+  resolveSourceUrl?: (url: string) => Promise<string | null>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -113,6 +120,67 @@ function bearer(headers: Record<string, string | undefined>): string | null {
 function requireUrl(body: unknown): string | null {
   const url = (body as { url?: unknown })?.url;
   return typeof url === "string" && url.length > 0 ? url : null;
+}
+
+function httpUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.username === "" && parsed.password === ""
+      ? parsed.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function searchResultUrls(value: unknown): string[] {
+  const rows = (value as { results?: unknown })?.results;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((row) => httpUrl((row as { url?: unknown })?.url))
+    .filter((url): url is string => url !== null);
+}
+
+function renderAnalyzeOutput(
+  format: "json" | "markdown" | "table",
+  items: Array<{ url: string; result: unknown }>,
+): unknown {
+  if (format === "json") return items;
+  if (format === "table") {
+    const escape = (value: string): string => value.replaceAll("|", "\\|").replaceAll("\n", " ");
+    return [
+      "| Source | Result |",
+      "| --- | --- |",
+      ...items.map(
+        ({ url, result }) => `| ${escape(url)} | ${escape(JSON.stringify(result) ?? "null")} |`,
+      ),
+    ].join("\n");
+  }
+  return items
+    .map(({ url, result }) => {
+      const markdown = (result as { markdown?: unknown })?.markdown;
+      return `## ${url}\n\n${typeof markdown === "string" ? markdown : `\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``}`;
+    })
+    .join("\n\n");
+}
+
+async function mapWithConcurrency<T, U>(
+  values: readonly T[],
+  limit: number,
+  mapper: (value: T) => Promise<U>,
+): Promise<U[]> {
+  const output = new Array<U>(values.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < values.length) {
+      const index = next++;
+      output[index] = await mapper(values[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
+  return output;
 }
 
 /** Pure request handler — routing, auth, validation, dispatch. */
@@ -237,50 +305,72 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   if (method === "POST" && path === "/v1/analyze") {
-    // Unified prompt-to-data route: search -> select source -> extract JSON
-    const body = req.body as { prompt?: string; sources?: unknown[] | null; intent?: string; format?: "json" | "markdown" | "table"; maxResults?: number };
-    if (typeof body.prompt !== "string" || body.prompt.length === 0) return fail(400, "body requires a 'prompt' string");
-
-    const sources = Array.isArray(body.sources) ? body.sources : []; // Convert to array
-    const intent = (body.intent ?? "data") as string;
-    const outputFormat = (body.format as any) ?? "json";
-    const maxResults = (body.maxResults ?? 5) as number;
-
-    const opts = { sources, intent, outputFormat, maxResults };
-
-    // Search first to gather candidate URLs
-    const searchResponse = await run(() => deps.search((body.prompt ?? "" as string), {}));
-    if (!searchResponse) return fail(500, "search failed");
-
-    const results = Array.isArray(searchResponse) ? searchResponse : [];
-
-    // Select a source from the provided list or default to first result
-    let selectedUrl: string;
-    if (opts.sources && opts.sources.length > 0) {
-      // Use provided source list, validate URLs exist in search results
-      const sourceMatches = opts.sources.filter((s: any) => typeof s === "string");
-      if (sourceMatches.length > 0) {
-        const found = results.find((r: any) => r.url && sourceMatches.some(src => src.includes(r.url)));
-        selectedUrl = found?.url ?? "";
-      } else {
-        // Single URL string or object with url field
-        selectedUrl = typeof opts.sources[0] === "string" ? opts.sources[0] : ((opts.sources[0] as any)?.url || "");
-      }
-    } else if (results.length > 0) {
-      // Default to first result
-      selectedUrl = results[0].url || "";
-    } else {
-      return fail(404, "no sources found for prompt");
+    const body = (req.body ?? {}) as {
+      prompt?: unknown;
+      sources?: unknown;
+      format?: unknown;
+      maxResults?: unknown;
+    };
+    if (typeof body.prompt !== "string" || body.prompt.trim().length === 0) {
+      return fail(400, "body requires a 'prompt' string");
+    }
+    if (body.sources !== undefined && !Array.isArray(body.sources)) {
+      return fail(400, "'sources' must be an array of HTTP(S) URLs");
+    }
+    const format = body.format ?? "json";
+    if (format !== "json" && format !== "markdown" && format !== "table") {
+      return fail(400, "'format' must be json, markdown, or table");
+    }
+    const maxResults = body.maxResults ?? 5;
+    if (
+      typeof maxResults !== "number" ||
+      !Number.isInteger(maxResults) ||
+      maxResults < 1 ||
+      maxResults > 10
+    ) {
+      return fail(400, "'maxResults' must be an integer from 1 to 10");
     }
 
-    // Extract data from the selected source
-    const extractResponse = await run(() => deps.acquire(selectedUrl, {}));
+    let candidates: string[];
+    if (Array.isArray(body.sources) && body.sources.length > 0) {
+      candidates = body.sources.map(httpUrl).filter((url): url is string => url !== null);
+      if (candidates.length !== body.sources.length) {
+        return fail(400, "every source must be an HTTP(S) URL");
+      }
+    } else {
+      const searchResponse = await run(() => deps.search(body.prompt as string, {}));
+      candidates = searchResultUrls(searchResponse);
+    }
+
+    const selected = [...new Set(candidates)].slice(0, maxResults);
+    if (selected.length === 0) return fail(404, "no sources found for prompt");
+
+    let acquireSources = selected;
+    if (deps.resolveSourceUrl) {
+      const resolved = await Promise.all(selected.map((url) => deps.resolveSourceUrl!(url)));
+      if (resolved.some((url) => url === null)) {
+        return fail(400, "every source and redirect must resolve to a public HTTP(S) address");
+      }
+      acquireSources = resolved as string[];
+    } else if (deps.validateSourceUrl) {
+      const allowed = await Promise.all(selected.map((url) => deps.validateSourceUrl!(url)));
+      if (allowed.some((value) => !value)) {
+        return fail(400, "every source must resolve to a public HTTP(S) address");
+      }
+    }
+    const items = await mapWithConcurrency(acquireSources, 3, async (url) => {
+      const result = await run(() =>
+        deps.acquire(url, { intent: "data", needle: body.prompt as string }),
+      );
+      return { url, result };
+    });
 
     return ok({
-      success: true,
-      sourcesChecked: results.length,
-      selectedSource: selectedUrl,
-      extractedData: extractResponse,
+      prompt: body.prompt,
+      format,
+      sourcesChecked: items.length,
+      sources: acquireSources,
+      output: renderAnalyzeOutput(format, items),
     });
   }
 

@@ -16,6 +16,7 @@ import {
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
+  cacheFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
 import { platformFetchHtml } from "@hypercrawl/platforms";
@@ -55,6 +56,8 @@ export interface BuildServerDepsOptions {
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
+  /** Override the shared API-replay cache (tests); defaults from env. */
+  responseCache?: ServerDeps["responseCache"];
 }
 
 /** Build the base ServerDeps, applying any caller overrides. */
@@ -175,6 +178,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       return currentTenant() ?? defaultTenant;
     },
     version: opts.version,
+    responseCache: opts.responseCache ?? cacheFromEnv(env),
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
     ...(opts.authSave ? { authSave: opts.authSave } : {}),

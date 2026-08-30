@@ -1,7 +1,0 @@
-{
-  "version": 3,
-  "projectName": "hypercrawl",
-  "techStack": "Node.js",
-  "verification": {
-    "build": "",
-    "tests": "npm
