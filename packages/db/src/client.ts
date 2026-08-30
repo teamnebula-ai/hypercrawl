@@ -62,6 +62,9 @@ export function getDb(): Db {
   }
   _pool = new Pool({
     connectionString,
+    // The login itself stays NOBYPASSRLS. Each service connection assumes the
+    // NOLOGIN worker role explicitly; request connections use app-client.ts.
+    options: "-c role=hypercrawl_service",
     ssl: isSupabaseConnectionString(connectionString)
       ? { rejectUnauthorized: false }
       : undefined,

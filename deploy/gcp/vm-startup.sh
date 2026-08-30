@@ -123,13 +123,42 @@ sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npx playwright instal
 echo "==> [5.5/7] Postgres + schema"
 HYPERCRAWL_DATABASE_URL="${HYPERCRAWL_DATABASE_URL:-$(metadata HYPERCRAWL_DATABASE_URL)}"
 export HYPERCRAWL_DATABASE_URL
-DATABASE_URL="$(HYPERCRAWL_USER="${HYPERCRAWL_USER}" bash "${REPO_DIR}/deploy/gcp/provision-db.sh" | tail -1)"
-echo "    DATABASE_URL resolved (${DATABASE_URL%%\?*}...)"
+DATABASE_IS_EXTERNAL=0
+if [ -n "${HYPERCRAWL_DATABASE_URL}" ]; then DATABASE_IS_EXTERNAL=1; fi
+DATABASE_URL_OUTPUT_FILE="/run/hypercrawl/database-url"
+HYPERCRAWL_USER="${HYPERCRAWL_USER}" \
+  DATABASE_URL_OUTPUT_FILE="${DATABASE_URL_OUTPUT_FILE}" \
+  bash "${REPO_DIR}/deploy/gcp/provision-db.sh"
+DATABASE_URL="$(< "${DATABASE_URL_OUTPUT_FILE}")"
+echo "    database connection configured"
 # Apply migrations + RLS bootstrap + tenant seed as the service user (peer auth
 # over the loopback socket for the local DB; a URL with credentials for external).
 sudo -u "${HYPERCRAWL_USER}" \
   env REPO_DIR="${REPO_DIR}" DATABASE_URL="${DATABASE_URL}" \
+    PGOPTIONS="$([ "${DATABASE_IS_EXTERNAL}" -eq 0 ] && printf '%s' '-c role=hypercrawl_owner')" \
   bash "${REPO_DIR}/deploy/gcp/db-migrate.sh"
+if [ "${DATABASE_IS_EXTERNAL}" -eq 0 ]; then
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -d hypercrawl \
+    -c "REASSIGN OWNED BY hypercrawl TO hypercrawl_owner" \
+    -c "REVOKE hypercrawl_owner FROM hypercrawl"
+fi
+
+# systemd reads credentials before dropping to the service user. Keep the URL
+# out of the world-readable unit file and reject line breaks that could inject
+# another environment entry.
+if [[ "${DATABASE_URL}" == *$'\n'* || "${DATABASE_URL}" == *$'\r'* ]]; then
+  echo "ERROR: database URL contains a line break" >&2
+  exit 1
+fi
+install -d -m 0700 /etc/hypercrawl
+DATABASE_URL_ESCAPED="${DATABASE_URL//\\/\\\\}"
+DATABASE_URL_ESCAPED="${DATABASE_URL_ESCAPED//\"/\\\"}"
+umask 077
+{
+  printf 'DATABASE_URL="%s"\n' "${DATABASE_URL_ESCAPED}"
+  printf 'APP_DATABASE_URL="%s"\n' "${DATABASE_URL_ESCAPED}"
+} > /etc/hypercrawl/hypercrawl.env
+chmod 0600 /etc/hypercrawl/hypercrawl.env
 
 # ----------------------------------------------------------------------------
 # 6) Caddy (official apt repo) — reverse proxy :443 -> 127.0.0.1:9967 with
@@ -181,11 +210,10 @@ Environment=HYPERCRAWL_GCP_PROJECT=${HYPERCRAWL_GCP_PROJECT}
 # Bind loopback only — Caddy terminates TLS and proxies to us.
 Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
-# Database (milestone 0). Both the service and app clients read these; today the
-# process is single-tenant so both point at the same connection. Setting them
-# lights up the registry, capability memory, change tracking, and run primitives.
-Environment=DATABASE_URL=${DATABASE_URL}
-Environment=APP_DATABASE_URL=${DATABASE_URL}
+# Root-owned database connection settings. The app client switches to
+# hypercrawl_app inside each request transaction; service connections assume
+# hypercrawl_service for global workers.
+EnvironmentFile=/etc/hypercrawl/hypercrawl.env
 # Run the background loops (executor, scheduler, webhook delivery) in THIS hosted
 # process. Left unset elsewhere so an ephemeral stdio client never drains the queue.
 Environment=HYPERCRAWL_RUN_WORKERS=1

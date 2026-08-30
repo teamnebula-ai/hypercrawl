@@ -2,8 +2,8 @@
  * Schedule store — cron → run. A schedule holds a cron expression in a stored
  * timezone plus the run kind/input to enqueue when it fires. `next_run_at` is
  * the precomputed instant the scheduler tick compares against; `advance()`
- * re-arms it from the cron after a fire. Backed by @hypercrawl/db's SERVICE
- * client (BYPASSRLS); tenant isolation on reads is enforced in code.
+ * re-arms it from the cron after a fire. Tenant-facing calls inject the RLS app
+ * transaction. Scheduler scans omit it and use the service client.
  */
 
 import { and, asc, eq, lte, sql } from "drizzle-orm";

@@ -159,6 +159,10 @@ if (RUN) beforeAll(async () => {
 }, 180_000);
 
 if (RUN) afterAll(async () => {
+  const { closeAppDb } = await import("../app-client.js");
+  const { closeDb } = await import("../client.js");
+  await closeAppDb();
+  await closeDb();
   if (admin) await admin.end();
   if (container) await container.stop();
 });
@@ -276,6 +280,25 @@ describe.skipIf(!RUN)("RLS cross-tenant isolation", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.tenant_id).toBe("A");
     expect(rows[0]!.kind).toBe("crawl");
+  });
+
+  it("withTenantContext applies the app role before run-store queries", async () => {
+    const { withTenantContext } = await import("../app-client.js");
+    const { runs } = await import("../schema.js");
+    const rows = await withTenantContext("A", (tx) =>
+      tx.select({ tenantId: runs.tenantId }).from(runs)
+    );
+
+    expect(rows.map((row) => row.tenantId)).toEqual(["A"]);
+  });
+
+  it("getDb connects as the explicit BYPASSRLS service role", async () => {
+    const { getDb } = await import("../client.js");
+    const result = await getDb().execute<{ currentUser: string }>(
+      (await import("drizzle-orm")).sql`SELECT current_user AS "currentUser"`
+    );
+
+    expect(result.rows[0]!.currentUser).toBe("hypercrawl_service");
   });
 
   it("tenant A sees only its own webhook_deliveries (B invisible)", async () => {

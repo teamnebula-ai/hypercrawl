@@ -18,6 +18,9 @@ permissions:
 
 jobs:
   analyze:
+    # This repository does not currently have GitHub Code Security enabled.
+    # Opt in after enabling code scanning so the upload step cannot fail every PR.
+    if: ${{ vars.CODEQL_ENABLED == 'true' }}
     name: Analyze JavaScript and TypeScript
     runs-on: ubuntu-latest
     permissions:

@@ -73,6 +73,10 @@ export async function withTenantContext<T>(
   }
 
   return getAppDb().transaction(async (tx) => {
+    // Apply the constrained role even when APP_DATABASE_URL uses the shared
+    // service login. This makes the request boundary enforce RLS by behavior,
+    // instead of trusting deployment credentials to differ.
+    await tx.execute(sql`SET LOCAL ROLE hypercrawl_app`);
     await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`);
     return fn(tx as unknown as Db);
   });

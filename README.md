@@ -147,13 +147,12 @@ implements `capabilityForUrl()`, so the registry asks it what a URL means rather
 
 ## Run primitives: async runs, datasets, schedules, webhooks
 
-Crawls no longer vanish the moment an MCP call returns. A **run** executes
-asynchronously, lands its results in a **dataset**, and can be scheduled on a
-cron and announced over a **webhook**. This is the platform layer HyperCrawl
-lacked against Apify: a run store, result datasets, a scheduler, and webhooks.
+Crawls keep a durable record after an MCP call returns. A **run** executes in
+the background, writes its results to a **dataset**, follows an optional cron
+schedule, and reports completion through a **webhook**.
 
-Everything here is gated on `DATABASE_URL`. Without a database the tools are
-absent and the engine works exactly as before, so this is additive.
+HyperCrawl registers these tools only when `DATABASE_URL` exists. Without a
+database, the engine keeps its earlier synchronous behavior.
 
 **The async model.** `hypercrawl_run` enqueues a run and returns a `runId`
 immediately. An in-process executor claims queued runs off a Postgres queue
@@ -168,11 +167,14 @@ timezone. A tick turns each due schedule into a run and re-arms it from the cron
 so DST is handled at the wall-clock level rather than by a fixed offset.
 
 **Webhooks.** `hypercrawl_webhook_create` subscribes a URL to `run.succeeded` or
-`run.failed`. On a terminal run the delivery worker POSTs a JSON payload signed
-with your secret (HMAC-SHA256, `X-HyperCrawl-Signature`), retrying on a fixed
-backoff (1m, 5m, 25m, 2h, 10h) before marking the delivery failed. Deliveries are
-recorded, not fire-and-forget, so a missed alert is diagnosable. The secret is
-never echoed back by any tool.
+`run.failed`. HyperCrawl accepts HTTPS targets whose DNS records resolve only to
+public addresses. It repeats that check before each delivery, which blocks DNS
+rebinding to loopback, private, link-local, shared, multicast, or reserved
+networks. Each signed POST has a 10-second timeout. The worker cancels the
+response stream after reading its status, so an endpoint cannot make it buffer
+an unbounded body. Failed deliveries follow a fixed backoff of 1 minute,
+5 minutes, 25 minutes, 2 hours, and 10 hours. Tools never return the signing
+secret.
 
 | Tool | Does |
 |---|---|
@@ -182,11 +184,23 @@ never echoed back by any tool.
 | `hypercrawl_schedule_create` / `_list` | Create and list cron schedules |
 | `hypercrawl_webhook_create` / `_list` | Subscribe to and list run-lifecycle webhooks |
 
-Run kinds today are `crawl` (one URL to markdown) and `acquire` (the ladder, to
-structured records). The background loops run only in the hosted process
-(`HYPERCRAWL_RUN_WORKERS=1`, set by the systemd unit), so an ephemeral stdio
-client never drains the shared queue. Deploy provisions the database
-automatically — see [`deploy/gcp/README.md`](deploy/gcp/README.md).
+Run kinds today are `crawl` (one URL to markdown) and `acquire` (the ladder to
+structured records). Tenant-facing tool calls open an RLS-constrained
+`hypercrawl_app` transaction and resolve the tenant when each request runs.
+Global executor, scheduler, and delivery scans assume the BYPASSRLS
+`hypercrawl_service` role at their worker call sites. All tables live in the dedicated `hypercrawl` schema
+and force RLS.
+
+The hosted process starts the background loops when
+`HYPERCRAWL_RUN_WORKERS=1`; an ephemeral stdio client cannot drain the shared
+queue. The GCP installer creates a NOLOGIN schema owner, a non-superuser service
+login, and a root-only systemd environment file for database credentials. See
+[`deploy/gcp/README.md`](deploy/gcp/README.md).
+
+The CodeQL workflow stays skipped until the repository enables GitHub Code
+Security. Set the repository Actions variable `CODEQL_ENABLED=true` after code
+scanning is available; this prevents the upload step from failing every pull
+request while the feature remains disabled.
 
 ## LLM layer: Hermes with local Claude CLI failover
 

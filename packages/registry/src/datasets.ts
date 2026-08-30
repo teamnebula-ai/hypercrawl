@@ -1,8 +1,8 @@
 /**
  * Dataset store — the append-only result container a run lands in. One dataset
  * per run; items carry a per-dataset monotonic `seq` so pagination is a stable
- * `ORDER BY seq`. Backed by @hypercrawl/db's SERVICE client (BYPASSRLS); tenant
- * isolation on reads is enforced in code by filtering tenant_id.
+ * `ORDER BY seq`. Tenant-facing reads inject the RLS app transaction. Executor
+ * writes omit it and use the service client.
  *
  * append() locks the dataset row (`FOR UPDATE`), reads `item_count`, assigns the
  * next seq block from it, inserts, and bumps the counter — so concurrent appends

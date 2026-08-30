@@ -40,9 +40,10 @@ log "RLS bootstrap (column REVOKEs, now that tables exist)"
 npm run --silent db:rls-bootstrap
 
 log "seeding tenant '${TENANT_ID}'"
-psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 \
-  -c "INSERT INTO tenants (id, name, slug)
-        VALUES ('${TENANT_ID}', 'Local', 'tenant-${TENANT_ID}')
-        ON CONFLICT (id) DO NOTHING;"
+psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -v tenant_id="${TENANT_ID}" <<'SQL'
+INSERT INTO hypercrawl.tenants (id, name, slug)
+VALUES (:'tenant_id', 'Local', 'tenant-' || :'tenant_id')
+ON CONFLICT (id) DO NOTHING;
+SQL
 
 log "schema up to date"

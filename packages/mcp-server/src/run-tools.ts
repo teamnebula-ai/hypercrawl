@@ -39,7 +39,7 @@ export interface WebhookView {
 }
 
 export interface RunToolsDeps {
-  tenantId: string;
+  tenantId: string | (() => string);
   /** Run kinds the executor can dispatch — used to reject a bad kind up front. */
   knownKinds: string[];
   enqueueRun: (
@@ -83,7 +83,8 @@ const err = (text: string) => ({
 });
 
 export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
-  const t = deps.tenantId;
+  const tenantId = (): string =>
+    typeof deps.tenantId === "function" ? deps.tenantId() : deps.tenantId;
 
   server.registerTool(
     "hypercrawl_run",
@@ -100,6 +101,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       },
     },
     async ({ kind, input }) => {
+      const t = tenantId();
       if (!deps.knownKinds.includes(kind)) {
         return err(`unknown run kind '${kind}'. Known kinds: ${deps.knownKinds.join(", ")}.`);
       }
@@ -119,6 +121,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       inputSchema: { runId: z.string() },
     },
     async ({ runId }) => {
+      const t = tenantId();
       const run = await deps.getRun(t, runId);
       if (!run) return err(`run '${runId}' not found`);
       return ok(run);
@@ -136,6 +139,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       },
     },
     async ({ datasetId, limit, offset }) => {
+      const t = tenantId();
       const { dataset, items } = await deps.getDataset(t, datasetId, {
         ...(limit !== undefined ? { limit } : {}),
         ...(offset !== undefined ? { offset } : {}),
@@ -166,6 +170,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       },
     },
     async ({ cron, kind, input, timezone, enabled }) => {
+      const t = tenantId();
       if (!deps.knownKinds.includes(kind)) {
         return err(`unknown run kind '${kind}'. Known kinds: ${deps.knownKinds.join(", ")}.`);
       }
@@ -187,7 +192,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
   server.registerTool(
     "hypercrawl_schedule_list",
     { description: "List this tenant's cron schedules.", inputSchema: {} },
-    async () => ok(await deps.listSchedules(t))
+    async () => ok(await deps.listSchedules(tenantId()))
   );
 
   server.registerTool(
@@ -204,6 +209,7 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
       },
     },
     async ({ event, url, secret, enabled }) => {
+      const t = tenantId();
       try {
         const webhook = await deps.createWebhook(t, {
           event,
@@ -222,6 +228,6 @@ export function registerRunTools(server: McpServer, deps: RunToolsDeps): void {
   server.registerTool(
     "hypercrawl_webhook_list",
     { description: "List this tenant's webhook subscriptions (secrets omitted).", inputSchema: {} },
-    async () => ok(await deps.listWebhooks(t))
+    async () => ok(await deps.listWebhooks(tenantId()))
   );
 }

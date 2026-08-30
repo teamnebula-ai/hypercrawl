@@ -21,6 +21,9 @@ const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let store: WebhookStore;
 let runStore: RunStore;
+const URL_A = "https://93.184.216.34/";
+const URL_B = "https://1.1.1.1/";
+const URL_C = "https://8.8.8.8/";
 
 if (RUN) {
   beforeAll(async () => {
@@ -42,25 +45,25 @@ if (RUN) {
 
 describe.skipIf(!RUN)("WebhookStore", () => {
   it("forEvent returns only enabled webhooks subscribed to the event", async () => {
-    await store.create("local", { event: "run.succeeded", url: "https://a/", secret: "s" });
-    await store.create("local", { event: "run.failed", url: "https://b/", secret: "s" });
+    await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
+    await store.create("local", { event: "run.failed", url: URL_B, secret: "s" });
     await store.create("local", {
       event: "run.succeeded",
-      url: "https://c/",
+      url: URL_C,
       secret: "s",
       enabled: false,
     });
     const hooks = await store.forEvent("local", "run.succeeded");
-    expect(hooks.map((h) => h.url)).toEqual(["https://a/"]);
+    expect(hooks.map((h) => h.url)).toEqual([URL_A]);
   });
 
   it("enqueue creates a pending delivery that is due immediately", async () => {
-    const wh = await store.create("local", { event: "run.succeeded", url: "https://a/", secret: "s" });
+    const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const run = await runStore.enqueue("local", "crawl", {});
     await store.enqueue("local", { webhookId: wh.id, runId: run.id });
     const due = await store.claimDue(new Date(), 10);
     expect(due).toHaveLength(1);
-    expect(due[0]!.url).toBe("https://a/");
+    expect(due[0]!.url).toBe(URL_A);
     expect(due[0]!.secret).toBe("s");
     expect(due[0]!.event).toBe("run.succeeded");
     expect(due[0]!.runId).toBe(run.id);
@@ -68,7 +71,7 @@ describe.skipIf(!RUN)("WebhookStore", () => {
   });
 
   it("claimDue excludes deliveries whose next_attempt_at is in the future", async () => {
-    const wh = await store.create("local", { event: "run.succeeded", url: "https://a/", secret: "s" });
+    const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const d = await store.enqueue("local", { webhookId: wh.id, runId: null });
     const future = new Date(Date.now() + 60_000);
     await store.reschedule(d.id, 1, future);
@@ -77,7 +80,7 @@ describe.skipIf(!RUN)("WebhookStore", () => {
   });
 
   it("markDelivered records the response status and ends the lifecycle", async () => {
-    const wh = await store.create("local", { event: "run.succeeded", url: "https://a/", secret: "s" });
+    const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const d = await store.enqueue("local", { webhookId: wh.id, runId: null });
     await store.markDelivered(d.id, 200);
     const row = await store.getDelivery("local", d.id);
@@ -87,7 +90,7 @@ describe.skipIf(!RUN)("WebhookStore", () => {
   });
 
   it("markFailed ends the lifecycle without further retries", async () => {
-    const wh = await store.create("local", { event: "run.succeeded", url: "https://a/", secret: "s" });
+    const wh = await store.create("local", { event: "run.succeeded", url: URL_A, secret: "s" });
     const d = await store.enqueue("local", { webhookId: wh.id, runId: null });
     await store.markFailed(d.id, 500);
     const row = await store.getDelivery("local", d.id);

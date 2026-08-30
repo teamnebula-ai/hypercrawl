@@ -98,6 +98,17 @@ describe("run-tools", () => {
     expect(calls.enqueueRun).toEqual([{ tenantId: "t", kind: "crawl", input: { url: "https://x/" } }]);
   });
 
+  it("resolves the request tenant when the tool runs instead of when it registers", async () => {
+    let currentTenant = "tenant-a";
+    const { deps, calls } = fakes({ tenantId: () => currentTenant });
+    const client = await connect(deps);
+
+    currentTenant = "tenant-b";
+    await client.callTool({ name: "hypercrawl_run", arguments: { kind: "crawl" } });
+
+    expect(calls.enqueueRun).toEqual([{ tenantId: "tenant-b", kind: "crawl", input: {} }]);
+  });
+
   it("hypercrawl_run rejects an unknown kind and names the known ones", async () => {
     const { deps, calls } = fakes();
     const client = await connect(deps);

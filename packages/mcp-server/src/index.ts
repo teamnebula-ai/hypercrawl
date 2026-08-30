@@ -946,7 +946,7 @@ export function createServer(deps: ServerDeps): McpServer {
         };
       },
     });
-    registerRunTools(server, buildRunSeams(runStores, deps.tenantId, runHandlers));
+    registerRunTools(server, buildRunSeams(() => deps.tenantId, runHandlers));
     if (envFlag(process.env.HYPERCRAWL_RUN_WORKERS)) {
       startRunWorkers(runStores, runHandlers);
     }

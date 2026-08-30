@@ -193,7 +193,7 @@ BEGIN
 
   SELECT COUNT(*) INTO pol_count
     FROM pg_policies
-   WHERE schemaname = 'public' AND policyname LIKE 'hc_%';
+   WHERE schemaname = 'hypercrawl' AND policyname LIKE 'hc_%';
 
   RAISE NOTICE 'Bootstrap complete. Roles: hypercrawl_service, hypercrawl_app.';
   RAISE NOTICE '  Tables with RLS enabled: %', rls_count;

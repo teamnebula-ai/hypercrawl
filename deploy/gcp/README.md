@@ -144,19 +144,23 @@ sudo journalctl -u caddy -f
 sudo systemctl restart hypercrawl.service
 ```
 
-## Database (milestone 0 — run primitives)
+## Database for run primitives
 
 `vm-startup.sh` provisions Postgres and applies the schema automatically, so the
 registry, capability memory, change tracking, and the run primitives
-(runs/datasets/schedules/webhooks) work instead of degrading silently. Two modes:
+(runs, datasets, schedules, and webhooks) keep their state. It supports two
+modes:
 
-- **Local (default)** — installs Postgres on the VM and creates a `hypercrawl`
-  database owned by a `hypercrawl` role, reachable over the loopback unix socket
-  with peer auth (the service runs as the `hypercrawl` OS user), so **no password
-  is stored**. `DATABASE_URL=postgresql://hypercrawl@/hypercrawl?host=/var/run/postgresql`.
-- **External** — set instance metadata `HYPERCRAWL_DATABASE_URL` to a Neon or
-  Cloud SQL connection string and the startup uses it verbatim, provisioning
-  nothing locally. This is the off-box escape hatch; no code change needed.
+- **Local (default).** The installer creates a `hypercrawl_owner` NOLOGIN role
+  for the database and schema. The peer-authenticated `hypercrawl` login has no
+  superuser, role-management, database-creation, or BYPASSRLS rights. Service
+  connections assume `hypercrawl_service` for global workers. Request
+  transactions switch to `hypercrawl_app`. The installer grants owner
+  membership for migrations and revokes it before systemd starts the service.
+  Local peer auth needs no password.
+- **External.** Set instance metadata `HYPERCRAWL_DATABASE_URL` to a Neon or
+  Cloud SQL connection string. Startup uses that database and skips local
+  Postgres provisioning.
 
   ```bash
   gcloud compute instances add-metadata hypercrawl-vm --zone <zone> \
@@ -164,21 +168,18 @@ registry, capability memory, change tracking, and the run primitives
   # then re-run startup (recreate the VM) or run the provision + migrate steps by hand.
   ```
 
-The systemd unit gets `DATABASE_URL`, `APP_DATABASE_URL`, and
-`HYPERCRAWL_RUN_WORKERS=1` (the last starts the executor, scheduler, and webhook
-delivery loops in this hosted process).
+The installer writes database URLs to `/etc/hypercrawl/hypercrawl.env` with mode
+`0600`; the systemd unit reads that file before dropping to the service user.
+The unit file and startup logs never contain an external database password.
+`HYPERCRAWL_RUN_WORKERS=1` starts the executor, scheduler, and webhook delivery
+loops in the hosted process.
 
-**Provisioning the already-running VM** (the scripts are idempotent):
+The startup script is idempotent. Re-run it to provision an existing VM, apply
+migrations, refresh role ownership, rewrite the private environment file, and
+restart the service:
 
 ```bash
-# on the VM, as ROOT (installs Postgres, creates role + db):
-sudo env HYPERCRAWL_USER=hypercrawl bash ~hypercrawl/hypercrawl/deploy/gcp/provision-db.sh
-# then as the hypercrawl user (apply schema + seed the 'local' tenant):
-sudo -u hypercrawl env REPO_DIR=~hypercrawl/hypercrawl \
-  DATABASE_URL='postgresql://hypercrawl@/hypercrawl?host=/var/run/postgresql' \
-  bash ~hypercrawl/hypercrawl/deploy/gcp/db-migrate.sh
-# add the DB env to the unit and restart (or recreate the VM to re-run startup):
-sudo systemctl restart hypercrawl.service
+sudo bash ~hypercrawl/hypercrawl/deploy/gcp/vm-startup.sh
 ```
 
 The migrate step is idempotent (drizzle tracks applied migrations; the RLS
@@ -194,10 +195,9 @@ git fetch && git reset --hard origin/main   # robust vs a diverged working tree
 npm install                                  # REQUIRED when deps/lockfile changed
 npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
                                              #   else scraping fails with "Executable doesn't exist"
-DATABASE_URL='postgresql://hypercrawl@/hypercrawl?host=/var/run/postgresql' \
-  bash deploy/gcp/db-migrate.sh              # REQUIRED when a new migration shipped
+sudo bash deploy/gcp/vm-startup.sh             # applies migrations and refreshes the unit
 sudo systemctl restart hypercrawl.service
-# verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
+# verify (service cold-starts via xvfb-run+tsx; poll for about 30 seconds):
 curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 401)
 ```
 

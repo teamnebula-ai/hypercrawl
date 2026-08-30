@@ -16,6 +16,7 @@ import {
   WebhookWorker,
   type RunHandler,
 } from "@hypercrawl/registry";
+import { withTenantContext, type Db } from "@hypercrawl/db";
 import type { RunToolsDeps, ScheduleView } from "./run-tools.js";
 
 export interface RunStores {
@@ -25,15 +26,24 @@ export interface RunStores {
   webhookStore: WebhookStore;
 }
 
-/** Construct the four run-primitive stores (lazy service-db clients). */
-export function buildRunStores(): RunStores {
+/** Construct the four run-primitive stores against one explicit database boundary. */
+export function buildRunStores(db?: Db): RunStores {
   return {
-    runStore: new RunStore(),
-    datasetStore: new DatasetStore(),
-    scheduleStore: new ScheduleStore(),
-    webhookStore: new WebhookStore(),
+    runStore: new RunStore(db),
+    datasetStore: new DatasetStore(db),
+    scheduleStore: new ScheduleStore(db),
+    webhookStore: new WebhookStore(db),
   };
 }
+
+export type WithTenantStores = <T>(
+  tenantId: string,
+  fn: (stores: RunStores) => Promise<T>
+) => Promise<T>;
+
+/** Build tenant stores from the RLS-constrained transaction for one request. */
+export const withTenantStores: WithTenantStores = (tenantId, fn) =>
+  withTenantContext(tenantId, (tx) => fn(buildRunStores(tx)));
 
 function scheduleView(s: {
   id: string;
@@ -55,53 +65,60 @@ function scheduleView(s: {
 
 /** Map the stores + handlers into the RunToolsDeps the MCP tools consume. */
 export function buildRunSeams(
-  stores: RunStores,
-  tenantId: string,
-  handlers: Record<string, RunHandler>
+  tenantId: string | (() => string),
+  handlers: Record<string, RunHandler>,
+  inTenant: WithTenantStores = withTenantStores
 ): RunToolsDeps {
-  const { runStore, datasetStore, scheduleStore, webhookStore } = stores;
   return {
     tenantId,
     knownKinds: Object.keys(handlers),
-    enqueueRun: async (t, kind, input) => {
-      const r = await runStore.enqueue(t, kind, input);
-      return { id: r.id, status: r.status, kind: r.kind };
-    },
-    getRun: async (t, runId) => {
-      const r = await runStore.get(t, runId);
-      return r
-        ? {
-            id: r.id,
-            kind: r.kind,
-            status: r.status,
-            datasetId: r.datasetId,
-            error: r.error,
-            costUsd: r.costUsd,
-          }
-        : null;
-    },
-    getDataset: async (t, datasetId, q) => {
-      const ds = await datasetStore.get(t, datasetId);
-      if (!ds) return { dataset: null, items: [] };
-      const items = await datasetStore.items(t, datasetId, q);
-      return {
-        dataset: { id: ds.id, name: ds.name, itemCount: ds.itemCount, runId: ds.runId },
-        items,
-      };
-    },
-    createSchedule: async (t, input) => scheduleView(await scheduleStore.create(t, input)),
-    listSchedules: async (t) => (await scheduleStore.list(t)).map(scheduleView),
-    createWebhook: async (t, input) => {
-      const w = await webhookStore.create(t, input);
-      return { id: w.id, event: w.event, url: w.url, enabled: w.enabled };
-    },
-    listWebhooks: async (t) =>
-      (await webhookStore.list(t)).map((w) => ({
-        id: w.id,
-        event: w.event,
-        url: w.url,
-        enabled: w.enabled,
-      })),
+    enqueueRun: (t, kind, input) =>
+      inTenant(t, async ({ runStore }) => {
+        const r = await runStore.enqueue(t, kind, input);
+        return { id: r.id, status: r.status, kind: r.kind };
+      }),
+    getRun: (t, runId) =>
+      inTenant(t, async ({ runStore }) => {
+        const r = await runStore.get(t, runId);
+        return r
+          ? {
+              id: r.id,
+              kind: r.kind,
+              status: r.status,
+              datasetId: r.datasetId,
+              error: r.error,
+              costUsd: r.costUsd,
+            }
+          : null;
+      }),
+    getDataset: (t, datasetId, q) =>
+      inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.get(t, datasetId);
+        if (!ds) return { dataset: null, items: [] };
+        const items = await datasetStore.items(t, datasetId, q);
+        return {
+          dataset: { id: ds.id, name: ds.name, itemCount: ds.itemCount, runId: ds.runId },
+          items,
+        };
+      }),
+    createSchedule: (t, input) =>
+      inTenant(t, async ({ scheduleStore }) => scheduleView(await scheduleStore.create(t, input))),
+    listSchedules: (t) =>
+      inTenant(t, async ({ scheduleStore }) => (await scheduleStore.list(t)).map(scheduleView)),
+    createWebhook: (t, input) =>
+      inTenant(t, async ({ webhookStore }) => {
+        const w = await webhookStore.create(t, input);
+        return { id: w.id, event: w.event, url: w.url, enabled: w.enabled };
+      }),
+    listWebhooks: (t) =>
+      inTenant(t, async ({ webhookStore }) =>
+        (await webhookStore.list(t)).map((w) => ({
+          id: w.id,
+          event: w.event,
+          url: w.url,
+          enabled: w.enabled,
+        }))
+      ),
   };
 }
 

@@ -3,8 +3,9 @@
  * the enabled subscriptions to notify when a run finishes; `enqueue` records a
  * pending delivery due immediately; `claimDue` returns due pending deliveries
  * joined with their webhook so the worker has the url/secret/event it needs; and
- * markDelivered / reschedule / markFailed advance a delivery. Backed by the
- * SERVICE client (BYPASSRLS); tenant isolation on reads is enforced in code.
+ * markDelivered / reschedule / markFailed advance a delivery. Tenant-facing
+ * calls inject the RLS app transaction. Delivery scans omit it and use the
+ * service client.
  */
 
 import { and, asc, eq, lte, sql } from "drizzle-orm";

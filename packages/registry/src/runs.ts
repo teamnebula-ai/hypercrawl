@@ -1,8 +1,8 @@
 /**
  * Run store — the async-job lifecycle and the claim queue that makes the
  * in-process executor (and, later, N separate workers) correct without code
- * changes. Backed by @hypercrawl/db's SERVICE client (BYPASSRLS) like the other
- * stores; tenant isolation on reads is enforced in code by filtering tenant_id.
+ * changes. Tenant-facing calls inject the RLS app transaction. Global claim and
+ * completion workers omit it and use the service client.
  *
  * The claim is `SELECT ... FOR UPDATE SKIP LOCKED` inside a transaction: a
  * concurrent claimer sees the locked row and skips it, so two workers never
