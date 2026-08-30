@@ -12,18 +12,13 @@
 #     it verbatim and provision nothing locally. This is the escape hatch for
 #     moving the DB off-box later without a code change.
 #   - LOCAL (default): install Postgres on the VM and create a `hypercrawl`
-#     database owned by a `hypercrawl` role, reachable over the loopback unix
+#     database owned by a least-privilege `hypercrawl` login, reachable over the loopback unix
 #     socket with peer auth (the service runs as the `hypercrawl` OS user), so
 #     no password is stored anywhere.
 #
 # It prints the resolved DATABASE_URL on stdout's last line so vm-startup.sh can
 # capture it. Diagnostics go to stderr.
 #
-# Single-tenant note: the `hypercrawl` role is a superuser here because the RLS
-# bootstrap creates a BYPASSRLS role (superuser-only) and the process runs as a
-# single 'local' tenant today. Splitting into least-privilege login roles is the
-# P1 multi-tenancy follow-up; for a local-only, single-tenant box this is the
-# pragmatic default.
 set -euo pipefail
 
 HYPERCRAWL_USER="${HYPERCRAWL_USER:-hypercrawl}"
@@ -63,14 +58,22 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-# Role — superuser LOGIN named for the OS user so peer auth over the socket works
-# with no password. CREATE ROLE is idempotent via the DO block.
+# Runtime roles require cluster-level attributes, so the postgres administrator
+# provisions them before the application-owned bootstrap applies grants.
 sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL
 DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_service') THEN
+    CREATE ROLE hypercrawl_service NOLOGIN BYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_app') THEN
+    CREATE ROLE hypercrawl_app NOLOGIN NOINHERIT NOBYPASSRLS;
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${PG_ROLE}') THEN
-    CREATE ROLE ${PG_ROLE} LOGIN SUPERUSER;
+    CREATE ROLE ${PG_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
   END IF;
 END \$\$;
+ALTER ROLE ${PG_ROLE} NOSUPERUSER NOBYPASSRLS NOINHERIT;
+GRANT hypercrawl_service, hypercrawl_app TO ${PG_ROLE};
 SQL
 
 # Database owned by that role. `CREATE DATABASE` can't run inside a DO block or a

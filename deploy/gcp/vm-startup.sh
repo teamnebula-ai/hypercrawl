@@ -124,12 +124,32 @@ echo "==> [5.5/7] Postgres + schema"
 HYPERCRAWL_DATABASE_URL="${HYPERCRAWL_DATABASE_URL:-$(metadata HYPERCRAWL_DATABASE_URL)}"
 export HYPERCRAWL_DATABASE_URL
 DATABASE_URL="$(HYPERCRAWL_USER="${HYPERCRAWL_USER}" bash "${REPO_DIR}/deploy/gcp/provision-db.sh" | tail -1)"
-echo "    DATABASE_URL resolved (${DATABASE_URL%%\?*}...)"
+echo "    database connection resolved"
 # Apply migrations + RLS bootstrap + tenant seed as the service user (peer auth
 # over the loopback socket for the local DB; a URL with credentials for external).
 sudo -u "${HYPERCRAWL_USER}" \
   env REPO_DIR="${REPO_DIR}" DATABASE_URL="${DATABASE_URL}" \
   bash "${REPO_DIR}/deploy/gcp/db-migrate.sh"
+
+# The owner connection is migration-only. Runtime service and request pools use
+# explicit Postgres roles, keeping tenant-facing reads under RLS.
+role_url() {
+  local base_url="$1"
+  local role="$2"
+  local separator="?"
+  if [[ "${base_url}" == *\?* ]]; then separator="&"; fi
+  printf '%s%soptions=-c%%20role%%3D%s\n' "${base_url}" "${separator}" "${role}"
+}
+SERVICE_DATABASE_URL="$(role_url "${DATABASE_URL}" hypercrawl_service)"
+APP_DATABASE_URL="$(role_url "${DATABASE_URL}" hypercrawl_app)"
+
+install -d -m 0700 /etc/hypercrawl
+umask 077
+{
+  printf 'DATABASE_URL=%s\n' "${SERVICE_DATABASE_URL}"
+  printf 'APP_DATABASE_URL=%s\n' "${APP_DATABASE_URL}"
+} > /etc/hypercrawl/hypercrawl.env
+chmod 0600 /etc/hypercrawl/hypercrawl.env
 
 # ----------------------------------------------------------------------------
 # 6) Caddy (official apt repo) — reverse proxy :443 -> 127.0.0.1:9967 with
@@ -181,11 +201,8 @@ Environment=HYPERCRAWL_GCP_PROJECT=${HYPERCRAWL_GCP_PROJECT}
 # Bind loopback only — Caddy terminates TLS and proxies to us.
 Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
-# Database (milestone 0). Both the service and app clients read these; today the
-# process is single-tenant so both point at the same connection. Setting them
-# lights up the registry, capability memory, change tracking, and run primitives.
-Environment=DATABASE_URL=${DATABASE_URL}
-Environment=APP_DATABASE_URL=${DATABASE_URL}
+# Root-readable connection strings select separate service and app roles.
+EnvironmentFile=/etc/hypercrawl/hypercrawl.env
 # Run the background loops (executor, scheduler, webhook delivery) in THIS hosted
 # process. Left unset elsewhere so an ephemeral stdio client never drains the queue.
 Environment=HYPERCRAWL_RUN_WORKERS=1

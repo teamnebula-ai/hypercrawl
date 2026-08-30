@@ -16,6 +16,7 @@ import {
   type WebhookRow,
   type WebhookDeliveryRow,
 } from "@hypercrawl/db";
+import { assertSafeWebhookUrl, type WebhookDnsResolver } from "./webhook-url-guard.js";
 
 export interface CreateWebhookInput {
   event: string;
@@ -38,9 +39,11 @@ export interface PendingDelivery {
 
 export class WebhookStore {
   private _db: Db | undefined;
+  private readonly resolve: WebhookDnsResolver | undefined;
 
-  constructor(db?: Db) {
+  constructor(db?: Db, resolve?: WebhookDnsResolver) {
     this._db = db;
+    this.resolve = resolve;
   }
 
   private get db(): Db {
@@ -50,6 +53,7 @@ export class WebhookStore {
 
   /** Create a webhook subscription. */
   async create(tenantId: string, input: CreateWebhookInput): Promise<WebhookRow> {
+    await assertSafeWebhookUrl(input.url, this.resolve);
     const [row] = await this.db
       .insert(webhooks)
       .values({

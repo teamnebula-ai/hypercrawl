@@ -7,7 +7,7 @@
  * ones; markDelivered / reschedule / markFailed advance the lifecycle.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { WebhookStore } from "./webhooks.js";
 import { RunStore } from "./runs.js";
 import {
@@ -21,11 +21,12 @@ const RUN = hasContainerRuntime();
 let env: RegistryTestEnv;
 let store: WebhookStore;
 let runStore: RunStore;
+const publicDns = vi.fn().mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 
 if (RUN) {
   beforeAll(async () => {
     env = await startRegistryTestDb(["local", "other"]);
-    store = new WebhookStore(env.db);
+    store = new WebhookStore(env.db, publicDns);
     runStore = new RunStore(env.db);
   }, 180_000);
 
