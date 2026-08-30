@@ -116,7 +116,6 @@ export function encryptionKey(spec: BrowserSpec, plat = platform(), readPassword
     }
     return pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
   }
-
   // Anything that is not darwin or Linux is refused outright rather than
   // guessed at. Windows is the one that matters: Chromium there wraps the key
   // with DPAPI and encrypts values as AES-256-GCM under a key stored in Local

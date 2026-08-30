@@ -10,18 +10,38 @@
  * shims) close the gap so the data-layer can actually reach the page and recover the
  * data behind it. Snippets ported from Scrapling's `_stealth.py` (MIT).
  *
+ * The GPU / screen / platform / cores / languages values come from a sampled
+ * {@link FingerprintProfile} rather than fixed constants, so each browser context
+ * presents a DISTINCT-but-internally-consistent device. A constant fingerprint
+ * across every context is itself a linkage signal (every "distinct" session looks
+ * like the same machine); rotating per context is what makes a fleet of sessions
+ * look like a fleet of machines.
+ *
  * Apply with `context.addInitScript(...)` so it covers every page in the context and
  * runs before any site JS. Gated by the `stealth` option / `HYPERCRAWL_STEALTH` env,
  * default ON — turn it off with `stealth: false` or `HYPERCRAWL_STEALTH=0`.
  */
 
-/** Each entry runs once per page, in page context, before the site's own scripts. */
-export const STEALTH_SCRIPTS: readonly string[] = [
-  // Hide the WebDriver detection marker (the single biggest headless tell).
-  `Object.defineProperty(navigator, 'webdriver', { get: () => undefined });`,
+import {
+  DEFAULT_FINGERPRINT,
+  sampleFingerprint,
+  type FingerprintProfile,
+} from "./fingerprint.js";
 
-  // Realistic plugin + language lists.
-  `Object.defineProperty(navigator, 'plugins', {
+/**
+ * Build the stealth init scripts for one fingerprint profile. Script order is
+ * stable and the first entry (the webdriver mask) is profile-independent, so the
+ * script count never varies with the profile. Each entry runs once per page, in
+ * page context, before the site's own scripts.
+ */
+export function buildStealthScripts(profile: FingerprintProfile): string[] {
+  const langs = JSON.stringify(profile.languages);
+  return [
+    // Hide the WebDriver detection marker (the single biggest headless tell).
+    `Object.defineProperty(navigator, 'webdriver', { get: () => undefined });`,
+
+    // Realistic plugin list + the profile's language list.
+    `Object.defineProperty(navigator, 'plugins', {
     get: () => {
       const plugins = [
         { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
@@ -32,34 +52,34 @@ export const STEALTH_SCRIPTS: readonly string[] = [
       return plugins;
     }
   });
-  Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });`,
+  Object.defineProperty(navigator, 'languages', { get: () => ${langs} });`,
 
-  // Minimal Chrome runtime shim.
-  `if (!window.chrome) { window.chrome = {}; }
+    // Minimal Chrome runtime shim.
+    `if (!window.chrome) { window.chrome = {}; }
    if (!window.chrome.runtime) {
      window.chrome.runtime = { connect: function() {}, sendMessage: function() {}, id: undefined };
    }`,
 
-  // WebGL renderer/vendor spoofing (defeats GPU fingerprinting).
-  `if (typeof WebGLRenderingContext !== 'undefined') {
+    // WebGL renderer/vendor spoofing (defeats GPU fingerprinting) — per profile.
+    `if (typeof WebGLRenderingContext !== 'undefined') {
      const getParam = WebGLRenderingContext.prototype.getParameter;
      WebGLRenderingContext.prototype.getParameter = function(param) {
-       if (param === 37445) return 'Intel Inc.';
-       if (param === 37446) return 'Intel Iris OpenGL Engine';
+       if (param === 37445) return ${JSON.stringify(profile.webglVendor)};
+       if (param === 37446) return ${JSON.stringify(profile.webglRenderer)};
        return getParam.call(this, param);
      };
    }
    if (typeof WebGL2RenderingContext !== 'undefined') {
      const getParam2 = WebGL2RenderingContext.prototype.getParameter;
      WebGL2RenderingContext.prototype.getParameter = function(param) {
-       if (param === 37445) return 'Intel Inc.';
-       if (param === 37446) return 'Intel Iris OpenGL Engine';
+       if (param === 37445) return ${JSON.stringify(profile.webglVendor)};
+       if (param === 37446) return ${JSON.stringify(profile.webglRenderer)};
        return getParam2.call(this, param);
      };
    }`,
 
-  // Canvas fingerprint noise (on a clone, so the visible canvas is untouched).
-  `const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    // Canvas fingerprint noise (on a clone, so the visible canvas is untouched).
+    `const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
    HTMLCanvasElement.prototype.toDataURL = function(type) {
      if (type === 'image/png' || type === undefined) {
        const canvas = this;
@@ -85,8 +105,8 @@ export const STEALTH_SCRIPTS: readonly string[] = [
      return originalToDataURL.apply(this, arguments);
    };`,
 
-  // AudioContext fingerprint noise.
-  `if (typeof AnalyserNode !== 'undefined') {
+    // AudioContext fingerprint noise.
+    `if (typeof AnalyserNode !== 'undefined') {
      const origFloat = AnalyserNode.prototype.getFloatFrequencyData;
      AnalyserNode.prototype.getFloatFrequencyData = function(array) {
        origFloat.call(this, array);
@@ -99,17 +119,18 @@ export const STEALTH_SCRIPTS: readonly string[] = [
      };
    }`,
 
-  // Realistic screen + device props.
-  `const spoofed = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24, pixelDepth: 24 };
+    // Realistic screen + device props + platform — per profile.
+    `const spoofed = { width: ${profile.screen.width}, height: ${profile.screen.height}, availWidth: ${profile.screen.availWidth}, availHeight: ${profile.screen.availHeight}, colorDepth: 24, pixelDepth: 24 };
    for (const key of Object.keys(spoofed)) {
      Object.defineProperty(screen, key, { get: () => spoofed[key] });
    }
-   Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
-   Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
+   Object.defineProperty(navigator, 'platform', { get: () => ${JSON.stringify(profile.platform)} });
+   Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => ${profile.hardwareConcurrency} });
+   Object.defineProperty(navigator, 'deviceMemory', { get: () => ${profile.deviceMemory} });
    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });`,
 
-  // Notification permission masquerade.
-  `if (window.Notification) {
+    // Notification permission masquerade.
+    `if (window.Notification) {
      Object.defineProperty(Notification, 'permission', { get: () => 'default' });
    }
    if (navigator.permissions) {
@@ -122,8 +143,8 @@ export const STEALTH_SCRIPTS: readonly string[] = [
      };
    }`,
 
-  // Block WebRTC IP leaks.
-  `if (window.RTCPeerConnection) {
+    // Block WebRTC IP leaks.
+    `if (window.RTCPeerConnection) {
      const OriginalRTC = window.RTCPeerConnection;
      window.RTCPeerConnection = function(...args) {
        const config = args[0] || {};
@@ -140,7 +161,15 @@ export const STEALTH_SCRIPTS: readonly string[] = [
      };
      window.RTCPeerConnection.prototype = OriginalRTC.prototype;
    }`,
-];
+  ];
+}
+
+/**
+ * The scripts for the default profile. Kept as a stable exported constant for
+ * callers and tests that want one concrete, deterministic fingerprint; the live
+ * path (applyStealth) samples a fresh profile per context instead.
+ */
+export const STEALTH_SCRIPTS: readonly string[] = buildStealthScripts(DEFAULT_FINGERPRINT);
 
 /** Minimal surface for injecting init scripts (Playwright's BrowserContext satisfies it). */
 export interface InitScriptTarget {
@@ -175,19 +204,23 @@ export function stealthEnabled(option?: boolean, env: NodeJS.ProcessEnv = proces
 }
 
 /**
- * Inject every stealth script into a context/page when enabled. Returns the number of
- * scripts injected. Safe no-op (returns 0) when disabled or when the target lacks
- * addInitScript (e.g. a unit-test fake context). Call before navigation.
+ * Inject the stealth scripts into a context/page when enabled, using a fingerprint
+ * profile SAMPLED for this call — so each browser context presents a distinct,
+ * internally-consistent device. Returns the number of scripts injected. Safe no-op
+ * (returns 0) when disabled or when the target lacks addInitScript (e.g. a unit-test
+ * fake context). Call before navigation. `rng` is injectable for deterministic tests.
  */
 export async function applyStealth(
   target: InitScriptTarget | undefined,
   option?: boolean,
   env: NodeJS.ProcessEnv = process.env,
+  rng: () => number = Math.random,
 ): Promise<number> {
   if (!stealthEnabled(option, env)) return 0;
   if (!target || typeof target.addInitScript !== "function") return 0;
+  const scripts = buildStealthScripts(sampleFingerprint(rng));
   let n = 0;
-  for (const script of STEALTH_SCRIPTS) {
+  for (const script of scripts) {
     await target.addInitScript(script);
     n++;
   }

@@ -163,7 +163,6 @@ describe("findBrowser", () => {
     for (const id of ["chrome", "comet", "brave", "edge", "arc", "vivaldi"]) expect(ids).toContain(id);
   });
 });
-
 /**
  * The failure this guards against is the quiet one: a key derived with the
  * wrong scheme still decrypts to *bytes*, and `httpOnly` is read from the
