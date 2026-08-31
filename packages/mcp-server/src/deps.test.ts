@@ -12,6 +12,18 @@ describe("buildServerDeps", () => {
 
     expect(deps.crawlThrottle).toBeDefined();
   });
+
+  it("paces by default, so an unconfigured deployment is still polite", () => {
+    // The whole point of the PR is that the crawler can hammer one host. Left
+    // opt-in that stayed true everywhere unless someone set an env var.
+    expect(buildServerDeps({}, { version: "test" }).crawlThrottle).toBeDefined();
+  });
+
+  it("lets a deployment turn pacing off explicitly", () => {
+    expect(
+      buildServerDeps({ HYPERCRAWL_CRAWL_DELAY_MS: "0" }, { version: "test" }).crawlThrottle,
+    ).toBeUndefined();
+  });
   it("resolves the request tenant from the ALS context, else the process default", async () => {
     const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "default-t" }, { version: "1" });
     expect(deps.tenantId).toBe("default-t"); // no request context

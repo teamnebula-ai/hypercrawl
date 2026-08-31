@@ -358,8 +358,8 @@ Politeness is **opt-in** — the crawl library never injects per-request latency
 would slow every caller, including the async run executor). Turn it on in the deployment:
 
 ```bash
-HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (0/unset = off)
-HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (so 250–500ms)
+HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (server default 250; 0 = off)
+HYPERCRAWL_CRAWL_JITTER_MS=63    # extra random spacing; defaults to a quarter of the delay
 ```
 
 The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
@@ -424,14 +424,22 @@ robots.txt, the root sitemap, child sitemaps, traversed pages, and escalation
 rungs. Separate instances would each see an empty host map and would not enforce
 spacing across request paths.
 
-Politeness stays opt-in — the library never injects latency by default — but note
-what that means: with `HYPERCRAWL_CRAWL_DELAY_MS` unset, **nothing is paced**,
-including the ladder. Set it in the deployment for this to be a fix rather than a
-capability.
+**The server paces by default.** `buildServerDeps` passes
+`DEFAULT_CRAWL_DELAY_MS` (250ms), so a deployment that sets nothing is still
+polite. Leaving it opt-in would have meant the problem this exists to fix — the
+crawler can hammer one host — stayed true everywhere until someone remembered an
+env var, which makes it a capability rather than a fix. `HYPERCRAWL_CRAWL_DELAY_MS=0`
+turns it off explicitly.
 
-`HYPERCRAWL_CRAWL_JITTER_MS` defaults to the delay, so spacing lands in
-`[delay, 2*delay)` and the average gap is 1.5x the configured value. Set it to `0`
-for exact spacing.
+The **library** is unchanged: `crawlThrottleFromEnv` defaults to no delay, so
+constructing one by hand never injects surprise latency and the async executor is
+unaffected. Only the long-lived server, the thing that actually crawls other
+people's sites, opts itself in.
+
+`HYPERCRAWL_CRAWL_JITTER_MS` defaults to a **quarter** of the delay, so spacing
+lands in `[delay, 1.25*delay)` and the configured number is recognisable in the
+result: 2000 averages 2250. It used to default to the delay itself, which made
+2000 average 3000. Set it to `0` for exact spacing.
 
 Two smaller guarantees:
 
@@ -441,6 +449,25 @@ Two smaller guarantees:
 - A rung that throws is reported through `onRungError` rather than swallowed. A
   wrong solver key otherwise makes every blocked page try, fail, and fall through
   with nothing to say the rung is dead.
+
+### Where we stand on robots directives
+
+Worth stating rather than leaving to drift, because this PR and the fingerprint
+rotation one together ship deliberate anti-detection: solving visible challenges
+and varying the browser identity per context. That is a normal product category
+and the competitors do the same, so the position is not that we avoid it.
+
+The position is about naming. What the delay above provides is **rate limiting
+we chose**, not compliance with anything a host asked for. Calling that
+"politeness" is a stretch while the crawler reads `robots.txt` for URL discovery
+and ignores its `Crawl-delay`, which is the one directive that says what the
+delay should be. The honest version reads the host's own value and takes the
+larger of the two.
+
+Not in this PR. It is a real follow-up, not an intention: `robots.txt` is already
+fetched and parsed on the sitemap path in `site-tools.ts`, so the work is
+threading a per-host `Crawl-delay` into the same `HostThrottle` this already
+builds.
 
 ## Fingerprint rotation
 
@@ -625,8 +652,8 @@ Politeness is **opt-in** — the crawl library never injects per-request latency
 would slow every caller, including the async run executor). Turn it on in the deployment:
 
 ```bash
-HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (0/unset = off)
-HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (so 250–500ms)
+HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (server default 250; 0 = off)
+HYPERCRAWL_CRAWL_JITTER_MS=63    # extra random spacing; defaults to a quarter of the delay
 ```
 
 The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,

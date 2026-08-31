@@ -94,22 +94,55 @@ export class HostThrottle {
 type Env = Record<string, string | undefined>;
 
 /**
- * Build a per-host crawl throttle from env, or undefined when politeness is not
- * configured. Politeness is OPT-IN: the crawl library never injects per-request
- * latency by default (that would surprise every caller, including the async
- * executor) — the deployment sets `HYPERCRAWL_CRAWL_DELAY_MS` to a polite value.
- * `HYPERCRAWL_CRAWL_JITTER_MS` defaults to the delay, so spacing lands in
- * [delay, 2*delay). A zero, missing, or non-numeric delay disables throttling.
- * `clock` overrides now/sleep/rng for deterministic tests.
+ * Default spacing for a deployment that has not said otherwise.
+ *
+ * The library still injects no latency unless a caller asks for it — importing
+ * `HostThrottle` and never constructing one gets you the old behaviour, and the
+ * async executor is unaffected. But a long-lived server crawling other people's
+ * sites should not need a deployment to remember an env var before it stops
+ * hammering one host. `HYPERCRAWL_CRAWL_DELAY_MS=0` turns it off explicitly.
+ */
+export const DEFAULT_CRAWL_DELAY_MS = 250;
+
+/**
+ * Jitter as a share of the delay, when the deployment does not set it.
+ *
+ * A jitter equal to the delay makes spacing land in [delay, 2*delay), so
+ * setting 2000 gets you an average of 3000 and the knob does not mean what it
+ * says. A quarter keeps the de-synchronisation that jitter is for while leaving
+ * the configured number recognisable: 2000 averages 2250.
+ */
+export const DEFAULT_JITTER_FRACTION = 0.25;
+
+/**
+ * Build a per-host crawl throttle from env.
+ *
+ * `defaultDelayMs` is what an unset `HYPERCRAWL_CRAWL_DELAY_MS` means. It is 0
+ * here — a library caller constructing this by hand gets no surprise latency —
+ * and the server passes `DEFAULT_CRAWL_DELAY_MS` so a deployment is polite
+ * without having to be configured. Returns undefined when the resolved delay is
+ * 0, which is how `HYPERCRAWL_CRAWL_DELAY_MS=0` switches politeness off.
+ *
+ * `HYPERCRAWL_CRAWL_JITTER_MS` defaults to `DEFAULT_JITTER_FRACTION` of the
+ * delay. `clock` overrides now/sleep/rng for deterministic tests.
  */
 export function crawlThrottleFromEnv(
   env: Env = process.env,
   clock?: { now?: () => number; sleep?: (ms: number) => Promise<void>; rng?: () => number },
+  defaultDelayMs = 0,
 ): HostThrottle | undefined {
-  const delay = Number(env.HYPERCRAWL_CRAWL_DELAY_MS);
+  const raw = env.HYPERCRAWL_CRAWL_DELAY_MS;
+  const parsed = Number(raw);
+  // Unset or unparseable falls back to the caller's default; an explicit number
+  // wins, including 0, which is the documented off switch.
+  const delay =
+    raw === undefined || raw === "" || !Number.isFinite(parsed) ? defaultDelayMs : parsed;
   if (!Number.isFinite(delay) || delay <= 0) return undefined;
   const rawJitter = Number(env.HYPERCRAWL_CRAWL_JITTER_MS);
-  const jitterMs = Number.isFinite(rawJitter) && rawJitter >= 0 ? rawJitter : delay;
+  const jitterMs =
+    Number.isFinite(rawJitter) && rawJitter >= 0
+      ? rawJitter
+      : Math.round(delay * DEFAULT_JITTER_FRACTION);
   return new HostThrottle({
     minIntervalMs: delay,
     jitterMs,

@@ -14,6 +14,7 @@ import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   crawlThrottleFromEnv,
+  DEFAULT_CRAWL_DELAY_MS,
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
@@ -116,7 +117,10 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // are the requests that most need pacing — and they must share per-host state
   // with each other, or four rungs each "wait" against an empty map and none of
   // them actually waits.
-  const escalationThrottle = crawlThrottleFromEnv(env);
+  // Polite by default. Shipping this off unless a deployment remembers an env
+  // var would leave the thing this exists to fix — the crawler can hammer one
+  // host — true everywhere. HYPERCRAWL_CRAWL_DELAY_MS=0 turns it off.
+  const escalationThrottle = crawlThrottleFromEnv(env, undefined, DEFAULT_CRAWL_DELAY_MS);
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),

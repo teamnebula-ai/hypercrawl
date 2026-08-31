@@ -87,13 +87,43 @@ describe("HostThrottle", () => {
 });
 
 describe("crawlThrottleFromEnv", () => {
-  it("returns undefined when the delay env is unset (politeness opt-in)", () => {
+  it("returns undefined when the delay env is unset and no default is given", () => {
+    // A library caller constructing this by hand gets no surprise latency.
     expect(crawlThrottleFromEnv({})).toBeUndefined();
+  });
+
+  it("falls back to the caller's default when the delay env is unset", async () => {
+    // What the server passes, so a deployment is polite without configuration.
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_JITTER_MS: "0" }, { now: c.now, sleep: c.sleep }, 250);
+    expect(throttle).toBeDefined();
+    await throttle!.wait("https://x.test/a");
+    await throttle!.wait("https://x.test/b");
+    expect(c.slept).toEqual([250]);
+  });
+
+  it("lets an explicit 0 switch politeness off even when a default is given", () => {
+    // The escape hatch has to beat the default, or there is no way to opt out.
+    expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "0" }, undefined, 250)).toBeUndefined();
   });
 
   it("returns undefined for a zero or non-numeric delay", () => {
     expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "0" })).toBeUndefined();
     expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "abc" })).toBeUndefined();
+  });
+
+  it("defaults jitter to a quarter of the delay, not to the delay", async () => {
+    // Jitter equal to the delay made spacing land in [delay, 2*delay), so
+    // setting 2000 averaged 3000 and the knob did not mean what it said.
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_DELAY_MS: "2000" },
+      { now: c.now, sleep: c.sleep, rng: () => 0.999 },
+    );
+    await throttle!.wait("https://x.test/a");
+    await throttle!.wait("https://x.test/b");
+    // Worst-case jitter: 2000 + floor(0.999 * 500) = 2499, not 3998.
+    expect(c.slept).toEqual([2499]);
   });
 
   it("builds a throttle that paces to the configured delay", async () => {
