@@ -102,7 +102,21 @@ function permitted(permissions: string[] | undefined, scope: string): boolean {
   return !permissions || permissions.length === 0 || permissions.includes(scope);
 }
 
+/**
+ * The caller's HyperCrawl API key.
+ *
+ * `x-api-key` is checked FIRST because `authorization` may not be ours. Behind
+ * an authenticating proxy — Cloud Run with IAM, an API gateway — that header
+ * already carries the platform's own token, and the two cannot share it. A
+ * deployment that requires both auth layers sends the platform token in
+ * `authorization` and the HyperCrawl key in `x-api-key`.
+ *
+ * `authorization: Bearer` still works and stays the default for direct callers.
+ */
 function bearer(headers: Record<string, string | undefined>): string | null {
+  const apiKeyHeader = headers["x-api-key"] ?? headers["X-Api-Key"];
+  if (apiKeyHeader && apiKeyHeader.length > 0) return apiKeyHeader;
+
   const h = headers.authorization ?? headers.Authorization;
   if (!h) return null;
   const m = /^Bearer (.+)$/.exec(h);
