@@ -69,4 +69,13 @@ EXPOSE 8080
 # skip devDependencies and therefore tsx.
 ENV NODE_ENV=production
 
-CMD ["sh", "-c", "HYPERCRAWL_HTTP_PORT=${PORT:-8080} ./node_modules/.bin/tsx packages/cli/src/index.ts serve --transport http"]
+# Wrapped in xvfb-run because the acquire ladder deliberately escalates to a
+# HEADED browser: headed Chromium is markedly harder to fingerprint as a bot
+# than headless, which is the whole point of the escalation. PlaywrightBackend
+# says as much at packages/core/src/backend/playwright.ts:29 — "opens a real
+# window (under Xvfb on the headless server)". Without an X server those rungs
+# die with "launched a headed browser without having a XServer running" and
+# every escalation is reported as blocked.
+#
+# -a picks a free display number so a restart cannot collide with a stale lock.
+CMD ["sh", "-c", "HYPERCRAWL_HTTP_PORT=${PORT:-8080} xvfb-run -a ./node_modules/.bin/tsx packages/cli/src/index.ts serve --transport http"]
