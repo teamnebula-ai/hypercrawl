@@ -288,7 +288,9 @@ export async function readRows(dbPath: string, domain: string): Promise<RawCooki
   // 0700 directory, random name. The previous path was predictable and carried
   // default perms, so on a shared Linux box another local user could read a
   // decryptable copy of the cookie database for as long as this call ran.
-  const dir = mkdtempSync(join(tmpdir(), "hypercrawl-cookies-"), { mode: 0o700 } as never);
+  // mkdtemp creates 0700 per POSIX and takes no mode option, so the chmod is
+  // belt-and-braces against a permissive umask rather than the mechanism.
+  const dir = mkdtempSync(join(tmpdir(), "hypercrawl-cookies-"));
   chmodSync(dir, 0o700);
   const copy = join(dir, "cookies.db");
   copyFileSync(dbPath, copy);
