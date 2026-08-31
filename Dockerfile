@@ -3,9 +3,16 @@
 # The image ships a browser on purpose. HyperCrawl's acquire ladder escalates to
 # a real page load when the cheap rungs are blocked, and a slim node image would
 # make every one of those escalations fail rather than cost money. Playwright's
-# published image is the base because it already carries Chromium plus the
-# system libraries it needs, pinned to the same version as the dependency.
-FROM mcr.microsoft.com/playwright:v1.49.0-jammy
+# published image is the base because it carries Chromium plus the system
+# libraries it needs.
+#
+# The tag MUST match the playwright version the lockfile resolves, not the one
+# package.json asks for. `^1.49.0` resolves to 1.61.1, and a 1.49.0 base made
+# every browser rung fail with "Executable doesn't exist at
+# /ms-playwright/chromium-1228". The `playwright install` below is the belt to
+# that braces: it is a no-op when the tag is right and self-heals when a
+# lockfile bump outgrows it.
+FROM mcr.microsoft.com/playwright:v1.61.1-jammy
 
 # Cloud Run injects PORT at runtime while the CLI reads HYPERCRAWL_HTTP_PORT, so
 # the two are bridged in the entrypoint, not here.
@@ -18,8 +25,9 @@ ENV HYPERCRAWL_HTTP_HOST=0.0.0.0
 # port. Making that import lazy upstream would remove the need for the flag.
 ENV NODE_OPTIONS=--experimental-sqlite
 
-# Chromium ships in the base image; do not download a second copy.
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+# Chromium ships in the base image, so npm must not fetch its own copy during
+# install. The explicit `playwright install` after the install step is what
+# reconciles a version drift, and it needs this unset to do its job.
 ENV PUPPETEER_SKIP_DOWNLOAD=1
 
 WORKDIR /app
@@ -42,6 +50,10 @@ COPY packages/toolgen/package.json    packages/toolgen/
 # runs TypeScript sources through tsx. Installing production-only left the
 # container downloading tsx from the network on every cold start.
 RUN npm ci --ignore-scripts --include=dev
+
+# Reconcile the browser against the version npm actually resolved. Costs
+# nothing when the base tag already matches.
+RUN npx playwright install chromium
 
 COPY . .
 
