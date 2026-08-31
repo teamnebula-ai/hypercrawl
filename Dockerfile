@@ -7,13 +7,20 @@
 # system libraries it needs, pinned to the same version as the dependency.
 FROM mcr.microsoft.com/playwright:v1.49.0-jammy
 
-ENV NODE_ENV=production \
-    # Cloud Run sets PORT; the CLI reads HYPERCRAWL_HTTP_PORT. Bridged in the
-    # entrypoint rather than here, because PORT is only known at runtime.
-    HYPERCRAWL_HTTP_HOST=0.0.0.0 \
-    # Chromium is already in the base image; skip the second download.
-    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
-    PUPPETEER_SKIP_DOWNLOAD=1
+# Cloud Run injects PORT at runtime while the CLI reads HYPERCRAWL_HTTP_PORT, so
+# the two are bridged in the entrypoint, not here.
+ENV HYPERCRAWL_HTTP_HOST=0.0.0.0
+
+# packages/cli/src/browser-cookies.ts imports node:sqlite at the top level to read
+# cookies out of a local browser profile. That is a laptop feature and `serve`
+# never exercises it, but the import still resolves at startup and Node 22 gates
+# node:sqlite behind this flag, so without it the process dies before binding a
+# port. Making that import lazy upstream would remove the need for the flag.
+ENV NODE_OPTIONS=--experimental-sqlite
+
+# Chromium ships in the base image; do not download a second copy.
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+ENV PUPPETEER_SKIP_DOWNLOAD=1
 
 WORKDIR /app
 
@@ -31,7 +38,10 @@ COPY packages/registry/package.json   packages/registry/
 COPY packages/shared/package.json     packages/shared/
 COPY packages/toolgen/package.json    packages/toolgen/
 
-RUN npm ci --ignore-scripts
+# devDependencies are required at runtime, not just to build: the entrypoint
+# runs TypeScript sources through tsx. Installing production-only left the
+# container downloading tsx from the network on every cold start.
+RUN npm ci --ignore-scripts --include=dev
 
 COPY . .
 
@@ -43,4 +53,8 @@ EXPOSE 8080
 # `serve --transport http` mounts the tenant-aware REST facade at /v1/* and a
 # /health probe. Exec form so the process gets SIGTERM directly and Cloud Run
 # can drain it.
-CMD ["sh", "-c", "HYPERCRAWL_HTTP_PORT=${PORT:-8080} npx tsx packages/cli/src/index.ts serve --transport http"]
+# NODE_ENV is set here rather than before `npm ci`, which would have made npm
+# skip devDependencies and therefore tsx.
+ENV NODE_ENV=production
+
+CMD ["sh", "-c", "HYPERCRAWL_HTTP_PORT=${PORT:-8080} ./node_modules/.bin/tsx packages/cli/src/index.ts serve --transport http"]
