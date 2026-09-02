@@ -53,31 +53,89 @@ export interface CreateHermesAgentModelOptions {
   transport?: HermesTransport;
   /** Max output tokens per turn (forwarded to the gateway when it honors it). */
   maxTokens?: number;
+  /** Retries after the first attempt for TRANSIENT failures only. Default 2. */
+  retries?: number;
+  /** Per-attempt timeout. `fetch` has none, so a hung socket would hang the tier. */
+  timeoutMs?: number;
 }
 
 const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_RETRIES = 2;
+const DEFAULT_TIMEOUT_MS = 60_000;
+/** First backoff step; doubles per attempt. Deliberately small — see below. */
+const BACKOFF_BASE_MS = 250;
+
+/**
+ * Is this failure worth another attempt?
+ *
+ * YES for a thrown fetch (DNS failure, connection reset, timeout) and for 429 /
+ * 5xx. The motivating incident was exactly this: the Tailscale Funnel hostname
+ * intermittently returned NXDOMAIN (`curl_exit=6`) while general DNS was
+ * healthy, and a single miss failed the whole DOM-agent tier.
+ *
+ * NO for other 4xx. A 401 from a bad bearer token or a 400 from a malformed body
+ * will not fix itself, and retrying converts a clear, immediate error into a
+ * slow one — while delaying the failover to Anthropic that should happen instead.
+ */
+function isRetryable(status: number | null): boolean {
+  if (status === null) return true; // threw: network/DNS/timeout
+  return status === 429 || status >= 500;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Build the default HTTP transport: POST the rendered request to
  * `${baseUrl}/llm/generate` (Bearer token when present) and return `json.text`.
+ *
+ * Retries transient failures with exponential backoff plus jitter. Backoff is
+ * kept SMALL on purpose: when the provider is `auto`, a genuinely dead Hermes
+ * should fail over to Anthropic quickly, and every millisecond spent retrying is
+ * a millisecond the fallback is not serving. This exists to absorb a blip, not
+ * to wait out an outage.
+ *
+ * Jitter matters because the agent loop issues many sequential steps; without it
+ * a shared upstream hiccup would resynchronise every retry into the same spike.
  */
 function makeHttpTransport(
   baseUrl: string,
   token: string | undefined,
   maxTokens: number,
+  retries: number,
+  timeoutMs: number,
 ): HermesTransport {
   return async (body) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token) {
       headers.authorization = `Bearer ${token}`;
     }
-    const res = await fetch(`${baseUrl}/llm/generate`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ...body, maxTokens }),
-    });
-    const json = (await res.json()) as { text?: unknown };
-    return typeof json.text === "string" ? json.text : "";
+    const payload = JSON.stringify({ ...body, maxTokens });
+    let lastErr: Error | null = null;
+
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      let status: number | null = null;
+      try {
+        const res = await fetch(`${baseUrl}/llm/generate`, {
+          method: "POST",
+          headers,
+          body: payload,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        status = res.status;
+        if (!res.ok) throw new Error(`hermes ${res.status}`);
+        const json = (await res.json()) as { text?: unknown };
+        return typeof json.text === "string" ? json.text : "";
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        // A non-retryable status, or the last attempt: give up now so the caller
+        // (and the failover wrapper) sees the real error without further delay.
+        if (!isRetryable(status) || attempt === retries) throw lastErr;
+        const backoff = BACKOFF_BASE_MS * 2 ** attempt;
+        await sleep(backoff + Math.floor(Math.random() * backoff));
+      }
+    }
+    // Unreachable: the loop either returns or throws.
+    throw lastErr ?? new Error("hermes transport failed");
   };
 }
 
@@ -235,7 +293,14 @@ export function createHermesAgentModel(
 ): AgentModel {
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   const transport: HermesTransport =
-    opts.transport ?? makeHttpTransport(opts.baseUrl, opts.token, maxTokens);
+    opts.transport ??
+    makeHttpTransport(
+      opts.baseUrl,
+      opts.token,
+      maxTokens,
+      opts.retries ?? DEFAULT_RETRIES,
+      opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    );
 
   // Deterministic synthetic tool-call ids: hc-1, hc-2, ... closed over this
   // model instance (no Math.random / Date, so ids are reproducible in tests).

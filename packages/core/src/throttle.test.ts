@@ -1,0 +1,110 @@
+/**
+ * HostThrottle — per-host request pacing. Pure over an injected clock + sleep, so
+ * timing is asserted deterministically without real waits. Politeness means
+ * successive requests to the SAME host are spaced by at least minIntervalMs
+ * (plus optional jitter); different hosts are independent.
+ */
+
+import { describe, it, expect } from "vitest";
+import { HostThrottle, crawlThrottleFromEnv } from "./throttle.js";
+
+/** A fake clock: now() reads t; sleep(ms) records the delay and advances t. */
+function fakeClock() {
+  let t = 0;
+  const slept: number[] = [];
+  return {
+    now: () => t,
+    sleep: async (ms: number) => {
+      slept.push(ms);
+      t += ms;
+    },
+    advance: (ms: number) => {
+      t += ms;
+    },
+    slept,
+  };
+}
+
+describe("HostThrottle", () => {
+  it("does not delay the first request to a host", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 1000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a");
+    expect(c.slept).toEqual([]); // no sleep, or a zero sleep
+  });
+
+  it("spaces successive requests to the same host by minIntervalMs", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 1000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a"); // immediate
+    await throttle.wait("https://x.test/b"); // same host -> wait 1000
+    await throttle.wait("https://x.test/c"); // -> wait another 1000
+    expect(c.slept).toEqual([1000, 1000]);
+  });
+
+  it("spaces concurrent same-host waiters into separate slots", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 500, now: c.now, sleep: c.sleep });
+    // All three reserve slots at t=0; each waits 500 past the previous, so the
+    // requests land at t=0, 500, 1000 — the per-call sleeps are 500 and 500.
+    await Promise.all([
+      throttle.wait("https://h/1"),
+      throttle.wait("https://h/2"),
+      throttle.wait("https://h/3"),
+    ]);
+    expect(c.slept).toEqual([500, 500]);
+  });
+
+  it("keeps different hosts independent", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 1000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://a.test/x"); // immediate
+    await throttle.wait("https://b.test/y"); // different host -> immediate
+    expect(c.slept).toEqual([]);
+  });
+
+  it("adds jitter to the spacing when configured", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({
+      minIntervalMs: 1000,
+      jitterMs: 100,
+      now: c.now,
+      sleep: c.sleep,
+      rng: () => 0.5, // -> +50ms jitter
+    });
+    await throttle.wait("https://x.test/a"); // immediate; next slot = 1050
+    await throttle.wait("https://x.test/b"); // wait 1050
+    expect(c.slept).toEqual([1050]);
+  });
+
+  it("treats an unparseable URL as its own host key without throwing", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 100, now: c.now, sleep: c.sleep });
+    await throttle.wait("not a url");
+    await throttle.wait("not a url");
+    expect(c.slept).toEqual([100]);
+  });
+});
+
+describe("crawlThrottleFromEnv", () => {
+  it("returns undefined when the delay env is unset (politeness opt-in)", () => {
+    expect(crawlThrottleFromEnv({})).toBeUndefined();
+  });
+
+  it("returns undefined for a zero or non-numeric delay", () => {
+    expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "0" })).toBeUndefined();
+    expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "abc" })).toBeUndefined();
+  });
+
+  it("builds a throttle that paces to the configured delay", async () => {
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_DELAY_MS: "500", HYPERCRAWL_CRAWL_JITTER_MS: "0" },
+      { now: c.now, sleep: c.sleep }
+    );
+    expect(throttle).toBeDefined();
+    await throttle!.wait("https://x.test/a");
+    await throttle!.wait("https://x.test/b");
+    expect(c.slept).toEqual([500]);
+  });
+});
