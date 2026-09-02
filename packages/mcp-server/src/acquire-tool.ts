@@ -64,7 +64,7 @@ export interface DataAcquireDeps {
   /** Optional rung 5: drive the computer-use vision loop (normalized RungResult).
    *  `remaining` is the budget left after cheaper rungs (see runAgent). */
   runVision?: (url: string, remaining?: RemainingBudget) => Promise<RungResult>;
-  /** Apify per-call cost estimate for the specialist rung (USD). Default 0. */
+  /** Per-call cost estimate for the specialist rung (USD). Default 0 for native. */
   specialistCostUsd?: number;
   /** Per-acquire USD budget (short-circuits the climb). */
   maxUsd?: number;

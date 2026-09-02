@@ -634,7 +634,13 @@ describe("hypercrawl_search block handling", () => {
 
   it("leaves a genuine zero-hit query unflagged", async () => {
     const c = await connect({
-      fetchHtml: async () => "<html><body>nothing here</body></html>",
+      // Realistically sized. A 38-byte body is not something any engine
+      // returns; a real zero-hit page still ships the search box and footer.
+      // That became load-bearing once a truncated body was itself treated as a
+      // block signal (DuckDuckGo's error stub carries no challenge marker).
+      fetchHtml: async () =>
+        "<html><body><form id='search_form'></form><p>nothing here</p>" +
+        `<footer>${"about privacy settings help ".repeat(80)}</footer></body></html>`,
       registry: { recordRequest: async () => undefined },
       tenantId: "t",
     });
