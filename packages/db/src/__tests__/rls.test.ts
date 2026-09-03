@@ -120,6 +120,14 @@ if (RUN) beforeAll(async () => {
   //    just-created sessions / api_keys tables.
   await admin.query(bootstrap);
 
+  // Only NOW point unqualified names at the hypercrawl schema, and only after
+  // the migrations. Migration 0004 moves the tables out of `public`, but
+  // 0000-0003 create them unqualified and then add foreign keys naming
+  // `"public"."tenants"` explicitly -- setting the path any earlier sends
+  // CREATE TABLE into `hypercrawl` and those FKs fail. The seeding below is
+  // what needs the new path. Mirrors registry/src/test-helpers.ts.
+  await admin.query("SET search_path TO hypercrawl, public");
+
   // 3. Seed two tenants (A, B), each with a registry entry, an api key, a session.
   //    Done as superuser (BYPASSRLS) so seeding is not blocked by policies.
   for (const t of ["A", "B"] as const) {

@@ -151,3 +151,55 @@ describe("fetchWithEscalation", () => {
     expect(unblockerFetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("fetchWithEscalation — captcha rung", () => {
+  const CAPTCHA = `<html><body>captcha <div class="h-captcha" data-sitekey="abc"></div></body></html>`;
+  const CLEAN = "<html><h1>real</h1></html>";
+  const JS_CHALLENGE = "<html><title>Just a moment...</title>checking your browser</html>";
+
+  it("solves a detected captcha on the current IP before rotating residential", async () => {
+    const fetchHtml = vi.fn(async (_u: string, _p?: string) => CAPTCHA); // direct blocked, captcha present
+    const captchaFetch = vi.fn(async (_u: string) => CLEAN); // solve succeeds
+    const r = await fetchWithEscalation("https://x.com", {
+      fetchHtml,
+      captchaFetch,
+      residentialProxy: "http://resi",
+    });
+    expect(r).toEqual({ html: CLEAN, escalated: true, blocked: false, via: "captcha" });
+    expect(captchaFetch).toHaveBeenCalledTimes(1);
+    // Residential never tried — the captcha solve resolved it (only the direct fetch ran).
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT invoke the paid solver for a block with no captcha widget", async () => {
+    const fetchHtml = vi.fn(async (_u: string, p?: string) => (p ? CLEAN : JS_CHALLENGE));
+    const captchaFetch = vi.fn(async () => CLEAN);
+    const r = await fetchWithEscalation("https://x.com", {
+      fetchHtml,
+      captchaFetch,
+      residentialProxy: "http://resi",
+    });
+    expect(captchaFetch).not.toHaveBeenCalled();
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
+
+  it("falls through to residential when the captcha solve stays blocked", async () => {
+    const fetchHtml = vi.fn(async (_u: string, p?: string) => (p ? CLEAN : CAPTCHA));
+    const captchaFetch = vi.fn(async () => CAPTCHA); // solve failed — still a captcha page
+    const r = await fetchWithEscalation("https://x.com", {
+      fetchHtml,
+      captchaFetch,
+      residentialProxy: "http://resi",
+    });
+    expect(captchaFetch).toHaveBeenCalledTimes(1);
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
+
+  it("is unchanged when no captchaFetch is wired", async () => {
+    const fetchHtml = vi.fn(async (_u: string, p?: string) => (p ? CLEAN : CAPTCHA));
+    const r = await fetchWithEscalation("https://x.com", { fetchHtml, residentialProxy: "http://resi" });
+    expect(r.via).toBe("residential");
+  });
+});
