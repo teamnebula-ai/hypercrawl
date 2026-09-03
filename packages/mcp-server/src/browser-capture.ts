@@ -92,7 +92,8 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
     return undefined;
   }
   return async (navigateUrl, matchUrlSubstring) => {
-    const proxy = withSession(resolveNativeProxy(env) ?? "");
+    const base = resolveNativeProxy(env);
+    const proxy = base ? withSession(base) : undefined;
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureJsonAfterNavigate(
@@ -134,7 +135,8 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
     return undefined;
   }
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
-    const proxy = withSession(resolveNativeProxy(env) ?? "");
+    const base = resolveNativeProxy(env);
+    const proxy = base ? withSession(base) : undefined;
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureAllJsonAfterNavigate(
@@ -174,7 +176,8 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
     return undefined;
   }
   return async (navigateUrl) => {
-    const proxy = withSession(resolveNativeProxy(env) ?? "");
+    const base = resolveNativeProxy(env);
+    const proxy = base ? withSession(base) : undefined;
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       const p = page as unknown as {
