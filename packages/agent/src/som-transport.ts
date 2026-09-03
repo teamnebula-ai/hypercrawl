@@ -240,7 +240,7 @@ function makeRealExec(bin: string, model: string, timeoutMs: number): SomCliExec
       // The image is read by the CLI's own Read tool; scope it to the temp dir
       // via cwd + an explicit allowlist so this grants access to that one
       // directory and nothing else on the host.
-      if (imagePath) args.push("--allowed-tools", "Read");
+      if (imagePath) args.push("--allowed-tools", `Read(${join(imagePath, "..")}/**)`);
       execFile(
         bin,
         args,
