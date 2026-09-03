@@ -26,6 +26,41 @@ function sitekeyNear(html: string, anchorIdx: number): string | undefined {
   return /data-sitekey=["']([^"']+)["']/.exec(slice)?.[1];
 }
 
+function recaptchaV3Sitekey(html: string): string | undefined {
+  const sourcePattern = /\bsrc\s*=\s*["']([^"']+)["']/gi;
+  for (const match of html.matchAll(sourcePattern)) {
+    try {
+      const url = new URL(match[1]!, "https://invalid.example");
+      if (!url.pathname.endsWith("/recaptcha/api.js")) continue;
+      const sitekey = url.searchParams.get("render");
+      if (sitekey && sitekey !== "explicit" && sitekey !== "onload") {
+        return sitekey;
+      }
+    } catch {
+      // Invalid source attributes cannot identify a captcha provider.
+    }
+  }
+  return undefined;
+}
+
+function hasScriptFromHost(html: string, expectedHost: string): boolean {
+  const sourcePattern = /\bsrc\s*=\s*["']([^"']+)["']/gi;
+  for (const match of html.matchAll(sourcePattern)) {
+    try {
+      const url = new URL(match[1]!, "https://invalid.example");
+      if (
+        url.protocol === "https:" &&
+        url.hostname.toLowerCase().replace(/\.$/, "") === expectedHost
+      ) {
+        return true;
+      }
+    } catch {
+      // Invalid source attributes are not trusted provider signals.
+    }
+  }
+  return false;
+}
+
 /**
  * Identify a visible captcha in rendered HTML and extract its sitekey. Checks the
  * distinctive widget classes / script srcs in priority order. Returns null when none.
@@ -62,14 +97,14 @@ export function detectCaptcha(html: string): CaptchaChallenge | null {
   // are reCAPTCHA *v2* explicit-render sentinels, NOT site keys — a v2 page loading
   // `api.js?render=explicit` must fall through to the v2 fallback rather than be reported as
   // v3 with a bogus `"explicit"` sitekey.
-  const v3 = /recaptcha\/api\.js\?(?:[^"'<>\s]*&)?render=([\w-]+)/.exec(html);
-  if (v3 && v3[1] !== "explicit" && v3[1] !== "onload") {
-    return { type: "recaptcha-v3", sitekey: v3[1] };
+  const v3Sitekey = recaptchaV3Sitekey(html);
+  if (v3Sitekey) {
+    return { type: "recaptcha-v3", sitekey: v3Sitekey };
   }
 
   // Script-src-only signals (no widget present) — weakest, in the same provider priority.
   if (html.includes("challenges.cloudflare.com/turnstile")) return { type: "turnstile" };
-  if (html.includes("js.hcaptcha.com")) return { type: "hcaptcha" };
+  if (hasScriptFromHost(html, "js.hcaptcha.com")) return { type: "hcaptcha" };
   if (/recaptcha\/api\.js/.test(html)) return { type: "recaptcha-v2" };
 
   return null;

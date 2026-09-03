@@ -14,7 +14,7 @@ import {
   normalizeExtract,
   normalizeAgent,
   normalizeVision,
-  normalizeSpecialist,
+  normalizePlatform,
   classifyOutcome,
   isTransientAgentStop,
 } from "./rung-runners.js";
@@ -95,18 +95,50 @@ describe("normalizeVision", () => {
   });
 });
 
-describe("normalizeSpecialist", () => {
-  it("null → null (inapplicable, skip)", () => {
-    expect(normalizeSpecialist(null, 0.01)).toBeNull();
+describe("normalizePlatform", () => {
+  it("returns null for an inapplicable provider (skip, not fail)", () => {
+    expect(normalizePlatform(null)).toBeNull();
   });
-  it("html → a specialist RungResult carrying cost", () => {
-    expect(normalizeSpecialist("<html>x</html>", 0.02)).toEqual({
-      via: "specialist",
-      data: "<html>x</html>",
-      markdown: "<html>x</html>",
-      costUsd: 0.02,
-      slotSeconds: 0,
+
+  it("puts STRUCTURED records in data and html in markdown", () => {
+    const r = normalizePlatform({
+      kind: "profile",
+      records: [{ id: "a", fields: { followers: 10 } }],
+      html: "<h1>A</h1>",
+      costUsd: 0.004,
+      engine: "apify:x",
     });
+    expect(r!.via).toBe("specialist");
+    expect(r!.data).toEqual([{ id: "a", fields: { followers: 10 } }]);
+    expect(r!.markdown).toBe("<h1>A</h1>");
+    expect(r!.costUsd).toBe(0.004);
+  });
+
+  it("prefers the result's own costUsd over the fallback", () => {
+    const r = normalizePlatform(
+      { kind: "profile", records: [], costUsd: 0.02, engine: "native" },
+      0.004,
+    );
+    expect(r!.costUsd).toBe(0.02);
+  });
+
+  it("falls back to the supplied cost when the result reports zero", () => {
+    const r = normalizePlatform(
+      { kind: "profile", records: [], costUsd: 0, engine: "native" },
+      0.004,
+    );
+    expect(r!.costUsd).toBe(0.004);
+  });
+
+  it("leaves markdown undefined when the provider supplies no html", () => {
+    const r = normalizePlatform({
+      kind: "posts",
+      records: [{ id: "p1", fields: { text: "hi" } }],
+      costUsd: 0,
+      engine: "native",
+    });
+    expect(r!.markdown).toBeUndefined();
+    expect(r!.data).toHaveLength(1);
   });
 });
 

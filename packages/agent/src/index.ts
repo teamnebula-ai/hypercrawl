@@ -17,6 +17,7 @@ export * from "./driver-playwright.js";
 export * from "./driver-puppeteer.js";
 export * from "./vision-driver.js";
 export * from "./vision-loop.js";
+export * from "./vision-transport-claude-cli.js";
 export * from "./loop.js";
 export * from "./som.js";
 export * from "./som-step.js";

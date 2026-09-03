@@ -50,6 +50,48 @@ export function parseDuckDuckGoHtml(html: string): SerpResult[] {
  * Parse a Bing HTML results page (www.bing.com/search) into organic results. Organic
  * results are `li.b_algo`; ads (`li.b_ad`) are skipped. Bing hrefs are absolute. Pure.
  */
+/**
+ * Unwrap Bing's click-tracking redirect to the destination it points at.
+ *
+ * Organic Bing hrefs are `https://www.bing.com/ck/a?...&u=a1<base64url>&...`,
+ * where the `u` payload is the real URL prefixed with a literal "a1". Returning
+ * the wrapper verbatim, as this parser used to, hands the caller ten
+ * `bing.com/ck/a?...` strings: they resolve in a browser but carry no host, so
+ * anything filtering on the destination (EngageMate matching instagram.com
+ * profiles, a dedupe by domain, a robots check) sees only bing.com and matches
+ * nothing. Silent, and it looks like a working search.
+ *
+ * Returns null for a wrapper we cannot decode and for a link that stays on
+ * bing.com after unwrapping (settings, image tabs, ads) -- neither is an
+ * organic result. A non-bing href passes through untouched.
+ */
+export function unwrapBingHref(href: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (!/(^|\.)bing\.com$/i.test(url.hostname)) return href;
+  const wrapped = url.searchParams.get("u");
+  if (!wrapped) return null;
+  const payload = wrapped.startsWith("a1") ? wrapped.slice(2) : wrapped;
+  let decoded: string;
+  try {
+    decoded = Buffer.from(payload, "base64url").toString("utf8");
+  } catch {
+    return null;
+  }
+  if (!/^https?:\/\//i.test(decoded)) return null;
+  try {
+    // A wrapper that unwraps back to Bing is internal chrome, not a result.
+    if (/(^|\.)bing\.com$/i.test(new URL(decoded).hostname)) return null;
+  } catch {
+    return null;
+  }
+  return decoded;
+}
+
 export function parseBingHtml(html: string): SerpResult[] {
   const $ = cheerio.load(html);
   const out: SerpResult[] = [];
@@ -59,11 +101,13 @@ export function parseBingHtml(html: string): SerpResult[] {
     const $a = $li.find("h2 a[href]").first();
     const href = $a.attr("href");
     if (!href || !/^https?:\/\//i.test(href)) return;
-    if (seen.has(href)) return;
-    seen.add(href);
+    const target = unwrapBingHref(href);
+    if (!target) return;
+    if (seen.has(target)) return;
+    seen.add(target);
     const title = $a.text().trim();
     const snippet = $li.find(".b_caption p").first().text().trim();
-    out.push({ url: href, title, ...(snippet ? { snippet } : {}) });
+    out.push({ url: target, title, ...(snippet ? { snippet } : {}) });
   });
   return out;
 }
@@ -124,9 +168,144 @@ export function parseSearxngJson(body: string): SerpResult[] {
   return out;
 }
 
+/**
+ * Challenge/interstitial markers specific to search front ends (lowercased).
+ *
+ * Distinct from core's generic `looksBlocked` markers: a SERP block is usually a
+ * *well-formed, content-rich* page (Brave's captcha interstitial is ~73KB of SvelteKit
+ * app shell), so the generic "tiny contentless stub" heuristic never fires and the page
+ * parses cleanly to zero organic results. Without this list a rate-limited engine is
+ * indistinguishable from a query that genuinely has no hits.
+ */
+const SERP_BLOCK_MARKERS = [
+  "unusual traffic", // Google
+  "our systems have detected", // Google
+  "/sorry/index", // Google redirect target
+  "verifying your browser", // SearXNG / Anubis
+  "antibot/captcha", // SearXNG
+  "captcha",
+  "are you a robot",
+  "before you continue to", // consent interstitial
+  "detected unusual activity",
+  // DuckDuckGo's own failure page. Not a challenge at all: it apologises and
+  // offers a mailto with an anonymized error code. Observed on hypercrawl-vm
+  // 2026-08-27 for every query including bare "coffee".
+  "error getting results",
+];
+
+/**
+ * A SERP response smaller than this, with zero parsed results, is not a real
+ * answer whatever it says.
+ *
+ * The marker list above assumes a block is a content-rich interstitial, which
+ * is true of Brave and Google. DuckDuckGo fails the OTHER way: a 273-byte stub
+ * carrying no engine chrome, no result container and none of the markers. It
+ * therefore read as a legitimate "no hits" page and the caller reported an
+ * empty result for a search that never ran.
+ *
+ * Any genuine zero-hit page still ships the engine's full furniture -- search
+ * box, footer, "no results matched" copy -- and runs to kilobytes. Nothing
+ * near this floor is a real SERP, so the size alone is the signal.
+ */
+const MIN_PLAUSIBLE_SERP_BYTES = 1500;
+
+/**
+ * Heuristic: does this SERP response look like a block/challenge rather than real results?
+ *
+ * A challenge marker alone is not enough — a legitimate results page can mention
+ * "captcha" (a query about captchas, a result title, an inline help link). The signal is
+ * a marker **combined with** zero parsed organic results, which is the shape of every
+ * interstitial: engine chrome present, result list absent. Callers pass the results they
+ * already parsed so this stays pure and allocation-free.
+ *
+ * Returns false when results were parsed (the page worked, whatever else it mentions) and
+ * false for a genuinely empty result set with no marker (a real zero-hit query), so
+ * callers can retry only the former and avoid burning exits on the latter.
+ */
+export function serpLooksBlocked(
+  body: string,
+  results: readonly SerpResult[],
+  opts: { json?: boolean } = {},
+): boolean {
+  if (results.length > 0) return false;
+  // Two shapes of failure, not one. A content-rich interstitial is caught by a
+  // marker; a truncated error stub is caught by its size. DuckDuckGo produces
+  // the second and matched neither before this.
+  //
+  // The size floor applies to HTML engines ONLY. A JSON provider's honest empty
+  // answer is `{"results":[]}` -- 14 bytes -- so applying it there would flag
+  // every genuine zero-hit SearXNG query as a block and send the caller round
+  // every other engine to rediscover the same nothing. That is the exact cost
+  // the zero-hit case exists to avoid.
+  if (!opts.json && body.trim().length < MIN_PLAUSIBLE_SERP_BYTES) return true;
+  const lower = body.toLowerCase();
+  return SERP_BLOCK_MARKERS.some((m) => lower.includes(m));
+}
+
+/**
+ * Pull the host out of a `site:<host>` operator, if the query carries one.
+ *
+ * Exists because an engine that IGNORES the operator is indistinguishable, from
+ * the parse alone, from one that honoured it and found other things. Observed
+ * on hypercrawl-vm 2026-08-27: Bing echoed "specialty coffee roaster
+ * site:instagram.com" in the page title and returned ten organic results, none
+ * on instagram.com, and a DIFFERENT unrelated set on each request -- youtube,
+ * then windy.app, then thomsonlinear. Shared residential exits get served
+ * results that are not answers to the query asked.
+ *
+ * `site:` is the one operator whose contract can be checked mechanically from
+ * the results alone, so it is the one enforced.
+ */
+export function siteOperatorHost(query: string): string | null {
+  const m = /(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?:\s|$)/i.exec(query);
+  return m ? m[1]!.toLowerCase() : null;
+}
+
+/** Is this URL on `host`, or a subdomain of it? */
+function onHost(url: string, host: string): boolean {
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    return h === host || h.endsWith(`.${host}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keep only results the `site:` operator actually allows.
+ *
+ * Returns the surviving results, and whether the engine plainly ignored the
+ * operator (it returned results, and NONE of them qualified). The caller treats
+ * that as an unusable engine rather than an empty answer: passing ten
+ * off-target rows to something filtering for instagram.com profiles yields
+ * silence that looks like "no matches", which is the failure this whole path
+ * keeps producing.
+ */
+export function enforceSiteOperator(
+  query: string,
+  results: readonly SerpResult[],
+): { results: SerpResult[]; ignored: boolean } {
+  const host = siteOperatorHost(query);
+  if (!host) return { results: [...results], ignored: false };
+  const kept = results.filter((r) => onHost(r.url, host));
+  return { results: kept, ignored: results.length > 0 && kept.length === 0 };
+}
+
 /** Extra config a provider may need (e.g. a self-hosted SearXNG instance URL). */
 export interface SerpProviderOpts {
   searxngBaseUrl?: string;
+}
+
+/**
+ * Resolve provider options from the environment, in ONE place.
+ *
+ * Both search call sites (the REST facade and the MCP site-tools) need the
+ * SearXNG base URL, and each used to read HYPERCRAWL_SEARXNG_URL itself. That is
+ * how the REST path shipped without it at all -- two copies, one forgotten.
+ * A provider's configuration is resolved here so a new one is wired once.
+ */
+export function serpOptsFromEnv(env: Record<string, string | undefined>): SerpProviderOpts {
+  return env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {};
 }
 
 /** A pluggable search provider: builds the query URL and parses the response body. */

@@ -51,6 +51,36 @@ describe("unblockerFetch", () => {
     expect(r).toBe("<html><h1>via oxy</h1></html>");
   });
 
+  it("builds a Bright Data request with the required zone, Bearer auth, and format:raw", async () => {
+    const fetchImpl = vi.fn(async (_u: string, _init?: RequestInit) => okHtml("<html><h1>via brd</h1></html>"));
+    const r = await unblockerFetch("https://target.com/page", {
+      provider: "brightdata",
+      apiKey: "BRDTOKEN",
+      zone: "hypercrawl_unlocker",
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    expect(r).toBe("<html><h1>via brd</h1></html>");
+    const [calledUrl, init] = fetchImpl.mock.calls[0]! as [string, RequestInit];
+    expect(calledUrl).toBe("https://api.brightdata.com/request");
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer BRDTOKEN");
+    expect(JSON.parse(init.body as string)).toEqual({
+      zone: "hypercrawl_unlocker",
+      url: "https://target.com/page",
+      format: "raw",
+    });
+  });
+
+  it("is inert (null) for Bright Data when no zone is configured", async () => {
+    const fetchImpl = vi.fn();
+    const r = await unblockerFetch("https://target.com", {
+      provider: "brightdata",
+      apiKey: "BRDTOKEN",
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    expect(r).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("interpolates a generic endpoint template with {url} and {key}", async () => {
     const fetchImpl = vi.fn(async (_u: string) => okHtml("<html>generic</html>"));
     const r = await unblockerFetch("https://t.com/a?b=1", {
