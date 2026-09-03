@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { StorageState } from "./session.js";
-import { pushSession, loadSession, type SecretClient } from "./secrets.js";
+import { pushSession, loadSession, SessionUnavailableError, type SecretClient } from "./secrets.js";
 
 const sampleState: StorageState = {
   cookies: [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" }],
@@ -130,13 +130,14 @@ describe("pushSession", () => {
 
   it("names the fix when neither source has a session", async () => {
     const { client } = fakeClient({ createBehavior: "ok" });
-    await expect(
-      pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", {
+    const attempt = pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", {
         client,
         loadSession: async () => null,
         readFile: async () => { throw new Error("ENOENT"); },
-      }),
-    ).rejects.toThrow(/auth save linkedin\.com/);
+      });
+
+    await expect(attempt).rejects.toThrow(/auth save linkedin\.com/);
+    await expect(attempt).rejects.not.toBeInstanceOf(SessionUnavailableError);
   });
 
   it("defaults the tenant to local", async () => {
