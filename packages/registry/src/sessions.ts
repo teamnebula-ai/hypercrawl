@@ -17,67 +17,16 @@
  * enforced in code by filtering tenant_id explicitly.
  */
 
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { sessionDomainCandidates } from "./session-domains.js";
 import { and, eq } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
-
-const IV_LEN = 12; // GCM standard nonce length
-const TAG_LEN = 16; // GCM auth tag length
+import { encryptJson, decryptJson } from "./crypto.js";
 
 /** Structural Playwright storageState — defined locally so the registry never
  *  depends on cli/core for the session shape. */
 export interface StorageState {
   cookies: unknown[];
   origins: unknown[];
-}
-
-/**
- * Resolve the 32-byte AES key from SESSION_ENC_KEY (hex or base64).
- * Throws a clear error WHEN USED if the var is missing or not 32 bytes — never
- * at import, so packages that merely re-export this module stay importable.
- */
-function loadKey(): Buffer {
-  const raw = process.env.SESSION_ENC_KEY;
-  if (!raw) {
-    throw new Error(
-      "SESSION_ENC_KEY environment variable is required to read/write encrypted sessions",
-    );
-  }
-  let key: Buffer;
-  // Prefer hex (64 chars) when it parses cleanly; otherwise fall back to base64.
-  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
-    key = Buffer.from(raw, "hex");
-  } else {
-    key = Buffer.from(raw, "base64");
-  }
-  if (key.length !== 32) {
-    throw new Error(
-      `SESSION_ENC_KEY must decode to 32 bytes (got ${key.length}); ` +
-        "provide a 64-char hex or base64 string for a 256-bit key",
-    );
-  }
-  return key;
-}
-
-function encrypt(plaintext: Buffer, key: Buffer): Buffer {
-  const iv = randomBytes(IV_LEN);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([iv, tag, ciphertext]);
-}
-
-function decrypt(blob: Buffer, key: Buffer): Buffer {
-  if (blob.length < IV_LEN + TAG_LEN) {
-    throw new Error("encrypted session blob is too short to be valid");
-  }
-  const iv = blob.subarray(0, IV_LEN);
-  const tag = blob.subarray(IV_LEN, IV_LEN + TAG_LEN);
-  const ciphertext = blob.subarray(IV_LEN + TAG_LEN);
-  const decipher = createDecipheriv("aes-256-gcm", key, iv);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
 export class SessionStore {
@@ -112,9 +61,7 @@ export class SessionStore {
         .limit(1);
       const row = rows[0];
       if (!row) continue;
-      const key = loadKey();
-      const plaintext = decrypt(row.blob, key);
-      return JSON.parse(plaintext.toString("utf8")) as StorageState;
+      return decryptJson<StorageState>(row.blob);
     }
     return null;
   }
@@ -139,8 +86,7 @@ export class SessionStore {
     state: StorageState,
     createdBy?: string,
   ): Promise<void> {
-    const key = loadKey();
-    const blob = encrypt(Buffer.from(JSON.stringify(state), "utf8"), key);
+    const blob = encryptJson(state);
     await this.db
       .insert(sessions)
       .values({

@@ -6,6 +6,7 @@ import type {
   PlatformRequest,
   PlatformContext,
 } from "../types.js";
+import { isoFromEpochSec } from "./dates.js";
 
 /**
  * Reddit — NATIVE, via the public JSON representation available on every
@@ -62,6 +63,7 @@ export function mapListing(
 
     const fields: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(d)) {
+      if (k === "__proto__" || k === "constructor") continue;
       if (v !== undefined && v !== null) fields[k] = v;
     }
 
@@ -69,11 +71,46 @@ export function mapListing(
       id,
       url: permalink ? `https://www.reddit.com${permalink}` : undefined,
       fields,
-      createdAt:
-        typeof createdUtc === "number" ? new Date(createdUtc * 1000).toISOString() : undefined,
+      createdAt: isoFromEpochSec(createdUtc),
     });
   }
   return out;
+}
+
+/**
+ * Map a Reddit `/user/<name>/about.json` payload (a `t2` account) to a single
+ * profile record. Never throws on a bad shape.
+ */
+export function mapUserAbout(json: unknown): PlatformRecord[] {
+  const d = (json as { data?: Record<string, unknown> } | null)?.data;
+  if (!d || typeof d !== "object") return [];
+  const name = typeof d.name === "string" ? d.name : "";
+  if (name.length === 0) return [];
+  const createdUtc = typeof d.created_utc === "number" ? d.created_utc : undefined;
+  const fields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (k === "__proto__" || k === "constructor") continue;
+    if (v !== undefined && v !== null) fields[k] = v;
+  }
+  return [
+    {
+      id: typeof d.id === "string" ? d.id : name,
+      url: `https://www.reddit.com/user/${name}`,
+      fields,
+      createdAt: isoFromEpochSec(createdUtc),
+    },
+  ];
+}
+
+/** Extract a Reddit username from a /user/<name> or /u/<name> URL, or null. */
+export function redditUser(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const m = new URL(url).pathname.match(/^\/(?:user|u)\/([^/]+)/);
+    return m ? m[1]! : null;
+  } catch {
+    return null;
+  }
 }
 
 function hostOf(url: string): string | null {
@@ -86,7 +123,7 @@ function hostOf(url: string): string | null {
 
 export const redditProvider: PlatformProvider = {
   id: "reddit",
-  capabilities: ["posts", "search", "comments"],
+  capabilities: ["posts", "search", "comments", "profile"],
   // Reddit's public pages and `.json` endpoints need no auth, so the normal
   // waterfall works — and covers the 404/429/5xx cases this provider nulls on.
   shortCircuits: false,
@@ -98,7 +135,22 @@ export const redditProvider: PlatformProvider = {
 
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
     const limit = req.limit ?? 25;
+    const f = ctx.fetch ?? fetch;
     let endpoint: string;
+
+    // Profile: a user's account metadata (karma, cake day, subreddit blurb).
+    if (req.capability === "profile") {
+      const username =
+        redditUser(req.url) ?? (typeof req.input?.username === "string" ? req.input.username : undefined);
+      if (!username) return null;
+      const res = await f(`https://www.reddit.com/user/${encodeURIComponent(username)}/about.json`, {
+        headers: { "user-agent": UA, accept: "application/json" },
+      });
+      if (!res.ok) return null;
+      const records = mapUserAbout(await res.json());
+      if (records.length === 0) return null;
+      return { kind: "profile", records, costUsd: 0, engine: "native" };
+    }
 
     if (req.capability === "search") {
       const q = typeof req.input?.q === "string" ? req.input.q : undefined;
@@ -107,11 +159,20 @@ export const redditProvider: PlatformProvider = {
       endpoint = `https://www.reddit.com/search.json?q=${encoded}&limit=${limit}`;
     } else {
       if (!req.url) return null;
-      const stripped = req.url.replace(/\/$/, "").replace(/\.json$/, "");
-      endpoint = `${stripped}.json?limit=${limit}`;
+      // Append `.json` to the PATH and keep any existing query (a sort/time param
+      // like `/r/x/top/?t=week`). The old string-replace put `.json` mid-URL after
+      // the query — `?t=week.json?limit=25` — which Reddit 404s, nulling a valid URL.
+      let u: URL;
+      try {
+        u = new URL(req.url);
+      } catch {
+        return null;
+      }
+      u.pathname = `${u.pathname.replace(/\/+$/, "").replace(/\.json$/, "")}.json`;
+      u.searchParams.set("limit", String(limit));
+      endpoint = u.toString();
     }
 
-    const f = ctx.fetch ?? fetch;
     const res = await f(endpoint, {
       headers: { "user-agent": UA, accept: "application/json" },
     });
