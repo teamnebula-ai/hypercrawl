@@ -59,7 +59,6 @@ import {
   resolveAgentModel,
   runAgent as runAgentReal,
   runSomRungReal,
-  createClaudeCliComputerUseTransport,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
@@ -73,24 +72,6 @@ import {
   type VisionLoopResult,
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
-
-/**
- * Vision-model transport selection. `HYPERCRAWL_VISION_PROVIDER=claude-cli`
- * backs the Computer-Use loop with the local Claude Code CLI instead of the
- * raw Messages API — the same auth-shape reasoning as the DOM tier's
- * model-claude-cli.ts: this host's CLAUDE_CODE_OAUTH_TOKEN works only through
- * the CLI, and its ANTHROPIC_API_KEY has been invalid for months. Default is
- * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
- * maxUsd never trips under it — maxSteps is the effective guard.
- */
-function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  if (process.env.HYPERCRAWL_VISION_PROVIDER !== "claude-cli") return {};
-  return {
-    transport: createClaudeCliComputerUseTransport({
-      model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
-    }),
-  };
-}
 
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
