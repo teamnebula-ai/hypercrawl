@@ -157,10 +157,11 @@ def call_claude(system: str, prompt: str, image_path: str | None = None) -> str:
         argv += ["--system-prompt", system]
     cwd = None
     if image_path:
-        # cwd pinned to the image's own temp dir + an explicit Read allowlist:
-        # the model can read exactly that one screenshot and nothing else.
-        argv += ["--allowed-tools", "Read"]
-        cwd = os.path.dirname(image_path)
+        # cwd alone doesn't scope Read for the Claude CLI's permission engine,
+        # so the allowlist itself must be path-scoped to the image's temp dir.
+        image_dir = os.path.dirname(image_path)
+        argv += ["--allowed-tools", f"Read({image_dir}/**)"]
+        cwd = image_dir
     return _run(argv, TIMEOUT_S, cwd=cwd)
 
 
