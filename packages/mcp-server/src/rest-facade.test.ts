@@ -428,3 +428,50 @@ describe("DELETE /v1/accounts", () => {
     expect(out.status).toBe(404);
   });
 });
+
+describe("API key header precedence", () => {
+  const deps = {
+    resolveTenant: async (key: string) =>
+      key === "good-key" ? { tenantId: "t1" } : null,
+    crawl: async () => ({ ok: true }),
+    search: async () => ({ ok: true }),
+    acquire: async () => ({ ok: true }),
+    openApiSpec: {},
+  } as unknown as Parameters<typeof handleRest>[1];
+
+  const req = (headers: Record<string, string | undefined>) => ({
+    method: "POST",
+    path: "/v1/crawl",
+    headers,
+    body: { url: "https://example.com" },
+    remoteAddress: "10.0.0.1",
+  });
+
+  it("accepts the key in x-api-key", async () => {
+    const res = await handleRest(req({ "x-api-key": "good-key" }), deps);
+    expect(res.status).toBe(200);
+  });
+
+  it("still accepts authorization: Bearer, for direct callers", async () => {
+    const res = await handleRest(req({ authorization: "Bearer good-key" }), deps);
+    expect(res.status).toBe(200);
+  });
+
+  it("prefers x-api-key when authorization belongs to a fronting proxy", async () => {
+    // Cloud Run with IAM puts its own identity token in authorization. Reading
+    // that as the API key is what makes the two layers mutually exclusive.
+    const res = await handleRest(
+      req({ authorization: "Bearer gcp-identity-token", "x-api-key": "good-key" }),
+      deps,
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a bad key in x-api-key rather than falling back to authorization", async () => {
+    const res = await handleRest(
+      req({ authorization: "Bearer good-key", "x-api-key": "wrong" }),
+      deps,
+    );
+    expect(res.status).toBe(401);
+  });
+});

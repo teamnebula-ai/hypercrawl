@@ -12,8 +12,7 @@ Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth
 HyperCrawl's social providers can drive an authenticated account (a pooled
 login pinned to a sticky residential exit) when the platform bans accounts
 rather than IPs -- Instagram, X, Facebook, LinkedIn. When no healthy account
-exists, capture falls back to anonymous browsing and every route still answers
-200. Public profile data comes back, so it looks fine until something needs a
+exists, capture falls back to anonymous browsing and every route still answers 200. Public profile data comes back, so it looks fine until something needs a
 login.
 
 `GET /v1/accounts` makes that visible: per-platform health counts and a top-level
@@ -51,10 +50,21 @@ wrong here:
   and a browser wraps a JSON body in `<pre>` so the parse fails. A private node
   needs neither.
 - Its JSON output is off by default; the instance must set `search.formats:
-  [html, json]`, and the escalation asks for `&format=json`.
+[html, json]`, and the escalation asks for `&format=json`.
 
 When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
-exactly as below.
+exactly as below — and on a datacenter host that is not a graceful degradation.
+Every public engine blocks the Cloud Run egress range, so `/v1/search` walked
+all three, found each one blocked, and answered **HTTP 500** for every query.
+Configuring the node is what makes the endpoint work at all there, which also
+means `findSocialProfiles` and any other search-backed caller depend on it.
+
+The TMN deployment runs one on `neb-ops-gcp` (`10.202.0.2:8888`), published to
+the VM's INTERNAL address only, so it is reachable over the VPC — the same
+private path the LLM shim on `:8646` uses — and closed to the internet. Its
+`settings.yml` sets `search.formats: [html, json]` and disables the limiter,
+which is bot protection meant for a public instance and would otherwise
+throttle our own caller for looking like automation.
 
 ## Search escalates, and will not pass off a non-answer as an empty result
 
@@ -108,13 +118,13 @@ Requires Postgres in production, which the current GCP deploy does not provision
 The spec's nine milestones cover three independent subsystems, so they split into five plans. Each
 ships working software on its own:
 
-| Plan | Covers | Status | Blocked on |
-|---|---|---|---|
-| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
-| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache | written | nothing — DB-free |
-| 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
-| 3 — Identity isolation + account pool | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts` | not written | accounts + residential IPs sourced |
-| 4 — Medium/hard natives | TikTok, X, Instagram, LinkedIn, Facebook | not written | Plans 1 and 3 |
+| Plan                                                                                              | Covers                                                                                            | Status          | Blocked on                         |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------- |
+| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | —                                  |
+| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md)           | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache          | written         | nothing — DB-free                  |
+| 2 — Run primitives                                                                                | Runs, schedules, datasets, webhooks                                                               | not written     | Postgres provisioned               |
+| 3 — Identity isolation + account pool                                                             | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts`                                        | not written     | accounts + residential IPs sourced |
+| 4 — Medium/hard natives                                                                           | TikTok, X, Instagram, LinkedIn, Facebook                                                          | not written     | Plans 1 and 3                      |
 
 Plans 1 and 5 are both database-free and mutually independent, so they can run in parallel.
 
@@ -124,12 +134,12 @@ Plans 1 and 5 are both database-free and mutually independent, so they can run i
 forced `rung-runners.ts` to set `data: html`, flattening structured records into prose. Providers now
 return `records[]` (the product) plus an optional `html` rendering (the markdown path).
 
-| Provider | Engine | Capabilities | Short-circuits the ladder |
-|---|---|---|---|
-| `linkedin` | Apify (`harvestapi~*`) until milestone 7 | profile, company, posts | **yes** — the authwall defeats normal crawling |
-| `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
-| `reddit` | **native** — public `.json` on any listing | posts, search, comments | no |
-| `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
+| Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
+| ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
+| `linkedin` | Apify (`harvestapi~*`) until milestone 7                                                       | profile, company, posts                   | **yes** — the authwall defeats normal crawling |
+| `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
+| `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
+| `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
 
 The new `contact` capability returns ONLY explicitly published contact data (host/organizer emails,
 public partner emails, official registration emails) found on event pages. This is categorically
@@ -149,11 +159,11 @@ implements `capabilityForUrl()`, so the registry asks it what a URL means rather
 The autonomous DOM agent (acquire tier 3) needs an LLM. `HYPERCRAWL_LLM_PROVIDER`
 selects it, and the two Hermes values differ only in what happens when Hermes is down:
 
-| `HYPERCRAWL_LLM_PROVIDER` | Behavior |
-|---|---|
-| unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`) |
-| `hermes` | Hermes only (`HERMES_LLM_URL`). A failure fails the tier. |
-| `auto` | **Shim chain primary → local Claude Code CLI.** The full remote ladder lives inside the shim (see below). |
+| `HYPERCRAWL_LLM_PROVIDER`     | Behavior                                                                                                  |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
+| unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`)                                                                           |
+| `hermes`                      | Hermes only (`HERMES_LLM_URL`). A failure fails the tier.                                                 |
+| `auto`                        | **Shim chain primary → local Claude Code CLI.** The full remote ladder lives inside the shim (see below). |
 
 ### Transport resilience
 
@@ -164,7 +174,7 @@ because `fetch` has no timeout of its own.
 
 It deliberately does **not** retry other `4xx`. A `401` from a bad bearer token
 or a `400` from a malformed body will not fix itself; retrying would turn a
-clear immediate error into a slow one *and* delay the failover that should
+clear immediate error into a slow one _and_ delay the failover that should
 happen instead.
 
 Backoff is intentionally short (250ms base). This absorbs a blip; it is not
@@ -301,14 +311,50 @@ Two caveats, both by construction:
   sibling adapter): fine as the ladder's last resort, wrong for anything
   chatty. The raw-API path remains the default for a reason.
 
-The SoM rung (tier 4) has the same injectable-transport shape and the same
-dead-key coupling; it is NOT yet routed through the CLI — smaller change,
-follow-up.
+### The vision rungs inherit the DOM tier's provider
+
+`HYPERCRAWL_VISION_PROVIDER=hermes` backs BOTH deep rungs — the Computer-Use
+vision loop (tier 5) and the Set-of-Mark rung (tier 4) — with the neb-llm shim,
+the same backend `HYPERCRAWL_LLM_PROVIDER=hermes` already gives the DOM agent.
+`HERMES_LLM_URL`, `HERMES_LLM_TOKEN` and `HERMES_LLM_MODEL` are shared with that
+tier; nothing else is needed.
+
+**When `HYPERCRAWL_VISION_PROVIDER` is unset, the vision rungs now follow
+`HYPERCRAWL_LLM_PROVIDER`.** A deployment configured for Hermes gets Hermes
+vision without naming it twice. That inheritance is the fix rather than a
+convenience: before it, a service could run every cheap rung on the shim and
+still fail `acquire()` at the vision rung with _"Could not resolve
+authentication method"_, because that one tier read `ANTHROPIC_API_KEY`
+directly and a host whose credential is a `CLAUDE_CODE_OAUTH_TOKEN` has no way
+to satisfy it. The deepest rung was permanently dead on exactly the hosts the
+shim exists for. Pin `HYPERCRAWL_VISION_PROVIDER=anthropic` to opt back out.
+
+The shim already accepts the screenshot: `POST /llm/generate` takes an
+`imageB64` field, writes the PNG to a server-side temp dir, and invokes the
+Claude CLI with `cwd` set there and `--allowed-tools "Read(<dir>/**)"` — the
+same path scoping the local-CLI transport uses, applied on the shim's side.
+
+The screenshot→action protocol itself moved to
+`vision-transport-protocol.ts`, shared by the local-CLI and Hermes transports,
+so a third backend is a `generate` function and nothing else. The SoM rung
+speaks a different Anthropic shape (regular `messages.create` with forced
+`tool_choice`), so it gets its own small transport that asks for one JSON
+object and fabricates the `tool_use` block `parseSomReply` already reads —
+including that function's refusal to invent a `finish` from narration.
+
+Two caveats carry over from the CLI transport, plus one of its own:
+
+- **`maxUsd` never trips** — the shim is flat-rate and reports no token usage.
+- **No retry on the HTTP call**, unlike the DOM tier's Hermes model. Every
+  attempt re-uploads a full-page PNG and holds one of the shim's two
+  concurrency slots for the length of a vision call, so a silent retry turns
+  one slow rung into two and can starve the request that would have succeeded.
+  The protocol's one reprompt on a malformed _reply_ still applies.
 
 ## Search at volume: proxy rotation
 
 Search engines rate-limit by **exit IP**, not by query. From one address a run dies after
-roughly fifteen queries, and it dies *quietly*: the interstitial Brave serves is ~73KB of
+roughly fifteen queries, and it dies _quietly_: the interstitial Brave serves is ~73KB of
 app shell, so the generic "tiny contentless stub" block heuristic never fires, the page
 parses cleanly to zero organic results, and `hypercrawl_search` used to report
 `{results: [], count: 0}` — a rate-limited run looking exactly like an exhaustive one.
@@ -333,7 +379,7 @@ HYPERCRAWL_PROXY_POOL_SIZE=12   # default 10
 
 `{session}` is substituted with 1..N. The template stays vendor-neutral — it covers
 Webshare (`user-US-7`), Bright Data (`user-session-7`), and Apify
-(`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template *missing*
+(`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template _missing_
 `{session}` expands to `[]` rather than N identical entries, which would look like a pool
 while sharing one IP and burning it as a unit.
 
@@ -380,7 +426,7 @@ runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 
 The stealth layer spoofs the WebDriver flag, plugins, a Chrome runtime, WebGL vendor/renderer,
 canvas and audio noise, screen and device props, `navigator.platform`, notification permission, and
-WebRTC — the usual headless tells. The values that identify the *device* (GPU, screen, cores,
+WebRTC — the usual headless tells. The values that identify the _device_ (GPU, screen, cores,
 memory, platform, languages) come from a **sampled fingerprint profile**, not fixed constants, so
 each browser context looks like a different machine.
 
@@ -398,16 +444,16 @@ account's device is stable across sessions) is the account-pool follow-up.
 forced `rung-runners.ts` to set `data: html`, flattening structured records into prose. Providers now
 return `records[]` (the product) plus an optional `html` rendering (the markdown path).
 
-| Provider | Engine | Capabilities | Short-circuits the ladder |
-|---|---|---|---|
-| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
-| `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
-| `reddit` | **native** — public `.json` on any listing; user `about.json` for profiles | **profile (new)**, posts, search, comments | no |
-| `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
-| `tiktok` | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it | profile, posts | **yes** |
-| `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts | **yes** |
-| `x` | **native (Path B, new 2026-08)** — intercept the `UserTweets` / `UserByScreenName` GraphQL XHR; mappers tree-walk the nested timeline | profile, posts | **yes** |
-| `facebook` | **native (Path B, new 2026-08)** — capture the `/api/graphql/` feed pages (authed, AccountPool); mappers tree-walk story nodes | profile, posts | **yes** |
+| Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
+| `linkedin`  | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify                      | profile, company, posts                    | **yes** — the authwall defeats _anonymous_ crawling |
+| `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
+| `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
+| `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
+| `tiktok`    | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it                                           | profile, posts                             | **yes**                                             |
+| `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts                             | **yes**                                             |
+| `x`         | **native (Path B, new 2026-08)** — intercept the `UserTweets` / `UserByScreenName` GraphQL XHR; mappers tree-walk the nested timeline         | profile, posts                             | **yes**                                             |
+| `facebook`  | **native (Path B, new 2026-08)** — capture the `/api/graphql/` feed pages (authed, AccountPool); mappers tree-walk story nodes                | profile, posts                             | **yes**                                             |
 
 **Native social (Path B, no-KYC).** Bright Data KYC-gates social platforms, so TikTok, Instagram, and
 X are served by HyperCrawl's OWN puppeteer-extra-stealth browser through a commodity **sticky
@@ -417,7 +463,8 @@ Two seams carry this: `ctx.browserCapture(url, marker)` returns the JSON body of
 XHR (TikTok `item_list`, IG `web_profile_info`, X `UserTweets`), and `ctx.browserRenderHtml(url)`
 returns the fully-rendered document so a provider can parse data EMBEDDED in a
 `<script type="application/json">` blob — Instagram's robust primary path, since IG ships the profile
-+ first page of media inline even when the graphql XHR is IP-gated.
+
+- first page of media inline even when the graphql XHR is IP-gated.
 
 **Instagram web schema, verified live 2026-08-25.** A logged-out profile render no longer ships
 `edge_followed_by`, `web_profile_info`, or `window._sharedData`. The current page embeds the user
@@ -452,14 +499,14 @@ the **AccountPool** when a database is configured: an account-aware capture laye
 least-recently-used healthy pooled account for the URL's platform, opens the stealth browser seeded
 with that account's encrypted `storageState` and pinned to its sticky residential exit, runs the
 capture, then writes the health transition back (ok → healthy; empty → cooling; challenge → banned).
-With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session *per domain* for the generic authenticated crawl; the pool is *per platform* with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>`. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
+With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session _per domain_ for the generic authenticated crawl; the pool is _per platform_ with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>`. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
 **No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
 the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
 native provider returns its records or `null` — there is no third-party fallback. For the login-walled
-platforms (IG/X/FB/LinkedIn) that means a pooled account is *required*: enroll one with `account add`
+platforms (IG/X/FB/LinkedIn) that means a pooled account is _required_: enroll one with `account add`
 (see below) and native authenticates; without one, those four return nothing rather than falling back to
 a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
@@ -510,7 +557,7 @@ Two details worth knowing before consuming it. The profile carries **both spelli
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as
 `fewer_than_500_followers`. And `candidates` is currently always `[]`: the provider exposes
-`profile` and `posts` but no Instagram *search*, and a scored candidate needs a full profile fetch
+`profile` and `posts` but no Instagram _search_, and a scored candidate needs a full profile fetch
 each, so an empty list is the honest answer rather than a wrong one. Callers handle empty; they
 cannot handle fabricated.
 
@@ -518,7 +565,7 @@ The route is scoped as `instagram`, separately from `crawl`, so a key allowed to
 by itself spend residential-proxy budget.
 
 **Auth is per-request, by API key.** The bearer key resolves to a tenant, and the operation runs
-under *that* tenant — so the same handlers serve many tenants from one process. This closes the old
+under _that_ tenant — so the same handlers serve many tenants from one process. This closes the old
 `TODO P1`: tenant was a process-wide constant; it is now a live per-request value carried in an
 `AsyncLocalStorage` and read through `deps.tenantId`. Resolution **fails closed** — an absent or
 unknown key on an authed route is `401`, never a fallback tenant. Only the API key's sha256 hash is
@@ -572,7 +619,7 @@ ignores that field.
 The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
 has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
 carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
-`detectCaptcha`), the page is re-fetched with solving enabled on the *current* IP before any
+`detectCaptcha`), the page is re-fetched with solving enabled on the _current_ IP before any
 residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
 is both cheaper and more likely to work.
 
@@ -635,4 +682,3 @@ export DATABASE_URL='postgresql://.../host_db'
 npm run db:migrate        # creates the schema and the tables inside it
 npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
 ```
-
