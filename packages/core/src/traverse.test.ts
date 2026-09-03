@@ -45,6 +45,33 @@ describe("traverse", () => {
     expect(r.urls).toContain("https://x.test/a");
     expect(r.urls).not.toContain("https://x.test/b");
   });
+  it("awaits the throttle before fetching each page (politeness)", async () => {
+    const log: string[] = [];
+    const graph = {
+      "https://x.test/": ["https://x.test/a", "https://x.test/b"],
+      "https://x.test/a": [],
+      "https://x.test/b": [],
+    };
+    const deps: TraverseDeps = {
+      fetchPage: async (url) => {
+        log.push(`fetch:${url}`);
+        return `HTML:${url}`;
+      },
+      discoverLinks: (html) => graph[html.replace("HTML:", "") as keyof typeof graph] ?? [],
+      throttle: async (url) => {
+        log.push(`throttle:${url}`);
+      },
+    };
+    await traverse("https://x.test/", deps, { concurrency: 1 });
+    // Every fetched url is throttled immediately before its fetch.
+    for (const url of ["https://x.test/", "https://x.test/a", "https://x.test/b"]) {
+      const ti = log.indexOf(`throttle:${url}`);
+      const fi = log.indexOf(`fetch:${url}`);
+      expect(ti).toBeGreaterThanOrEqual(0);
+      expect(fi).toBe(ti + 1);
+    }
+  });
+
   it("seeds the frontier from seedUrls (sitemap) and records fetch failures", async () => {
     const graph = { "https://x.test/": [] };
     const r = await traverse("https://x.test/", fakeDeps(graph, ["https://x.test/dead"]));
