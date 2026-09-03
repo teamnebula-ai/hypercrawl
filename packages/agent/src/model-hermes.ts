@@ -59,9 +59,36 @@ export interface CreateHermesAgentModelOptions {
   transport?: HermesTransport;
   /** Max output tokens per turn (forwarded to the gateway when it honors it). */
   maxTokens?: number;
+  /** Retries after the first attempt for TRANSIENT failures only. Default 2. */
+  retries?: number;
+  /** Per-attempt timeout. `fetch` has none, so a hung socket would hang the tier. */
+  timeoutMs?: number;
 }
 
 const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_RETRIES = 2;
+const DEFAULT_TIMEOUT_MS = 60_000;
+/** First backoff step; doubles per attempt. Deliberately small — see below. */
+const BACKOFF_BASE_MS = 250;
+
+/**
+ * Is this failure worth another attempt?
+ *
+ * YES for a thrown fetch (DNS failure, connection reset, timeout) and for 429 /
+ * 5xx. The motivating incident was exactly this: the Tailscale Funnel hostname
+ * intermittently returned NXDOMAIN (`curl_exit=6`) while general DNS was
+ * healthy, and a single miss failed the whole DOM-agent tier.
+ *
+ * NO for other 4xx. A 401 from a bad bearer token or a 400 from a malformed body
+ * will not fix itself, and retrying converts a clear, immediate error into a
+ * slow one — while delaying the failover to Anthropic that should happen instead.
+ */
+function isRetryable(status: number | null): boolean {
+  if (status === null) return true; // threw: network/DNS/timeout
+  return status === 429 || status >= 500;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Which HTTP shape a Hermes speaks.
@@ -87,11 +114,26 @@ export type HermesApiShape = "native" | "openai";
  * a stale token and a genuinely empty completion were the same event: an empty
  * string, an unparseable action, and a run that stopped with no reason. The
  * status and a slice of the body are worth more than a tidy fallback.
+ *
+ * Retries transient failures with exponential backoff plus jitter. Backoff is
+ * kept SMALL on purpose: when the provider is `auto`, a genuinely dead Hermes
+ * should fail over to Anthropic quickly, and every millisecond spent retrying is
+ * a millisecond the fallback is not serving. This exists to absorb a blip, not
+ * to wait out an outage.
+ *
+ * Jitter matters because the agent loop issues many sequential steps; without it
+ * a shared upstream hiccup would resynchronise every retry into the same spike.
+ *
+ * A 404 on the native path is NOT retryable and never was — it is the wrong URL,
+ * not a blip — so the shape hint below fires immediately instead of after the
+ * backoff budget.
  */
 function makeHttpTransport(
   baseUrl: string,
   token: string | undefined,
   maxTokens: number,
+  retries: number,
+  timeoutMs: number,
   shape: HermesApiShape = "native",
 ): HermesTransport {
   const root = baseUrl.replace(/\/+$/, "");
@@ -103,7 +145,7 @@ function makeHttpTransport(
 
     const url =
       shape === "openai" ? `${root}/v1/chat/completions` : `${root}/llm/generate`;
-    const payload =
+    const payload = JSON.stringify(
       shape === "openai"
         ? {
             model: body.model,
@@ -113,33 +155,49 @@ function makeHttpTransport(
             ],
             max_tokens: maxTokens,
           }
-        : { ...body, maxTokens };
+        : { ...body, maxTokens },
+    );
+    let lastErr: Error | null = null;
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-    });
-
-    if (!res.ok) {
-      const detail = (await res.text().catch(() => "")).slice(0, 200);
-      throw new Error(
-        `hermes ${res.status} from ${url}${detail ? `: ${detail}` : ""}` +
-          (res.status === 404 && shape === "native"
-            ? ' — this Hermes may speak the OpenAI shape; set HERMES_LLM_API=openai'
-            : ""),
-      );
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      let status: number | null = null;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers,
+          body: payload,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        status = res.status;
+        if (!res.ok) {
+          const detail = (await res.text().catch(() => "")).slice(0, 200);
+          throw new Error(
+            `hermes ${res.status} from ${url}${detail ? `: ${detail}` : ""}` +
+              (res.status === 404 && shape === "native"
+                ? ' — this Hermes may speak the OpenAI shape; set HERMES_LLM_API=openai'
+                : ""),
+          );
+        }
+        const json = (await res.json()) as {
+          text?: unknown;
+          choices?: Array<{ message?: { content?: unknown } }>;
+        };
+        if (shape === "openai") {
+          const content = json.choices?.[0]?.message?.content;
+          return typeof content === "string" ? content : "";
+        }
+        return typeof json.text === "string" ? json.text : "";
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        // A non-retryable status, or the last attempt: give up now so the caller
+        // (and the failover wrapper) sees the real error without further delay.
+        if (!isRetryable(status) || attempt === retries) throw lastErr;
+        const backoff = BACKOFF_BASE_MS * 2 ** attempt;
+        await sleep(backoff + Math.floor(Math.random() * backoff));
+      }
     }
-
-    const json = (await res.json()) as {
-      text?: unknown;
-      choices?: Array<{ message?: { content?: unknown } }>;
-    };
-    if (shape === "openai") {
-      const content = json.choices?.[0]?.message?.content;
-      return typeof content === "string" ? content : "";
-    }
-    return typeof json.text === "string" ? json.text : "";
+    // Unreachable: the loop either returns or throws.
+    throw lastErr ?? new Error("hermes transport failed");
   };
 }
 
@@ -298,7 +356,14 @@ export function createHermesAgentModel(
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   const transport: HermesTransport =
     opts.transport ??
-    makeHttpTransport(opts.baseUrl, opts.token, maxTokens, opts.apiShape ?? "native");
+    makeHttpTransport(
+      opts.baseUrl,
+      opts.token,
+      maxTokens,
+      opts.retries ?? DEFAULT_RETRIES,
+      opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      opts.apiShape ?? "native",
+    );
 
   // Deterministic synthetic tool-call ids: hc-1, hc-2, ... closed over this
   // model instance (no Math.random / Date, so ids are reproducible in tests).

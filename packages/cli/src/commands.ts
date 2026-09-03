@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
-import { generateTemplate, type LlmClient, resolveToolgenClient } from "@hypercrawl/toolgen";
+import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import {
   ALL_TOOL_TYPES,
   createAnthropicAgentModel,
+  resolveAgentModel,
   createGuard,
   createPlaywrightDriver,
   createPuppeteerDriver,
@@ -18,7 +19,6 @@ import {
   type GuardConfig,
   type PageDriver,
   type ToolType,
-  resolveAgentModel,
 } from "@hypercrawl/agent";
 import type { Page as PuppeteerPage } from "puppeteer";
 type Env = Record<string, string | undefined>;
@@ -188,7 +188,17 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
   // CLI went to Anthropic whatever the config said, and with no key that is an
   // error on the first step.
   const model: AgentModel =
-    typeof opts.model === "object" ? opts.model : resolveAgentModel(env, opts.model);
+    typeof opts.model === "object"
+      ? opts.model
+      : typeof opts.model === "string" && env.ANTHROPIC_API_KEY
+        ? // An explicit model-id override is an Anthropic-specific knob; honor
+          // it only when the key to use it exists.
+          createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model })
+        : // Same env-driven ladder as the MCP server (Hermes -> local Claude
+          // CLI -> SRC shim under auto). Before this, the CLI agent command was
+          // hard-wired to the raw API even on hosts whose only working Claude
+          // auth is the CLI's OAuth token.
+          resolveAgentModel(env);
 
   // Driver: injected fake in tests; otherwise launch a real, session-seeded
   // Playwright page and tear it down after the run.

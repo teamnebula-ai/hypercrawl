@@ -1,0 +1,47 @@
+# Private SearXNG for HyperCrawl search
+
+HyperCrawl's `/v1/search` and the `hypercrawl_search` MCP tool escalate across
+public engines (DuckDuckGo, Bing, Brave), all of which rate-limit datacenter
+IPs. A private SearXNG node removes that dependency: it is tried FIRST when
+`HYPERCRAWL_SEARXNG_URL` is set, and it does not throttle us.
+
+## Install
+
+Run on the HyperCrawl host (idempotent):
+
+```bash
+sudo bash deploy/searxng/install.sh
+```
+
+It installs SearXNG in a venv under `/opt/searxng` (no Docker, no Redis), writes
+`/opt/searxng/settings.yml` (JSON format on, limiter off, a generated
+`secret_key`), and starts `searxng.service` bound to **127.0.0.1:8888** with a
+600M memory cap and a single worker. Prerequisite on Debian: `python3.11-venv`
+(`apt install python3.11-venv`).
+
+## Wire HyperCrawl to it
+
+Add to the HyperCrawl env (e.g. `/etc/hypercrawl/env` or the residential env
+file), then restart hypercrawl:
+
+```
+HYPERCRAWL_SEARXNG_URL=http://127.0.0.1:8888
+```
+
+## Verify
+
+```bash
+curl -s 'http://127.0.0.1:8888/search?q=coffee+site:instagram.com&format=json' | jq '.results | length'
+```
+
+## Notes
+
+- **Loopback only.** No firewall change; it is never exposed publicly. The box's
+  cloud firewall already default-denies everything but 22/80/443.
+- **JSON format is off by default** in SearXNG; `settings.yml` turns it on. The
+  search code asks for `&format=json`.
+- **The limiter is off** because it needs Redis, which this lean install omits.
+  That is safe for a loopback node only HyperCrawl calls.
+- HyperCrawl fetches SearXNG with a plain HTTP request, not its
+  browser-through-proxy path — the proxy cannot route loopback and a browser
+  breaks the JSON. See `packages/mcp-server/src/rest-wiring.ts`.
