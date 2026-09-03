@@ -14,6 +14,8 @@
  * JS-challenge) sites like IMDb — those need a managed unblocker, a separate concern.
  */
 
+import { detectCaptcha } from "./captcha.js";
+
 /** Anti-bot challenge phrases/markers seen in block/interstitial pages (lowercased). */
 const BLOCK_MARKERS = [
   "just a moment", // Cloudflare
@@ -73,6 +75,16 @@ export interface EscalateDeps {
   /** Environment lookup (injectable for tests). */
   env?: NodeJS.ProcessEnv;
   /**
+   * Re-fetch with visible-CAPTCHA solving enabled (drives a browser page,
+   * detects the widget, and injects a solved token). Returns HTML, or null when
+   * unavailable (no solver key configured, or the solve failed). Invoked ONLY
+   * when the direct result is blocked AND carries a solvable captcha widget — so
+   * the paid solver never fires on a plain IP-reputation or JS-challenge block.
+   * Tried on the current IP before residential, since rotating the exit does not
+   * remove a captcha widget. Omit to disable the rung.
+   */
+  captchaFetch?: (url: string) => Promise<string | null>;
+  /**
    * Tier-2 general managed unblocker. Returns HTML, or null when unavailable (no
    * provider/key configured, or the request failed). Tried after the residential
    * retry, before giving up. Omit to disable the tier.
@@ -88,7 +100,7 @@ export interface EscalateDeps {
 }
 
 /** Which tier produced the returned html. */
-export type EscalateVia = "direct" | "residential" | "unblocker" | "specialist";
+export type EscalateVia = "direct" | "captcha" | "residential" | "unblocker" | "specialist";
 
 export interface EscalateResult {
   html: string;
@@ -127,11 +139,28 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   const direct = await deps.fetchHtml(url, undefined);
   if (!looksBlocked(direct)) return { html: direct, escalated: false, blocked: false, via: "direct" };
 
-  // Tier 1.5: residential proxy retry.
-  const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
   let best = direct;
   let escalated = false;
   let via: EscalateVia = "direct";
+
+  // Tier 1.2: captcha rung. A rotated exit does not clear a visible captcha widget,
+  // so when the block IS a solvable captcha, try solving it on the current IP before
+  // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
+  // fires on a plain IP-reputation or JS-challenge block.
+  if (deps.captchaFetch && detectCaptcha(direct)) {
+    const viaCaptcha = await deps.captchaFetch(url).catch(() => null);
+    if (viaCaptcha) {
+      escalated = true;
+      via = "captcha";
+      if (!looksBlocked(viaCaptcha)) {
+        return { html: viaCaptcha, escalated: true, blocked: false, via: "captcha" };
+      }
+      best = viaCaptcha;
+    }
+  }
+
+  // Tier 1.5: residential proxy retry.
+  const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
   if (proxy) {
     escalated = true;
     via = "residential";

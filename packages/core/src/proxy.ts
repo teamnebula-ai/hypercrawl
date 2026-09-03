@@ -83,11 +83,53 @@ export interface PlaywrightProxy {
 }
 
 /**
+ * Pin a residential proxy to ONE exit IP by naming a session in the username.
+ *
+ * Residential pools rotate the exit per request, which is what you want for
+ * spreading a crawl and actively harmful for anything stateful. A login is the
+ * clear case: the password POST and the 2FA callback leave from two different
+ * cities, the site reads that as credential stuffing, and the attempt is
+ * rejected outright. Observed exactly that on LinkedIn — one attempt reached a
+ * normal 2FA prompt, the next was refused at the login form, with nothing
+ * changed but the exit IP. Pinning fixed it.
+ *
+ * Apify, Webshare and Bright Data all express this the same way, as a
+ * comma-separated parameter inside the username, so one rule covers them:
+ *
+ *   groups-RESIDENTIAL,country-US   ->   groups-RESIDENTIAL,country-US,session-<id>
+ *
+ * An existing `session-` is left alone: the caller was explicit and we do not
+ * silently repin them somewhere else.
+ */
+export function withProxySession(
+  proxy: PlaywrightProxy | undefined,
+  sessionId: string | undefined,
+): PlaywrightProxy | undefined {
+  if (!proxy || !sessionId) return proxy;
+  const username = proxy.username;
+  // Nothing to attach a parameter to. Providers that authenticate by IP
+  // allowlist have no username, and inventing one would break the auth.
+  if (!username) return proxy;
+  if (/(^|,)session-/.test(username)) return proxy;
+  // Keep the id to characters every provider accepts.
+  const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  if (!safe) return proxy;
+  return { ...proxy, username: `${username},session-${safe}` };
+}
+
+/**
  * Parse a proxy URL (`http`/`https`/`socks5`, optional `user:pass@`) into Playwright's
  * proxy shape. Residential-proxy credentials frequently contain reserved characters,
  * so userinfo is URL-decoded. Returns undefined for empty/unparseable input.
+ *
+ * `sessionId` (or HYPERCRAWL_PROXY_SESSION) pins the exit IP — see
+ * {@link withProxySession} for why that matters.
  */
-export function parseProxyUrl(url: string | undefined): PlaywrightProxy | undefined {
+export function parseProxyUrl(
+  url: string | undefined,
+  sessionId?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PlaywrightProxy | undefined {
   if (!url) return undefined;
   let u: URL;
   try {
@@ -99,7 +141,7 @@ export function parseProxyUrl(url: string | undefined): PlaywrightProxy | undefi
   const proxy: PlaywrightProxy = { server: `${u.protocol}//${u.host}` };
   if (u.username) proxy.username = decodeURIComponent(u.username);
   if (u.password) proxy.password = decodeURIComponent(u.password);
-  return proxy;
+  return withProxySession(proxy, sessionId ?? env.HYPERCRAWL_PROXY_SESSION);
 }
 
 // Module-level rotation pool for HYPERCRAWL_PROXIES, rebuilt when the list changes so
