@@ -162,3 +162,41 @@ describe("findBrowser", () => {
     for (const id of ["chrome", "comet", "brave", "edge", "arc", "vivaldi"]) expect(ids).toContain(id);
   });
 });
+
+describe("decryptValue — Uint8Array rows from node:sqlite", () => {
+  const key = pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+
+  /** Encrypt like Chromium does, so the round-trip is real. */
+  function encrypt(plain: string): Buffer {
+    const iv = Buffer.alloc(16, " ");
+    const c = createCipheriv("aes-128-cbc", key, iv);
+    return Buffer.concat([Buffer.from("v10", "latin1"), c.update(Buffer.from(plain, "utf8")), c.final()]);
+  }
+
+  it("decrypts a Uint8Array exactly as it does a Buffer", () => {
+    // node:sqlite returns BLOBs as Uint8Array. Buffer honours a toString
+    // encoding; Uint8Array ignores it and joins bytes with commas, so the v10
+    // prefix check missed and every value came back as "118,49,48,...".
+    const blob = encrypt("AQEDAT-real-looking-token");
+    expect(decryptValue(blob, key)).toBe("AQEDAT-real-looking-token");
+    expect(decryptValue(new Uint8Array(blob), key)).toBe("AQEDAT-real-looking-token");
+  });
+
+  it("never returns a comma-joined byte string", () => {
+    // The exact shape of the bug: a value that is all digits and commas is a
+    // stringified byte array, not a cookie.
+    const out = decryptValue(new Uint8Array(encrypt("abc123")), key);
+    expect(out).not.toMatch(/^\d+(,\d+)+$/);
+  });
+
+  it("still passes through a plaintext value stored by an old profile", () => {
+    const plain = Buffer.from("legacy-plaintext", "utf8");
+    expect(decryptValue(plain, key)).toBe("legacy-plaintext");
+    expect(decryptValue(new Uint8Array(plain), key)).toBe("legacy-plaintext");
+  });
+
+  it("returns empty for an empty blob, either type", () => {
+    expect(decryptValue(Buffer.alloc(0), key)).toBe("");
+    expect(decryptValue(new Uint8Array(0), key)).toBe("");
+  });
+});
