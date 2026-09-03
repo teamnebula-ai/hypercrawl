@@ -15,8 +15,10 @@
  *      the LATEST screenshot (scanning content blocks from the end — the loop
  *      appends one per tool_result), and the recent action history.
  *   2. Write the screenshot to a fresh temp dir and invoke `claude -p` with
- *      cwd=that dir and --allowed-tools Read, so the model can read exactly
- *      that one image and nothing else on the host.
+ *      a path-scoped permission rule (--allowed-tools "Read(<tmpdir>/**)"), so
+ *      reads outside the image's temp dir are denied by the permission engine.
+ *      A bare "Read" allow would let screen-borne prompt injection pull any
+ *      host file into the summary channel — the rule must stay scoped.
  *   3. Require EXACTLY one JSON object back: either a computer action from the
  *      dispatcher's own vocabulary, or {"done": true, "summary": ...}.
  *   4. Fabricate the Anthropic-shaped response parseTurnSafe expects: a
@@ -152,10 +154,12 @@ function makeRealExec(bin: string, model: string, timeoutMs: number): ClaudeCliE
   return ({ prompt, system, imagePath }) =>
     new Promise<string>((resolve, reject) => {
       const args = ["-p", prompt, "--model", model, "--system-prompt", system];
-      // The image is read by the CLI's own Read tool; scope it to the temp dir
-      // via cwd + an explicit allowlist so this grants access to that one
-      // directory and nothing else on the host.
-      if (imagePath) args.push("--allowed-tools", "Read");
+      // The image is read by the CLI's own Read tool. A bare "Read" allow is
+      // NOT scoped by cwd — the model could read any host path an on-screen
+      // injection names. The path-scoped rule makes the permission engine deny
+      // reads outside the image's temp dir (verified live: outside read =>
+      // DENIED, inside read => ok).
+      if (imagePath) args.push("--allowed-tools", `Read(${join(imagePath, "..")}/**)`);
       execFile(
         bin,
         args,
