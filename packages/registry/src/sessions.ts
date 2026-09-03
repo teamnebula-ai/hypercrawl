@@ -17,7 +17,7 @@
  * enforced in code by filtering tenant_id explicitly.
  */
 
-import { sessionDomainCandidates } from "./session-domains.js";
+import { normalizeHost, sessionDomainCandidates } from "./session-domains.js";
 import { and, eq } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
 import { encryptJson, decryptJson } from "./crypto.js";
@@ -87,11 +87,14 @@ export class SessionStore {
     createdBy?: string,
   ): Promise<void> {
     const blob = encryptJson(state);
+    // Store under the normalized host so the lookup candidate walk (which
+    // normalizes first) can always find what was saved — "WWW.X.com" or a
+    // host:port must not create an unreachable row.
     await this.db
       .insert(sessions)
       .values({
         tenantId,
-        domain,
+        domain: normalizeHost(domain),
         storageStateEncrypted: blob,
         ...(createdBy ? { createdBy } : {}),
       })
