@@ -162,6 +162,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     fetchHtml,
     fetchPage,
     registry,
+    // Exposed so a non-MCP surface (the REST façade) can serve a walled
+    // platform without building a second browser stack. Spread-conditional
+    // because each is undefined when no proxy is configured.
+    ...(browserCapture ? { browserCapture } : {}),
+    ...(browserCaptureAll ? { browserCaptureAll } : {}),
+    ...(browserRenderHtml ? { browserRenderHtml } : {}),
     // Live getter: resolves the current request's tenant, else the process
     // default. Reading deps.tenantId in a handler running inside runWithTenant
     // yields that request's tenant.

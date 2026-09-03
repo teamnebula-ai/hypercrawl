@@ -17,6 +17,10 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     crawl: async (url) => ({ url, tenantSeen: currentTenant(), markdown: `# ${url}` }),
     search: async (query) => ({ query, tenantSeen: currentTenant(), results: [] }),
     acquire: async (url) => ({ url, tenantSeen: currentTenant(), data: [{ ok: 1 }], via: "hydration", costUsd: 0, blocked: false }),
+    instagramDiscover: async (referenceUrl, opts) => ({
+      profile: { username: "someone", tenantSeen: currentTenant(), ...opts },
+      candidates: [],
+    }),
     openApiSpec: { openapi: "3.1.0", info: { title: "HyperCrawl", version: "1" }, paths: {} },
     ...overrides,
   };
@@ -178,5 +182,249 @@ describe("createRestFacade (node adapter)", () => {
     req.emit("end");
     await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe("POST /v1/instagram/discover", () => {
+  const path = "/v1/instagram/discover";
+
+  it("returns the profile and runs inside the caller's tenant", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/someone/" } },
+      deps(),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ profile: { username: "someone", tenantSeen: "acme" }, candidates: [] });
+  });
+
+  it("defaults searchTerms to empty, because the first pass is profile-only", async () => {
+    // The caller asks for profiles before it has any terms to search with, so
+    // an absent searchTerms is the normal case and must not 400.
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps(),
+    );
+    expect(res.status).toBe(200);
+    expect((res.json as { profile: { searchTerms: string[] } }).profile.searchTerms).toEqual([]);
+  });
+
+  it("caps limit, because each candidate costs a proxied page load", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/", limit: 10_000 } },
+      deps(),
+    );
+    expect((res.json as { profile: { limit: number } }).profile.limit).toBe(100);
+  });
+
+  it("rejects a missing or non-string referenceUrl", async () => {
+    for (const body of [{}, { referenceUrl: 42 }, { referenceUrl: "" }]) {
+      const res = await handleRest({ method: "POST", path, headers: auth("hc_good"), body }, deps());
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("rejects searchTerms that is not an array, and a non-positive limit", async () => {
+    const bad = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/", searchTerms: "travel" } },
+      deps(),
+    );
+    expect(bad.status).toBe(400);
+    const zero = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/", limit: 0 } },
+      deps(),
+    );
+    expect(zero.status).toBe(400);
+  });
+
+  it("requires a key, like every other authed route", async () => {
+    const res = await handleRest({ method: "POST", path, headers: {}, body: { referenceUrl: "https://www.instagram.com/a/" } }, deps());
+    expect(res.status).toBe(401);
+  });
+
+  it("is scoped separately from crawl, because it spends proxy budget", async () => {
+    // A key allowed only to crawl must not be able to drive a browser through
+    // a paid residential proxy.
+    const scoped = deps({ resolveTenant: async () => ({ tenantId: "acme", permissions: ["crawl"] }) });
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      scoped,
+    );
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("GET /v1/accounts", () => {
+  const authed = {
+    resolveTenant: async () => ({ tenantId: "t1" }),
+    openApiSpec: {},
+  };
+
+  it("is authed and scoped, not an open route", async () => {
+    // It enumerates which accounts a tenant can act as. It briefly sat beside
+    // /v1/health in the open section; only a compiler error stopped that
+    // shipping.
+    const out = await handleRest(
+      { method: "GET", path: "/v1/accounts", headers: {}, body: undefined },
+      { ...authed, accounts: async () => ({ platforms: [] }) } as never,
+    );
+    expect(out.status).toBe(401);
+  });
+
+  it("refuses a key without the accounts scope", async () => {
+    const out = await handleRest(
+      {
+        method: "GET",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: undefined,
+      },
+      {
+        openApiSpec: {},
+        resolveTenant: async () => ({ tenantId: "t1", permissions: ["crawl"] }),
+        accounts: async () => ({ platforms: [] }),
+      } as never,
+    );
+    expect(out.status).toBe(403);
+  });
+
+  it("returns the pool for a scoped key", async () => {
+    const out = await handleRest(
+      {
+        method: "GET",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: undefined,
+      },
+      {
+        openApiSpec: {},
+        resolveTenant: async () => ({ tenantId: "t1", permissions: ["accounts"] }),
+        accounts: async () => ({ platforms: [], authenticatedCaptureAvailable: false }),
+      } as never,
+    );
+    expect(out.status).toBe(200);
+    expect((out.json as { authenticatedCaptureAvailable: boolean }).authenticatedCaptureAvailable).toBe(false);
+  });
+
+  it("answers 503 rather than pretending the pool is empty when it is unwired", async () => {
+    // An empty pool and an absent registry are different facts, and a caller
+    // deciding whether to prompt for a login must not confuse them.
+    const out = await handleRest(
+      {
+        method: "GET",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: undefined,
+      },
+      { openApiSpec: {}, resolveTenant: async () => ({ tenantId: "t1" }) } as never,
+    );
+    expect(out.status).toBe(503);
+  });
+});
+
+describe("POST /v1/accounts (enroll from a caller-supplied session)", () => {
+  const scoped = {
+    openApiSpec: {},
+    resolveTenant: async () => ({ tenantId: "t1", permissions: ["accounts"] }),
+  };
+  const goodBody = {
+    platform: "instagram",
+    label: "connected-1",
+    storageState: { cookies: [{ name: "sessionid", value: "SECRET_SESSION" }], origins: [] },
+    proxy: "http://user:pass@exit.example:8000",
+  };
+
+  it("enrolls and NEVER echoes the session back", async () => {
+    let captured: unknown;
+    const out = await handleRest(
+      { method: "POST", path: "/v1/accounts", headers: { authorization: "Bearer k" }, body: goodBody },
+      { ...scoped, enrollAccount: async (i: unknown) => { captured = i; } } as never,
+    );
+    expect(out.status).toBe(200);
+    // The enroll happened with the real session...
+    expect((captured as { storageState: { cookies: unknown[] } }).storageState.cookies).toHaveLength(1);
+    // ...but the RESPONSE carries only what was enrolled, never the credential.
+    const serialized = JSON.stringify(out.json);
+    expect(serialized).not.toContain("SECRET_SESSION");
+    expect(serialized).not.toContain("sessionid");
+    expect(out.json).toEqual({ enrolled: { platform: "instagram", label: "connected-1" } });
+  });
+
+  it("refuses a key without the accounts scope", async () => {
+    const out = await handleRest(
+      { method: "POST", path: "/v1/accounts", headers: { authorization: "Bearer k" }, body: goodBody },
+      {
+        openApiSpec: {},
+        resolveTenant: async () => ({ tenantId: "t1", permissions: ["crawl"] }),
+        enrollAccount: async () => {},
+      } as never,
+    );
+    expect(out.status).toBe(403);
+  });
+
+  it("rejects a body with no valid storageState", async () => {
+    const out = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { platform: "instagram", label: "x", storageState: { cookies: "not-an-array" } },
+      },
+      { ...scoped, enrollAccount: async () => {} } as never,
+    );
+    expect(out.status).toBe(400);
+  });
+
+  it("requires platform and label", async () => {
+    const out = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { storageState: { cookies: [], origins: [] } },
+      },
+      { ...scoped, enrollAccount: async () => {} } as never,
+    );
+    expect(out.status).toBe(400);
+  });
+
+  it("answers 503 when no registry is wired", async () => {
+    const out = await handleRest(
+      { method: "POST", path: "/v1/accounts", headers: { authorization: "Bearer k" }, body: goodBody },
+      scoped as never,
+    );
+    expect(out.status).toBe(503);
+  });
+});
+
+describe("DELETE /v1/accounts", () => {
+  const scoped = {
+    openApiSpec: {},
+    resolveTenant: async () => ({ tenantId: "t1", permissions: ["accounts"] }),
+  };
+
+  it("removes an account", async () => {
+    const out = await handleRest(
+      {
+        method: "DELETE",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { platform: "instagram", label: "connected-1" },
+      },
+      { ...scoped, deleteAccount: async () => 1 } as never,
+    );
+    expect(out.status).toBe(200);
+  });
+
+  it("is 404 when the account does not exist", async () => {
+    const out = await handleRest(
+      {
+        method: "DELETE",
+        path: "/v1/accounts",
+        headers: { authorization: "Bearer k" },
+        body: { platform: "instagram", label: "gone" },
+      },
+      { ...scoped, deleteAccount: async () => 0 } as never,
+    );
+    expect(out.status).toBe(404);
   });
 });

@@ -7,6 +7,8 @@ import {
   findUserObject,
   extractEmbeddedUser,
   instagramProvider,
+  extractMetaCounts,
+  parseCompactCount,
 } from "./instagram.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 import type { PlatformContext } from "../types.js";
@@ -243,5 +245,93 @@ describe("instagramProvider", () => {
     expect(browserRenderHtml).toHaveBeenCalledTimes(1);
     expect(browserCapture).toHaveBeenCalledTimes(1);
     expect(r!.records[0]!.id).toBe("333");
+  });
+});
+
+describe("current IG web schema (2026 PolarisProfile shape)", () => {
+  // Real nesting observed on a live logged-out profile render: the user object
+  // sits 13 levels deep under the `require`/`__bbox` bootstrap and carries FLAT
+  // counts, not the legacy `edge_*: {count}` graph. Both facts previously
+  // defeated extraction (depth cutoff was 12; counts were read only off edges).
+  const modernUser = {
+    id: "528817151",
+    username: "nasa",
+    full_name: "NASA",
+    biography: "Making the seemingly impossible, possible.",
+    is_verified: true,
+    is_private: false,
+    profile_pic_url: "https://example.test/nasa.jpg",
+    follower_count: 104428239,
+    following_count: 84,
+    media_count: 4212,
+  };
+  const embedded = {
+    require: [[0, 3, [0, { __bbox: { require: [[0, 3, [1, { __bbox: { result: { data: {
+      xig_user_by_username: modernUser,
+    } } } }]]] } }]]],
+  };
+
+  it("finds the user object at depth 13", () => {
+    const found = findUserObject(embedded);
+    expect(found?.username).toBe("nasa");
+  });
+
+  it("extracts it from an application/json script blob", () => {
+    const html = `<html><body><script type="application/json">${JSON.stringify(embedded)}</script></body></html>`;
+    expect(extractEmbeddedUser(html)?.username).toBe("nasa");
+  });
+
+  it("maps flat follower/following/media counts", () => {
+    const [rec] = mapProfile(modernUser);
+    expect(rec?.fields.followerCount).toBe(104428239);
+    expect(rec?.fields.followingCount).toBe(84);
+    expect(rec?.fields.postCount).toBe(4212);
+  });
+
+  it("still prefers the legacy edge counts when present", () => {
+    const [rec] = mapProfile({
+      username: "legacy",
+      edge_followed_by: { count: 7 },
+      edge_follow: { count: 8 },
+      edge_owner_to_timeline_media: { count: 9 },
+      follower_count: 999,
+    });
+    expect(rec?.fields.followerCount).toBe(7);
+    expect(rec?.fields.followingCount).toBe(8);
+    expect(rec?.fields.postCount).toBe(9);
+  });
+});
+
+describe("meta-description counts (only source of postCount)", () => {
+  // IG sends `all_media_count: null` in the embedded JSON, so a logged-out
+  // render exposes the post count ONLY here.
+  const REAL = '<meta property="og:description" content="104M Followers, 96 Following, 4,889 Posts - See Instagram photos and videos from NASA (@nasa)">';
+
+  it("reads posts from the real og:description", () => {
+    expect(extractMetaCounts(REAL).posts).toBe(4889);
+  });
+
+  it("expands abbreviated follower counts", () => {
+    expect(extractMetaCounts(REAL).followers).toBe(104_000_000);
+    expect(extractMetaCounts(REAL).following).toBe(96);
+  });
+
+  it("falls back to the name=description variant", () => {
+    const html = '<meta content="1.2K Followers, 10 Following, 7 Posts - x" name="description">';
+    expect(extractMetaCounts(html)).toEqual({ followers: 1200, following: 10, posts: 7 });
+  });
+
+  it("returns nothing for html without a usable meta tag", () => {
+    expect(extractMetaCounts("<html><body>no meta</body></html>")).toEqual({});
+    expect(extractMetaCounts("")).toEqual({});
+  });
+
+  it("parses compact counts", () => {
+    expect(parseCompactCount("4,889")).toBe(4889);
+    expect(parseCompactCount("104M")).toBe(104_000_000);
+    expect(parseCompactCount("1.2K")).toBe(1200);
+    expect(parseCompactCount("2.5B")).toBe(2_500_000_000);
+    expect(parseCompactCount(undefined)).toBeUndefined();
+    expect(parseCompactCount("not-a-number")).toBeUndefined();
   });
 });

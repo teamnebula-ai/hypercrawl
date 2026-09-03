@@ -53,6 +53,7 @@ import {
   resolveAgentModel,
   runAgent as runAgentReal,
   runSomRungReal,
+  createClaudeCliComputerUseTransport,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
@@ -66,6 +67,25 @@ import {
   type VisionLoopResult,
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
+
+/**
+ * Vision-model transport selection. `HYPERCRAWL_VISION_PROVIDER=claude-cli`
+ * backs the Computer-Use loop with the local Claude Code CLI instead of the
+ * raw Messages API — the same auth-shape reasoning as the DOM tier's
+ * model-claude-cli.ts: this host's CLAUDE_CODE_OAUTH_TOKEN works only through
+ * the CLI, and its ANTHROPIC_API_KEY has been invalid for months. Default is
+ * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
+ * maxUsd never trips under it — maxSteps is the effective guard.
+ */
+function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
+  if (process.env.HYPERCRAWL_VISION_PROVIDER !== "claude-cli") return {};
+  return {
+    transport: createClaudeCliComputerUseTransport({
+      model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+    }),
+  };
+}
+
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools } from "./browser-tools.js";
@@ -113,6 +133,18 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /**
+   * Path-B capture seams: HyperCrawl's own hardened browser through a
+   * residential proxy. Built by the dep builders and previously kept local to
+   * them, which meant only the acquire ladder could reach a walled platform.
+   * The REST façade needs the same seams to serve a platform route, so they
+   * are exposed here rather than each surface standing up its own browser.
+   * Optional: absent when no proxy is configured, and a provider that needs
+   * one then returns null rather than firing a request the platform blocks.
+   */
+  browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
+  browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
+  browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
   /**
    * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
    * body: whether the final result still looks blocked, and which tier produced it.
@@ -539,6 +571,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: process.env.ANTHROPIC_API_KEY,
+        ...visionTransportFromEnv(),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -1303,6 +1336,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
           apiKey: process.env.ANTHROPIC_API_KEY,
+          ...visionTransportFromEnv(),
         };
         // Injected runVisionLoop (tests) takes only config; the real path opens its own
         // headful page and calls Anthropic with the computer-use beta.
