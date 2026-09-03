@@ -99,6 +99,13 @@ reads the legacy edge first and falls back to the flat field, so both shapes map
 profile fetch returned null, the provider spent about 48s retrying the dead `web_profile_info` XHR,
 and `/v1/instagram/discover` answered 500. Pinned by unit tests that reproduce the real nesting.
 
+**Post count comes from the meta description, not the JSON.** IG sends
+`all_media_count: null` in the embedded blob, so a logged-out render exposes the post count only in
+`<meta property="og:description">` ("104M Followers, 96 Following, 4,889 Posts"). The provider now
+returns the rendered HTML alongside the user object and backfills any count the JSON omitted from
+that tag. It fills only what is MISSING: the meta figures are abbreviated ("104M") and so must never
+displace the exact values the JSON carries.
+
 **Pagination** rides a third seam, `ctx.browserCaptureAll(url, marker, maxPages)`, which keeps scrolling
 and returns every matching XHR body rather than the first. TikTok and X use it to collect several
 `item_list` / `UserTweets` pages, map each, dedupe by record id, and honor the caller's limit; a
@@ -361,6 +368,42 @@ plainly has some.
 
 A saved session still meets the target's bot detection on use. That is what the stealth and
 proxy layers are for; this only gets a real session in.
+
+## Embedding in a host application's database
+
+Every HyperCrawl table lives in a Postgres schema named `hypercrawl`, not in `public`. Point
+`DATABASE_URL` at a database you already run, and HyperCrawl keeps its nine tables to itself.
+
+EngageMate is the first consumer to do this. It runs HyperCrawl as part of the application rather
+than as a service on the far side of the network, so both share one Neon database.
+
+The schema is load-bearing, not tidiness. HyperCrawl names four of its tables `users`, `sessions`,
+`api_keys` and `tenants`, which any host application is likely to have taken. Migrations 0000
+through 0003 create tables with `CREATE TABLE IF NOT EXISTS`, so a collision raises no error. The
+migration would skip the create, and HyperCrawl would then read and write the host's table. You
+would find out from corrupted data, not from a failed deploy.
+
+Two changes protect that boundary:
+
+**Migration 0004 moves tables only in databases HyperCrawl owns.** It checks for
+`public.registry_entries` and `public.capability_memory`, two names no host application shares,
+and moves the nine tables only when it finds both. In a host database the check fails and the
+migration leaves `public` alone. It uses `ALTER TABLE ... SET SCHEMA`, which carries rows, indexes,
+constraints and policies across, so hypercrawl-prod keeps its data.
+
+**The RLS bootstrap grants against `hypercrawl`.** These grants used to target `public`, which was
+safe while HyperCrawl owned its database. Inside a host database, `GRANT ... ON ALL TABLES IN
+SCHEMA public` would give `hypercrawl_service` and `hypercrawl_app` full read and write on every
+table the host owns, and the `ALTER DEFAULT PRIVILEGES` beside it would extend that to every table
+the host creates later. Keep these statements schema-qualified when you edit them.
+
+Order matters, as before:
+
+```bash
+export DATABASE_URL='postgresql://.../host_db'
+npm run db:migrate        # creates the schema and the tables inside it
+npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
+```
 
 ## Deploy to GCP
 

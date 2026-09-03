@@ -335,6 +335,76 @@ export function extractEmbeddedUser(html: string): Record<string, unknown> | nul
   return null;
 }
 
+/**
+ * Parse IG's meta description, e.g.
+ * `104M Followers, 96 Following, 4,889 Posts - See Instagram photos and ...`.
+ *
+ * This is the ONLY place a profile's post count appears in a logged-out render:
+ * the embedded JSON carries `all_media_count: null`. Follower/following counts
+ * here are ABBREVIATED ("104M"), so they are lossy and must never displace the
+ * exact values from the JSON -- they are used only to fill a gap.
+ */
+export function extractMetaCounts(html: string): {
+  followers?: number;
+  following?: number;
+  posts?: number;
+} {
+  if (typeof html !== "string" || html.length === 0) return {};
+  const metas = html.match(/<meta[^>]+>/gi) ?? [];
+  for (const tag of metas) {
+    if (!/og:description|name=["']description["']/i.test(tag)) continue;
+    const content = tag.match(/content=["']([^"']*)["']/i)?.[1];
+    if (!content) continue;
+    const out: { followers?: number; following?: number; posts?: number } = {};
+    const followers = content.match(/([\d.,]+[KMB]?)\s+Followers/i)?.[1];
+    const following = content.match(/([\d.,]+[KMB]?)\s+Following/i)?.[1];
+    const posts = content.match(/([\d.,]+[KMB]?)\s+Posts/i)?.[1];
+    const f = parseCompactCount(followers);
+    const g = parseCompactCount(following);
+    const p = parseCompactCount(posts);
+    if (f !== undefined) out.followers = f;
+    if (g !== undefined) out.following = g;
+    if (p !== undefined) out.posts = p;
+    if (Object.keys(out).length > 0) return out;
+  }
+  return {};
+}
+
+/** `"4,889"` -> 4889, `"104M"` -> 104000000, `"1.2K"` -> 1200. */
+export function parseCompactCount(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const m = raw.trim().match(/^([\d.,]+)([KMB])?$/i);
+  if (!m) return undefined;
+  const digits = m[1]!.replace(/,/g, "");
+  const n = Number(digits);
+  if (!Number.isFinite(n)) return undefined;
+  const mult = { k: 1e3, m: 1e6, b: 1e9 }[(m[2] ?? "").toLowerCase()] ?? 1;
+  return Math.round(n * mult);
+}
+
+/**
+ * Fill counts the JSON did not carry from the page's meta description. Only
+ * fills what is MISSING: the JSON values are exact, the meta ones abbreviated.
+ */
+function backfillFromMeta(records: PlatformRecord[], html: string | undefined): PlatformRecord[] {
+  if (records.length === 0 || !html) return records;
+  const meta = extractMetaCounts(html);
+  if (meta.posts === undefined && meta.followers === undefined && meta.following === undefined) {
+    return records;
+  }
+  return records.map((rec) => {
+    const fields = { ...rec.fields } as Record<string, unknown>;
+    if (fields.postCount === undefined && meta.posts !== undefined) fields.postCount = meta.posts;
+    if (fields.followerCount === undefined && meta.followers !== undefined) {
+      fields.followerCount = meta.followers;
+    }
+    if (fields.followingCount === undefined && meta.following !== undefined) {
+      fields.followingCount = meta.following;
+    }
+    return { ...rec, fields };
+  });
+}
+
 function hostOf(url: string): string | null {
   try {
     return new URL(url).hostname.toLowerCase();
@@ -373,10 +443,11 @@ export const instagramProvider: PlatformProvider = {
     const profileUrl = `${WEB}/${username}/`;
 
     // Resolve a `user` object via B1 (embedded HTML, robust) then B2 (XHR).
-    const user = await resolveUser(profileUrl, ctx);
-    if (user) {
+    const resolved = await resolveUser(profileUrl, ctx);
+    if (resolved) {
+      const { user, html } = resolved;
       if (req.capability === "profile") {
-        const records = mapProfile(user);
+        const records = backfillFromMeta(mapProfile(user), html);
         if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
       }
       if (req.capability === "posts") {
@@ -388,22 +459,27 @@ export const instagramProvider: PlatformProvider = {
   },
 };
 
-/** Try embedded-HTML first, then XHR interception; null if neither yields a user. */
+/**
+ * Try embedded-HTML first, then XHR interception; null if neither yields a user.
+ * Returns the rendered HTML alongside the user when B1 produced it, because the
+ * post count lives ONLY in the page's meta description (IG sends
+ * `all_media_count: null` in the JSON), so the caller needs both to fill it in.
+ */
 async function resolveUser(
   profileUrl: string,
   ctx: PlatformContext,
-): Promise<Record<string, unknown> | null> {
+): Promise<{ user: Record<string, unknown>; html?: string } | null> {
   if (ctx.browserRenderHtml) {
     const html = await ctx.browserRenderHtml(profileUrl);
     if (html) {
       const user = extractEmbeddedUser(html);
-      if (user) return user;
+      if (user) return { user, html };
     }
   }
   if (ctx.browserCapture) {
     const json = await ctx.browserCapture(profileUrl, "/web_profile_info/");
     const user = json ? findUserObject(json) : null;
-    if (user) return user;
+    if (user) return { user };
   }
   return null;
 }

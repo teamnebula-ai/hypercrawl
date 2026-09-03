@@ -7,6 +7,8 @@ import {
   findUserObject,
   extractEmbeddedUser,
   instagramProvider,
+  extractMetaCounts,
+  parseCompactCount,
 } from "./instagram.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 import type { PlatformContext } from "../types.js";
@@ -297,5 +299,39 @@ describe("current IG web schema (2026 PolarisProfile shape)", () => {
     expect(rec?.fields.followerCount).toBe(7);
     expect(rec?.fields.followingCount).toBe(8);
     expect(rec?.fields.postCount).toBe(9);
+  });
+});
+
+describe("meta-description counts (only source of postCount)", () => {
+  // IG sends `all_media_count: null` in the embedded JSON, so a logged-out
+  // render exposes the post count ONLY here.
+  const REAL = '<meta property="og:description" content="104M Followers, 96 Following, 4,889 Posts - See Instagram photos and videos from NASA (@nasa)">';
+
+  it("reads posts from the real og:description", () => {
+    expect(extractMetaCounts(REAL).posts).toBe(4889);
+  });
+
+  it("expands abbreviated follower counts", () => {
+    expect(extractMetaCounts(REAL).followers).toBe(104_000_000);
+    expect(extractMetaCounts(REAL).following).toBe(96);
+  });
+
+  it("falls back to the name=description variant", () => {
+    const html = '<meta content="1.2K Followers, 10 Following, 7 Posts - x" name="description">';
+    expect(extractMetaCounts(html)).toEqual({ followers: 1200, following: 10, posts: 7 });
+  });
+
+  it("returns nothing for html without a usable meta tag", () => {
+    expect(extractMetaCounts("<html><body>no meta</body></html>")).toEqual({});
+    expect(extractMetaCounts("")).toEqual({});
+  });
+
+  it("parses compact counts", () => {
+    expect(parseCompactCount("4,889")).toBe(4889);
+    expect(parseCompactCount("104M")).toBe(104_000_000);
+    expect(parseCompactCount("1.2K")).toBe(1200);
+    expect(parseCompactCount("2.5B")).toBe(2_500_000_000);
+    expect(parseCompactCount(undefined)).toBeUndefined();
+    expect(parseCompactCount("not-a-number")).toBeUndefined();
   });
 });

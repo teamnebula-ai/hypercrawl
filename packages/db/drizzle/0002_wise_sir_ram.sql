@@ -1,4 +1,4 @@
-CREATE TABLE "crawl_snapshots" (
+CREATE TABLE "hypercrawl"."crawl_snapshots" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"tenant_id" text NOT NULL,
 	"stream_key" text NOT NULL,
@@ -11,6 +11,6 @@ CREATE TABLE "crawl_snapshots" (
 	CONSTRAINT "uq_crawl_snapshots_tenant_stream" UNIQUE("tenant_id","stream_key")
 );
 --> statement-breakpoint
-ALTER TABLE "crawl_snapshots" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
-ALTER TABLE "crawl_snapshots" ADD CONSTRAINT "crawl_snapshots_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE POLICY "hc_crawl_snapshots" ON "crawl_snapshots" AS PERMISSIVE FOR ALL TO "hypercrawl_app" USING (tenant_id = current_tenant_id()) WITH CHECK (tenant_id = current_tenant_id());
+ALTER TABLE "hypercrawl"."crawl_snapshots" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "hypercrawl"."crawl_snapshots" ADD CONSTRAINT "crawl_snapshots_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "hypercrawl"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE POLICY "hc_crawl_snapshots" ON "hypercrawl"."crawl_snapshots" AS PERMISSIVE FOR ALL TO "hypercrawl_app" USING (tenant_id = current_tenant_id()) WITH CHECK (tenant_id = current_tenant_id());
