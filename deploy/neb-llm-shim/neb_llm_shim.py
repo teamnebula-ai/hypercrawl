@@ -16,8 +16,23 @@ WHY THIS EXISTS
     port.
 
 SHAPE
-    POST /llm/generate   {system, prompt, model?, maxTokens} -> {text, via}
-    GET  /health         -> {status, primary_ok, fallback_present}
+    POST /llm/generate   {system, prompt, model?, maxTokens, imageB64?} -> {text, via}
+    GET  /health         -> {status, primary, fallback, next}
+
+    CHAINING (the point of this design): when NEB_LLM_NEXT_URL is set and both
+    local legs fail, the request is FORWARDED verbatim to the next shim in the
+    chain, and `via` comes back prefixed "next:" plus whatever leg served it
+    downstream. The chain lives HERE, once — every consumer that POSTs to one
+    URL inherits the whole ladder, instead of each client rebuilding failover.
+    A forwarded request carries `x-neb-llm-forwarded: 1`, and a shim that
+    receives that header never forwards again — one hop max, so a misconfigured
+    NEXT_URL cannot create a cycle.
+
+    `imageB64` (optional, base64 PNG, <= ~8MB decoded) makes this a VISION call:
+    the image is written to a fresh temp dir and the Claude leg reads it via the
+    CLI's Read tool, scoped to that one directory. The Hermes/Codex primary is
+    text-only, so an image request SKIPS it and goes straight to Claude — `via`
+    still reports honestly which leg served.
 
     `via` is additive: HyperCrawl reads only `.text`, but without it a silent
     failover is invisible until the fallback ALSO breaks -- which is exactly how
@@ -32,12 +47,15 @@ SCOPE -- read this before pointing bulk work at it
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
 import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -51,6 +69,9 @@ HERMES_PY = os.environ.get("NEB_LLM_HERMES_PY", "")
 HERMES_MODEL = os.environ.get("NEB_LLM_HERMES_MODEL", "")
 CLAUDE_BIN = os.environ.get("NEB_LLM_CLAUDE_BIN", shutil.which("claude") or "")
 CLAUDE_MODEL = os.environ.get("NEB_LLM_CLAUDE_MODEL", "claude-sonnet-5")
+
+NEXT_URL = os.environ.get("NEB_LLM_NEXT_URL", "").rstrip("/")
+NEXT_TOKEN = os.environ.get("NEB_LLM_NEXT_TOKEN", "")
 
 TIMEOUT_S = int(os.environ.get("NEB_LLM_TIMEOUT_S", "120"))
 # One Codex OAuth session serialises upstream; unbounded threads would just
@@ -68,9 +89,12 @@ class UpstreamError(RuntimeError):
     pass
 
 
-def _run(argv: list[str], timeout: int) -> str:
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def _run(argv: list[str], timeout: int, cwd: str | None = None) -> str:
     proc = subprocess.run(
-        argv, capture_output=True, text=True, timeout=timeout,
+        argv, capture_output=True, text=True, timeout=timeout, cwd=cwd,
         # Never inherit this process's stdin: a CLI that decides to prompt would
         # otherwise hang until the timeout instead of failing immediately.
         stdin=subprocess.DEVNULL,
@@ -102,7 +126,12 @@ def _compose(system: str, prompt: str) -> str:
     return f"[SYSTEM INSTRUCTIONS]\n{system}\n\n[CONVERSATION]\n{prompt}"
 
 
-def call_hermes(system: str, prompt: str, model: str | None) -> str:
+def call_hermes(system: str, prompt: str, model: str | None, image_path: str | None = None) -> str:
+    if image_path:
+        # Hermes -z is text-only. Raising (rather than silently dropping the
+        # image) routes vision calls to the Claude leg while keeping `via`
+        # honest about which backend actually served.
+        raise UpstreamError("primary is text-only; image requests go to the Claude leg")
     if not HERMES_PY:
         raise UpstreamError("NEB_LLM_HERMES_PY unset")
     argv = [HERMES_PY, "-m", "hermes_cli.main", "-z", _compose(system, prompt), "--cli"]
@@ -112,7 +141,7 @@ def call_hermes(system: str, prompt: str, model: str | None) -> str:
     return _run(argv, TIMEOUT_S)
 
 
-def call_claude(system: str, prompt: str) -> str:
+def call_claude(system: str, prompt: str, image_path: str | None = None) -> str:
     """Claude has a real system channel, so use it rather than _compose().
 
     Passing the system text as --system-prompt keeps the role boundary the model
@@ -126,7 +155,39 @@ def call_claude(system: str, prompt: str) -> str:
     system = (system or "").strip()
     if system:
         argv += ["--system-prompt", system]
-    return _run(argv, TIMEOUT_S)
+    cwd = None
+    if image_path:
+        # cwd pinned to the image's own temp dir + an explicit Read allowlist:
+        # the model can read exactly that one screenshot and nothing else.
+        argv += ["--allowed-tools", "Read"]
+        cwd = os.path.dirname(image_path)
+    return _run(argv, TIMEOUT_S, cwd=cwd)
+
+
+def call_next(body: dict) -> tuple[str, str]:
+    """Forward the request to the next shim; returns (text, downstream_via)."""
+    if not NEXT_URL:
+        raise UpstreamError("no next shim configured")
+    import urllib.request
+    req = urllib.request.Request(
+        f"{NEXT_URL}/llm/generate",
+        data=json.dumps(body).encode(),
+        headers={
+            "content-type": "application/json",
+            "x-neb-llm-forwarded": "1",
+            **({"authorization": f"Bearer {NEXT_TOKEN}"} if NEXT_TOKEN else {}),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as res:
+            payload = json.loads(res.read().decode())
+    except Exception as e:  # URLError, timeout, JSON — all one outcome here
+        raise UpstreamError(f"next shim: {e}") from e
+    text = payload.get("text")
+    if not isinstance(text, str) or not text:
+        raise UpstreamError(f"next shim: no text ({str(payload)[:200]})")
+    return text, str(payload.get("via") or "unknown")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -163,6 +224,7 @@ class Handler(BaseHTTPRequestHandler):
             "status": "ok",
             "primary": "hermes-codex" if HERMES_PY else "unconfigured",
             "fallback": "claude" if CLAUDE_BIN else "absent",
+            "next": NEXT_URL or "none",
         })
 
     def do_POST(self) -> None:  # noqa: N802
@@ -182,30 +244,66 @@ class Handler(BaseHTTPRequestHandler):
         system = str(body.get("system") or "")
         prompt = str(body.get("prompt") or "")
         model = body.get("model") or None
+        image_b64 = body.get("imageB64") or None
         if not prompt:
             self._json(400, {"error": "prompt required"})
             return
         if len(system) + len(prompt) > MAX_PROMPT_CHARS:
             self._json(413, {"error": "prompt too large"})
             return
+        image_bytes: bytes | None = None
+        if image_b64 is not None:
+            try:
+                image_bytes = base64.b64decode(str(image_b64), validate=True)
+            except (binascii.Error, ValueError):
+                self._json(400, {"error": "imageB64 is not valid base64"})
+                return
+            if len(image_bytes) > MAX_IMAGE_BYTES:
+                self._json(413, {"error": "image too large"})
+                return
 
         acquired = _slots.acquire(timeout=TIMEOUT_S)
         if not acquired:
             self._json(503, {"error": "busy"})
             return
+        image_dir: str | None = None
+        image_path: str | None = None
         try:
+            if image_bytes is not None:
+                image_dir = tempfile.mkdtemp(prefix="neb-llm-img-")
+                image_path = os.path.join(image_dir, "screenshot.png")
+                with open(image_path, "wb") as f:
+                    f.write(image_bytes)
             try:
-                text = call_hermes(system, prompt, model)
+                text = call_hermes(system, prompt, model, image_path)
                 self._json(200, {"text": text, "via": "hermes-codex"})
                 return
             except Exception as primary_err:
-                LOG.warning("primary (hermes/codex) failed: %s", primary_err)
+                if image_path is None:
+                    LOG.warning("primary (hermes/codex) failed: %s", primary_err)
                 try:
-                    text = call_claude(system, prompt)
-                    LOG.warning("served via FALLBACK (claude)")
+                    text = call_claude(system, prompt, image_path)
+                    if image_path is None:
+                        LOG.warning("served via FALLBACK (claude)")
                     self._json(200, {"text": text, "via": "claude-fallback"})
                     return
                 except Exception as fb_err:
+                    # Both LOCAL legs down. Forward down the chain if there is
+                    # one and this request has not already been forwarded (one
+                    # hop max — see header note in the module docstring).
+                    if NEXT_URL and not self.headers.get("x-neb-llm-forwarded"):
+                        try:
+                            text, downstream_via = call_next(body)
+                            LOG.warning("served via NEXT shim (%s)", downstream_via)
+                            self._json(200, {"text": text, "via": f"next:{downstream_via}"})
+                            return
+                        except Exception as next_err:
+                            LOG.error(
+                                "all legs failed; primary=%s fallback=%s next=%s",
+                                primary_err, fb_err, next_err,
+                            )
+                            self._json(502, {"error": f"primary failed: {primary_err}"})
+                            return
                     # Report the PRIMARY error: both-down is the realistic
                     # misconfiguration and the primary names the backend the
                     # operator actually intended to use.
@@ -214,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(502, {"error": f"primary failed: {primary_err}"})
                     return
         finally:
+            if image_dir:
+                shutil.rmtree(image_dir, ignore_errors=True)
             _slots.release()
 
 
