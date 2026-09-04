@@ -582,6 +582,17 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
+### CI
+
+`.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
+`main`. Until it was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
+and the suite's state depended on whoever last ran it locally.
+
+It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
+127; on Node 26 (ABI 147) the `importLegacy` test in `packages/registry` fails with a module-version
+mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
+newer Node than the prebuild, not looking at a bug.
+
 `HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
 request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
 public bind cannot open the surface. That enforcement lives in `withFirebaseAuth`
