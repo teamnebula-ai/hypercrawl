@@ -20,6 +20,7 @@ vi.mock("firebase-admin", () => ({
 
 interface FakeReq {
   headers: Record<string, string | undefined>;
+  socket: { remoteAddress?: string };
 }
 
 interface FakeRes {
@@ -31,8 +32,11 @@ interface FakeRes {
   end(chunk?: string): void;
 }
 
-function makeReq(authorization?: string): FakeReq {
-  return { headers: authorization === undefined ? {} : { authorization } };
+function makeReq(authorization?: string, remoteAddress = "127.0.0.1"): FakeReq {
+  return {
+    headers: authorization === undefined ? {} : { authorization },
+    socket: { remoteAddress },
+  };
 }
 
 function makeRes(): FakeRes {
@@ -153,5 +157,77 @@ describe("firebaseVerifier (firebase-admin ESM interop)", () => {
     const verify = firebaseVerifier("hypercrawl-neb");
     await verify("tok-def");
     expect(initializeApp).not.toHaveBeenCalled();
+  });
+});
+
+describe("withFirebaseAuth: the disabled bypass is loopback-only", () => {
+  // HYPERCRAWL_AUTH_DISABLED=1 is documented as local dev only (README) and
+  // index.ts calls it "loopback/local dev", but nothing enforced it. It is set
+  // on the hypercrawl Cloud Run service with ingress: all, where a single IAM
+  // edit would have exposed an unauthenticated API holding DATABASE_URL and
+  // SESSION_ENC_KEY. REVIEW.md tracked it as a deferred finding.
+  const verify: TokenVerifier = async () => ({ uid: "never" });
+
+  it("serves a loopback peer unguarded", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify, disabled: true }, async () => {
+      ran = true;
+    });
+
+    const res = makeRes();
+    await gated(makeReq(undefined, "127.0.0.1") as never, res as never, null);
+
+    expect(ran).toBe(true);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("serves an IPv6 loopback peer unguarded", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify, disabled: true }, async () => {
+      ran = true;
+    });
+
+    await gated(makeReq(undefined, "::1") as never, makeRes() as never, null);
+
+    expect(ran).toBe(true);
+  });
+
+  it("serves a v4-mapped loopback peer unguarded", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify, disabled: true }, async () => {
+      ran = true;
+    });
+
+    await gated(makeReq(undefined, "::ffff:127.0.0.1") as never, makeRes() as never, null);
+
+    expect(ran).toBe(true);
+  });
+
+  it("refuses a remote peer even though auth is disabled", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify, disabled: true }, async () => {
+      ran = true;
+    });
+
+    const res = makeRes();
+    await gated(makeReq(undefined, "203.0.113.9") as never, res as never, null);
+
+    expect(ran).toBe(false);
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("fails closed when the peer address is unreadable", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify, disabled: true }, async () => {
+      ran = true;
+    });
+
+    // Built directly: makeReq's default would supply a loopback address.
+    const req = { headers: {}, socket: {} };
+    const res = makeRes();
+    await gated(req as never, res as never, null);
+
+    expect(ran).toBe(false);
+    expect(res.statusCode).toBe(401);
   });
 });
