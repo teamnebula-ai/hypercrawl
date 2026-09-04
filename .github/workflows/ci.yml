@@ -40,5 +40,12 @@ jobs:
       - name: Typecheck
         run: npx tsc -p tsconfig.json
 
+      # Chromium cannot use its sandbox on a GitHub runner and dies with
+      # signal 6 without this. backend/puppeteer.ts feeds process.env through
+      # serverBrowserArgs, which turns this into --no-sandbox and
+      # --disable-dev-shm-usage. The Cloud Run deployment sets it for the same
+      # reason.
       - name: Test
         run: npx vitest run
+        env:
+          HYPERCRAWL_BROWSER_NOSANDBOX: "1"
