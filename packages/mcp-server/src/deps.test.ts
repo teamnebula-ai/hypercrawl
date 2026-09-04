@@ -35,27 +35,39 @@ describe("buildServerDeps", () => {
     expect(typeof deps.generate).toBe("function");
   });
 
-  it("honors injected overrides (registry / tenantId / fetchHtml / generate / getCookies / runAgent)", () => {
+  it("honors injected overrides (registry / tenantId / fetchHtml / generate / auth / runAgent)", () => {
     const registry = new Registry();
     const fetchHtml = async () => "<html></html>";
     const generate = async () => ({}) as never;
     const getCookies = async () => [];
+    const resolveStorageState = async () => ({ cookies: [], origins: [] });
     const runAgent = async () => ({}) as never;
     const deps = buildServerDeps(
       {},
-      { version: "9.9.9", registry, tenantId: "injected", fetchHtml, generate, getCookies, runAgent },
+      {
+        version: "9.9.9",
+        registry,
+        tenantId: "injected",
+        fetchHtml,
+        generate,
+        getCookies,
+        resolveStorageState,
+        runAgent,
+      },
     );
     expect(deps.registry).toBe(registry);
     expect(deps.tenantId).toBe("injected");
     expect(deps.fetchHtml).toBe(fetchHtml);
     expect(deps.generate).toBe(generate);
     expect(deps.getCookies).toBe(getCookies);
+    expect(deps.resolveStorageState).toBe(resolveStorageState);
     expect(deps.runAgent).toBe(runAgent);
   });
 
   it("omits optional deps that were not provided", () => {
     const deps = buildServerDeps({}, { version: "1.0.0" });
     expect("getCookies" in deps).toBe(false);
+    expect("resolveStorageState" in deps).toBe(false);
     expect("runAgent" in deps).toBe(false);
   });
 });

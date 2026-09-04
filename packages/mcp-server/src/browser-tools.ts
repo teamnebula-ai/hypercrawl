@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
+import type { StorageState } from "@hypercrawl/core";
 import type { BrowserSessionStore } from "./browser-sessions.js";
 
 type TextResult = { content: Array<{ type: "text"; text: string }> };
@@ -15,7 +16,11 @@ const text = (t: string): TextResult => ({ content: [{ type: "text" as const, te
  * a multi-step interaction look successful while every step landed on a
  * different blank page.
  */
-export function registerBrowserTools(server: McpServer, store: BrowserSessionStore): void {
+export function registerBrowserTools(
+  server: McpServer,
+  store: BrowserSessionStore,
+  resolveStorageState?: (url: string) => Promise<StorageState | undefined>,
+): void {
   const sessionId = z.string().describe("Session id from hypercrawl_browser_open.");
 
   /** Resolve a session, or return the loud not-found payload. */
@@ -40,7 +45,8 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
         "Open a persistent browser session and return its sessionId. Every other " +
         "hypercrawl_browser_* tool takes that id, so a multi-step interaction " +
         "(click, type, submit) acts on ONE page. Sessions are capped " +
-        "(HYPERCRAWL_MAX_SESSIONS, default 4) and idle-swept — close yours when done.",
+        "(HYPERCRAWL_MAX_SESSIONS, default 4) and idle-swept — close yours when done. " +
+        "When url matches a stored authenticated session, the new browser starts signed in.",
       inputSchema: {
         url: z.string().url().optional().describe("Navigate here immediately after opening."),
         headless: z.boolean().optional(),
@@ -49,7 +55,12 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
     },
     async ({ url, headless, proxy }) => {
       try {
-        const id = await store.open({ headless, proxy });
+        const storageState = url ? await resolveStorageState?.(url) : undefined;
+        const id = await store.open({
+          headless,
+          proxy,
+          ...(storageState !== undefined ? { storageState } : {}),
+        });
         if (url) await store.get(id)?.driver.navigate({ url });
         return text(JSON.stringify({ sessionId: id, url: url ?? null }, null, 2));
       } catch (err) {

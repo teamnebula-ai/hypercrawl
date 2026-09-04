@@ -399,6 +399,12 @@ Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 
 agent can read a page, click into it, fill a form, and submit — each step landing on the
 same tab. `hypercrawl_browser_open` returns a `sessionId` every other tool takes.
 
+When `hypercrawl_browser_open` receives a URL, `hypercrawl serve` looks up the URL's host
+in the encrypted authenticated-session store and seeds the new browser context with that
+state. `hypercrawl_agent` uses the same lookup for DOM and vision runs. Capture the login
+with `hypercrawl_auth_save` or `hypercrawl auth save <domain>` first; a missing session
+keeps the browser anonymous.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently

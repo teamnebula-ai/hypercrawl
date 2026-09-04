@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
+import { fetchRenderedHtml, extractPageData, type FetchOptions, type StorageState } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
@@ -345,6 +345,21 @@ async function main(): Promise<void> {
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
+      const resolveStorageState = async (u: string): Promise<StorageState | undefined> => {
+        let domain: string;
+        try {
+          domain = new URL(u).hostname.replace(/^www\./, "");
+        } catch {
+          return undefined;
+        }
+        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
+        return (await resolveAuthedSession({
+          domain,
+          tenantId,
+          hasDb: Boolean(process.env.DATABASE_URL),
+          gcpProject,
+        })).storageState;
+      };
       const fetchHtml = async (
         u: string,
         // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
@@ -352,23 +367,7 @@ async function main(): Promise<void> {
         // headful straight into fetchRenderedHtml instead of silently dropping them.
         fopts?: FetchOptions,
       ): Promise<string> => {
-        let domain: string;
-        try {
-          domain = new URL(u).hostname.replace(/^www\./, "");
-        } catch {
-          return fetchRenderedHtml(u, fopts);
-        }
-        // Unified authed-session resolution: DB-first (the encrypted per-tenant store
-        // that hypercrawl_auth_save writes), then the legacy GCP Secret Manager source,
-        // then unauthed. Tenant follows per-request tenancy so the lookup matches the
-        // tenant every other handler runs under (deps.tenantId's resolution).
-        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
-        const { storageState } = await resolveAuthedSession({
-          domain,
-          tenantId,
-          hasDb: Boolean(process.env.DATABASE_URL),
-          gcpProject,
-        });
+        const storageState = await resolveStorageState(u);
         return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
       // Shared base wiring (registry + generate gated on the key) comes from
@@ -386,6 +385,7 @@ async function main(): Promise<void> {
         // depends on mcp-server, so the import would be a cycle).
         authSave: (domain: string) => authSave(process.env, domain),
         authList: () => authList(process.env),
+        resolveStorageState,
         accountSave: (input) => accountSave(process.env, input),
         accountList: () => accountList(process.env),
         accountVerify: (input) =>

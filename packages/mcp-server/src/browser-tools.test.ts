@@ -68,6 +68,25 @@ describe("registerBrowserTools", () => {
     expect(JSON.parse(textOf(res as never)).sessionId).toBeTypeOf("string");
   });
 
+  it("opens a URL with its stored authenticated session", async () => {
+    const s = fakeServer();
+    const open = vi.fn(async () => ({
+      drivable: { page: {} as never, close: async () => {} },
+      driver: { currentUrl: () => "https://www.linkedin.com/developers/apps" } as never,
+    }));
+    const store = new BrowserSessionStore({ open });
+    const storageState = { cookies: [{ name: "li_at", value: "session" }], origins: [] };
+    const resolveStorageState = vi.fn(async () => storageState);
+
+    registerBrowserTools(s as never, store, resolveStorageState);
+    await s.call("hypercrawl_browser_open", {
+      url: "https://www.linkedin.com/developers/apps",
+    });
+
+    expect(resolveStorageState).toHaveBeenCalledWith("https://www.linkedin.com/developers/apps");
+    expect(open).toHaveBeenCalledWith({ storageState });
+  });
+
   it("a primitive on an unknown session fails loudly, not silently", async () => {
     const s = fakeServer();
     registerBrowserTools(s as never, storeWithFakeDriver().store);

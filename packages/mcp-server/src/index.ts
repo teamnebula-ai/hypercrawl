@@ -18,6 +18,7 @@ import {
   type CapturedRequest,
   type RungResult,
   type RemainingBudget,
+  type StorageState,
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
@@ -239,6 +240,8 @@ export interface ServerDeps {
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /** Resolve a stored authenticated browser state for a URL. */
+  resolveStorageState?: (url: string) => Promise<StorageState | undefined>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
    * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
@@ -790,7 +793,7 @@ export function createServer(deps: ServerDeps): McpServer {
     open: openBrowserSession,
     maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
   });
-  registerBrowserTools(server, browserSessions);
+  registerBrowserTools(server, browserSessions, deps.resolveStorageState);
 
   const AUTH_UNWIRED =
     "auth is not wired on this server. The session store lives in the CLI, so this tool " +
@@ -1352,7 +1355,8 @@ export function createServer(deps: ServerDeps): McpServer {
         "read_page/click/type/navigate tools — fast, structured, schema-constrainable; " +
         "\"vision\" uses Anthropic Computer Use (screenshot -> click-at-x/y/type/key/scroll) " +
         "for targets where DOM snapshots fail (canvas UIs, heavy obfuscation, visual-only " +
-        "controls). `schema` and `allowActions` apply to the DOM driver only.",
+        "controls). `schema` and `allowActions` apply to the DOM driver only. " +
+        "A stored authenticated session for the start URL is applied automatically.",
       inputSchema: {
         url: z.string().url(),
         goal: z.string().min(1),
@@ -1377,6 +1381,7 @@ export function createServer(deps: ServerDeps): McpServer {
       } catch {
         return { isError: true, content: [{ type: "text" as const, text: `Invalid url: ${url}` }] };
       }
+      const storageState = await deps.resolveStorageState?.(url);
 
       // --- Vision driver path (Batch 3): the Computer-Use loop. -----------------------
       // The vision loop owns its own page lifecycle + step/cost guards and has no
@@ -1396,6 +1401,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
           apiKey: process.env.ANTHROPIC_API_KEY,
+          ...(storageState !== undefined ? { storageState } : {}),
           ...visionTransportFromEnv(),
         };
         // Injected runVisionLoop (tests) takes only config; the real path opens its own
@@ -1428,6 +1434,7 @@ export function createServer(deps: ServerDeps): McpServer {
           timeoutMs: 300000,
         },
         ...(schema ? { schema } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
       };
       // Injected runAgent (tests) takes only config; the real default path also honors the
       // per-job backend/headless selection (it actually opens a browser).
