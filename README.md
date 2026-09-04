@@ -584,7 +584,17 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
 
 `HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
 request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
-public bind cannot open the surface. Runs/datasets endpoints are additive once the run-primitives work
+public bind cannot open the surface. That enforcement lives in `withFirebaseAuth`
+(`packages/cli/src/auth-gate.ts`) and is checked per request, not at bind time, so a container that must
+listen on `0.0.0.0` (Cloud Run) still starts and still refuses remote callers. A peer whose address
+cannot be read counts as remote.
+
+This sentence described the intended behaviour long before anything implemented it. Until then the flag
+served **every** caller unguarded, and it is set on the `hypercrawl` Cloud Run service in
+`teamnebula-ai` (`ingress: all`), where only a Cloud Run IAM binding limited to HyperScale's runtime
+service account stood between the internet and an unauthenticated browser API holding `DATABASE_URL`
+and `SESSION_ENC_KEY`. If you deploy with this flag set, the loopback rule is now the backstop — but the
+flag still has no business being set outside local dev. Runs/datasets endpoints are additive once the run-primitives work
 lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
 
 The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
