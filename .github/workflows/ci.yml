@@ -30,6 +30,13 @@ jobs:
 
       - run: npm ci
 
+      # packages/core and packages/agent drive a real browser
+      # (browser.test.ts, driver.test.ts), so the runner needs the Chromium
+      # Playwright expects. Without it the suite fails on a missing executable,
+      # which is a CI setup gap rather than a code failure.
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
       - name: Typecheck
         run: npx tsc -p tsconfig.json
 
