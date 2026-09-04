@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { withFirebaseAuth, firebaseVerifier, type TokenVerifier } from "./auth-gate.js";
+import { withFirebaseAuth, firebaseVerifier, SERVICE_UID, type TokenVerifier } from "./auth-gate.js";
 
 // Reproduce firebase-admin's real ESM interop shape: a CommonJS package whose
 // dynamic-import namespace surfaces members ONLY under `default` (no top-level
@@ -226,6 +226,91 @@ describe("withFirebaseAuth: the disabled bypass is loopback-only", () => {
     const req = { headers: {}, socket: {} };
     const res = makeRes();
     await gated(req as never, res as never, null);
+
+    expect(ran).toBe(false);
+    expect(res.statusCode).toBe(401);
+  });
+});
+
+describe("withFirebaseAuth: shared service token", () => {
+  // A Firebase ID token is minted from an interactive email/password sign-in,
+  // which no service caller can do. Cloud Run IAM authenticates the calling
+  // service account on X-Serverless-Authorization; this authenticates the
+  // application on Authorization, so the two gates stop competing for one
+  // header. Verified against the live service: an OIDC token on the side
+  // channel plus a sentinel on Authorization reaches the container and the
+  // sentinel is what the gate sees.
+  const SHARED = "s".repeat(64);
+  const neverVerify: TokenVerifier = async () => {
+    throw new Error("verifyIdToken must not be reached for a shared-token caller");
+  };
+
+  it("accepts the shared token and attributes the service uid", async () => {
+    let seenUid;
+    const gated = withFirebaseAuth({ verify: neverVerify, sharedToken: SHARED }, async (_q, _s, _b, uid) => {
+      seenUid = uid;
+    });
+
+    const res = makeRes();
+    await gated(makeReq(`Bearer ${SHARED}`) as never, res as never, null);
+
+    expect(seenUid).toBe(SERVICE_UID);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("rejects a wrong token of the same length", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify: neverVerify, sharedToken: SHARED }, async () => {
+      ran = true;
+    });
+
+    const res = makeRes();
+    await gated(makeReq(`Bearer ${"x".repeat(64)}`) as never, res as never, null);
+
+    expect(ran).toBe(false);
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("rejects a token of a different length without throwing", async () => {
+    // timingSafeEqual throws on unequal-length buffers, so the length check has
+    // to come first or this becomes a 500 instead of a 401.
+    let ran = false;
+    const gated = withFirebaseAuth({ verify: neverVerify, sharedToken: SHARED }, async () => {
+      ran = true;
+    });
+
+    const res = makeRes();
+    await gated(makeReq("Bearer short") as never, res as never, null);
+
+    expect(ran).toBe(false);
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("is inert when no shared token is configured, leaving Firebase behaviour intact", async () => {
+    let verified = false;
+    const verify: TokenVerifier = async (t) => {
+      verified = true;
+      return { uid: "firebase-" + t };
+    };
+    let seenUid;
+    const gated = withFirebaseAuth({ verify, sharedToken: "" }, async (_q, _s, _b, uid) => {
+      seenUid = uid;
+    });
+
+    await gated(makeReq("Bearer some-firebase-token") as never, makeRes() as never, null);
+
+    expect(verified).toBe(true);
+    expect(seenUid).toBe("firebase-some-firebase-token");
+  });
+
+  it("never lets an empty configured token authenticate an empty bearer", async () => {
+    let ran = false;
+    const gated = withFirebaseAuth({ verify: neverVerify, sharedToken: "" }, async () => {
+      ran = true;
+    });
+
+    const res = makeRes();
+    await gated(makeReq("Bearer ") as never, res as never, null);
 
     expect(ran).toBe(false);
     expect(res.statusCode).toBe(401);

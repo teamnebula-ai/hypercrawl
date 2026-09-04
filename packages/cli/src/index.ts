@@ -16,7 +16,8 @@ import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { pushSession } from "./secrets.js";
 import { resolveAuthedSession } from "./session-resolve.js";
-import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
+import type { IncomingMessage } from "node:http";
+import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer, type GatedHandler } from "./auth-gate.js";
 import { formatCliFailure } from "./errors.js";
 
 const VERSION = "0.2.0";
@@ -408,9 +409,15 @@ async function main(): Promise<void> {
         // Firebase Auth gate. Verified by the Admin SDK against HYPERCRAWL_GCP_PROJECT.
         // Loopback/local dev can bypass with HYPERCRAWL_AUTH_DISABLED=1 (never default).
         const authDisabled = process.env.HYPERCRAWL_AUTH_DISABLED === "1";
-        if (!authDisabled && !gcpProject) {
+        // A shared service token is a complete credential configuration on its
+        // own — it does not need a Firebase project, because it never reaches
+        // verifyIdToken. Requiring HYPERCRAWL_GCP_PROJECT anyway would refuse to
+        // start a deployment whose only intended caller is a service.
+        const mcpSharedToken = process.env.HYPERCRAWL_MCP_TOKEN ?? "";
+        if (!authDisabled && !gcpProject && !mcpSharedToken) {
           throw new Error(
-            "HTTP transport requires HYPERCRAWL_GCP_PROJECT (for Firebase token verification) " +
+            "HTTP transport requires HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
+              "HYPERCRAWL_MCP_TOKEN (for a shared service credential), " +
               "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
           );
         }
@@ -422,7 +429,11 @@ async function main(): Promise<void> {
           res.on("close", () => { void transport.close(); });
         };
         const gated = withFirebaseAuth(
-          { verify: firebaseVerifier(gcpProject ?? ""), disabled: authDisabled },
+          {
+            verify: firebaseVerifier(gcpProject ?? ""),
+            disabled: authDisabled,
+            sharedToken: mcpSharedToken,
+          },
           mcpHandler,
         );
         // Optional shared-secret for the REST shim (the plain-HTTP `/crawl` route
@@ -430,6 +441,16 @@ async function main(): Promise<void> {
         // require `Authorization: Bearer <token>`; when unset, the loopback/local
         // dev case is open (same spirit as HYPERCRAWL_AUTH_DISABLED).
         const restToken = process.env.HYPERCRAWL_REST_TOKEN ?? "";
+        // Fail closed. `if (restToken)` left /crawl and /apply open to anything
+        // that reached the process whenever the secret was unset or empty —
+        // the inverse of the guard's intent, and the same shape as the
+        // HYPERCRAWL_AUTH_DISABLED bypass. With no token configured only
+        // loopback may call these routes.
+        const restAllowed = (req: IncomingMessage): boolean => {
+          const auth = (req.headers["authorization"] as string | undefined) ?? "";
+          if (restToken) return auth === `Bearer ${restToken}`;
+          return isLoopbackPeer(req);
+        };
         // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
         // database; without one, authed routes fail closed (no key can resolve).
         const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
@@ -468,14 +489,11 @@ async function main(): Promise<void> {
             req.on("data", (chunk) => { crawlBody += chunk; });
             req.on("end", async () => {
               try {
-                if (restToken) {
-                  const auth = (req.headers["authorization"] as string | undefined) ?? "";
-                  if (auth !== `Bearer ${restToken}`) {
-                    res.statusCode = 401;
-                    res.setHeader("content-type", "application/json");
-                    res.end(JSON.stringify({ error: "unauthorized" }));
-                    return;
-                  }
+                if (!restAllowed(req)) {
+                  res.statusCode = 401;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "unauthorized" }));
+                  return;
                 }
                 const input = (crawlBody ? JSON.parse(crawlBody) : {}) as {
                   url?: string;
@@ -519,14 +537,11 @@ async function main(): Promise<void> {
             req.on("data", (chunk) => { applyBody += chunk; });
             req.on("end", async () => {
               try {
-                if (restToken) {
-                  const auth = (req.headers["authorization"] as string | undefined) ?? "";
-                  if (auth !== `Bearer ${restToken}`) {
-                    res.statusCode = 401;
-                    res.setHeader("content-type", "application/json");
-                    res.end(JSON.stringify({ error: "unauthorized" }));
-                    return;
-                  }
+                if (!restAllowed(req)) {
+                  res.statusCode = 401;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "unauthorized" }));
+                  return;
                 }
                 const input = (applyBody ? JSON.parse(applyBody) : {}) as Partial<
                   Parameters<typeof buildApplyConfig>[0]

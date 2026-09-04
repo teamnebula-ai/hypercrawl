@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export type TokenVerifier = (token: string) => Promise<{ uid: string }>;
@@ -5,6 +6,38 @@ export type TokenVerifier = (token: string) => Promise<{ uid: string }>;
 export interface AuthGateOptions {
   verify: TokenVerifier;
   disabled?: boolean;
+  /**
+   * Optional shared service credential, accepted INSTEAD of a Firebase ID token.
+   *
+   * A Firebase ID token is a ~1h credential minted from an interactive
+   * email/password sign-in, which is the wrong shape for a service caller such
+   * as NebOS. Cloud Run IAM already authenticates the calling service account
+   * on X-Serverless-Authorization; this authenticates the application itself on
+   * Authorization, so the two gates stop competing for one header.
+   *
+   * Empty or unset disables the branch entirely — it must never turn an absent
+   * or empty bearer into a valid credential.
+   */
+  sharedToken?: string;
+}
+
+/** Service identity attributed to a caller that presented the shared token. */
+export const SERVICE_UID = "svc:shared-token";
+
+/**
+ * Constant-time compare that tolerates length mismatch.
+ *
+ * timingSafeEqual THROWS on unequal lengths, so the length check has to come
+ * first — and length is not a secret worth protecting here.
+ */
+function sharedTokenMatches(presented: string, expected: string): boolean {
+  if (!expected) return false;
+
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(expected, "utf8");
+
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 export type GatedHandler = (
@@ -33,7 +66,7 @@ function sendUnauthorized(res: ServerResponse): void {
  * Unknown peers count as remote: this gates a bypass, so an address we cannot
  * read must fail closed rather than open.
  */
-function isLoopbackPeer(req: IncomingMessage): boolean {
+export function isLoopbackPeer(req: IncomingMessage): boolean {
   const addr = req.socket?.remoteAddress;
   if (!addr) return false;
 
@@ -82,6 +115,13 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
     const token = extractBearer(req);
     if (!token) {
       sendUnauthorized(res);
+      return;
+    }
+    // Shared service credential first: cheap, and it keeps a service caller off
+    // the Firebase path entirely. Firebase remains the fallback so the
+    // `hypercrawl auth token` flow and human callers are unaffected.
+    if (opts.sharedToken && sharedTokenMatches(token, opts.sharedToken)) {
+      await handler(req, res, parsedBody, SERVICE_UID);
       return;
     }
     let uid: string;
