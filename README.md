@@ -593,6 +593,36 @@ It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `
 mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
 newer Node than the prebuild, not looking at a bug.
 
+### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
+
+The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID token is minted from an
+interactive email/password sign-in — the wrong shape for a service caller like NebOS. Set
+`HYPERCRAWL_MCP_TOKEN` and that value is accepted on `Authorization: Bearer` as a shared service
+credential, compared with `timingSafeEqual`, attributed to uid `svc:shared-token`. Firebase remains the
+fallback, so `hypercrawl auth token` and human callers are unaffected. Unset or empty disables the
+branch — it can never turn an absent bearer into a valid credential.
+
+**Why a second header is not needed.** On Cloud Run the two gates would otherwise both want
+`Authorization`: IAM wants a Google-signed OIDC ID token, the app wants its own. Cloud Run publishes
+`X-Serverless-Authorization` for exactly this, and when both are present only that header is checked for
+IAM. Verified against the live service — an OIDC token on the side channel with a sentinel string on
+`Authorization` returns the app's own JSON-RPC `unauthorized`, proving `Authorization` reaches the
+container unmodified:
+
+```
+X-Serverless-Authorization: Bearer <OIDC>   ->  satisfies Cloud Run IAM
+Authorization:              Bearer <token>  ->  reaches this app untouched
+```
+
+Use a secret distinct from `HYPERCRAWL_REST_TOKEN`: that one gates only `POST /crawl` and `POST /apply`
+for the apply driver, and sharing one value would make a single credential grant both the legacy shims
+and the whole MCP tool surface.
+
+**`/crawl` and `/apply` now fail closed.** They were guarded by `if (restToken)`, so an unset or empty
+`HYPERCRAWL_REST_TOKEN` left both routes open to anything that could reach the process — the inverse of
+the guard's intent. With no token configured they are now loopback-only, matching how the
+`HYPERCRAWL_AUTH_DISABLED` bypass behaves.
+
 `HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
 request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
 public bind cannot open the surface. That enforcement lives in `withFirebaseAuth`
