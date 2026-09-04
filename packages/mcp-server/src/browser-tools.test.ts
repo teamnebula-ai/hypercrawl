@@ -87,6 +87,31 @@ describe("registerBrowserTools", () => {
     expect(open).toHaveBeenCalledWith({ storageState });
   });
 
+  it("closes a new session when its initial navigation fails", async () => {
+    const close = vi.fn(async () => {});
+    const store = new BrowserSessionStore({
+      open: async () => ({
+        drivable: { page: {} as never, close },
+        driver: {
+          currentUrl: () => "about:blank",
+          navigate: vi.fn(async () => {
+            throw new Error("page is navigating");
+          }),
+        } as never,
+      }),
+    });
+    const s = fakeServer();
+    registerBrowserTools(s as never, store);
+
+    const result = await s.call("hypercrawl_browser_open", {
+      url: "https://www.linkedin.com/company/141324024/admin/",
+    });
+
+    expect(textOf(result as never)).toContain("page is navigating");
+    expect(store.list()).toEqual([]);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("a primitive on an unknown session fails loudly, not silently", async () => {
     const s = fakeServer();
     registerBrowserTools(s as never, storeWithFakeDriver().store);

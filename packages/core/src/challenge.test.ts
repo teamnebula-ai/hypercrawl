@@ -49,6 +49,46 @@ describe("waitForChallengeResolved", () => {
     expect(r.solved).toBe(false);
     expect(page.waitForTimeout).not.toHaveBeenCalled();
   });
+
+  it("retries page content while a single-page app is navigating", async () => {
+    let reads = 0;
+    const page: ChallengePage = {
+      content: vi.fn(async () => {
+        reads++;
+        if (reads === 1) {
+          throw new Error(
+            "page.content: Unable to retrieve content because the page is navigating and changing the content.",
+          );
+        }
+        return realPage;
+      }),
+      waitForTimeout: vi.fn(async () => {}),
+    };
+
+    const result = await waitForChallengeResolved(page, {
+      intervalMs: 10,
+      timeoutMs: 5000,
+      now: makeClock(),
+    });
+
+    expect(result.solved).toBe(true);
+    expect(reads).toBe(2);
+    expect(page.waitForTimeout).toHaveBeenCalledWith(10);
+  });
+
+  it("does not hide a permanent page content failure", async () => {
+    const page: ChallengePage = {
+      content: vi.fn(async () => {
+        throw new Error("browser process exited");
+      }),
+      waitForTimeout: vi.fn(async () => {}),
+    };
+
+    await expect(waitForChallengeResolved(page)).rejects.toThrow(
+      "browser process exited",
+    );
+    expect(page.waitForTimeout).not.toHaveBeenCalled();
+  });
 });
 
 /** Deterministic monotonic clock advancing 1000ms per call. */

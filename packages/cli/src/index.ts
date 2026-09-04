@@ -9,7 +9,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authList, authSave } from "./session.js";
+import { authList, authSave, authSaveFromBridge } from "./session.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
@@ -383,7 +383,7 @@ async function main(): Promise<void> {
         // The session store lives here in the CLI; mcp-server takes these as
         // injected deps because it cannot import from this package (the CLI
         // depends on mcp-server, so the import would be a cycle).
-        authSave: (domain: string) => authSave(process.env, domain),
+        authSave: (domain: string) => authSaveFromBridge(process.env, domain, bridge),
         authList: () => authList(process.env),
         resolveStorageState,
         accountSave: (input) => accountSave(process.env, input),

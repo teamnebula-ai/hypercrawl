@@ -31,6 +31,7 @@ function fakeAttached() {
   const defaultContext = {
     _name: "default",
     addInitScript: vi.fn(async () => {}),
+    addCookies: vi.fn(async () => {}),
     newPage: vi.fn(async () => page),
     close: vi.fn(async () => {}),
   };
@@ -72,6 +73,29 @@ describe("withDrivablePage over CDP", () => {
     // The default context is the user's session; tearing it down would sign
     // them out of every tab they had open.
     expect(defaultContext.close).not.toHaveBeenCalled();
+  });
+
+  it("keeps the attached profile login instead of importing saved cookies", async () => {
+    const { browser, defaultContext } = fakeAttached();
+    const cookies = [{
+      name: "li_at",
+      value: "private-session",
+      domain: ".linkedin.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+    }];
+
+    await withDrivablePage({
+      cdpUrl: "http://127.0.0.1:9222",
+      browserFactory: async () => browser,
+      storageState: { cookies, origins: [] },
+    } as never);
+
+    expect(defaultContext.addCookies).not.toHaveBeenCalled();
+    expect(defaultContext.newPage).toHaveBeenCalledOnce();
   });
 
   it("says what to do when the attached browser has no open context", async () => {

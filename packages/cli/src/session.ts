@@ -1,6 +1,6 @@
 import { loadConfig } from "@hypercrawl/shared";
 import { getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
-import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
+import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
 
@@ -57,6 +57,10 @@ export interface AuthSaveResult {
   cookieCount: number;
 }
 
+export interface SessionCollectorBridge {
+  callExtension(message: { type: "cookies.pull"; domain: string }): Promise<unknown>;
+}
+
 /** Capture cookies for a domain from the Collector extension via the WS bridge.
  *  Exported so account enrollment reuses the exact same capture path as auth_save. */
 export async function pullCookiesViaBridge(env: Env, domain: string): Promise<Cookie[]> {
@@ -97,6 +101,19 @@ export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}
   const state = cookiesToStorageState(cookies);
   await putSession(tenantOf(env), domain, state);
   return { domain, cookieCount: state.cookies.length };
+}
+
+export async function authSaveFromBridge(
+  env: Env,
+  domain: string,
+  bridge: SessionCollectorBridge,
+): Promise<AuthSaveResult> {
+  return authSave(env, domain, {
+    pullCookies: async (capturedDomain) =>
+      CookieSchema.array().parse(
+        await bridge.callExtension({ type: "cookies.pull", domain: capturedDomain }),
+      ),
+  });
 }
 
 export interface AuthListEntry {

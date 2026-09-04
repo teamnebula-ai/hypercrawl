@@ -152,17 +152,33 @@ export async function waitForChallengeResolved(
   page: ChallengePage,
   opts: ChallengeOptions = {},
 ): Promise<ChallengeResult> {
-  let html = await page.content();
-  if (opts.enabled === false) return { solved: !looksBlocked(html), html };
-  if (!looksBlocked(html)) return { solved: true, html };
-
   const timeoutMs = opts.timeoutMs ?? 20000;
   const intervalMs = opts.intervalMs ?? 1500;
   const now = opts.now ?? Date.now;
   const start = now();
+  const readStableContent = async (): Promise<string> => {
+    while (true) {
+      try {
+        return await page.content();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const transientNavigation =
+          /page is navigating|execution context was destroyed|cannot find context with specified id/i.test(
+            message,
+          );
+        if (!transientNavigation || now() - start >= timeoutMs) throw err;
+        await page.waitForTimeout(intervalMs);
+      }
+    }
+  };
+
+  let html = await readStableContent();
+  if (opts.enabled === false) return { solved: !looksBlocked(html), html };
+  if (!looksBlocked(html)) return { solved: true, html };
+
   while (now() - start < timeoutMs) {
     await page.waitForTimeout(intervalMs);
-    html = await page.content();
+    html = await readStableContent();
     if (!looksBlocked(html)) return { solved: true, html };
   }
   return { solved: false, html };

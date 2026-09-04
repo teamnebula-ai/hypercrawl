@@ -405,10 +405,24 @@ state. `hypercrawl_agent` uses the same lookup for DOM and vision runs. Capture 
 with `hypercrawl_auth_save` or `hypercrawl auth save <domain>` first; a missing session
 keeps the browser anonymous.
 
+When `hypercrawl_auth_save` runs through an active `hypercrawl serve` process, it
+uses that process's Collector bridge. The save call does not bind a second WebSocket
+listener on the same port.
+
+Some sites bind the login to a browser profile and reject the same cookies in a new
+context. Start a persistent Chromium profile with `--remote-debugging-port`, set
+`HYPERCRAWL_BROWSER_CDP` to that endpoint, and sign in once in that profile. HyperCrawl
+reuses the profile's default context without importing a saved cookie snapshot, then
+closes only the tab it created. This preserves logins whose privileged surfaces reject
+replayed cookies. A single-page app can keep navigating after `domcontentloaded`;
+transient `page.content` failures retry inside the challenge budget instead of aborting
+the session.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
-fresh page.
+fresh page. An initial navigation failure closes the new session before returning the
+error, so failed opens do not consume the session cap.
 
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
