@@ -593,6 +593,22 @@ It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `
 mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
 newer Node than the prebuild, not looking at a bug.
 
+### The HTTP MCP transport builds a server per request
+
+`serve --transport http` creates one `McpServer` for the process, and the stdio transport connects to
+it exactly once, which is correct. The HTTP handler must NOT reuse it: the SDK's `Protocol` permits a
+single transport per instance, so connecting a fresh transport to the shared server threw on every
+request after the first that a container instance served:
+
+```
+-32603 Already connected to a transport. Call close() before connecting to a new
+       transport, or use a separate Protocol instance per connection.
+```
+
+The first request on a cold instance succeeded, so a single smoke test looked green and the failure
+only surfaced once a second caller arrived — which is exactly how it was found, when NebOS became the
+second consumer. The handler now builds a server per request and closes it with the transport.
+
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
 The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID token is minted from an
