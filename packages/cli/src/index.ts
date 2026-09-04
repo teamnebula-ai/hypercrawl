@@ -422,11 +422,29 @@ async function main(): Promise<void> {
           );
         }
         const mcpHandler: GatedHandler = async (req, res, parsed) => {
-          // Stateless: a fresh transport per request (SDK enforces single-use).
+          // Stateless: a fresh server AND transport per request.
+          //
+          // The transport was already per-request, but it was connected to the
+          // ONE outer `server`. The SDK's Protocol permits a single transport
+          // per instance, so every request after the first that a container
+          // instance served died with:
+          //
+          //   -32603 "Already connected to a transport. Call close() before
+          //           connecting to a new transport, or use a separate Protocol
+          //           instance per connection."
+          //
+          // The first request on a cold instance succeeded, which is why a
+          // single smoke test looked green and the failure only appeared once a
+          // second caller arrived. The outer `server` stays for the stdio
+          // transport below, which legitimately connects exactly once.
+          const requestServer = createServer(serveDeps);
           const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-          await server.connect(transport);
+          await requestServer.connect(transport);
           await transport.handleRequest(req, res, parsed);
-          res.on("close", () => { void transport.close(); });
+          res.on("close", () => {
+            void transport.close();
+            void requestServer.close();
+          });
         };
         const gated = withFirebaseAuth(
           {
