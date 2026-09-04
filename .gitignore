@@ -19,3 +19,9 @@ playwright-profiles/
 
 # Claude Code - Local settings
 .claude/settings.local.json
+
+# This repo builds with npm (package-lock.json); the Dockerfile copies only
+# package.json + package-lock.json and runs `npm ci`. Running pnpm or a pnpm-
+# backed npx generates this file, and `git add -A` has swept it into a commit
+# twice. Ignore it so it cannot happen again.
+pnpm-lock.yaml

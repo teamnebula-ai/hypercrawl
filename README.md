@@ -593,6 +593,13 @@ It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `
 mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
 newer Node than the prebuild, not looking at a bug.
 
+### This repo builds with npm
+
+`package-lock.json` is the lockfile. The Dockerfile copies only `package.json` and
+`package-lock.json` and runs `npm ci`, so nothing else is consulted at build time. Running `pnpm`
+(or an `npx` that resolves through pnpm) drops a `pnpm-lock.yaml` that is inert but misleading —
+it is gitignored for that reason. If you see one locally, delete it rather than committing it.
+
 ### The HTTP MCP transport builds a server per request
 
 `serve --transport http` creates one `McpServer` for the process, and the stdio transport connects to
