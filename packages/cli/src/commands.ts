@@ -365,3 +365,35 @@ export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): Ser
     httpPort: resolveHttpPort(overrides.httpPort, env.HYPERCRAWL_HTTP_PORT),
   };
 }
+
+/**
+ * A CDP-attached browser carries one human profile. It cannot participate in
+ * the authenticated multi-tenant server because every request would inherit
+ * that same person's cookies instead of its tenant-scoped storage state.
+ */
+export function validateCdpServePolicy(env: Env, options: ServeOptions): void {
+  if (!env.HYPERCRAWL_BROWSER_CDP?.trim()) return;
+
+  if (env.HYPERCRAWL_BROWSER_CDP_SINGLE_TENANT !== "1") {
+    throw new Error(
+      "CDP attach requires HYPERCRAWL_BROWSER_CDP_SINGLE_TENANT=1; " +
+        "shared servers must use per-tenant saved sessions",
+    );
+  }
+  if (env.HYPERCRAWL_AUTH_DISABLED !== "1") {
+    throw new Error(
+      "single-tenant CDP attach requires HYPERCRAWL_AUTH_DISABLED=1 " +
+        "so authenticated callers cannot share one human profile",
+    );
+  }
+  if (!env.HYPERCRAWL_TENANT_ID?.trim()) {
+    throw new Error("single-tenant CDP attach requires an explicit HYPERCRAWL_TENANT_ID");
+  }
+  if (options.transport !== "http") {
+    throw new Error("single-tenant CDP attach requires HTTP transport on a loopback listener");
+  }
+  const host = options.httpHost.trim().toLowerCase();
+  if (!new Set(["127.0.0.1", "::1", "localhost"]).has(host)) {
+    throw new Error("single-tenant CDP attach requires a loopback HTTP host");
+  }
+}

@@ -6,7 +6,7 @@ import { loadConfig } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
-import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd, validateCdpServePolicy } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave, authSaveFromBridge } from "./session.js";
@@ -339,6 +339,12 @@ async function main(): Promise<void> {
       return;
     }
     case "serve": {
+      const serveOpts = buildServeOptions(process.env, {
+        transport: values.transport === "http" ? "http" : undefined,
+        httpHost: values["http-host"],
+        httpPort: numericOption("--http-port", values["http-port"]),
+      });
+      validateCdpServePolicy(process.env, serveOpts);
       const cfg = loadConfig();
       const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
       // On the VM, seed authed contexts from Secret Manager sessions when a project
@@ -397,11 +403,6 @@ async function main(): Promise<void> {
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
       const server = createServer(serveDeps);
-      const serveOpts = buildServeOptions(process.env, {
-        transport: values.transport === "http" ? "http" : undefined,
-        httpHost: values["http-host"],
-        httpPort: numericOption("--http-port", values["http-port"]),
-      });
       if (serveOpts.transport === "http") {
         const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
         const http = await import("node:http");

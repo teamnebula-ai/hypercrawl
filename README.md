@@ -418,6 +418,13 @@ replayed cookies. A single-page app can keep navigating after `domcontentloaded`
 transient `page.content` failures retry inside the challenge budget instead of aborting
 the session.
 
+One CDP endpoint represents one human login. `hypercrawl serve` refuses that endpoint
+unless the process declares `HYPERCRAWL_BROWSER_CDP_SINGLE_TENANT=1`, disables its
+caller auth with `HYPERCRAWL_AUTH_DISABLED=1`, names the owner with
+`HYPERCRAWL_TENANT_ID`, uses HTTP transport, and binds the MCP listener to loopback.
+Never point a shared or public multi-tenant server at a person's browser profile. Shared
+deployments must use the encrypted per-tenant session store instead.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently

@@ -7,7 +7,17 @@ import {
   hasContainerRuntime,
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
-import { buildServeOptions, doctor, toolsCmd, generateCmd, extractCmd, cookiesSyncCmd, crawlCmd, agentCmd } from "./commands.js";
+import {
+  agentCmd,
+  buildServeOptions,
+  cookiesSyncCmd,
+  crawlCmd,
+  doctor,
+  extractCmd,
+  generateCmd,
+  toolsCmd,
+  validateCdpServePolicy,
+} from "./commands.js";
 import { authSave } from "./session.js";
 import type {
   AgentModel,
@@ -346,5 +356,59 @@ describe("buildServeOptions", () => {
     for (const bad of [0, -1, 70000, 80.5]) {
       expect(() => buildServeOptions({}, { httpPort: bad })).toThrow(/http-port/);
     }
+  });
+});
+
+describe("validateCdpServePolicy", () => {
+  const safeEnv = {
+    HYPERCRAWL_BROWSER_CDP: "http://127.0.0.1:9224",
+    HYPERCRAWL_BROWSER_CDP_SINGLE_TENANT: "1",
+    HYPERCRAWL_AUTH_DISABLED: "1",
+    HYPERCRAWL_TENANT_ID: "r2h-linkedin",
+  };
+  const safeServe = {
+    transport: "http" as const,
+    httpHost: "127.0.0.1",
+    httpPort: 9967,
+  };
+
+  it("does nothing when no CDP browser is configured", () => {
+    expect(() => validateCdpServePolicy({}, safeServe)).not.toThrow();
+  });
+
+  it("accepts an explicitly single-tenant loopback server", () => {
+    expect(() => validateCdpServePolicy(safeEnv, safeServe)).not.toThrow();
+  });
+
+  it("rejects CDP attach without the explicit single-tenant flag", () => {
+    const { HYPERCRAWL_BROWSER_CDP_SINGLE_TENANT: _flag, ...env } = safeEnv;
+    expect(() => validateCdpServePolicy(env, safeServe)).toThrow(/SINGLE_TENANT=1/);
+  });
+
+  it("rejects CDP attach when request authentication can select callers", () => {
+    expect(() =>
+      validateCdpServePolicy(
+        { ...safeEnv, HYPERCRAWL_AUTH_DISABLED: "0" },
+        safeServe,
+      ),
+    ).toThrow(/AUTH_DISABLED=1/);
+  });
+
+  it("rejects CDP attach without an explicit tenant name", () => {
+    expect(() =>
+      validateCdpServePolicy(
+        { ...safeEnv, HYPERCRAWL_TENANT_ID: "" },
+        safeServe,
+      ),
+    ).toThrow(/TENANT_ID/);
+  });
+
+  it("rejects CDP attach on stdio or a non-loopback HTTP listener", () => {
+    expect(() =>
+      validateCdpServePolicy(safeEnv, { ...safeServe, transport: "stdio" }),
+    ).toThrow(/HTTP transport/);
+    expect(() =>
+      validateCdpServePolicy(safeEnv, { ...safeServe, httpHost: "0.0.0.0" }),
+    ).toThrow(/loopback/);
   });
 });
