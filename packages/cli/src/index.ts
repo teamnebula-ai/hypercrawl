@@ -10,6 +10,7 @@ import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractC
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
+import { runPersistentBrowser } from "./persistent-browser.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
@@ -358,6 +359,11 @@ async function main(): Promise<void> {
       } else {
         throw new CliError("usage: hypercrawl apikey <create|list|revoke> ...");
       }
+      return;
+    }
+    case "browser": {
+      if (arg !== "serve") throw new Error("usage: hypercrawl browser serve");
+      await runPersistentBrowser(process.env);
       return;
     }
     case "serve": {
