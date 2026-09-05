@@ -59,4 +59,34 @@ describe("createStatelessHttpMcpHandler", () => {
     expect(servers[0]?.close).toHaveBeenCalledOnce();
     expect(servers[1]?.close).toHaveBeenCalledOnce();
   });
+
+  it("closes the request server and transport when request handling fails", async () => {
+    const server = {
+      connect: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    };
+    const transport = {
+      start: vi.fn(async () => undefined),
+      send: vi.fn(async () => undefined),
+      handleRequest: vi.fn(async () => {
+        throw new Error("request failed");
+      }),
+      close: vi.fn(async () => undefined),
+    };
+    const response = new EventEmitter();
+    const handler = createStatelessHttpMcpHandler(
+      () => server,
+      () => transport,
+    );
+
+    await expect(
+      handler({} as never, response as never, { id: 1 }),
+    ).rejects.toThrow("request failed");
+
+    expect(transport.close).toHaveBeenCalledOnce();
+    expect(server.close).toHaveBeenCalledOnce();
+    response.emit("close");
+    expect(transport.close).toHaveBeenCalledOnce();
+    expect(server.close).toHaveBeenCalledOnce();
+  });
 });
