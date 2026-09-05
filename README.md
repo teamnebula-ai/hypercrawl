@@ -446,6 +446,24 @@ The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and 
 the persistent profile before exit. Check the loopback endpoint with
 `curl http://127.0.0.1:9224/json/version`.
 
+Bootstrap a LinkedIn company-admin login against that running profile with credentials
+on process input:
+
+```bash
+HYPERCRAWL_BROWSER_CDP=http://127.0.0.1:9224 \
+  npx tsx packages/cli/src/index.ts linkedin login \
+  --organization 141324024 --company Reddy2help
+```
+
+The command reads newline-delimited username and password values from stdin only. It
+reads one more line when LinkedIn displays its ordinary verification-code form. It does
+not accept those values as flags or environment variables, and it never includes them in
+logs or returned data. An existing authenticated profile consumes no input. CAPTCHA,
+identity-document, password-reset, repeated-code, unfamiliar checkpoint, wrong-company,
+and member-composer states stop with an operator instruction. Success requires the exact
+company-admin URL, company title and actor, editor, and Post control. The command never
+types post content or clicks Post.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently

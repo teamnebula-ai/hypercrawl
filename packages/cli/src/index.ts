@@ -19,6 +19,7 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 import { formatCliFailure } from "./errors.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
+import { runLinkedInLogin } from "./linkedin-login.js";
 
 const VERSION = "0.2.0";
 
@@ -52,6 +53,8 @@ async function main(): Promise<void> {
       platform: { type: "string" },
       label: { type: "string" },
       proxy: { type: "string" },
+      organization: { type: "string" },
+      company: { type: "string" },
     },
   });
   const [cmd, arg, arg2] = positionals;
@@ -344,6 +347,20 @@ async function main(): Promise<void> {
       await runPersistentBrowser(process.env);
       return;
     }
+    case "linkedin": {
+      if (arg !== "login" || !values.organization || !values.company) {
+        throw new Error(
+          "usage: hypercrawl linkedin login --organization <numeric-id> --company <name>",
+        );
+      }
+      const result = await runLinkedInLogin({
+        organizationId: values.organization,
+        companyName: values.company,
+        credentialInput: process.stdin,
+      });
+      console.log(result.message);
+      return;
+    }
     case "serve": {
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
@@ -622,6 +639,7 @@ async function main(): Promise<void> {
           "  auth push <domain>                      upload a saved session to Secret Manager",
           "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
           "  browser serve                           run an owned persistent Chromium profile + loopback CDP",
+          "  linkedin login --organization N --company NAME   bootstrap a private company session from stdin",
           "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",
           "         [--http-port N] [--http-host H]",
           "  apikey create --tenant <id> --user <id> --name <label>   mint a REST API key (shown once)",
