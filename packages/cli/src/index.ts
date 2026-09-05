@@ -18,6 +18,7 @@ import { pushSession } from "./secrets.js";
 import { resolveAuthedSession } from "./session-resolve.js";
 import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
 import { formatCliFailure } from "./errors.js";
+import { runPersistentBrowser } from "./persistent-browser.js";
 
 const VERSION = "0.2.0";
 
@@ -338,6 +339,11 @@ async function main(): Promise<void> {
       }
       return;
     }
+    case "browser": {
+      if (arg !== "serve") throw new Error("usage: hypercrawl browser serve");
+      await runPersistentBrowser(process.env);
+      return;
+    }
     case "serve": {
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
@@ -615,6 +621,7 @@ async function main(): Promise<void> {
           "  auth list                               list saved sessions (domain, cookies, mtime)",
           "  auth push <domain>                      upload a saved session to Secret Manager",
           "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
+          "  browser serve                           run an owned persistent Chromium profile + loopback CDP",
           "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",
           "         [--http-port N] [--http-host H]",
           "  apikey create --tenant <id> --user <id> --name <label>   mint a REST API key (shown once)",
