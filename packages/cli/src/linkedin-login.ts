@@ -76,8 +76,14 @@ export function classifyLinkedInLoginState(
   } catch {
     return { state: "unsafe", detail: "LinkedIn returned an invalid page URL" };
   }
-  if (parsed.hostname !== "www.linkedin.com" && parsed.hostname !== "linkedin.com") {
-    return { state: "unsafe", detail: "browser left the LinkedIn host" };
+  const onLinkedInOrigin =
+    parsed.protocol === "https:" &&
+    (parsed.hostname === "www.linkedin.com" || parsed.hostname === "linkedin.com") &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.port;
+  if (!onLinkedInOrigin) {
+    return { state: "unsafe", detail: "browser left the expected LinkedIn origin" };
   }
 
   if (snapshot.hasCaptcha || /captcha/i.test(snapshot.text)) {
@@ -119,8 +125,7 @@ export function classifyLinkedInLoginState(
   }
 
   const onAdminComposer =
-    companyMatch?.[1] === organizationId &&
-    /\/admin\/page-posts\/published\//.test(parsed.pathname) &&
+    parsed.pathname === `/company/${organizationId}/admin/page-posts/published/` &&
     parsed.searchParams.get("share") === "true";
   if (onAdminComposer) {
     const company = companyName.toLowerCase();

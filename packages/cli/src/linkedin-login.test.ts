@@ -94,6 +94,32 @@ describe("classifyLinkedInLoginState", () => {
     ).toBe("unsafe");
   });
 
+  it("rejects LinkedIn composer URLs outside the expected HTTPS origin", () => {
+    const unsafeUrls = [
+      COMPOSER.replace("https://", "http://"),
+      COMPOSER.replace("https://", "ftp://"),
+      COMPOSER.replace("www.linkedin.com", "member@www.linkedin.com"),
+      COMPOSER.replace("www.linkedin.com", "www.linkedin.com:444"),
+    ];
+
+    for (const url of unsafeUrls) {
+      expect(
+        classifyLinkedInLoginState(readySnapshot({ url }), ORG, COMPANY).state,
+      ).toBe("unsafe");
+    }
+  });
+
+  it("requires the exact company composer path", () => {
+    const url = COMPOSER.replace(
+      `/company/${ORG}/admin/`,
+      `/company/${ORG}/unexpected/admin/`,
+    );
+
+    expect(
+      classifyLinkedInLoginState(readySnapshot({ url }), ORG, COMPANY).state,
+    ).toBe("unsafe");
+  });
+
   it("recognizes login and ordinary verification-code forms", () => {
     expect(
       classifyLinkedInLoginState(
