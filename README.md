@@ -552,7 +552,9 @@ the generic ladder would hand it a markdown blob. It drives the Instagram provid
 short-circuits to HyperCrawl's own browser through a residential proxy because Instagram authwalls
 the cheap fetch tiers.
 
-Two details worth knowing before consuming it. The profile carries **both spellings** of its counts
+Three details worth knowing before consuming it. The profile carries the provider record's stable
+Instagram identity as `id`; EngageMate persists that value as `ig_user_id` and refuses to import a
+profile when it is absent. The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as

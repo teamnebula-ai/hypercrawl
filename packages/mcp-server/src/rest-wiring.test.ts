@@ -4,10 +4,19 @@
  * search's fetch->parse are verified directly.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
+
+const platformMocks = vi.hoisted(() => ({
+  platformFetch: vi.fn(),
+}));
+
+vi.mock("@hypercrawl/platforms", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hypercrawl/platforms")>()),
+  platformFetch: platformMocks.platformFetch,
+}));
 
 function fakeDeps(html: string): ServerDeps {
   return {
@@ -64,6 +73,28 @@ describe("buildRestFacadeDeps", () => {
     );
     expect(res.status).toBe(503);
   });
+
+  it("preserves the provider record ID in an Instagram discovery profile", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: [
+        {
+          id: "987654321",
+          url: "https://www.instagram.com/americatechinc/",
+          fields: { username: "americatechinc", followerCount: 1200, postCount: 34 },
+        },
+      ],
+      meta: { fetchedAt: "2026-09-05T00:00:00.000Z" },
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+
+    const out = await rest.instagramDiscover("https://www.instagram.com/americatechinc/", {
+      searchTerms: [],
+      limit: 25,
+    });
+
+    expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc" });
+  });
 });
 
 describe("toDiscoveryProfile", () => {
@@ -91,6 +122,22 @@ describe("toDiscoveryProfile", () => {
     const out = toDiscoveryProfile({ username: "a", followerCount: "many" });
     expect(out).not.toHaveProperty("followersCount");
     expect(out).not.toHaveProperty("posts");
+  });
+
+  it("omits an absent, empty, or non-string provider identity", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+
+    expect(toDiscoveryProfile({ username: "a" })).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, "")).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, 123)).not.toHaveProperty("id");
+  });
+
+  it("uses the provider identity instead of an untrusted fields.id value", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+
+    expect(toDiscoveryProfile({ username: "a", id: "field-id" }, "record-id")).toMatchObject({
+      id: "record-id",
+    });
   });
 });
 
