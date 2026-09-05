@@ -223,7 +223,7 @@ export function toDiscoveryProfile(
   const posts = fields.postCount;
   return {
     ...fields,
-    ...(typeof recordId === "string" && recordId.length > 0 ? { id: recordId } : {}),
+    ...(typeof recordId === "string" && /^\d+$/.test(recordId) ? { id: recordId } : {}),
     ...(typeof followers === "number" ? { followersCount: followers, followers } : {}),
     ...(typeof posts === "number" ? { postsCount: posts, posts } : {}),
   };

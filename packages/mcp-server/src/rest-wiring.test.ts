@@ -130,13 +130,14 @@ describe("toDiscoveryProfile", () => {
     expect(toDiscoveryProfile({ username: "a" })).not.toHaveProperty("id");
     expect(toDiscoveryProfile({ username: "a" }, "")).not.toHaveProperty("id");
     expect(toDiscoveryProfile({ username: "a" }, 123)).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, "americatechinc")).not.toHaveProperty("id");
   });
 
   it("uses the provider identity instead of an untrusted fields.id value", async () => {
     const { toDiscoveryProfile } = await import("./rest-wiring.js");
 
-    expect(toDiscoveryProfile({ username: "a", id: "field-id" }, "record-id")).toMatchObject({
-      id: "record-id",
+    expect(toDiscoveryProfile({ username: "a", id: "field-id" }, "987654321")).toMatchObject({
+      id: "987654321",
     });
   });
 });
