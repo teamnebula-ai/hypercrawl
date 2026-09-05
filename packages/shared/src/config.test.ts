@@ -15,6 +15,11 @@ describe("loadConfig", () => {
     expect(loadConfig({}).wsPort).toBe(9867);
     expect(loadConfig({ HYPERCRAWL_WS_PORT: "9999" }).wsPort).toBe(9999);
   });
+
+  it("binds the browser bridge to loopback unless explicitly overridden", () => {
+    expect(loadConfig({}).wsHost).toBe("127.0.0.1");
+    expect(loadConfig({ HYPERCRAWL_WS_HOST: "::1" }).wsHost).toBe("::1");
+  });
   it("falls back to the default wsPort when the env var is non-numeric (never NaN)", () => {
     // `Number("abc") === NaN`; the `?? default` only guards `undefined`, so a
     // malformed value (a typo, a trailing comment, "5m", …) used to leak NaN

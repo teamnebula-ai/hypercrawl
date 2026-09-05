@@ -292,7 +292,7 @@ export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts
     return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
   }
   // Production path: ephemeral bridge, wait for Collector extension, pull, shut down.
-  const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
+  const bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
   try {
     const deadline = Date.now() + 30_000;
     let lastErr: unknown;
@@ -380,17 +380,17 @@ export function validateCdpServePolicy(env: Env, options: ServeOptions): void {
         "shared servers must use per-tenant saved sessions",
     );
   }
+  if (!env.HYPERCRAWL_TENANT_ID?.trim()) {
+    throw new Error("single-tenant CDP attach requires an explicit HYPERCRAWL_TENANT_ID");
+  }
+  // Stdio has one process-owned caller and no request-auth tenant router. Keep
+  // that local operator path available for attached desktop browsers.
+  if (options.transport === "stdio") return;
   if (env.HYPERCRAWL_AUTH_DISABLED !== "1") {
     throw new Error(
       "single-tenant CDP attach requires HYPERCRAWL_AUTH_DISABLED=1 " +
         "so authenticated callers cannot share one human profile",
     );
-  }
-  if (!env.HYPERCRAWL_TENANT_ID?.trim()) {
-    throw new Error("single-tenant CDP attach requires an explicit HYPERCRAWL_TENANT_ID");
-  }
-  if (options.transport !== "http") {
-    throw new Error("single-tenant CDP attach requires HTTP transport on a loopback listener");
   }
   const host = options.httpHost.trim().toLowerCase();
   if (!new Set(["127.0.0.1", "::1", "localhost"]).has(host)) {

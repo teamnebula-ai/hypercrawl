@@ -425,6 +425,11 @@ caller auth with `HYPERCRAWL_AUTH_DISABLED=1`, names the owner with
 Never point a shared or public multi-tenant server at a person's browser profile. Shared
 deployments must use the encrypted per-tenant session store instead.
 
+A local stdio process may use the same explicit single-tenant flag and tenant name
+without the HTTP-only auth setting. The Collector WebSocket bridge also binds to
+`HYPERCRAWL_WS_HOST`, which defaults to `127.0.0.1`; set another host only when an
+operator has supplied an equivalent network boundary.
+
 For an unattended single-operator host, HyperCrawl can own the Chromium process and
 profile:
 

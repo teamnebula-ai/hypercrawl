@@ -369,7 +369,7 @@ async function main(): Promise<void> {
       });
       validateCdpServePolicy(process.env, serveOpts);
       const cfg = loadConfig();
-      const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
+      const bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
       // On the VM, seed authed contexts from Secret Manager sessions when a project
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.

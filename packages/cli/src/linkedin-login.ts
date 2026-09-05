@@ -58,6 +58,13 @@ export function linkedInComposerUrl(organizationId: string): string {
   );
 }
 
+export function detectPasswordReset(url: string, text: string): boolean {
+  return (
+    /request-password-reset|checkpoint\/rp/i.test(url) ||
+    /reset your password|create a new password/i.test(text)
+  );
+}
+
 export function classifyLinkedInLoginState(
   snapshot: LinkedInPageSnapshot,
   organizationId: string,
@@ -171,9 +178,7 @@ function wrapPlaywrightPage(page: Page): LinkedInLoginPage {
         hasIdentityChallenge:
           (await isVisible(page, "input[type='file'], [data-test-id*='identity']")) ||
           /government id|identity verification|verify your identity/i.test(text),
-        hasPasswordReset:
-          /reset your password|forgot password/i.test(text) ||
-          /request-password-reset|checkpoint\/rp/i.test(page.url()),
+        hasPasswordReset: detectPasswordReset(page.url(), text),
       };
     },
     async submitCredentials(username, password) {
@@ -212,11 +217,16 @@ async function openPlaywrightPage(
     await browser.close().catch(() => {});
     throw new Error("the attached browser has no default context; keep one blank tab open");
   }
-  const page = await context.newPage();
-  return {
-    page: wrapPlaywrightPage(page),
-    disconnect: () => browser.close(),
-  };
+  try {
+    const page = await context.newPage();
+    return {
+      page: wrapPlaywrightPage(page),
+      disconnect: () => browser.close(),
+    };
+  } catch (error) {
+    await browser.close().catch(() => {});
+    throw error;
+  }
 }
 
 export async function runLinkedInLogin(

@@ -403,10 +403,14 @@ describe("validateCdpServePolicy", () => {
     ).toThrow(/TENANT_ID/);
   });
 
-  it("rejects CDP attach on stdio or a non-loopback HTTP listener", () => {
+  it("accepts an explicit single-tenant stdio operator session", () => {
+    const { HYPERCRAWL_AUTH_DISABLED: _auth, ...stdioEnv } = safeEnv;
     expect(() =>
-      validateCdpServePolicy(safeEnv, { ...safeServe, transport: "stdio" }),
-    ).toThrow(/HTTP transport/);
+      validateCdpServePolicy(stdioEnv, { ...safeServe, transport: "stdio" }),
+    ).not.toThrow();
+  });
+
+  it("rejects CDP attach on a non-loopback HTTP listener", () => {
     expect(() =>
       validateCdpServePolicy(safeEnv, { ...safeServe, httpHost: "0.0.0.0" }),
     ).toThrow(/loopback/);

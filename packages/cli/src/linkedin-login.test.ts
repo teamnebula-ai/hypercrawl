@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyLinkedInLoginState,
+  detectPasswordReset,
   runLinkedInLogin,
   type LinkedInLoginPage,
   type LinkedInPageSnapshot,
@@ -61,6 +62,18 @@ function fakePage(snapshots: LinkedInPageSnapshot[]): {
 }
 
 describe("classifyLinkedInLoginState", () => {
+  it("does not mistake the login page's Forgot password link for a reset flow", () => {
+    expect(
+      detectPasswordReset("https://www.linkedin.com/login", "Sign in\nForgot password?"),
+    ).toBe(false);
+    expect(
+      detectPasswordReset(
+        "https://www.linkedin.com/checkpoint/rp/request-password-reset",
+        "Reset your password",
+      ),
+    ).toBe(true);
+  });
+
   it("accepts only the exact organization composer and actor", () => {
     expect(classifyLinkedInLoginState(readySnapshot(), ORG, COMPANY).state).toBe("ready");
     expect(
