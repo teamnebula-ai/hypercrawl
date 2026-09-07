@@ -589,7 +589,11 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       );
     }
     try {
-      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      // This is an existing signed-in device, not a new crawl context. A new
+      // random fingerprint on each attachment changes the identity mid-session.
+      context.on?.("dialog", async (dialog) => {
+        await dialog.dismiss().catch(() => {});
+      });
       await applyEvalShim(context as unknown as InitScriptTarget);
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));

@@ -181,6 +181,23 @@ describe("buildPersistentBrowserConfig", () => {
 });
 
 describe("runPersistentBrowser", () => {
+  it("absorbs dialog dismissal races with attached clients", async () => {
+    const listeners = new Map<string, (dialog: { dismiss(): Promise<void> }) => Promise<void>>();
+    const dismiss = vi.fn(async () => { throw new Error("No dialog is showing"); });
+    await runPersistentBrowser(BASE_ENV, {
+      launchPersistentContext: async () => ({
+        pages: () => [{}], newPage: async () => ({}), close: async () => {},
+        on: (name: string, fn: (dialog: { dismiss(): Promise<void> }) => Promise<void>) => { listeners.set(name, fn); },
+      }),
+      waitForShutdown: async () => {
+        expect(listeners.has("dialog")).toBe(true);
+        await listeners.get("dialog")!({ dismiss });
+      },
+      log: () => {},
+    });
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
   it("keeps one blank tab and closes the persistent context on shutdown", async () => {
     const close = vi.fn(async () => {});
     const newPage = vi.fn(async () => ({ goto: vi.fn(async () => {}) }));

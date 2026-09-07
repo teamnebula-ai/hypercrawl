@@ -418,6 +418,11 @@ replayed cookies. A single-page app can keep navigating after `domcontentloaded`
 transient `page.content` failures retry inside the challenge budget instead of aborting
 the session.
 
+CDP attachments preserve the existing profile's device fingerprint instead of
+injecting randomized crawl fingerprints into a signed-in session. The browser
+owner and attached clients handle dialog-dismissal races without terminating
+their services when another controller has already closed the dialog.
+
 One CDP endpoint represents one human login. `hypercrawl serve` refuses that endpoint
 unless the process declares `HYPERCRAWL_BROWSER_CDP_SINGLE_TENANT=1`, disables its
 caller auth with `HYPERCRAWL_AUTH_DISABLED=1`, names the owner with

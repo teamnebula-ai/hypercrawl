@@ -12,6 +12,7 @@ type PersistentLaunchOptions = NonNullable<
 >;
 
 interface PersistentContextLike {
+  on?(event: "dialog", listener: (dialog: { dismiss(): Promise<void> }) => Promise<void>): unknown;
   pages(): unknown[];
   newPage(): Promise<unknown>;
   close(): Promise<void>;
@@ -211,6 +212,11 @@ export async function runPersistentBrowser(
     });
 
     try {
+      // CDP clients observe the same dialog. Another controller may dismiss
+      // it first; that protocol race must not terminate the browser owner.
+      context.on?.("dialog", async (dialog) => {
+        await dialog.dismiss().catch(() => {});
+      });
       if (context.pages().length === 0) await context.newPage();
       (deps.log ?? console.error)(
         `hypercrawl persistent browser ready: profile=${config.profileDir} ` +

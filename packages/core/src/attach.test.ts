@@ -44,6 +44,31 @@ function fakeAttached() {
 }
 
 describe("withDrivablePage over CDP", () => {
+  it("does not change the existing profile's device fingerprint", async () => {
+    const { browser, defaultContext } = fakeAttached();
+    const { close } = await withDrivablePage({
+      cdpUrl: "http://127.0.0.1:9222", browserFactory: async () => browser,
+    } as never);
+    const scripts = defaultContext.addInitScript.mock.calls.flat().join("\n");
+    expect(scripts).not.toContain("navigator");
+    expect(scripts).not.toContain("WebGLRenderingContext");
+    await close();
+  });
+
+  it("handles a dialog already dismissed by another CDP client", async () => {
+    const { browser, defaultContext } = fakeAttached();
+    const listeners = new Map<string, (dialog: unknown) => unknown>();
+    Object.assign(defaultContext, { on: (name: string, fn: (dialog: unknown) => unknown) => listeners.set(name, fn) });
+    const { close } = await withDrivablePage({
+      cdpUrl: "http://127.0.0.1:9222", browserFactory: async () => browser,
+    } as never);
+    expect(listeners.has("dialog")).toBe(true);
+    const dismiss = vi.fn(async () => { throw new Error("No dialog is showing"); });
+    await listeners.get("dialog")!({ dismiss });
+    expect(dismiss).toHaveBeenCalledOnce();
+    await close();
+  });
+
   it("reuses the profile's existing context instead of creating one", async () => {
     // The trap this guards: on a CDP-attached browser, newContext() opens an
     // isolated context with none of the profile's cookies. Using it would leave
