@@ -70,6 +70,23 @@ describe("withProxySession", () => {
     };
     expect(withProxySession(already, "other")).toEqual(already);
   });
+
+  it("fills an IPRoyal session placeholder", () => {
+    expect(
+      withProxySession(
+        {
+          server: "http://geo.iproyal.com:12321",
+          username: "proxy-user",
+          password: "proxy-password_country-us_session-{session}_lifetime-120",
+        },
+        "r2h-linkedin",
+      ),
+    ).toEqual({
+      server: "http://geo.iproyal.com:12321",
+      username: "proxy-user",
+      password: "proxy-password_country-us_session-r2h-linkedin_lifetime-120",
+    });
+  });
 });
 
 describe("parseProxyUrl with a session", () => {
