@@ -20,6 +20,7 @@
 import type { ToolType } from "./tools.js";
 import type {
   SelectParams,
+  UploadParams,
   DownloadParams,
   CloseTabParams,
   TabInfo,
@@ -305,6 +306,12 @@ export interface PageDriver {
   select(params: SelectParams): Promise<DriverResult>;
   /** Fetch a URL in-page (session cookies apply) and return its byte count. */
   download(params: DownloadParams): Promise<DriverResult>;
+  /**
+   * Attach local files to a file input. Paths are checked against the upload root
+   * before the page is touched, so this cannot be used to read arbitrary files off
+   * the host.
+   */
+  upload(params: UploadParams): Promise<DriverResult>;
   /** Every open tab, in open order, with the active one flagged. */
   listTabs(): Promise<TabInfo[]>;
   /** Close a tab by index. Refuses to close the last remaining tab. */

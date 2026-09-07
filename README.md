@@ -394,10 +394,30 @@ with `provider: brave` or a self-hosted SearXNG rather than Google.
 
 ## Browser sessions
 
-Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
+Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the
 same tab. `hypercrawl_browser_open` returns a `sessionId` every other tool takes.
+
+**`hypercrawl_browser_upload` attaches local files to a file input, and it is off by
+default.** Point `selector` at the `<input type="file">` itself, never at the button
+styled over it: the picker a button opens is a native OS dialog no automation can reach,
+while a hidden input is still settable. It is the one browser action that reads the
+host's filesystem and sends what it finds to whichever site the session is on, so an
+unguarded version would be an arbitrary-file-read primitive with delivery included — an
+agent could attach `~/.ssh/id_ed25519` to a form on a site it chose. Paths must therefore
+be absolute and resolve inside `HYPERCRAWL_UPLOAD_ROOT`:
+
+```
+HYPERCRAWL_UPLOAD_ROOT=/var/lib/reddy2help-linkedin/uploads
+```
+
+Leaving it unset disables uploading, which is why shipping this arms nothing on an
+existing deployment. Both the root and each path go through `realpath` before they are
+compared, so a symlink inside the root pointing outside it is refused on where it lands;
+the comparison is on path segments, so `/srv/uploads-secrets` does not pass for root
+`/srv/uploads`. A rejected path returns the same message whether or not it exists, so the
+guard cannot be used to probe the host's layout.
 
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
