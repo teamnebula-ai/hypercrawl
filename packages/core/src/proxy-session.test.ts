@@ -44,6 +44,32 @@ describe("withProxySession", () => {
   it("preserves the password", () => {
     expect(withProxySession({ server: "s", username: "u", password: "pw" }, "id")?.password).toBe("pw");
   });
+
+  it("puts IPRoyal sticky sessions in the password", () => {
+    expect(
+      withProxySession(
+        {
+          server: "http://geo.iproyal.com:12321",
+          username: "proxy-user",
+          password: "proxy-password_country-us",
+        },
+        "r2h-linkedin",
+      ),
+    ).toEqual({
+      server: "http://geo.iproyal.com:12321",
+      username: "proxy-user",
+      password: "proxy-password_country-us_session-r2h-linkedin",
+    });
+  });
+
+  it("leaves an explicit IPRoyal password session alone", () => {
+    const already = {
+      server: "http://geo.iproyal.com:12321",
+      username: "proxy-user",
+      password: "proxy-password_session-mine",
+    };
+    expect(withProxySession(already, "other")).toEqual(already);
+  });
 });
 
 describe("parseProxyUrl with a session", () => {

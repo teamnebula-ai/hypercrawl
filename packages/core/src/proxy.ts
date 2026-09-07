@@ -93,13 +93,13 @@ export interface PlaywrightProxy {
  * normal 2FA prompt, the next was refused at the login form, with nothing
  * changed but the exit IP. Pinning fixed it.
  *
- * Apify, Webshare and Bright Data all express this the same way, as a
- * comma-separated parameter inside the username, so one rule covers them:
+ * Apify, Webshare and Bright Data use a comma-separated parameter inside the
+ * username:
  *
  *   groups-RESIDENTIAL,country-US   ->   groups-RESIDENTIAL,country-US,session-<id>
  *
- * An existing `session-` is left alone: the caller was explicit and we do not
- * silently repin them somewhere else.
+ * IPRoyal uses `_session-<id>` in the password. An existing session marker is
+ * left alone, so an explicit caller choice keeps its original exit.
  */
 export function withProxySession(
   proxy: PlaywrightProxy | undefined,
@@ -110,10 +110,24 @@ export function withProxySession(
   // Nothing to attach a parameter to. Providers that authenticate by IP
   // allowlist have no username, and inventing one would break the auth.
   if (!username) return proxy;
-  if (/(^|,)session-/.test(username)) return proxy;
   // Keep the id to characters every provider accepts.
   const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
   if (!safe) return proxy;
+
+  let hostname = "";
+  try {
+    hostname = new URL(proxy.server).hostname.toLowerCase();
+  } catch {
+    // Keep the generic username convention for callers with shorthand server
+    // values. Playwright performs the final URL validation.
+  }
+  if (hostname === "iproyal.com" || hostname.endsWith(".iproyal.com")) {
+    const password = proxy.password ?? "";
+    if (/(^|_)session-/.test(password)) return proxy;
+    return { ...proxy, password: `${password}_session-${safe}` };
+  }
+
+  if (/(^|,)session-/.test(username)) return proxy;
   return { ...proxy, username: `${username},session-${safe}` };
 }
 

@@ -95,9 +95,14 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
       throw new Error("HYPERCRAWL_BROWSER_PROXY must be a valid proxy URL");
     }
     const safeSession = proxySession.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
-    if (!safeSession || !proxy.username?.includes(`session-${safeSession}`)) {
+    if (
+      !safeSession ||
+      ![proxy.username, proxy.password].some((value) =>
+        value?.includes(`session-${safeSession}`),
+      )
+    ) {
       throw new Error(
-        "HYPERCRAWL_BROWSER_PROXY must use username authentication so the configured proxy session pins one exit",
+        "HYPERCRAWL_BROWSER_PROXY must use authenticated session parameters so the configured proxy session pins one exit",
       );
     }
   }
