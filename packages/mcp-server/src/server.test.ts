@@ -9,7 +9,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import type { ApiMeta, Template } from "@hypercrawl/shared";
-import { createServer, buildApplyConfig, platformUrlMismatch } from "./index.js";
+import { createServer, buildApplyConfig, buildStatusText, platformUrlMismatch } from "./index.js";
 
 const T = "local";
 // The suite drives the server against a real registry (Postgres/testcontainers);
@@ -50,6 +50,48 @@ async function connectedClient(
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return client;
 }
+
+describe("buildStatusText", () => {
+  it("reports the registry count when a database-backed counter is available", async () => {
+    const text = await buildStatusText("9.9.9", async () => 3);
+
+    expect(text).toBe("HyperCrawl 9.9.9 — 3 site templates in registry.");
+  });
+
+  it("keeps the MCP status tool available on a browser-only host without DATABASE_URL", async () => {
+    const previous = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    let queried = false;
+    const registry = {
+      listAll: async () => {
+        queried = true;
+        throw new Error("DATABASE_URL environment variable is required");
+      },
+    } as unknown as Registry;
+    const server = createServer({
+      registry,
+      tenantId: "r2h-linkedin",
+      fetchHtml: async () => "<html></html>",
+      version: "9.9.9",
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "browser-only-test", version: "0.0.0" });
+
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      const result = await client.callTool({ name: "hypercrawl_status", arguments: {} });
+      const status = (result.content as { type: string; text: string }[])[0]!.text;
+
+      expect(status).toBe("HyperCrawl 9.9.9 — registry disabled (DATABASE_URL not set).");
+      expect(queried).toBe(false);
+    } finally {
+      await client.close();
+      await server.close();
+      if (previous === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous;
+    }
+  });
+});
 
 describe.skipIf(!RUN)("createServer", () => {
   it("exposes hypercrawl_status reporting the version", async () => {

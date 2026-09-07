@@ -550,6 +550,18 @@ export interface AcquireRunnerOpts {
   headless?: boolean;
 }
 
+/** Build the status line without touching the registry on browser-only hosts. */
+export async function buildStatusText(
+  version: string,
+  countTemplates?: () => Promise<number>,
+): Promise<string> {
+  if (!countTemplates) {
+    return `HyperCrawl ${version} — registry disabled (DATABASE_URL not set).`;
+  }
+  const count = await countTemplates();
+  return `HyperCrawl ${version} — ${count} site templates in registry.`;
+}
+
 /**
  * Build the per-URL acquire() ladder runner from the server deps. This is the exact
  * wiring the hypercrawl_acquire tool uses (waterfall → learned extract → DOM agent →
@@ -990,8 +1002,13 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_status",
     { description: "Report HyperCrawl version and registry tool count.", inputSchema: {} },
     async () => {
-      const count = (await deps.registry.listAll(deps.tenantId)).length;
-      return { content: [{ type: "text" as const, text: `HyperCrawl ${deps.version} — ${count} site templates in registry.` }] };
+      const status = await buildStatusText(
+        deps.version,
+        process.env.DATABASE_URL
+          ? async () => (await deps.registry.listAll(deps.tenantId)).length
+          : undefined,
+      );
+      return { content: [{ type: "text" as const, text: status }] };
     },
   );
 

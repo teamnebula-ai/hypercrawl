@@ -430,6 +430,11 @@ without the HTTP-only auth setting. The Collector WebSocket bridge also binds to
 `HYPERCRAWL_WS_HOST`, which defaults to `127.0.0.1`; set another host only when an
 operator has supplied an equivalent network boundary.
 
+A browser-only single-tenant server does not need `DATABASE_URL`. In that mode,
+`hypercrawl_status` reports that the registry is disabled while the stateful browser tools
+remain available. Registry, generated-tool, account-pool, and tracked-crawl features still
+require Postgres.
+
 For an unattended single-operator host, HyperCrawl can own the Chromium process and
 profile:
 
