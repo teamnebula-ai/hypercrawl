@@ -445,6 +445,7 @@ HYPERCRAWL_BROWSER_CDP_PORT=9224
 HYPERCRAWL_BROWSER_HEADLESS=0
 HYPERCRAWL_BROWSER_PROXY='http://user:password@proxy.example:8000'
 HYPERCRAWL_BROWSER_PROXY_SESSION=account-name
+HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS=linkedin.com
 npx tsx packages/cli/src/index.ts browser serve
 ```
 
@@ -458,6 +459,10 @@ later CDP clients use that local endpoint, so a reconnect cannot discard the cre
 The session decorator keeps username-based provider formats and puts IPRoyal's current
 `_session-<id>` marker in the password, where IPRoyal now requires it. It also fills a
 credential's literal `{session}` placeholder from `HYPERCRAWL_BROWSER_PROXY_SESSION`.
+Set `HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS` to a comma-separated list when an upstream
+proxy blocks a specific destination. HyperCrawl sends each named domain and its subdomains
+through the host's direct connection while keeping all other browser traffic on the proxy.
+The setting requires `HYPERCRAWL_BROWSER_PROXY` and accepts domain names only.
 The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
 the persistent profile before exit. Check the loopback endpoint with
 `curl http://127.0.0.1:9224/json/version`.

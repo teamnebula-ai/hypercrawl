@@ -25,6 +25,7 @@ export interface PersistentBrowserConfig {
   display?: string;
   executablePath?: string;
   proxy?: PlaywrightProxy;
+  proxyBypass?: string;
 }
 
 export interface PersistentBrowserDeps {
@@ -43,7 +44,9 @@ function parsePort(raw: string | undefined): number {
   const value = raw?.trim() || "9224";
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("HYPERCRAWL_BROWSER_CDP_PORT must be an integer between 1 and 65535");
+    throw new Error(
+      "HYPERCRAWL_BROWSER_CDP_PORT must be an integer between 1 and 65535",
+    );
   }
   return port;
 }
@@ -63,7 +66,29 @@ function hasStableProxySession(proxy: PlaywrightProxy): boolean {
   );
 }
 
-export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig {
+function parseProxyBypassDomains(raw: string | undefined): string | undefined {
+  const domains = raw
+    ?.split(",")
+    .map((domain) => domain.trim().toLowerCase())
+    .filter(Boolean);
+  if (!domains?.length) return undefined;
+
+  const domainPattern =
+    /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+  if (domains.some((domain) => !domainPattern.test(domain))) {
+    throw new Error(
+      "HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS must contain comma-separated domain names",
+    );
+  }
+
+  return [...new Set(domains)]
+    .flatMap((domain) => [domain, `*.${domain}`])
+    .join(",");
+}
+
+export function buildPersistentBrowserConfig(
+  env: Env,
+): PersistentBrowserConfig {
   if (env.HYPERCRAWL_BROWSER_CDP?.trim()) {
     throw new Error(
       "owned persistent-browser mode and HYPERCRAWL_BROWSER_CDP are mutually exclusive",
@@ -83,12 +108,23 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
     throw new Error("HYPERCRAWL_BROWSER_CDP_HOST must be a loopback host");
   }
 
-  const executablePath = env.HYPERCRAWL_BROWSER_EXECUTABLE_PATH?.trim() || undefined;
+  const executablePath =
+    env.HYPERCRAWL_BROWSER_EXECUTABLE_PATH?.trim() || undefined;
   if (executablePath && !path.isAbsolute(executablePath)) {
-    throw new Error("HYPERCRAWL_BROWSER_EXECUTABLE_PATH must be an absolute path");
+    throw new Error(
+      "HYPERCRAWL_BROWSER_EXECUTABLE_PATH must be an absolute path",
+    );
   }
 
   const proxyUrl = env.HYPERCRAWL_BROWSER_PROXY?.trim();
+  const proxyBypass = parseProxyBypassDomains(
+    env.HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS,
+  );
+  if (proxyBypass && !proxyUrl) {
+    throw new Error(
+      "HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS requires HYPERCRAWL_BROWSER_PROXY",
+    );
+  }
   let proxy: PlaywrightProxy | undefined;
   if (proxyUrl) {
     const proxySession = env.HYPERCRAWL_BROWSER_PROXY_SESSION?.trim();
@@ -101,7 +137,9 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
     if (!proxy) {
       throw new Error("HYPERCRAWL_BROWSER_PROXY must be a valid proxy URL");
     }
-    const safeSession = proxySession.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+    const safeSession = proxySession
+      .replace(/[^A-Za-z0-9_-]/g, "")
+      .slice(0, 32);
     if (!safeSession || !hasStableProxySession(proxy)) {
       throw new Error(
         "HYPERCRAWL_BROWSER_PROXY must use authenticated session parameters so the configured proxy session pins one exit",
@@ -119,6 +157,7 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
       : {}),
     ...(executablePath ? { executablePath } : {}),
     ...(proxy ? { proxy } : {}),
+    ...(proxyBypass ? { proxyBypass } : {}),
   };
 }
 
@@ -146,9 +185,10 @@ export async function runPersistentBrowser(
     ((profileDir: string, options: PersistentLaunchOptions) =>
       chromium.launchPersistentContext(profileDir, options));
   const forwarder = config.proxy
-    ? await (deps.startAuthenticatedProxyForwarder ?? startAuthenticatedProxyForwarder)(
-        config.proxy,
-      )
+    ? await (
+        deps.startAuthenticatedProxyForwarder ??
+        startAuthenticatedProxyForwarder
+      )(config.proxy)
     : undefined;
   try {
     const context = await launch(config.profileDir, {
@@ -157,8 +197,17 @@ export async function runPersistentBrowser(
         `--remote-debugging-address=${config.cdpHost}`,
         `--remote-debugging-port=${config.cdpPort}`,
       ],
-      ...(config.executablePath ? { executablePath: config.executablePath } : {}),
-      ...(forwarder ? { proxy: forwarder.proxy } : {}),
+      ...(config.executablePath
+        ? { executablePath: config.executablePath }
+        : {}),
+      ...(forwarder
+        ? {
+            proxy: {
+              ...forwarder.proxy,
+              ...(config.proxyBypass ? { bypass: config.proxyBypass } : {}),
+            },
+          }
+        : {}),
     });
 
     try {

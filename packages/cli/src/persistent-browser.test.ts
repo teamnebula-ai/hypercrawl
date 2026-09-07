@@ -36,17 +36,25 @@ describe("buildPersistentBrowserConfig", () => {
   it("requires an absolute profile path", () => {
     expect(() => buildPersistentBrowserConfig({})).toThrow(/PROFILE_DIR/);
     expect(() =>
-      buildPersistentBrowserConfig({ HYPERCRAWL_BROWSER_PROFILE_DIR: "relative/profile" }),
+      buildPersistentBrowserConfig({
+        HYPERCRAWL_BROWSER_PROFILE_DIR: "relative/profile",
+      }),
     ).toThrow(/absolute/);
   });
 
   it("rejects non-loopback hosts and invalid ports", () => {
     expect(() =>
-      buildPersistentBrowserConfig({ ...BASE_ENV, HYPERCRAWL_BROWSER_CDP_HOST: "0.0.0.0" }),
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_CDP_HOST: "0.0.0.0",
+      }),
     ).toThrow(/loopback/);
     for (const port of ["0", "65536", "abc", "22.5"]) {
       expect(() =>
-        buildPersistentBrowserConfig({ ...BASE_ENV, HYPERCRAWL_BROWSER_CDP_PORT: port }),
+        buildPersistentBrowserConfig({
+          ...BASE_ENV,
+          HYPERCRAWL_BROWSER_CDP_PORT: port,
+        }),
       ).toThrow(/CDP_PORT/);
     }
   });
@@ -61,9 +69,13 @@ describe("buildPersistentBrowserConfig", () => {
   });
 
   it("requires and applies one stable proxy session", () => {
-    const proxyUrl = "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000";
+    const proxyUrl =
+      "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000";
     expect(() =>
-      buildPersistentBrowserConfig({ ...BASE_ENV, HYPERCRAWL_BROWSER_PROXY: proxyUrl }),
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY: proxyUrl,
+      }),
     ).toThrow(/PROXY_SESSION/);
 
     expect(
@@ -77,6 +89,39 @@ describe("buildPersistentBrowserConfig", () => {
       username: "groups-RESIDENTIAL,country-US,session-r2h-linkedin",
       password: "pw",
     });
+  });
+
+  it("accepts an explicit domain list that bypasses the browser proxy", () => {
+    expect(
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY:
+          "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000",
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "r2h-linkedin",
+        HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS: " linkedin.com ",
+      }).proxyBypass,
+    ).toBe("linkedin.com,*.linkedin.com");
+  });
+
+  it("rejects proxy bypass domains without a proxy", () => {
+    expect(() =>
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS: "linkedin.com",
+      }),
+    ).toThrow(/requires HYPERCRAWL_BROWSER_PROXY/);
+  });
+
+  it("rejects non-domain proxy bypass patterns", () => {
+    expect(() =>
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY:
+          "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000",
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "r2h-linkedin",
+        HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS: "https://linkedin.com/*",
+      }),
+    ).toThrow(/comma-separated domain names/);
   });
 
   it("accepts IPRoyal's password-based sticky session", () => {
@@ -170,7 +215,11 @@ describe("runPersistentBrowser", () => {
     const newPage = vi.fn(async () => ({}));
 
     await runPersistentBrowser(BASE_ENV, {
-      launchPersistentContext: async () => ({ pages: () => [{}], newPage, close }),
+      launchPersistentContext: async () => ({
+        pages: () => [{}],
+        newPage,
+        close,
+      }),
       waitForShutdown: async () => {},
     });
 
@@ -197,6 +246,7 @@ describe("runPersistentBrowser", () => {
         HYPERCRAWL_BROWSER_PROXY:
           "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000",
         HYPERCRAWL_BROWSER_PROXY_SESSION: "r2h-linkedin",
+        HYPERCRAWL_BROWSER_PROXY_BYPASS_DOMAINS: "linkedin.com",
       },
       {
         launchPersistentContext,
@@ -213,7 +263,10 @@ describe("runPersistentBrowser", () => {
     expect(launchPersistentContext).toHaveBeenCalledWith(
       "/var/lib/reddy2help-linkedin/profile",
       expect.objectContaining({
-        proxy: { server: "http://127.0.0.1:43123" },
+        proxy: {
+          server: "http://127.0.0.1:43123",
+          bypass: "linkedin.com,*.linkedin.com",
+        },
       }),
     );
     expect(contextClose).toHaveBeenCalledOnce();
