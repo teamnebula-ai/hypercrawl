@@ -71,10 +71,12 @@ export async function startAuthenticatedProxyForwarder(
 
   server.on("connection", (socket) => {
     sockets.add(socket);
+    socket.on("error", () => socket.destroy());
     socket.once("close", () => sockets.delete(socket));
   });
 
   server.on("connect", (request, clientSocket, clientHead) => {
+    clientSocket.on("error", () => clientSocket.destroy());
     const target = request.url;
     if (!target) {
       writeBadGateway(clientSocket);
@@ -92,6 +94,11 @@ export async function startAuthenticatedProxyForwarder(
       },
     });
     outgoing.once("connect", (upstreamResponse, upstreamSocket, upstreamHead) => {
+      upstreamSocket.on("error", () => {
+        upstreamSocket.destroy();
+        clientSocket.destroy();
+      });
+      clientSocket.once("close", () => upstreamSocket.destroy());
       if ((upstreamResponse.statusCode ?? 500) < 200 || upstreamResponse.statusCode! >= 300) {
         upstreamSocket.destroy();
         writeBadGateway(clientSocket);

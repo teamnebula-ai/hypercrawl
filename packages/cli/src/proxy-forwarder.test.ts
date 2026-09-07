@@ -1,5 +1,7 @@
 import http from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { once } from "node:events";
+import type { Socket } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startAuthenticatedProxyForwarder } from "./proxy-forwarder.js";
 
 const servers: http.Server[] = [];
@@ -27,6 +29,45 @@ afterEach(async () => {
 });
 
 describe("startAuthenticatedProxyForwarder", () => {
+  it("survives a broken tunnel socket and accepts another request", async () => {
+    const upstream = http.createServer((_request, response) => response.writeHead(204).end());
+    upstream.on("connect", (_request, socket) => {
+      socket.on("error", () => socket.destroy());
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      socket.on("end", () => socket.end());
+    });
+    const upstreamPort = await listen(upstream);
+    const create = vi.spyOn(http, "createServer");
+    const forwarder = await startAuthenticatedProxyForwarder({
+      server: `http://127.0.0.1:${upstreamPort}`, username: "user", password: "password",
+    });
+    const server = create.mock.results[0]!.value as http.Server;
+    create.mockRestore();
+    const connection = once(server, "connection");
+    const local = new URL(forwarder.proxy.server);
+    let client: Socket | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const request = http.request({ host: local.hostname, port: local.port, method: "CONNECT", path: "example.com:443" });
+        request.on("error", reject);
+        request.on("connect", (_response, socket) => {
+          client = socket;
+          socket.on("error", () => socket.destroy());
+          resolve();
+        });
+        request.end();
+      });
+      const [socket] = await connection as [Socket];
+      expect(() => socket.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))).not.toThrow();
+      expect(socket.destroyed).toBe(true);
+      const response = await fetch(`${forwarder.proxy.server}/health`);
+      expect(response.status).toBe(204);
+    } finally {
+      client?.destroy();
+      await forwarder.close();
+    }
+  });
+
   it("adds upstream authentication to HTTPS tunnels", async () => {
     let authorization: string | undefined;
     const upstream = http.createServer();

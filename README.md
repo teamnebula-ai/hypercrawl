@@ -456,6 +456,8 @@ daemon's environment, so owned-profile and operator-owned attach modes cannot ov
 For an authenticated HTTP or HTTPS proxy, the daemon opens a credential-free forwarding
 proxy on a random loopback port and adds the upstream authorization itself. Chromium and
 later CDP clients use that local endpoint, so a reconnect cannot discard the credentials.
+The forwarder handles socket errors and closes abandoned tunnels so a disconnected
+peer cannot crash the persistent browser with an unhandled broken-pipe error.
 The session decorator keeps username-based provider formats and puts IPRoyal's current
 `_session-<id>` marker in the password, where IPRoyal now requires it. It also fills a
 credential's literal `{session}` placeholder from `HYPERCRAWL_BROWSER_PROXY_SESSION`.
