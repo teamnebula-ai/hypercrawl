@@ -692,8 +692,8 @@ ignores that field.
 
 ## CAPTCHA as an escalation rung
 
-The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
-has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the
+direct fetch is blocked **and** the page
 carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
 `detectCaptcha`), the page is re-fetched with solving enabled on the _current_ IP before any
 residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
@@ -704,6 +704,14 @@ no key the rung stays absent and the waterfall is unchanged, so the paid solver 
 accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
 Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
 automatic step in the fetch path.
+
+The same waterfall handles browser navigation failures. If the direct browser times out or rejects
+the navigation, HyperCrawl tries the configured residential route and then the managed unblocker.
+If no fallback returns HTML, the caller receives the underlying navigation error. This keeps a
+single bad route from failing a crawl before its configured recovery tiers can run.
+The CLI supplies its session-aware renderer through `renderHtml`, inside this pipeline.
+The `fetchHtml` dependency override replaces the entire pipeline and is reserved for callers
+that supply their own recovery or tests.
 
 ### Tier 2: the managed unblocker
 
