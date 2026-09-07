@@ -1,6 +1,10 @@
 import path from "node:path";
 import { chromium } from "playwright";
 import { parseProxyUrl, type PlaywrightProxy } from "@hypercrawl/core";
+import {
+  startAuthenticatedProxyForwarder,
+  type AuthenticatedProxyForwarder,
+} from "./proxy-forwarder.js";
 
 type Env = Record<string, string | undefined>;
 type PersistentLaunchOptions = NonNullable<
@@ -28,6 +32,9 @@ export interface PersistentBrowserDeps {
     profileDir: string,
     options: PersistentLaunchOptions,
   ) => Promise<PersistentContextLike>;
+  startAuthenticatedProxyForwarder?: (
+    proxy: PlaywrightProxy,
+  ) => Promise<AuthenticatedProxyForwarder>;
   waitForShutdown?: () => Promise<void>;
   log?: (message: string) => void;
 }
@@ -131,25 +138,34 @@ export async function runPersistentBrowser(
     deps.launchPersistentContext ??
     ((profileDir: string, options: PersistentLaunchOptions) =>
       chromium.launchPersistentContext(profileDir, options));
-  const context = await launch(config.profileDir, {
-    headless: config.headless,
-    args: [
-      `--remote-debugging-address=${config.cdpHost}`,
-      `--remote-debugging-port=${config.cdpPort}`,
-    ],
-    ...(config.executablePath ? { executablePath: config.executablePath } : {}),
-    ...(config.proxy ? { proxy: config.proxy } : {}),
-  });
-
+  const forwarder = config.proxy
+    ? await (deps.startAuthenticatedProxyForwarder ?? startAuthenticatedProxyForwarder)(
+        config.proxy,
+      )
+    : undefined;
   try {
-    if (context.pages().length === 0) await context.newPage();
-    (deps.log ?? console.error)(
-      `hypercrawl persistent browser ready: profile=${config.profileDir} ` +
-        `cdp=${config.cdpHost}:${config.cdpPort} headless=${config.headless} ` +
-        `proxy=${config.proxy ? "configured" : "none"}`,
-    );
-    await (deps.waitForShutdown ?? waitForProcessShutdown)();
+    const context = await launch(config.profileDir, {
+      headless: config.headless,
+      args: [
+        `--remote-debugging-address=${config.cdpHost}`,
+        `--remote-debugging-port=${config.cdpPort}`,
+      ],
+      ...(config.executablePath ? { executablePath: config.executablePath } : {}),
+      ...(forwarder ? { proxy: forwarder.proxy } : {}),
+    });
+
+    try {
+      if (context.pages().length === 0) await context.newPage();
+      (deps.log ?? console.error)(
+        `hypercrawl persistent browser ready: profile=${config.profileDir} ` +
+          `cdp=${config.cdpHost}:${config.cdpPort} headless=${config.headless} ` +
+          `proxy=${config.proxy ? "configured" : "none"}`,
+      );
+      await (deps.waitForShutdown ?? waitForProcessShutdown)();
+    } finally {
+      await context.close();
+    }
   } finally {
-    await context.close();
+    await forwarder?.close();
   }
 }

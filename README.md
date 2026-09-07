@@ -452,6 +452,9 @@ Keep the proxy value in a mode-600 service environment file. The named proxy ses
 pins password entry, verification, and later requests to one exit. HyperCrawl rejects a
 proxy without that stable session. It also rejects an external CDP URL in the browser
 daemon's environment, so owned-profile and operator-owned attach modes cannot overlap.
+For an authenticated HTTP or HTTPS proxy, the daemon opens a credential-free forwarding
+proxy on a random loopback port and adds the upstream authorization itself. Chromium and
+later CDP clients use that local endpoint, so a reconnect cannot discard the credentials.
 The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
 the persistent profile before exit. Check the loopback endpoint with
 `curl http://127.0.0.1:9224/json/version`.

@@ -132,4 +132,46 @@ describe("runPersistentBrowser", () => {
     expect(newPage).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it("gives Chromium an unauthenticated loopback proxy for CDP reuse", async () => {
+    const contextClose = vi.fn(async () => {});
+    const forwarderClose = vi.fn(async () => {});
+    const launchPersistentContext = vi.fn(async () => ({
+      pages: () => [{}],
+      newPage: vi.fn(async () => ({})),
+      close: contextClose,
+    }));
+    const startAuthenticatedProxyForwarder = vi.fn(async () => ({
+      proxy: { server: "http://127.0.0.1:43123" },
+      close: forwarderClose,
+    }));
+
+    await runPersistentBrowser(
+      {
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY:
+          "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000",
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "r2h-linkedin",
+      },
+      {
+        launchPersistentContext,
+        startAuthenticatedProxyForwarder,
+        waitForShutdown: async () => {},
+      },
+    );
+
+    expect(startAuthenticatedProxyForwarder).toHaveBeenCalledWith({
+      server: "http://proxy.example:8000",
+      username: "groups-RESIDENTIAL,country-US,session-r2h-linkedin",
+      password: "pw",
+    });
+    expect(launchPersistentContext).toHaveBeenCalledWith(
+      "/var/lib/reddy2help-linkedin/profile",
+      expect.objectContaining({
+        proxy: { server: "http://127.0.0.1:43123" },
+      }),
+    );
+    expect(contextClose).toHaveBeenCalledOnce();
+    expect(forwarderClose).toHaveBeenCalledOnce();
+  });
 });
