@@ -653,9 +653,85 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
+### CI
+
+`.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
+`main`. Until it was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
+and the suite's state depended on whoever last ran it locally.
+
+It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
+127; on Node 26 (ABI 147) the `importLegacy` test in `packages/registry` fails with a module-version
+mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
+newer Node than the prebuild, not looking at a bug.
+
+### This repo builds with npm
+
+`package-lock.json` is the lockfile. The Dockerfile copies only `package.json` and
+`package-lock.json` and runs `npm ci`, so nothing else is consulted at build time. Running `pnpm`
+(or an `npx` that resolves through pnpm) drops a `pnpm-lock.yaml` that is inert but misleading —
+it is gitignored for that reason. If you see one locally, delete it rather than committing it.
+
+### The HTTP MCP transport builds a server per request
+
+`serve --transport http` creates one `McpServer` for the process, and the stdio transport connects to
+it exactly once, which is correct. The HTTP handler must NOT reuse it: the SDK's `Protocol` permits a
+single transport per instance, so connecting a fresh transport to the shared server threw on every
+request after the first that a container instance served:
+
+```
+-32603 Already connected to a transport. Call close() before connecting to a new
+       transport, or use a separate Protocol instance per connection.
+```
+
+The first request on a cold instance succeeded, so a single smoke test looked green and the failure
+only surfaced once a second caller arrived, when NEBOS became the second consumer. The handler now
+builds a server per request, registers cleanup before dispatch, and closes the server with its
+transport. A focused regression sends two sequential requests and proves they receive separate
+Protocol instances.
+
+### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
+
+The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID token is minted from an
+interactive email/password sign-in — the wrong shape for a service caller like NebOS. Set
+`HYPERCRAWL_MCP_TOKEN` and that value is accepted on `Authorization: Bearer` as a shared service
+credential, compared with `timingSafeEqual`, attributed to uid `svc:shared-token`. Firebase remains the
+fallback, so `hypercrawl auth token` and human callers are unaffected. Unset or empty disables the
+branch — it can never turn an absent bearer into a valid credential.
+
+**Why a second header is not needed.** On Cloud Run the two gates would otherwise both want
+`Authorization`: IAM wants a Google-signed OIDC ID token, the app wants its own. Cloud Run publishes
+`X-Serverless-Authorization` for exactly this, and when both are present only that header is checked for
+IAM. Verified against the live service — an OIDC token on the side channel with a sentinel string on
+`Authorization` returns the app's own JSON-RPC `unauthorized`, proving `Authorization` reaches the
+container unmodified:
+
+```
+X-Serverless-Authorization: Bearer <OIDC>   ->  satisfies Cloud Run IAM
+Authorization:              Bearer <token>  ->  reaches this app untouched
+```
+
+Use a secret distinct from `HYPERCRAWL_REST_TOKEN`: that one gates only `POST /crawl` and `POST /apply`
+for the apply driver, and sharing one value would make a single credential grant both the legacy shims
+and the whole MCP tool surface.
+
+**`/crawl` and `/apply` now fail closed.** They were guarded by `if (restToken)`, so an unset or empty
+`HYPERCRAWL_REST_TOKEN` left both routes open to anything that could reach the process — the inverse of
+the guard's intent. With no token configured they are now loopback-only, matching how the
+`HYPERCRAWL_AUTH_DISABLED` bypass behaves.
+
 `HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
 request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
-public bind cannot open the surface. Runs/datasets endpoints are additive once the run-primitives work
+public bind cannot open the surface. That enforcement lives in `withFirebaseAuth`
+(`packages/cli/src/auth-gate.ts`) and is checked per request, not at bind time, so a container that must
+listen on `0.0.0.0` (Cloud Run) still starts and still refuses remote callers. A peer whose address
+cannot be read counts as remote.
+
+This sentence described the intended behaviour long before anything implemented it. Until then the flag
+served **every** caller unguarded, and it is set on the `hypercrawl` Cloud Run service in
+`teamnebula-ai` (`ingress: all`), where only a Cloud Run IAM binding limited to HyperScale's runtime
+service account stood between the internet and an unauthenticated browser API holding `DATABASE_URL`
+and `SESSION_ENC_KEY`. If you deploy with this flag set, the loopback rule is now the backstop — but the
+flag still has no business being set outside local dev. Runs/datasets endpoints are additive once the run-primitives work
 lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
 
 The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
