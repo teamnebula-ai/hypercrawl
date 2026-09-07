@@ -3,7 +3,17 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions, type StorageState } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import {
+  buildServerDeps,
+  createBrowserSessionStore,
+  createServer,
+  defaultExecuteApplication,
+  buildApplyConfig,
+  createRestFacade,
+  buildRestFacadeDeps,
+  currentTenant,
+  probeAccount,
+} from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd, validateCdpServePolicy } from "./commands.js";
@@ -427,7 +437,6 @@ async function main(): Promise<void> {
         // doctor() returns one blob; ops-tools wants lines.
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
-      const server = createServer(serveDeps);
       if (serveOpts.transport === "http") {
         const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
         const http = await import("node:http");
@@ -446,6 +455,7 @@ async function main(): Promise<void> {
               "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
           );
         }
+        serveDeps.browserSessions = createBrowserSessionStore(process.env);
         const mcpHandler = createStatelessHttpMcpHandler(
           () => createServer(serveDeps),
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
@@ -624,6 +634,7 @@ async function main(): Promise<void> {
         });
         return;
       }
+      const server = createServer(serveDeps);
       await server.connect(new StdioServerTransport());
       return;
     }

@@ -684,8 +684,8 @@ it is gitignored for that reason. If you see one locally, delete it rather than 
 
 ### The HTTP MCP transport builds a server per request
 
-`serve --transport http` creates one `McpServer` for the process, and the stdio transport connects to
-it exactly once, which is correct. The HTTP handler must NOT reuse it: the SDK's `Protocol` permits a
+The stdio transport creates one `McpServer` for the process and connects to it once. The HTTP handler
+must not reuse that protocol object: the SDK's `Protocol` permits a
 single transport per instance, so connecting a fresh transport to the shared server threw on every
 request after the first that a container instance served:
 
@@ -698,7 +698,8 @@ The first request on a cold instance succeeded, so a single smoke test looked gr
 only surfaced once a second caller arrived, when NEBOS became the second consumer. The handler now
 builds a server per request, registers cleanup before dispatch, and closes the server with its
 transport. A focused regression sends two sequential requests and proves they receive separate
-Protocol instances.
+Protocol instances. Those request-scoped servers share one process-owned `BrowserSessionStore`, so a
+session opened by one HTTP call remains available to the later click, type, read, and close calls.
 
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
