@@ -709,6 +709,9 @@ The same waterfall handles browser navigation failures. If the direct browser ti
 the navigation, HyperCrawl tries the configured residential route and then the managed unblocker.
 If no fallback returns HTML, the caller receives the underlying navigation error. This keeps a
 single bad route from failing a crawl before its configured recovery tiers can run.
+The CLI supplies its session-aware renderer through `renderHtml`, inside this pipeline.
+The `fetchHtml` dependency override replaces the entire pipeline and is reserved for callers
+that supply their own recovery or tests.
 
 ### Tier 2: the managed unblocker
 

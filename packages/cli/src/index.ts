@@ -374,11 +374,11 @@ async function main(): Promise<void> {
         return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
       // Shared base wiring (registry + generate gated on the key) comes from
-      // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
-      // fetcher above and adds a bridge-backed cookie source.
+      // buildServerDeps; keep the session-seeded browser inside its recovery pipeline
+      // so timeouts and blocked pages can reach the configured fallback routes.
       const serveDeps = buildServerDeps(process.env, {
         version: VERSION,
-        fetchHtml,
+        renderHtml: fetchHtml,
         getCookies: async (domain: string): Promise<Cookie[]> => {
           const raw = await bridge.callExtension({ type: "cookies.pull", domain });
           return CookieSchema.array().parse(raw);
