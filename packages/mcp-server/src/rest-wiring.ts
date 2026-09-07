@@ -221,8 +221,9 @@ export function toDiscoveryProfile(
 ): Record<string, unknown> {
   const followers = fields.followerCount;
   const posts = fields.postCount;
+  const { id: _fieldId, ...publicFields } = fields;
   return {
-    ...fields,
+    ...publicFields,
     ...(typeof recordId === "string" && /^\d+$/.test(recordId) ? { id: recordId } : {}),
     ...(typeof followers === "number" ? { followersCount: followers, followers } : {}),
     ...(typeof posts === "number" ? { postsCount: posts, posts } : {}),

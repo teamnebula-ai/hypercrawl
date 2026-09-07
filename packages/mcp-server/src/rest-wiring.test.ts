@@ -8,6 +8,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
+import { mapProfile } from "@hypercrawl/platforms";
 
 const platformMocks = vi.hoisted(() => ({
   platformFetch: vi.fn(),
@@ -95,6 +96,29 @@ describe("buildRestFacadeDeps", () => {
 
     expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc" });
   });
+
+  it.each([987654321, "987654321"])("carries a mapped provider ID %s through discovery", async (id) => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: mapProfile({ id, username: "americatechinc", follower_count: 1200 }),
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    const out = await rest.instagramDiscover("https://www.instagram.com/americatechinc/", {
+      searchTerms: [], limit: 1,
+    });
+    expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc", followersCount: 1200 });
+  });
+
+  it("does not turn a numeric username into an Instagram identity", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: mapProfile({ username: "12345", follower_count: 1200 }),
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    const out = await rest.instagramDiscover("https://www.instagram.com/12345/", { searchTerms: [], limit: 1 });
+    expect(out.profile).not.toHaveProperty("id");
+    expect(out.profile.username).toBe("12345");
+  });
 });
 
 describe("toDiscoveryProfile", () => {
@@ -139,6 +163,13 @@ describe("toDiscoveryProfile", () => {
     expect(toDiscoveryProfile({ username: "a", id: "field-id" }, "987654321")).toMatchObject({
       id: "987654321",
     });
+  });
+
+  it("omits a fields.id when no valid provider identity exists", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+    for (const id of [undefined, "", "username:12345", 123]) {
+      expect(toDiscoveryProfile({ username: "a", id: "987654321" }, id)).not.toHaveProperty("id");
+    }
   });
 });
 

@@ -554,6 +554,10 @@ the cheap fetch tiers.
 
 Three details worth knowing before consuming it. The profile carries the provider record's stable,
 decimal Instagram identity as `id`; username fallbacks and malformed IDs stay out of the response.
+The provider normalizes safe integer `id` values (or `pk` when `id` is absent) to strings,
+preserves decimal strings without rounding, and rejects unsafe numeric values. Records without
+an identity use a `username:` prefix internally, so an all-digit username cannot become an
+account ID. The REST adapter also discards any `fields.id` before applying the provider ID.
 EngageMate persists that value as `ig_user_id` and refuses to import a profile when it is absent.
 The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
