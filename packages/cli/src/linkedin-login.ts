@@ -152,7 +152,11 @@ async function isVisible(page: Page, selector: string): Promise<boolean> {
   return locator.isVisible().catch(() => false);
 }
 
-function wrapPlaywrightPage(page: Page): LinkedInLoginPage {
+export function wrapPlaywrightPage(page: Page): LinkedInLoginPage {
+  const username = page.locator("#username, input[name='session_key']")
+    .or(page.getByLabel(/^Email or phone$/i)).filter({ visible: true }).first();
+  const password = page.locator("#password, input[name='session_password']")
+    .or(page.getByLabel(/^Password$/i)).filter({ visible: true }).first();
   return {
     async goto(url) {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(() => {});
@@ -164,8 +168,8 @@ function wrapPlaywrightPage(page: Page): LinkedInLoginPage {
         url: page.url(),
         title: await page.title().catch(() => ""),
         text,
-        hasUsername: await isVisible(page, "#username, input[name='session_key']"),
-        hasPassword: await isVisible(page, "#password, input[name='session_password']"),
+        hasUsername: await username.isVisible().catch(() => false),
+        hasPassword: await password.isVisible().catch(() => false),
         hasVerificationCode: await isVisible(
           page,
           "#input__email_verification_pin, input[name='pin'], input[inputmode='numeric']",
@@ -186,11 +190,13 @@ function wrapPlaywrightPage(page: Page): LinkedInLoginPage {
         hasPasswordReset: detectPasswordReset(page.url(), text),
       };
     },
-    async submitCredentials(username, password) {
+    async submitCredentials(usernameValue, passwordValue) {
       try {
-        await page.locator("#username, input[name='session_key']").first().fill(username);
-        await page.locator("#password, input[name='session_password']").first().fill(password);
-        await page.locator("button[type='submit']").first().click();
+        await username.fill(usernameValue);
+        await password.fill(passwordValue);
+        await page.getByRole("button", { name: /^Sign in$/i })
+          .or(page.locator("button[type='submit']"))
+          .filter({ visible: true }).first().click();
       } catch {
         throw new Error("LinkedIn credential submission failed before the next page loaded");
       }

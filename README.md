@@ -477,7 +477,9 @@ HYPERCRAWL_BROWSER_CDP=http://127.0.0.1:9224 \
 ```
 
 The command reads newline-delimited username and password values from stdin only. It
-reads one more line when LinkedIn displays its ordinary verification-code form. It does
+recognizes visible labeled login fields as well as LinkedIn's legacy field identifiers,
+and ignores hidden duplicate forms. It reads one more line when LinkedIn displays its
+ordinary verification-code form. It does
 not accept those values as flags or environment variables, and it never includes them in
 logs or returned data. An existing authenticated profile consumes no input. CAPTCHA,
 identity-document, password-reset, repeated-code, unfamiliar checkpoint, wrong-company,

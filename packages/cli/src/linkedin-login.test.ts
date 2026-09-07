@@ -1,14 +1,39 @@
 import { Readable } from "node:stream";
+import { chromium } from "playwright";
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyLinkedInLoginState,
   detectPasswordReset,
   runLinkedInLogin,
+  wrapPlaywrightPage,
   type LinkedInLoginPage,
   type LinkedInPageSnapshot,
 } from "./linkedin-login.js";
 
 const ORG = "141324024";
+
+it("uses visible labeled login fields when LinkedIn omits legacy identifiers", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<form onsubmit="event.preventDefault(); document.body.dataset.submitted='yes'">
+      <div hidden><label>Email or phone<input id="username"></label>
+      <label>Password<input id="password" type="password"></label>
+      <button type="submit">Sign in</button></div>
+      <label>Email or phone<input id="new-email"></label>
+      <label>Password<input id="new-password" type="password"></label>
+      <button type="submit">Sign in</button></form>`);
+    const login = wrapPlaywrightPage(page);
+    expect(await login.snapshot()).toMatchObject({ hasUsername: true, hasPassword: true });
+    await login.submitCredentials("test@example.com", "fixture-password");
+    expect(await page.locator("#new-email").inputValue()).toBe("test@example.com");
+    expect(await page.locator("#new-password").inputValue()).toBe("fixture-password");
+    expect(await page.locator("#username").inputValue()).toBe("");
+    expect(await page.locator("body").getAttribute("data-submitted")).toBe("yes");
+  } finally {
+    await browser.close();
+  }
+});
 const COMPANY = "Reddy2help";
 const COMPOSER =
   "https://www.linkedin.com/company/141324024/admin/page-posts/published/" +
