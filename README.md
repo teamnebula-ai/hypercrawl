@@ -692,8 +692,8 @@ ignores that field.
 
 ## CAPTCHA as an escalation rung
 
-The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
-has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the
+direct fetch is blocked **and** the page
 carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
 `detectCaptcha`), the page is re-fetched with solving enabled on the _current_ IP before any
 residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
