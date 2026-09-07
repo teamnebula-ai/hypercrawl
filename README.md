@@ -705,6 +705,11 @@ accident, and never on a plain IP-reputation or JS-challenge block (only on a re
 Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
 automatic step in the fetch path.
 
+The same waterfall handles browser navigation failures. If the direct browser times out or rejects
+the navigation, HyperCrawl tries the configured residential route and then the managed unblocker.
+If no fallback returns HTML, the caller receives the underlying navigation error. This keeps a
+single bad route from failing a crawl before its configured recovery tiers can run.
+
 ### Tier 2: the managed unblocker
 
 The `unblocker` rung is a provider-agnostic managed web unblocker (`core/src/unblocker.ts`),
