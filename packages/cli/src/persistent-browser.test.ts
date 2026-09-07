@@ -94,6 +94,21 @@ describe("buildPersistentBrowserConfig", () => {
     });
   });
 
+  it("accepts an existing IPRoyal session instead of repinning it", () => {
+    expect(
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY:
+          "http://proxy-user:proxy-password_country-us_session-providersticky@geo.iproyal.com:12321",
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "r2h-linkedin",
+      }).proxy,
+    ).toEqual({
+      server: "http://geo.iproyal.com:12321",
+      username: "proxy-user",
+      password: "proxy-password_country-us_session-providersticky",
+    });
+  });
+
   it("rejects malformed proxy configuration", () => {
     expect(() =>
       buildPersistentBrowserConfig({

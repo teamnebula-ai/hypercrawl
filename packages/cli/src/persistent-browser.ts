@@ -56,6 +56,13 @@ function parseHeadless(raw: string | undefined): boolean {
   return value === "1";
 }
 
+function hasStableProxySession(proxy: PlaywrightProxy): boolean {
+  return (
+    /(^|,)session-[A-Za-z0-9_-]+/.test(proxy.username ?? "") ||
+    /(^|_)session-[A-Za-z0-9_-]+/.test(proxy.password ?? "")
+  );
+}
+
 export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig {
   if (env.HYPERCRAWL_BROWSER_CDP?.trim()) {
     throw new Error(
@@ -95,12 +102,7 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
       throw new Error("HYPERCRAWL_BROWSER_PROXY must be a valid proxy URL");
     }
     const safeSession = proxySession.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
-    if (
-      !safeSession ||
-      ![proxy.username, proxy.password].some((value) =>
-        value?.includes(`session-${safeSession}`),
-      )
-    ) {
+    if (!safeSession || !hasStableProxySession(proxy)) {
       throw new Error(
         "HYPERCRAWL_BROWSER_PROXY must use authenticated session parameters so the configured proxy session pins one exit",
       );
