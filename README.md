@@ -616,8 +616,10 @@ request after the first that a container instance served:
 ```
 
 The first request on a cold instance succeeded, so a single smoke test looked green and the failure
-only surfaced once a second caller arrived — which is exactly how it was found, when NebOS became the
-second consumer. The handler now builds a server per request and closes it with the transport.
+only surfaced once a second caller arrived, when NEBOS became the second consumer. The handler now
+builds a server per request, registers cleanup before dispatch, and closes the server with its
+transport. A focused regression sends two sequential requests and proves they receive separate
+Protocol instances.
 
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
