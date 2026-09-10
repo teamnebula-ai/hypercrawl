@@ -582,6 +582,42 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
+**`--tenant` and `--user` must already exist.** Both are foreign keys (`api_keys.tenant_id` →
+`tenants.id`, `api_keys.user_id` → `users.id`), so minting a key for an id that has no row fails on
+the insert. The CLI now names which of the two is missing. Passing a person's name to `--user` when
+`users` holds only service ids is the usual way to hit this:
+
+```
+$ hypercrawl apikey create --tenant local --user shawn --name smoke
+hypercrawl: no user 'shawn' exists, so the api_keys.user_id foreign key rejected the insert.
+```
+
+### CLI errors say what failed
+
+`formatCliFailure` redacts thrown values on purpose (CodeQL baseline, #122): an arbitrary error can
+carry a DSN or a bearer token, and the CLI must not print one. Redacting every error also swallowed
+the messages this repo writes deliberately, so usage text and validation errors reached the operator
+as a bare `hypercrawl: Error: command failed`. A foreign-key violation on `apikey create` then read
+as a connection fault, and the only other line on screen — node-postgres's `sslmode` deprecation
+warning — looked like the cause. It was not; that warning is cosmetic, and the DSN was fine.
+
+The split is by provenance rather than by content:
+
+- **`CliError`** carries a message this codebase authored. It renders verbatim.
+- **Everything else** stays redacted, and now points at the switch below instead of dead-ending.
+- **`HYPERCRAWL_DEBUG_ERRORS=1`** prints the underlying error and stack, opt-in, for an operator
+  debugging on their own machine.
+
+Throw `CliError` for anything an operator is meant to read. Never interpolate a raw error, a
+connection string, or a credential into one.
+
+### `HYPERCRAWL_REST_TOKEN` is not an API key
+
+It is the shared secret for the legacy plain-HTTP `POST /crawl` shim (the cliqk apply driver's
+route), and it is unrelated to `/v1/*`. Presenting it to a `/v1/` route correctly returns
+`401 invalid API key`; that is the two credentials being different, not a stale token. `/v1/*` takes
+an `hc_…` key from `apikey create`, and `/crawl` takes this bearer.
+
 ### CI
 
 `.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
