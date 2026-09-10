@@ -426,34 +426,18 @@ fresh page.
 
 ### Typing into a rich-text editor
 
-`hypercrawl_browser_type` replaces a field's value in one shot by default, which is fast
-and right for ordinary inputs. Plenty of editors ignore that. A contenteditable surface
-often carries no value to replace and updates only in response to keystrokes, so the
-one-shot path resolves the element and then times out against it:
+`hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
+you want for ordinary inputs and for most editors. Pass `clear: false` to send real
+keystrokes instead, appending rather than replacing: some editors respond to typing but
+ignore a value replacement, and sometimes you mean to add to a field rather than reset it.
 
-```
-locator.fill: Timeout 30000ms exceeded.
-  - waiting for locator('[data-hc-ref="hc-ref-32"]').first()
-```
+The driver has always supported both paths; the MCP schema did not expose the flag, so
+keystroke mode was unreachable from an MCP client.
 
-Pass `clear: false` and the tool sends real keystrokes, appending rather than replacing.
-LinkedIn's article editor is the case that surfaced this: its body accepts the default
-path and its title only ever takes keystrokes. The driver has always supported both; until
-now the MCP schema did not expose the flag, so the keystroke path was unreachable over
-MCP even though every caller needed it.
-
-Clear the field yourself first when you need a replacement rather than an append.
-
-Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
-stored template's selectors still resolve against the live page — the signal a redesign
-broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
-`_speed` / `_setup` for in-process observability. Tool reference and every env var:
-`docs/USAGE.md`.
-
-Two capabilities are wired only when the server is started via `hypercrawl serve` — the
-auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
-Unwired, they say so rather than returning an empty result that would read as "nothing
-configured".
+One thing to know when checking your work: `hypercrawl_browser_read_page` renders the page
+as markdown, and **not every editable surface appears in it**. LinkedIn's article title is
+one that does not, so a field can be set correctly while the markdown shows nothing.
+Take a screenshot before concluding that typing failed.
 
 ## Deploy to GCP
 

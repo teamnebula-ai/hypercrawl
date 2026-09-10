@@ -65,8 +65,7 @@ describe("registerBrowserTools", () => {
   it("type passes clear through, so keystroke mode is reachable over MCP", async () => {
     // The driver has always had both paths: clear:true replaces the value in
     // one shot, clear:false sends real keystrokes. Only the schema omitted the
-    // flag, which left every contenteditable that ignores a value replacement
-    // unreachable from MCP. LinkedIn's article title is one of them.
+    // flag, which left keystroke mode unreachable from an MCP client.
     const s = fakeServer();
     const { store, driver } = storeWithFakeDriver();
     registerBrowserTools(s as never, store);
