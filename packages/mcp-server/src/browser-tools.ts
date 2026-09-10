@@ -114,12 +114,10 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
     {
       description:
         "Type text into an element, optionally submitting afterwards. Defaults " +
-        "to replacing the field's value in one shot, which is fast and right " +
-        "for ordinary inputs. Pass `clear: false` to send real keystrokes " +
-        "instead, appending to whatever is there: rich-text editors built on " +
-        "contenteditable often ignore a value replacement and only respond to " +
-        "typing. LinkedIn's article title is one — it takes keystrokes and " +
-        "times out on the one-shot path.",
+        "to replacing the field's value in one shot. Pass `clear: false` to " +
+        "send real keystrokes instead, appending to whatever is already there " +
+        "— use it for an editor that responds to typing but not to a value " +
+        "replacement, and when you mean to add to a field rather than reset it.",
       inputSchema: {
         sessionId,
         text: z.string(),
