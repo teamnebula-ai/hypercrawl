@@ -30,9 +30,48 @@ const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
 
 describe("handleRest", () => {
   it("serves health without auth", async () => {
+    const res = await handleRest(
+      { method: "GET", path: "/v1/health", headers: {}, body: undefined },
+      deps({ health: async () => ({ ok: true, status: "ok", checks: { egress: { status: "ok" } } }) }),
+    );
+    expect(res.status).toBe(200);
+    expect((res.json as { status: string }).status).toBe("ok");
+  });
+
+  it("serves liveness as a constant, separately from readiness", async () => {
+    // /v1/healthz answers the question it can actually answer — "is this process
+    // up" — so a load balancer keeps a cheap probe that never touches the proxy.
+    const res = await handleRest(
+      { method: "GET", path: "/v1/healthz", headers: {}, body: undefined },
+      deps({ health: async () => { throw new Error("readiness must not be consulted"); } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true, status: "alive" });
+  });
+
+  it("503s readiness when a critical subsystem is down", async () => {
+    // THE BUG THIS ENDPOINT EXISTS FOR. On 2026-09-10 the egress proxy rejected
+    // every CONNECT with a 407, every browser fetch hung to its 30s timeout, and
+    // search/crawl/acquire were all dead — while /v1/health answered {"ok":true}.
+    const res = await handleRest(
+      { method: "GET", path: "/v1/health", headers: {}, body: undefined },
+      deps({
+        health: async () => ({
+          ok: false,
+          status: "down",
+          checks: { egress: { status: "down", detail: "egress proxy 81.22.139.34:12323 rejected our credentials (407)" } },
+        }),
+      }),
+    );
+    expect(res.status).toBe(503);
+    expect((res.json as { checks: Record<string, { detail: string }> }).checks.egress!.detail).toContain("407");
+  });
+
+  it("says 'unknown' rather than 'ok' when nothing wired a reporter", async () => {
+    // Not being asked to check is not the same claim as having checked.
     const res = await handleRest({ method: "GET", path: "/v1/health", headers: {}, body: undefined }, deps());
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ ok: true });
+    expect(res.json).toEqual({ ok: true, status: "unknown", checks: {}, detail: "no readiness checks wired" });
   });
 
   it("serves the OpenAPI spec without auth", async () => {
