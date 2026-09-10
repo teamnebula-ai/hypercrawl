@@ -112,12 +112,20 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
   server.registerTool(
     "hypercrawl_browser_type",
     {
-      description: "Type text into an element, optionally submitting afterwards.",
+      description:
+        "Type text into an element, optionally submitting afterwards. Defaults " +
+        "to replacing the field's value in one shot, which is fast and right " +
+        "for ordinary inputs. Pass `clear: false` to send real keystrokes " +
+        "instead, appending to whatever is there: rich-text editors built on " +
+        "contenteditable often ignore a value replacement and only respond to " +
+        "typing. LinkedIn's article title is one — it takes keystrokes and " +
+        "times out on the one-shot path.",
       inputSchema: {
         sessionId,
         text: z.string(),
         ref: z.string().optional(),
         selector: z.string().optional(),
+        clear: z.boolean().optional(),
         submit: z.boolean().optional(),
       },
     },

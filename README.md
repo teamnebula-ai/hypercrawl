@@ -404,6 +404,26 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+### Typing into a rich-text editor
+
+`hypercrawl_browser_type` replaces a field's value in one shot by default, which is fast
+and right for ordinary inputs. Plenty of editors ignore that. A contenteditable surface
+often carries no value to replace and updates only in response to keystrokes, so the
+one-shot path resolves the element and then times out against it:
+
+```
+locator.fill: Timeout 30000ms exceeded.
+  - waiting for locator('[data-hc-ref="hc-ref-32"]').first()
+```
+
+Pass `clear: false` and the tool sends real keystrokes, appending rather than replacing.
+LinkedIn's article editor is the case that surfaced this: its body accepts the default
+path and its title only ever takes keystrokes. The driver has always supported both; until
+now the MCP schema did not expose the flag, so the keystroke path was unreachable over
+MCP even though every caller needed it.
+
+Clear the field yourself first when you need a replacement rather than an append.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
