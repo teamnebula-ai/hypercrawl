@@ -424,6 +424,42 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+### Script in the page, off by default
+
+`hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
+result. It exists because the fixed primitives cannot express everything: reading a field
+`read_page` does not serialise, or applying a formatting command to one block of a
+rich-text editor rather than the whole body.
+
+It is registered only when `HYPERCRAWL_EVALUATE=1`. Fail-closed is deliberate and the
+same call the upload root makes — script in an authenticated session reads anything the
+page can read and acts as the signed-in user, and a version bump should not arm that on
+deployments that never asked for it.
+
+The capability itself is not new. `select` and `download` are both built on
+`page.evaluate`; what was missing was a way for a caller to reach it.
+
+A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
+`(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
+function is not serialisable, so the caller used to get `{ok: true}` carrying nothing. A
+function-shaped script is now wrapped in a call with `arg` inlined, which makes the
+documented parameter behave as the schema says. Plain expressions and IIFEs pass through
+untouched.
+
+The pattern that decides "function-shaped" is written to run in linear time. Two earlier
+spellings let separate parts of it match the same run of characters: `[^)]*` read an
+IIFE's `(()` as an empty parameter list and wrapped it in a second call, and `^\s*` beside
+`\(\s*` made `"(" + " ".repeat(n)` backtrack across every split of that run — the
+polynomial-regex class CodeQL flags. Leading space is trimmed before the test instead, and
+the parameter list is `[^()]*`, which already covers whitespace. A test asserts a 60,000
+character pathological script returns in well under a second.
+
+`async` takes `\s*`, not `\s+`. `async(x) => x*2` is valid JS with no space before the
+parens, and requiring one sent that spelling down the expression path — returning the
+function object and handing the caller `{ok:true, text:"null"}`, the same silent false
+success the wrapping exists to prevent. It does not widen the match: `asyncResults` and
+`asyncthing.value` have no arrow and are still passed through untouched.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
