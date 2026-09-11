@@ -222,6 +222,7 @@ describe.skipIf(!RUN)("agentCmd", () => {
       async screenshot() { return ""; },
       async solveCaptcha() { return { text: "no solvable captcha detected on this page" }; },
       async select() { return { ok: false, error: "not implemented in fake" }; },
+      async evaluate() { return { ok: false, error: "not implemented in fake" }; },
       async download() { return { ok: false, error: "not implemented in fake" }; },
       async upload() { return { ok: false, error: "not implemented in fake" }; },
       async listTabs() { return []; },
