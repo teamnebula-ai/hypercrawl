@@ -404,6 +404,17 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
+stored template's selectors still resolve against the live page — the signal a redesign
+broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
+`_speed` / `_setup` for in-process observability. Tool reference and every env var:
+`docs/USAGE.md`.
+
+Two capabilities are wired only when the server is started via `hypercrawl serve` — the
+auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
+Unwired, they say so rather than returning an empty result that would read as "nothing
+configured".
+
 ### Typing into a rich-text editor
 
 `hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
