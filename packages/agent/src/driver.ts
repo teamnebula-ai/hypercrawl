@@ -52,9 +52,11 @@ import type {
 import type {
   SelectParams,
   DownloadParams,
+  UploadParams,
   CloseTabParams,
   TabInfo,
 } from "@hypercrawl/core";
+import { resolveUploadPaths } from "./upload-root.js";
 
 /** Internal record kept for each ref so we can resolve it back to a live element. */
 interface RefEntry {
@@ -441,6 +443,28 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       // would leave `arg` as a parameter no caller could actually use.
       const value = await page.evaluate<unknown>(asExpression(script, arg));
       return { ok: true, text: JSON.stringify(value ?? null) };
+    },
+
+    async upload({ selector, paths }: UploadParams): Promise<DriverResult> {
+      // The path guard runs before the element is touched, so a rejected path
+      // never reaches the page and never tells the caller whether it exists.
+      const allowed = resolveUploadPaths(paths);
+      if (!allowed.ok) return { ok: false, error: `upload: ${allowed.error}` };
+
+      const handle = await page.resolve({ selector }, refs);
+      if (!handle) return { ok: false, error: `upload: no element matched ${selector}` };
+      try {
+        await handle.setInputFiles(allowed.paths);
+      } catch (err) {
+        // The usual cause is a selector pointing at the styled button rather than
+        // the <input type="file"> behind it, and the backend's own message says so
+        // more precisely than anything invented here.
+        return { ok: false, error: `upload failed: ${(err as Error).message}` };
+      }
+      return {
+        ok: true,
+        detail: `attached ${allowed.paths.length} file(s) to ${selector}`,
+      };
     },
 
     async download({ url, filename }: DownloadParams): Promise<DriverResult> {

@@ -224,6 +224,7 @@ describe.skipIf(!RUN)("agentCmd", () => {
       async select() { return { ok: false, error: "not implemented in fake" }; },
       async evaluate() { return { ok: false, error: "not implemented in fake" }; },
       async download() { return { ok: false, error: "not implemented in fake" }; },
+      async upload() { return { ok: false, error: "not implemented in fake" }; },
       async listTabs() { return []; },
       async closeTab() { return { ok: false, error: "not implemented in fake" }; },
       currentUrl() { return url; },

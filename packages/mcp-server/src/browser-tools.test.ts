@@ -32,6 +32,7 @@ function storeWithFakeDriver() {
     click: vi.fn(async () => ({ ok: true, detail: "clicked" })),
     type: vi.fn(async () => ({ ok: true, detail: "typed" })),
     evaluate: vi.fn(async () => ({ ok: true, text: "42" })),
+    upload: stub(),
     scroll: stub(),
     key: stub(),
     openTab: stub(),
