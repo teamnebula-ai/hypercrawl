@@ -653,6 +653,21 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
+### Node 22 or newer
+
+`better-sqlite3` carries the registry, and 11.x does not compile against Node 26: V8
+removed the deprecated APIs it uses, so `npm rebuild` fails with
+
+```
+make: *** [Release/obj.target/better_sqlite3/src/better_sqlite3.o] Error 1
+```
+
+13.x builds there. It needs Node 22 or newer, which is what `engines` now says in the
+root and in `hypercrawl-mcp`; both understated the real floor before.
+
+CI pins Node 22, so this only ever showed up on a developer machine running something
+newer, as a single failing registry test that looked like a code fault and was not one.
+
 ### CI
 
 `.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
