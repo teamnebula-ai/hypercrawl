@@ -65,7 +65,7 @@ describe("PageDriver.evaluate", () => {
     // Puppeteer. Passing `(a) => a.x + 1` straight through evaluates to the
     // function itself, which is not serialisable, so the caller used to get
     // {ok: true} carrying nothing — a silent false success.
-    const evaluate = vi.fn(async () => 42 as never);
+    const evaluate = vi.fn(async (_script: unknown) => 42 as never);
     const d = createDriver(fakePage({ evaluate }));
     const r = await d.evaluate({ script: "(a) => a.x + 1", arg: { x: 41 } });
     expect(r.ok).toBe(true);
@@ -75,7 +75,7 @@ describe("PageDriver.evaluate", () => {
   });
 
   it("leaves a plain expression alone", async () => {
-    const evaluate = vi.fn(async () => "Edit article" as never);
+    const evaluate = vi.fn(async (_script: unknown) => "Edit article" as never);
     const d = createDriver(fakePage({ evaluate }));
     const r = await d.evaluate({ script: "document.title" });
     expect(r.ok).toBe(true);
@@ -83,7 +83,7 @@ describe("PageDriver.evaluate", () => {
   });
 
   it("leaves an IIFE alone", async () => {
-    const evaluate = vi.fn(async () => ({ ok: true }) as never);
+    const evaluate = vi.fn(async (_script: unknown) => ({ ok: true }) as never);
     const d = createDriver(fakePage({ evaluate }));
     await d.evaluate({ script: "(() => ({ok: true}))()" });
     expect(String(evaluate.mock.calls[0]![0])).toBe("(() => ({ok: true}))()");
