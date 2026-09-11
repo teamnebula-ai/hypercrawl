@@ -635,6 +635,12 @@ newer Node than the prebuild, not looking at a bug.
 (or an `npx` that resolves through pnpm) drops a `pnpm-lock.yaml` that is inert but misleading —
 it is gitignored for that reason. If you see one locally, delete it rather than committing it.
 
+`.claude/.evidence-reads` is the same shape of problem and is now ignored for the same reason.
+An agent writes it each run to note which files it read; it is regenerated every session and
+means nothing to anyone else. It reached three separate branches on three separate occasions
+and had to be pulled back out of each, because nothing stopped it — a file that is untracked but
+not ignored shows up in `git status` on every branch and gets swept into the next `git add -A`.
+
 ### The HTTP MCP transport builds a server per request
 
 `serve --transport http` creates one `McpServer` for the process, and the stdio transport connects to
