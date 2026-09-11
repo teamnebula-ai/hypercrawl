@@ -112,6 +112,25 @@ function solvablePageFor(driverPage: DriverPage): SolvablePage {
  * so the SAME loop drives Playwright or Puppeteer. Tab tracking, the read_page ref
  * snapshot, resolve->x/y fallback, challenge wait, and captcha all live here.
  */
+/**
+ * A script the page can evaluate as an expression.
+ *
+ * `(a) => a.x`, `async (a) => …` and `function (a) { … }` are turned into a call
+ * with the argument inlined. Anything else is already an expression and is passed
+ * through untouched, so `document.title` and `(() => {…})()` keep working.
+ *
+ * The parameter list is matched as `[^()]*`, not `[^)]*`: an IIFE opens with two
+ * parens, and the looser class read `(()` as an empty parameter list, wrapped the
+ * IIFE in a second call, and invoked whatever it returned.
+ */
+const FUNCTION_FORM =
+  /^\s*(?:async\s+)?(?:function\b|\(\s*[^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
+
+export function asExpression(script: string, arg?: unknown): string {
+  if (!FUNCTION_FORM.test(script)) return script;
+  return `(${script})(${JSON.stringify(arg ?? null)})`;
+}
+
 export function createDriver(initialPage: DriverPage): PageDriver {
   // Tabs tracked in open order; `page` always points at the active tab. `newTab()` on the
   // DriverPage opens another page on the same browser/context (the backend's seam), so the
@@ -402,7 +421,18 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       // ask for it, which left anything the fixed primitives cannot express
       // unreachable: reading a field the snapshot does not serialise, or
       // applying a formatting command to one block of a rich-text editor.
-      const value = await page.evaluate<unknown>(script, arg);
+      //
+      // A STRING script is evaluated as an expression, on Playwright and on
+      // Puppeteer alike. So the obvious `(arg) => arg.x + 1` does not run: it
+      // evaluates to the function itself, which is not serialisable, and the
+      // caller gets `{ok: true}` carrying nothing — a silent false success
+      // rather than an error.
+      //
+      // Wrapping a function-shaped script in a call, with the argument
+      // serialised into it, makes `arg` behave the way the tool's schema says
+      // it does. Failing loudly instead would also close the trap, but it
+      // would leave `arg` as a parameter no caller could actually use.
+      const value = await page.evaluate<unknown>(asExpression(script, arg));
       return { ok: true, text: JSON.stringify(value ?? null) };
     },
 

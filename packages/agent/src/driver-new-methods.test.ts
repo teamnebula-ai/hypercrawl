@@ -59,6 +59,44 @@ describe("PageDriver.closeTab", () => {
   });
 });
 
+describe("PageDriver.evaluate", () => {
+  it("calls a function-shaped script with the argument inlined", async () => {
+    // A string script is evaluated as an EXPRESSION, on Playwright and on
+    // Puppeteer. Passing `(a) => a.x + 1` straight through evaluates to the
+    // function itself, which is not serialisable, so the caller used to get
+    // {ok: true} carrying nothing — a silent false success.
+    const evaluate = vi.fn(async () => 42 as never);
+    const d = createDriver(fakePage({ evaluate }));
+    const r = await d.evaluate({ script: "(a) => a.x + 1", arg: { x: 41 } });
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe("42");
+    const sent = String(evaluate.mock.calls[0]![0]);
+    expect(sent).toBe('((a) => a.x + 1)({"x":41})');
+  });
+
+  it("leaves a plain expression alone", async () => {
+    const evaluate = vi.fn(async () => "Edit article" as never);
+    const d = createDriver(fakePage({ evaluate }));
+    const r = await d.evaluate({ script: "document.title" });
+    expect(r.ok).toBe(true);
+    expect(String(evaluate.mock.calls[0]![0])).toBe("document.title");
+  });
+
+  it("leaves an IIFE alone", async () => {
+    const evaluate = vi.fn(async () => ({ ok: true }) as never);
+    const d = createDriver(fakePage({ evaluate }));
+    await d.evaluate({ script: "(() => ({ok: true}))()" });
+    expect(String(evaluate.mock.calls[0]![0])).toBe("(() => ({ok: true}))()");
+  });
+
+  it("serialises a null result rather than dropping it", async () => {
+    const evaluate = vi.fn(async () => undefined as never);
+    const d = createDriver(fakePage({ evaluate }));
+    const r = await d.evaluate({ script: "document.querySelector('#nope')" });
+    expect(r.text).toBe("null");
+  });
+});
+
 describe("PageDriver.download", () => {
   it("fetches in-page and reports the byte count", async () => {
     const evaluate = vi.fn(async () => ({ ok: true, bytes: 1234 }) as never);

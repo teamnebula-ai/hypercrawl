@@ -419,6 +419,13 @@ deployments that never asked for it.
 The capability itself is not new. `select` and `download` are both built on
 `page.evaluate`; what was missing was a way for a caller to reach it.
 
+A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
+`(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
+function is not serialisable, so the caller used to get `{ok: true}` carrying nothing. A
+function-shaped script is now wrapped in a call with `arg` inlined, which makes the
+documented parameter behave as the schema says. Plain expressions and IIFEs pass through
+untouched.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
