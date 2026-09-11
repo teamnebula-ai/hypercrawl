@@ -437,6 +437,21 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+### Typing into a rich-text editor
+
+`hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
+you want for ordinary inputs and for most editors. Pass `clear: false` to send real
+keystrokes instead, appending rather than replacing: some editors respond to typing but
+ignore a value replacement, and sometimes you mean to add to a field rather than reset it.
+
+The driver has always supported both paths; the MCP schema did not expose the flag, so
+keystroke mode was unreachable from an MCP client.
+
+One thing to know when checking your work: `hypercrawl_browser_read_page` renders the page
+as markdown, and **not every editable surface appears in it**. LinkedIn's article title is
+one that does not, so a field can be set correctly while the markdown shows nothing.
+Take a screenshot before concluding that typing failed.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy

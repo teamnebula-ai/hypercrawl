@@ -111,6 +111,41 @@ describe("registerBrowserTools", () => {
     else process.env.HYPERCRAWL_EVALUATE = before;
   });
 
+  it("type passes clear through, so keystroke mode is reachable over MCP", async () => {
+    // The driver has always had both paths: clear:true replaces the value in
+    // one shot, clear:false sends real keystrokes. Only the schema omitted the
+    // flag, which left keystroke mode unreachable from an MCP client.
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(s as never, store);
+    const { sessionId } = JSON.parse(
+      textOf((await s.call("hypercrawl_browser_open", {})) as never),
+    );
+
+    await s.call("hypercrawl_browser_type", {
+      sessionId,
+      ref: "e1",
+      text: "a title",
+      clear: false,
+    });
+    expect(driver.type).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "a title", clear: false }),
+    );
+
+    await s.call("hypercrawl_browser_type", { sessionId, ref: "e1", text: "b" });
+    expect(driver.type).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ clear: expect.anything() }),
+    );
+
+    // The handler forwards whatever it is handed, so the call above passes with
+    // or without the schema change. What actually decides whether a caller can
+    // reach keystroke mode is the declared input schema, so assert on that.
+    const config = s.tools.get("hypercrawl_browser_type")!.config as {
+      inputSchema: Record<string, unknown>;
+    };
+    expect(Object.keys(config.inputSchema)).toContain("clear");
+  });
+
   it("open returns a session id", async () => {
     const s = fakeServer();
     registerBrowserTools(s as never, storeWithFakeDriver().store);

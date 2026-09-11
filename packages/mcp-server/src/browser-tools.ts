@@ -112,12 +112,18 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
   server.registerTool(
     "hypercrawl_browser_type",
     {
-      description: "Type text into an element, optionally submitting afterwards.",
+      description:
+        "Type text into an element, optionally submitting afterwards. Defaults " +
+        "to replacing the field's value in one shot. Pass `clear: false` to " +
+        "send real keystrokes instead, appending to whatever is already there " +
+        "— use it for an editor that responds to typing but not to a value " +
+        "replacement, and when you mean to add to a field rather than reset it.",
       inputSchema: {
         sessionId,
         text: z.string(),
         ref: z.string().optional(),
         selector: z.string().optional(),
+        clear: z.boolean().optional(),
         submit: z.boolean().optional(),
       },
     },
