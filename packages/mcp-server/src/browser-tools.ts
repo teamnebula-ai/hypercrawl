@@ -132,6 +132,26 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
   );
 
   server.registerTool(
+    "hypercrawl_browser_upload",
+    {
+      description:
+        "Attach local files to a file input. `selector` must target the " +
+        '<input type="file"> itself, not the button styled over it: the picker a ' +
+        "button opens is a native dialog no automation can reach, and a hidden " +
+        "input is still settable. Paths must be absolute and inside " +
+        "HYPERCRAWL_UPLOAD_ROOT, which is unset (and uploading therefore off) " +
+        "unless a deployment opts in.",
+      inputSchema: {
+        sessionId,
+        selector: z.string(),
+        paths: z.array(z.string()).min(1),
+      },
+    },
+    async ({ sessionId: id, selector, paths }) =>
+      withSession(id, async (d) => text(JSON.stringify(await d.upload({ selector, paths })))),
+  );
+
+  server.registerTool(
     "hypercrawl_browser_select",
     {
       description: "Choose an option in a <select> dropdown by its value.",
