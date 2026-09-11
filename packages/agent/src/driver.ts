@@ -47,6 +47,7 @@ import type {
   ScrollParams,
   SwitchTabParams,
   TypeParams,
+  EvaluateParams,
 } from "./types.js";
 import type {
   SelectParams,
@@ -393,6 +394,16 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       return ok
         ? { ok: true, detail: `selected ${value} in ${selector}` }
         : { ok: false, error: `select: no element matched ${selector}` };
+    },
+
+    async evaluate({ script, arg }: EvaluateParams): Promise<DriverResult> {
+      // The page has always been able to do this — `select` and `download` are
+      // both built on page.evaluate. What was missing was a way for a caller to
+      // ask for it, which left anything the fixed primitives cannot express
+      // unreachable: reading a field the snapshot does not serialise, or
+      // applying a formatting command to one block of a rich-text editor.
+      const value = await page.evaluate<unknown>(script, arg);
+      return { ok: true, text: JSON.stringify(value ?? null) };
     },
 
     async download({ url, filename }: DownloadParams): Promise<DriverResult> {

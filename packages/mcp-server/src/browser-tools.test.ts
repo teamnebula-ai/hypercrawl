@@ -23,6 +23,7 @@ function storeWithFakeDriver() {
     currentUrl: () => "https://example.com/",
     navigate: vi.fn(async () => ({ ok: true, detail: "navigated" })),
     click: vi.fn(async () => ({ ok: true, detail: "clicked" })),
+    evaluate: vi.fn(async () => ({ ok: true, text: "42" })),
     screenshot: vi.fn(async () => "iVBORw0KGgo="),
   };
   const store = new BrowserSessionStore({
@@ -59,6 +60,37 @@ describe("registerBrowserTools", () => {
     ]) {
       expect(s.tools.has(n), `missing ${n}`).toBe(true);
     }
+  });
+
+  it("evaluate is off unless a deployment opts in", async () => {
+    // Running arbitrary script in a live authenticated session reads anything
+    // the page can read and acts as the signed-in user. Like the upload root,
+    // it is fail-closed: a version bump must not arm it on deployments that
+    // never asked for it.
+    const before = process.env.HYPERCRAWL_EVALUATE;
+    delete process.env.HYPERCRAWL_EVALUATE;
+    const off = fakeServer();
+    registerBrowserTools(off as never, storeWithFakeDriver().store);
+    expect(off.tools.has("hypercrawl_browser_evaluate")).toBe(false);
+
+    process.env.HYPERCRAWL_EVALUATE = "1";
+    const on = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(on as never, store);
+    expect(on.tools.has("hypercrawl_browser_evaluate")).toBe(true);
+
+    const { sessionId } = JSON.parse(
+      textOf((await on.call("hypercrawl_browser_open", {})) as never),
+    );
+    await on.call("hypercrawl_browser_evaluate", {
+      sessionId,
+      script: "() => 42",
+      arg: { a: 1 },
+    });
+    expect(driver.evaluate).toHaveBeenCalledWith({ script: "() => 42", arg: { a: 1 } });
+
+    if (before === undefined) delete process.env.HYPERCRAWL_EVALUATE;
+    else process.env.HYPERCRAWL_EVALUATE = before;
   });
 
   it("open returns a session id", async () => {

@@ -207,6 +207,13 @@ export interface TypeParams {
   y?: number;
 }
 
+export interface EvaluateParams {
+  /** A JavaScript expression, or an `(arg) => …` function body, run in the page. */
+  script: string;
+  /** Serialisable argument passed to a function-form script. */
+  arg?: unknown;
+}
+
 export interface ScrollParams {
   /** Scroll direction. */
   direction: "up" | "down";
@@ -303,6 +310,8 @@ export interface PageDriver {
   switchTab(params: SwitchTabParams): Promise<DriverResult>;
   /** Choose an option in a <select>. Backend-agnostic (runs via evaluate). */
   select(params: SelectParams): Promise<DriverResult>;
+  /** Run JavaScript in the page and return its JSON-serialised result. */
+  evaluate(params: EvaluateParams): Promise<DriverResult>;
   /** Fetch a URL in-page (session cookies apply) and return its byte count. */
   download(params: DownloadParams): Promise<DriverResult>;
   /** Every open tab, in open order, with the active one flagged. */

@@ -404,6 +404,21 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+### Script in the page, off by default
+
+`hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
+result. It exists because the fixed primitives cannot express everything: reading a field
+`read_page` does not serialise, or applying a formatting command to one block of a
+rich-text editor rather than the whole body.
+
+It is registered only when `HYPERCRAWL_EVALUATE=1`. Fail-closed is deliberate and the
+same call the upload root makes — script in an authenticated session reads anything the
+page can read and acts as the signed-in user, and a version bump should not arm that on
+deployments that never asked for it.
+
+The capability itself is not new. `select` and `download` are both built on
+`page.evaluate`; what was missing was a way for a caller to reach it.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
