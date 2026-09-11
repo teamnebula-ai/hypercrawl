@@ -29,3 +29,4 @@ playwright-profiles/
 # backed npx generates this file, and `git add -A` has swept it into a commit
 # twice. Ignore it so it cannot happen again.
 pnpm-lock.yaml
+.claude/.evidence-reads

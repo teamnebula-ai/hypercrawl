@@ -131,6 +131,32 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
       withSession(id, async (d) => text(JSON.stringify(await d.type(params)))),
   );
 
+  // Off unless a deployment opts in. Running arbitrary script in a live,
+  // authenticated session is the broadest thing this surface can do: it reads
+  // anything the page can read and acts as the signed-in user. The upload root
+  // is gated the same way and for the same reason, and a version bump should
+  // not arm either one on deployments that never asked for it.
+  if ((process.env.HYPERCRAWL_EVALUATE ?? "").trim() === "1") {
+    server.registerTool(
+      "hypercrawl_browser_evaluate",
+      {
+        description:
+          "Run JavaScript in the page and return its JSON result. Use when the " +
+          "fixed primitives cannot express what you need: reading a field " +
+          "read_page does not serialise, or applying a formatting command to " +
+          "one block of a rich-text editor. `script` is an expression or an " +
+          "`(arg) => …` function; `arg` must be serialisable.",
+        inputSchema: {
+          sessionId,
+          script: z.string(),
+          arg: z.unknown().optional(),
+        },
+      },
+      async ({ sessionId: id, script, arg }) =>
+        withSession(id, async (d) => text(JSON.stringify(await d.evaluate({ script, arg })))),
+    );
+  }
+
   server.registerTool(
     "hypercrawl_browser_upload",
     {
