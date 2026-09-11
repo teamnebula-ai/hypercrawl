@@ -104,6 +104,29 @@ describe("PageDriver.evaluate", () => {
     expect(String(evaluate.mock.calls[0]![0])).toBe(nasty);
   });
 
+  it("detects `async(x) => …` with no space before the parens", async () => {
+    // `async\s+` required a space. `async(x) => x*2` is valid JS without one, so that
+    // spelling fell through to the expression path, page.evaluate returned the function
+    // object, and the caller got {ok:true, text:"null"} — the silent false success this
+    // whole function exists to close, reproducing for one common spelling.
+    // Found by Nebby reviewing #224.
+    const evaluate = vi.fn(async (_script: unknown) => 84 as never);
+    const d = createDriver(fakePage({ evaluate }));
+    const r = await d.evaluate({ script: "async(x) => x*2", arg: { x: 42 } });
+    expect(r.text).toBe("84");
+    expect(String(evaluate.mock.calls[0]![0])).toBe('(async(x) => x*2)({"x":42})');
+  });
+
+  it("does not treat an identifier that merely starts with `async` as a function", async () => {
+    // The other half of `async\s*`: it must not start matching plain expressions.
+    for (const script of ["asyncResults", "asyncthing.value"]) {
+      const evaluate = vi.fn(async (_script: unknown) => 1 as never);
+      const d = createDriver(fakePage({ evaluate }));
+      await d.evaluate({ script });
+      expect(String(evaluate.mock.calls[0]![0])).toBe(script);
+    }
+  });
+
   it("still detects a function form behind leading whitespace", async () => {
     const evaluate = vi.fn(async (_script: unknown) => 7 as never);
     const d = createDriver(fakePage({ evaluate }));

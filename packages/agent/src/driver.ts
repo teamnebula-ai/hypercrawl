@@ -125,6 +125,12 @@ function solvablePageFor(driverPage: DriverPage): SolvablePage {
  * parens, and the looser class read `(()` as an empty parameter list, wrapped the
  * IIFE in a second call, and invoked whatever it returned.
  *
+ * `async` takes `\s*`, not `\s+`: `async(x) => x*2` is valid JS with no space before the
+ * parens, and requiring one meant that spelling fell through to the expression path and
+ * produced the exact silent false success this function exists to close. It does not
+ * widen the match — `asyncResults` and `asyncthing.value` still have no arrow and are
+ * still passed through untouched.
+ *
  * Leading space is stripped with `trimStart()` rather than matched with `^\s*`, and
  * `\(\s*[^()]*\)` is written `\([^()]*\)`, because both spellings let two parts of the
  * pattern match the same run of spaces. CodeQL flags that as a polynomial regex on
@@ -133,7 +139,7 @@ function solvablePageFor(driverPage: DriverPage): SolvablePage {
  * pattern accepts exactly the same scripts in linear time.
  */
 const FUNCTION_FORM =
-  /^(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
+  /^(?:async\s*)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
 
 export function asExpression(script: string, arg?: unknown): string {
   if (!FUNCTION_FORM.test(script.trimStart())) return script;

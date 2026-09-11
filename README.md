@@ -454,6 +454,12 @@ polynomial-regex class CodeQL flags. Leading space is trimmed before the test in
 the parameter list is `[^()]*`, which already covers whitespace. A test asserts a 60,000
 character pathological script returns in well under a second.
 
+`async` takes `\s*`, not `\s+`. `async(x) => x*2` is valid JS with no space before the
+parens, and requiring one sent that spelling down the expression path — returning the
+function object and handing the caller `{ok:true, text:"null"}`, the same silent false
+success the wrapping exists to prevent. It does not widen the match: `asyncResults` and
+`asyncthing.value` have no arrow and are still passed through untouched.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
