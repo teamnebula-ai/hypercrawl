@@ -89,6 +89,28 @@ describe("PageDriver.evaluate", () => {
     expect(String(evaluate.mock.calls[0]![0])).toBe("(() => ({ok: true}))()");
   });
 
+  it("handles a pathological script in linear time", async () => {
+    // CodeQL on #224: the old pattern let `^\s*` and `\(\s*` each match the same run
+    // of spaces, so an unclosed paren followed by many spaces made the engine retry
+    // every split. `script` reaches here from an MCP client, which is uncontrolled
+    // input by CodeQL's definition even though that client can already run script.
+    const evaluate = vi.fn(async (_script: unknown) => null as never);
+    const d = createDriver(fakePage({ evaluate }));
+    const nasty = "(" + " ".repeat(60_000);
+    const started = Date.now();
+    await d.evaluate({ script: nasty });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // Not a function form (no closing paren, no arrow), so it passes through.
+    expect(String(evaluate.mock.calls[0]![0])).toBe(nasty);
+  });
+
+  it("still detects a function form behind leading whitespace", async () => {
+    const evaluate = vi.fn(async (_script: unknown) => 7 as never);
+    const d = createDriver(fakePage({ evaluate }));
+    await d.evaluate({ script: "   (a) => a.n", arg: { n: 7 } });
+    expect(String(evaluate.mock.calls[0]![0])).toBe('(   (a) => a.n)({"n":7})');
+  });
+
   it("serialises a null result rather than dropping it", async () => {
     const evaluate = vi.fn(async () => undefined as never);
     const d = createDriver(fakePage({ evaluate }));

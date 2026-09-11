@@ -122,12 +122,19 @@ function solvablePageFor(driverPage: DriverPage): SolvablePage {
  * The parameter list is matched as `[^()]*`, not `[^)]*`: an IIFE opens with two
  * parens, and the looser class read `(()` as an empty parameter list, wrapped the
  * IIFE in a second call, and invoked whatever it returned.
+ *
+ * Leading space is stripped with `trimStart()` rather than matched with `^\s*`, and
+ * `\(\s*[^()]*\)` is written `\([^()]*\)`, because both spellings let two parts of the
+ * pattern match the same run of spaces. CodeQL flags that as a polynomial regex on
+ * uncontrolled data: `"(" + " ".repeat(n)` with no closing paren makes the engine
+ * retry every split of that run. `[^()]` already covers whitespace, so the narrower
+ * pattern accepts exactly the same scripts in linear time.
  */
 const FUNCTION_FORM =
-  /^\s*(?:async\s+)?(?:function\b|\(\s*[^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
+  /^(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
 
 export function asExpression(script: string, arg?: unknown): string {
-  if (!FUNCTION_FORM.test(script)) return script;
+  if (!FUNCTION_FORM.test(script.trimStart())) return script;
   return `(${script})(${JSON.stringify(arg ?? null)})`;
 }
 

@@ -426,6 +426,14 @@ function-shaped script is now wrapped in a call with `arg` inlined, which makes 
 documented parameter behave as the schema says. Plain expressions and IIFEs pass through
 untouched.
 
+The pattern that decides "function-shaped" is written to run in linear time. Two earlier
+spellings let separate parts of it match the same run of characters: `[^)]*` read an
+IIFE's `(()` as an empty parameter list and wrapped it in a second call, and `^\s*` beside
+`\(\s*` made `"(" + " ".repeat(n)` backtrack across every split of that run — the
+polynomial-regex class CodeQL flags. Leading space is trimmed before the test instead, and
+the parameter list is `[^()]*`, which already covers whitespace. A test asserts a 60,000
+character pathological script returns in well under a second.
+
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
