@@ -32,6 +32,7 @@ function handleFor(loc: Locator): DriverHandle {
     fill: (text: string) => loc.fill(text),
     type: (text: string) => loc.type(text),
     pressEnter: () => loc.press("Enter"),
+    setInputFiles: (paths: string[]) => loc.setInputFiles(paths),
   };
 }
 
