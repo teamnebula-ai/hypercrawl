@@ -377,6 +377,23 @@ HYPERCRAWL_PROXY_TEMPLATE="http://user-US-{session}:pass@p.webshare.io:80"
 HYPERCRAWL_PROXY_POOL_SIZE=12   # default 10
 ```
 
+For IPRoyal dedicated ISP proxies, put the supplied URLs in `HYPERCRAWL_PROXIES`
+to rotate across the purchased IPs. Use one supplied URL in `HYPERCRAWL_NATIVE_PROXY`
+for a stable native-browser exit. Dedicated IP endpoints keep their credentials
+unchanged even when `HYPERCRAWL_PROXY_SESSION` is set.
+
+For IPRoyal's rotating residential gateway (`geo.iproyal.com`), session pinning adds
+`_session-<id>` to the **password**, preserving country and lifetime parameters.
+An eight-character alphanumeric session ID passes through; other names map to a
+stable eight-character hash. The default lifetime is 10 minutes unless the password
+already specifies one. Existing explicit sessions remain unchanged. See
+[IPRoyal rotation settings](https://docs.iproyal.com/proxies/residential/proxy/rotation).
+
+When all configured pool members trip their circuit breakers, the fetch fails with
+`No healthy proxy available` until an exit's cooldown expires. It does not open a
+browser context using the server's direct IP. With no proxy configured, direct
+requests remain available.
+
 `{session}` is substituted with 1..N. The template stays vendor-neutral — it covers
 Webshare (`user-US-7`), Bright Data (`user-session-7`), and Apify
 (`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template _missing_
