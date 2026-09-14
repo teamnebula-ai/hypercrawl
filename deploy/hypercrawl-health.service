@@ -1,0 +1,22 @@
+[Unit]
+Description=HyperCrawl health probe — restart the service when it stops answering
+After=hypercrawl.service
+
+[Service]
+Type=oneshot
+# `Restart=always` only covers a process that EXITS. The failure this probe exists for
+# is the other one: on 2026-09-14 the server stayed running and stopped answering —
+# browsers had eaten the box, requests timed out, then "Connection closed", and systemd
+# saw a perfectly healthy main PID throughout. Liveness has to be tested from outside
+# the process, over the interface callers actually use.
+#
+# Two consecutive failures, not one, so a single slow moment under load is not treated
+# as death. The probe is deliberately dumb: no jq, no parsing, just "does /health answer
+# 200 within 10s".
+ExecStart=/bin/sh -c '\
+  for i in 1 2; do \
+    if curl -fsS -m 10 -o /dev/null "http://127.0.0.1:${HYPERCRAWL_HTTP_PORT:-9967}/health"; then exit 0; fi; \
+    sleep 5; \
+  done; \
+  echo "hypercrawl /health failed twice — restarting"; \
+  systemctl --user restart hypercrawl.service'

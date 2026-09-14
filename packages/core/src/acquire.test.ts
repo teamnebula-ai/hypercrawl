@@ -355,3 +355,54 @@ describe("acquire (ladder loop)", () => {
     expect(out.reason).toBe("no_rung_satisfied_intent");
   });
 });
+
+describe("acquire — refused proxy tunnel", () => {
+  /**
+   * Regression for the sbir.gov session of 2026-09-14: the residential vendor answers
+   * CONNECT for .gov with 403, every rung hit the same wall, and the ladder spent its
+   * whole slot budget rediscovering that before timing out. A refused tunnel must stop
+   * the climb at the first rung and say so.
+   */
+  const tunnelErr = new Error("page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at https://www.sbir.gov/");
+
+  it("stops at the first rung instead of climbing the whole ladder", async () => {
+    const visited: Tier[] = [];
+    const ladder: LadderRung[] = ([0, 1, 2, 3, 4, 5] as Tier[]).map((t) =>
+      rung(t, async () => {
+        visited.push(t);
+        throw tunnelErr;
+      }),
+    );
+
+    const out = await acquire("https://www.sbir.gov/awards", { kind: "data" }, { ladder });
+
+    expect(visited).toEqual([0]); // never climbed
+    expect(out.blocked).toBe(true);
+    expect(out.reason).toMatch(/proxy_tunnel_blocked/);
+    expect(out.reason).toMatch(/HYPERCRAWL_PROXY_BYPASS/);
+    expect(out.via).toBe("none");
+    expect(out.slotSeconds).toBe(0);
+    expect(out.costUsd).toBe(0);
+    expect(out.attempts).toHaveLength(1);
+  });
+
+  it("still climbs past an ordinary rung error", async () => {
+    const visited: Tier[] = [];
+    const ladder: LadderRung[] = [
+      rung(0, async () => {
+        visited.push(0);
+        throw new Error("navigation timeout");
+      }),
+      rung(1, async () => {
+        visited.push(1);
+        return { via: "extract", data: { ok: 1 }, costUsd: 0 };
+      }),
+    ];
+
+    const out = await acquire("https://example.com", { kind: "data" }, { ladder });
+
+    expect(visited).toEqual([0, 1]); // a normal failure is still worth escalating
+    expect(out.blocked).toBe(false);
+    expect(out.via).toBe("extract");
+  });
+});

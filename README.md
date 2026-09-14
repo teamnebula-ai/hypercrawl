@@ -52,6 +52,23 @@ wrong here:
 - Its JSON output is off by default; the instance must set `search.formats:
 [html, json]`, and the escalation asks for `&format=json`.
 
+- **SearXNG needs its own outbound proxies, and they are not HyperCrawl's.** It
+  is a metasearch front end: it queries Brave, DuckDuckGo, Google CSE and
+  Startpage _itself_, from the node's own IP. `HYPERCRAWL_PROXIES` configures
+  HyperCrawl's browser fetches and never reaches those requests. On
+  hypercrawl-vm 2026-09-14 that left every engine suspended at once --
+  `[["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],["google
+cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]` --
+  and `/search` answered with an empty result set that read as "no hits".
+  `deploy/searxng/install.sh` now writes an `outgoing.proxies` pool into
+  `settings.yml` from `HYPERCRAWL_SEARXNG_PROXIES`, else `HYPERCRAWL_PROXIES`,
+  else `HYPERCRAWL_RESIDENTIAL_PROXY`, and **regenerates that block on every
+  run** between markers. Re-run the installer after changing the pool; the old
+  script only wrote `settings.yml` when absent, so a deployed node kept its
+  proxy-less config forever. Measured on the VM: the same query went from 0
+  results to 20 relevant ones. Proxy URLs carry credentials and live only in
+  `settings.yml` (mode 600, owned by `searxng`) -- never echoed, never committed.
+
 When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
 exactly as below — and on a datacenter host that is not a graceful degradation.
 Every public engine blocks the Cloud Run egress range, so `/v1/search` walked
@@ -83,8 +100,48 @@ to report as "no matches", each of which it used to:
   enforced; an engine that honours none of it is treated as unusable.
 - **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
-  empty result is only returned once EVERY engine agrees, and if all of them
-  were blocked the call throws instead.
+  empty result is only returned once EVERY engine agrees.
+- **A result set that answers a different question.** The worst shape available,
+  because it wears the costume of a real answer: on 2026-09-14 an
+  "ATARC AI working group federal agency events" query returned ten well-formed
+  organic rows about a _distance calculator_, and another returned
+  Chinese-language pizza pages. Every row parsed cleanly, so `results.length > 0`
+  read as success. `serpResultsOffTopic` rejects a set that shares no vocabulary
+  with the query and the engine is treated as blocked. It is deliberately the
+  weakest test that still catches this -- junk only when NOT ONE result carries
+  ANY query term, across title, snippet and URL, and only for queries with three
+  or more scoreable terms -- because a false positive here silently breaks
+  working search, which is worse than the junk it prevents.
+
+### A failure is never an empty list
+
+`/v1/search` returns `{ query, provider, results }`, and when nothing could
+answer it adds **`blocked: true` with `attempts` and a human-readable `error`**,
+`results` being `[]`. That is the same shape `hypercrawl_search` documents on the
+MCP side, so one contract describes both surfaces. An empty `results` _without_
+`blocked` means the query genuinely had no hits. REST used to throw here, which
+the façade rendered as a 500 carrying a prose string: callers could tell
+something broke but not what, and nothing machine-readable distinguished "every
+engine blocked" from "your query is bad".
+
+### `provider` pins the engine; it does not merely reorder
+
+Omit `provider` and search escalates across engines. **Pass one and that engine
+is the only one tried.** It used to be just the head of the ladder, so a blocked
+engine fell through and the response echoed whoever answered -- requests naming
+`duckduckgo` and `searxng` both came back `"provider":"bing"`. A caller
+comparing engines was silently measuring one engine, and a caller pinning our own
+SearXNG node was silently back on a public one. The `provider` echoed now always
+equals the one requested; a pinned engine that cannot answer is reported blocked.
+
+Blocked HTML engines are also **retried from the next exit** before the ladder
+moves on, which the MCP path always did and REST never did. This matters more
+than it sounds: measured across the VM's four residential exits on 2026-09-14,
+exactly one got through to Brave (`HTTP 200`) while the other three were
+rate-limited, so a single-shot attempt had a one-in-four chance on an engine that
+was in fact reachable. An honest zero is _not_ retried -- the answer is the same
+from every IP, and burning the pool to rediscover it is the cost the zero-hit
+case exists to avoid.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
@@ -392,6 +449,100 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+### Hosts the proxy refuses: the bypass list
+
+Residential vendors keep their own blocklists, and a refused host is **not** a failing
+exit — every exit refuses it identically, so rotation cannot help and the circuit breaker
+walks the whole pool trying.
+
+Measured against the deployed IPRoyal pool on 2026-09-14, all four exits:
+
+```
+> CONNECT www.sbir.gov:443 HTTP/1.1
+< HTTP/1.1 403 Forbidden
+* CONNECT tunnel failed, response 403
+```
+
+Chromium reports that as the opaque `net::ERR_TUNNEL_CONNECTION_FAILED`, which reads like
+a network fault and sent a real investigation looking for a broken proxy. Meanwhile the
+VM's own egress reached the same hosts perfectly well (`www.sbir.gov` 200,
+`api.usaspending.gov` 200) — the proxy was the only thing in the way.
+
+So government hosts are routed **direct**, and are never offered to the proxy at all:
+
+```bash
+HYPERCRAWL_PROXY_BYPASS=".gov,.mil"   # the default
+HYPERCRAWL_PROXY_BYPASS=""            # disable: proxy everything, including .gov
+HYPERCRAWL_PROXY_BYPASS=".gov,.mil,.example.internal"
+```
+
+Syntax is Chromium's proxy-bypass list: a leading dot is a domain-suffix match, so `.gov`
+covers `sbir.gov` and `api.www.sbir.gov` alike. It is attached to the parsed proxy
+(`proxy.bypass`, and `--proxy-bypass-list` on the Puppeteer backend), so **every** capture
+path inherits it — including the drivable agent page, which opens a browser before it
+knows which URL it will visit. A proxy is still resolved and passed, so guards that
+require one are unaffected; Chromium simply does not tunnel these hosts.
+
+Two related behaviours follow from the same list:
+
+- The residential retry rung in `escalate.ts` is **skipped** for bypassed hosts. Retrying
+  a host the vendor refuses costs ~20-30s and reports a failure against the exit, which
+  takes the proxy down for the sites that genuinely need it.
+- A refused tunnel **stops the acquire ladder immediately** with
+  `blocked: true, reason: "proxy_tunnel_blocked: …"`. Every rung shares the transport, so
+  climbing only re-collects the same error at rising cost — which is exactly how one
+  `sbir.gov` acquire burned a whole slot budget before timing out.
+
+There is one caveat the bypass cannot fix: `api.www.sbir.gov` currently answers
+`{"message":"Forbidden"}` (`x-amzn-errortype: ForbiddenException`) to **every** caller,
+including SBIR's own documented examples and a plain residential connection. That is an
+upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
+API both serve normally.
+
+## Concurrency: the browser pool cap
+
+Captures used to call `chromium.launch()` each for themselves, with nothing bounding how
+many ran at once. Measured on `hypercrawl-vm` (e2-medium: 2 vCPU, 3.9 GB), each launch
+costs **6 OS processes and ~460 MB RSS**:
+
+| concurrent captures | processes | browser RSS | free memory after |
+|---|---|---|---|
+| 4  | 24 | ~1.7 GB | 2.17 GB |
+| 10 | 60 | ~4.6 GB | 1.65 GB |
+
+Past roughly a dozen in flight the box is out of memory, and the run fails in a
+characteristic order: individual fetches time out, then a fetch of `example.com` dies with
+`Connection closed` as Chromium is OOM-killed mid-handshake, then the server stops
+answering at all. Nothing leaks — the teardown path was always correct — the machine was
+simply asked to run more browsers than it can hold.
+
+Every capture now takes a lease from a bounded pool:
+
+```bash
+HYPERCRAWL_BROWSER_MAX_CONCURRENCY=3   # default: CPU count, clamped to [2, 6]
+HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
+HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
+```
+
+Over the cap, callers **queue** rather than launch, and fail after
+`queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
+becomes a slow, attributable error instead of an outage. Browsers are reused between
+captures and retired after `HYPERCRAWL_BROWSER_MAX_USES`, on any failed capture, or when
+one disconnects; each capture still gets its **own context**, so reuse never shares
+cookies, storage or proxy state between jobs.
+
+The cap counts leases, not live browsers — gating on the total would deadlock as soon as
+the idle set filled it — and a slot is claimed in the same synchronous turn as the
+decision to admit, so a burst of simultaneous callers cannot slip past it.
+
+Two backstops sit behind the cap in the systemd unit, for anything that bypasses it:
+`MemoryHigh=2500M` / `MemoryMax=3G` with `OOMPolicy=stop` confine a blow-up to the
+service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
+(not `on-failure`) brings the service back however it died. Because the observed outage
+left the process *running but unanswering* — a state `Restart=` cannot see — a
+`hypercrawl-health.timer` probes `GET /health` every minute and restarts the service after
+two consecutive failures.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
@@ -652,6 +803,32 @@ hypercrawl apikey revoke <id> --tenant acme
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
+
+### CLI errors: ours render verbatim, everything else stays redacted
+
+`hypercrawl --help` used to print `hypercrawl: TypeError: command failed` and
+exit non-zero. `help` was not a declared option and `node:util`'s `parseArgs` is
+strict by default, so **every** invocation carrying an unrecognised flag threw
+`TypeError[ERR_PARSE_ARGS_UNKNOWN_OPTION]` before any command ran -- and the
+top-level handler collapsed it, along with every other error, to "command
+failed". A mis-typed flag was indistinguishable from a crash, for every
+subcommand at once.
+
+Parsing now lives in `packages/cli/src/args.ts` so it is unit-testable without
+executing a command, and the redaction rule is by **provenance, not content**:
+
+- An `OperatorError` -- a message this codebase wrote for a person to read --
+  renders verbatim. Its `name` is ignored, so a forged one cannot smuggle text
+  into the output.
+- Anything else still collapses to `hypercrawl: Error: command failed`. That
+  redaction is deliberate (CodeQL baseline, #122): errors on this path routinely
+  carry a DSN, a bearer token, or a proxy URL with credentials.
+- **`HYPERCRAWL_DEBUG_ERRORS=1` prints the underlying error and stack.** It was
+  documented before it existed; it is implemented now.
+
+An unknown option is reported by NAME only: `hypercrawl --token=sk-live-...` is a
+plausible typo, and node's own message quotes the whole token, which would print
+a credential to stderr and into any captured log.
 
 ### Node 22 or newer
 

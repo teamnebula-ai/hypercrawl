@@ -21,6 +21,8 @@
  * FAILURES for a data/extract intent, so the loop keeps climbing to a rung that
  * actually gets the data.
  */
+import { isProxyTunnelFailure } from "./proxy.js";
+
 export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 /** Which method produced a result (mirrors the ladder rungs + reach vias). */
@@ -297,6 +299,22 @@ export async function acquire(
     } catch (err) {
       const reason = `error: ${err instanceof Error ? err.message : String(err)}`;
       attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason });
+      // A refused proxy tunnel is not a rung-specific failure — the transport declined
+      // the host, so EVERY remaining rung will be refused the same way. Climbing would
+      // re-collect one error per rung and spend the whole slot budget doing it (observed
+      // on sbir.gov, 2026-09-14: the ladder timed out instead of reporting the block).
+      // Stop here and name the cause, in seconds rather than minutes.
+      if (isProxyTunnelFailure(err)) {
+        return loudBlocked(
+          attempts,
+          highestTier,
+          totalUsd,
+          totalSlotSeconds,
+          `proxy_tunnel_blocked: the configured proxy refused to tunnel to this host ` +
+            `(${reason}). It is a vendor policy block, not a dead exit, so no rung and no ` +
+            `rotation can reach it — route the host direct via HYPERCRAWL_PROXY_BYPASS.`,
+        );
+      }
       lastFailReason = reason;
       continue;
     }

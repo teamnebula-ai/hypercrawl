@@ -166,15 +166,69 @@ Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
 # xvfb-run gives headful Chromium a virtual display on a headless VM.
 ExecStart=/usr/bin/xvfb-run -a /usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
-Restart=on-failure
+# \`always\`, not \`on-failure\`: the 2026-09-14 outage ended with the process GONE —
+# concurrent Chromium launches exhausted the box and the OOM killer took node with them.
+# \`on-failure\` does not cover every way that ends, and the service must come back
+# whatever killed it.
+Restart=always
 RestartSec=5
+
+# Memory ceiling, the backstop behind the in-process browser cap. Each Chromium costs
+# ~460MB on a 3.9GB box shared with SearXNG, so an unbounded run took the whole VM down
+# — sshd and SearXNG included. Confining the kill to this cgroup is the point.
+MemoryHigh=2500M
+MemoryMax=3G
+OOMPolicy=stop
+# Chromium orphans survive a killed launch; take the whole cgroup so a restart does not
+# inherit the last run's zombies.
+KillMode=control-group
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
+# A crash loop should give up loudly rather than restart every 5s forever.
+mkdir -p /etc/systemd/system/hypercrawl.service.d
+cat > /etc/systemd/system/hypercrawl.service.d/ratelimit.conf <<'EOF'
+[Unit]
+StartLimitIntervalSec=300
+StartLimitBurst=10
+EOF
+
+# Liveness probe. Restart=always only covers a process that EXITS; the failure seen on
+# 2026-09-14 was the other kind — the server stayed up and stopped ANSWERING, so systemd
+# saw a healthy main PID throughout while every request timed out. Liveness has to be
+# tested from outside the process, over the interface callers actually use. Two
+# consecutive failures, so one slow moment under load is not mistaken for death.
+cat > /etc/systemd/system/hypercrawl-health.service <<EOF
+[Unit]
+Description=HyperCrawl health probe — restart the service when it stops answering
+After=hypercrawl.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for i in 1 2; do if curl -fsS -m 10 -o /dev/null http://127.0.0.1:${HTTP_PORT}/health; then exit 0; fi; sleep 5; done; echo "hypercrawl /health failed twice — restarting"; systemctl restart hypercrawl.service'
+EOF
+
+cat > /etc/systemd/system/hypercrawl-health.timer <<'EOF'
+[Unit]
+Description=Probe HyperCrawl's /health every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+RandomizedDelaySec=10
+AccuracySec=5s
+Unit=hypercrawl-health.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
 systemctl enable --now hypercrawl.service
+systemctl enable --now hypercrawl-health.timer
 systemctl status --no-pager hypercrawl.service | head -10 || true
 
 echo "==> vm-startup complete."
