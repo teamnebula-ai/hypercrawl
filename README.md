@@ -821,6 +821,46 @@ Three rules the module is built around, each from a failure that actually happen
 - **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
   22.7s to render the same board in a browser, and it is complete where the page is truncated.
 
+### Sweeping many companies: `hypercrawl jobs`
+
+```bash
+hypercrawl jobs darkwolfsolutions.com metrostar.com e-source.com [--json] [--concurrency N]
+```
+
+For each domain it finds the careers page, identifies the ATS, reads the real board, and
+reports whether the hiring fingerprint fired:
+
+```
+matched               darkwolfsolutions.com  greenhouse/darkwolfsolutions · 126 roles · AI: AI Software Engineer, …
+vendor_without_token  metrostar.com          greenhouse · board identifier is not on the page (signal: gh_jid=7994192003)
+needs_render          rs21.io                adp · serves an HTML board; render <url> to read it
+```
+
+**The status vocabulary is the point.** A sweep that prints zeros gets read as "these
+companies aren't hiring", and on 2026-09-14 that exact misreading was produced four times
+in one session by four *different* bugs — wrong board tokens, a shell-quoting error, a
+throttled proxy, and a careers page rendering its listings inside a web component. So
+exactly one status means "no":
+
+| Status | Meaning |
+|---|---|
+| `matched` | Board read, fingerprint fired |
+| `no_signal` | **Board read, fingerprint did not fire — the only "no"** |
+| `unreachable` | No careers page answered |
+| `no_ats` | Careers page read, no ATS behind it |
+| `vendor_without_token` | ATS known, board identifier absent from the page |
+| `needs_render` | Board located but served as HTML — render it |
+| `unreadable` | Board answered but nothing parsed (empty board *or* wrong shape) |
+
+`unreadable` deliberately does not collapse into `no_signal`: an empty board and a failed
+parse look identical from inside the sweep, and guessing between them is how a bug becomes
+a business conclusion.
+
+**Sequential by default.** Each capture launches a browser (~6 processes, ~460 MB); a dozen
+in flight exhausts a 2 vCPU / 4 GB host, and the residential proxy throttles concurrent
+tunnels on top of that. `--concurrency` exists, but raising it is a decision, not a
+convenience.
+
 ## CAPTCHA as an escalation rung
 
 The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the

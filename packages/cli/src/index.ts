@@ -6,7 +6,7 @@ import { loadConfig } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
-import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authList, authSave } from "./session.js";
@@ -53,6 +53,8 @@ async function main(): Promise<void> {
       platform: { type: "string" },
       label: { type: "string" },
       proxy: { type: "string" },
+      concurrency: { type: "string" },
+      json: { type: "boolean", default: false },
     },
   });
   const [cmd, arg, arg2] = positionals;
@@ -98,6 +100,24 @@ async function main(): Promise<void> {
       );
       return;
     }
+    case "jobs": {
+      const domains = positionals.slice(1).filter((d) => d.length > 0);
+      if (domains.length === 0) {
+        throw new Error(
+          "usage: hypercrawl jobs <domain...> [--concurrency N] [--json]\n" +
+            "  Sweeps each company's careers page for its ATS, reads the real board,\n" +
+            "  and reports whether the hiring fingerprint fired. Sequential by default.",
+        );
+      }
+      console.log(
+        await jobsCmd(process.env, domains, {
+          concurrency: numericOption("--concurrency", values.concurrency),
+          json: values.json === true,
+        }),
+      );
+      return;
+    }
+
     case "tools":
       console.log(await toolsCmd(process.env, values.domain ?? arg));
       return;

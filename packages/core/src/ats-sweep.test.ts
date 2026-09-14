@@ -1,0 +1,169 @@
+import { describe, it, expect, vi } from "vitest";
+import { sweepDomain, sweepDomains, summarize, type SweepFetch } from "./ats-sweep.js";
+
+/**
+ * Every case here is a shape that produced a misleading zero in the field. The point of
+ * the status enum is that a caller can tell "we looked and it didn't fire" apart from
+ * "we never got to look" — so these tests assert the DISTINCTION, not just the count.
+ */
+
+const GREENHOUSE_PAGE = `<script src="https://boards.greenhouse.io/embed/job_board/js?for=darkwolf"></script>`;
+
+const GREENHOUSE_BOARD = JSON.stringify({
+  jobs: [
+    { id: 1, title: "AI Software Engineer", location: { name: "Herndon, VA" } },
+    { id: 2, title: "Senior Data Engineer", location: { name: "Herndon, VA" } },
+  ],
+});
+
+/** Builds a fetcher from a url->response map; anything unmapped 404s. */
+function fetcherFor(map: Record<string, { status: number; body: string }>): SweepFetch {
+  return async (url: string) => map[url] ?? { status: 404, body: "" };
+}
+
+describe("sweepDomain", () => {
+  it("matches when an AI role sits inside a data cluster", async () => {
+    const fetch = fetcherFor({
+      "https://darkwolf.com/careers": { status: 200, body: GREENHOUSE_PAGE },
+      "https://boards-api.greenhouse.io/v1/boards/darkwolf/jobs": {
+        status: 200,
+        body: GREENHOUSE_BOARD,
+      },
+    });
+    const r = await sweepDomain("darkwolf.com", fetch);
+    expect(r.status).toBe("matched");
+    expect(r.vendor).toBe("greenhouse");
+    expect(r.jobCount).toBe(2);
+    expect(r.aiRoles).toEqual(["AI Software Engineer"]);
+    expect(r.supportingRoles).toEqual(["Senior Data Engineer"]);
+  });
+
+  it("reports no_signal — the only status that means 'not hiring for this'", async () => {
+    const board = JSON.stringify({
+      jobs: [{ id: 1, title: "Principal Data Analyst" }, { id: 2, title: "Office Manager" }],
+    });
+    const fetch = fetcherFor({
+      "https://acme.com/careers": { status: 200, body: GREENHOUSE_PAGE },
+      "https://boards-api.greenhouse.io/v1/boards/darkwolf/jobs": { status: 200, body: board },
+    });
+    const r = await sweepDomain("acme.com", fetch);
+    expect(r.status).toBe("no_signal");
+    expect(r.jobCount).toBe(2);
+  });
+
+  it("separates 'we never looked' from 'we looked and it did not fire'", async () => {
+    const unreachable = await sweepDomain("nowhere.example", fetcherFor({}));
+    expect(unreachable.status).toBe("unreachable");
+    expect(unreachable.jobCount).toBeUndefined();
+
+    const noAts = await sweepDomain(
+      "handrolled.com",
+      fetcherFor({
+        "https://handrolled.com/careers": {
+          status: 200,
+          body: "<h1>Careers</h1><p>Email talent@handrolled.com</p>",
+        },
+      }),
+    );
+    expect(noAts.status).toBe("no_ats");
+  });
+
+  it("flags a vendor whose board token is not on the page", async () => {
+    // Greenhouse proven by gh_jid, token proxied away — the MetroStar shape.
+    const r = await sweepDomain(
+      "metrostar.com",
+      fetcherFor({
+        "https://metrostar.com/careers": {
+          status: 200,
+          body: `<a href="/job-post/?gh_jid=7979043003">Principal Systems Architect</a>`,
+        },
+      }),
+    );
+    expect(r.status).toBe("vendor_without_token");
+    expect(r.vendor).toBe("greenhouse");
+    expect(r.note).toMatch(/not on the page/i);
+  });
+
+  it("says needs_render for an HTML-only board instead of reporting zero jobs", async () => {
+    // The RS21 shape: the page carries the ADP identifiers, the roles are behind a
+    // web component. Reporting 0 here would read as "no openings" — they had 11.
+    const r = await sweepDomain(
+      "rs21.io",
+      fetcherFor({
+        "https://rs21.io/careers": {
+          status: 200,
+          body: `<recruitment-current-openings cid="2bc5c215-45f7-45eb-ac14-3ff3df50c280" ccid="9202792485934_3"></recruitment-current-openings>`,
+        },
+      }),
+    );
+    expect(r.status).toBe("needs_render");
+    expect(r.vendor).toBe("adp");
+    expect(r.boardUrl).toContain("cid=2bc5c215-45f7-45eb-ac14-3ff3df50c280");
+    expect(r.jobCount).toBeUndefined();
+  });
+
+  it("calls an empty parse 'unreadable', never 'no_signal'", async () => {
+    const fetch = fetcherFor({
+      "https://acme.com/careers": { status: 200, body: GREENHOUSE_PAGE },
+      "https://boards-api.greenhouse.io/v1/boards/darkwolf/jobs": {
+        status: 200,
+        body: "<html>Not Found</html>",
+      },
+    });
+    const r = await sweepDomain("acme.com", fetch);
+    expect(r.status).toBe("unreadable");
+    expect(r.jobCount).toBe(0);
+  });
+
+  it("surfaces a non-200 board as unreadable with the status code", async () => {
+    const fetch = fetcherFor({
+      "https://acme.com/careers": { status: 200, body: GREENHOUSE_PAGE },
+      "https://boards-api.greenhouse.io/v1/boards/darkwolf/jobs": { status: 403, body: "" },
+    });
+    const r = await sweepDomain("acme.com", fetch);
+    expect(r.status).toBe("unreadable");
+    expect(r.note).toContain("403");
+  });
+
+  it("survives a fetch that throws and keeps trying later paths", async () => {
+    const fetch: SweepFetch = async (url) => {
+      // Order matters: the board URL also ends in "/jobs".
+      if (url.includes("boards-api")) return { status: 200, body: GREENHOUSE_BOARD };
+      if (url.endsWith("/careers")) throw new Error("ECONNRESET");
+      if (url.endsWith("/jobs")) return { status: 200, body: GREENHOUSE_PAGE };
+      return { status: 404, body: "" };
+    };
+    const r = await sweepDomain("flaky.com", fetch);
+    expect(r.status).toBe("matched");
+  });
+});
+
+describe("sweepDomains", () => {
+  it("is sequential by default — one request in flight at a time", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const fetch: SweepFetch = async (url) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      inFlight -= 1;
+      return url.endsWith("/careers")
+        ? { status: 200, body: GREENHOUSE_PAGE }
+        : { status: 200, body: GREENHOUSE_BOARD };
+    };
+    await sweepDomains(["a.com", "b.com", "c.com"], fetch);
+    // Concurrency is what took the crawler host down; the default must stay 1.
+    expect(peak).toBe(1);
+  });
+
+  it("streams each result through onResult as it lands", async () => {
+    const onResult = vi.fn();
+    await sweepDomains(["a.com", "b.com"], fetcherFor({}), { onResult });
+    expect(onResult).toHaveBeenCalledTimes(2);
+  });
+
+  it("summarizes counts by status", async () => {
+    const results = await sweepDomains(["a.com", "b.com"], fetcherFor({}));
+    expect(summarize(results)).toMatchObject({ unreachable: 2, matched: 0 });
+  });
+});
