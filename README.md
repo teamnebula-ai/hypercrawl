@@ -394,7 +394,14 @@ with `provider: brave` or a self-hosted SearXNG rather than Google.
 
 ## Browser sessions
 
-Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
+Browser sessions belong to the tenant that opened them. Listing, reading, driving,
+and closing a foreign session returns the same result as an unknown session.
+Firebase MCP callers use a `firebase:<uid>` tenant namespace; the shared service
+credential and loopback-only development mode use the configured service tenant.
+Shared credentials therefore represent one trusted service, not separate end users.
+
+
+Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the
 same tab. `hypercrawl_browser_open` returns a `sessionId` every other tool takes.
@@ -494,11 +501,67 @@ and member-composer states stop with an operator instruction. Success requires t
 company-admin URL, company title and actor, editor, and Post control. The command never
 types post content or clicks Post.
 
+**`hypercrawl_browser_upload` attaches local files to a file input, and it is off by
+default.** Point `selector` at the `<input type="file">` itself, never at the button
+styled over it: the picker a button opens is a native OS dialog no automation can reach,
+while a hidden input is still settable. It is the one browser action that reads the
+host's filesystem and sends what it finds to whichever site the session is on, so an
+unguarded version would be an arbitrary-file-read primitive with delivery included — an
+agent could attach `~/.ssh/id_ed25519` to a form on a site it chose. Paths must therefore
+be absolute and resolve inside `HYPERCRAWL_UPLOAD_ROOT`:
+
+```
+HYPERCRAWL_UPLOAD_ROOT=/var/lib/reddy2help-linkedin/uploads
+```
+
+Leaving it unset disables uploading, which is why shipping this arms nothing on an
+existing deployment. Both the root and each path go through `realpath` before they are
+compared, so a symlink inside the root pointing outside it is refused on where it lands;
+the comparison is on path segments, so `/srv/uploads-secrets` does not pass for root
+`/srv/uploads`. A rejected path returns the same message whether or not it exists, so the
+guard cannot be used to probe the host's layout.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page. An initial navigation failure closes the new session before returning the
 error, so failed opens do not consume the session cap.
+
+### Script in the page, off by default
+
+`hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
+result. It exists because the fixed primitives cannot express everything: reading a field
+`read_page` does not serialise, or applying a formatting command to one block of a
+rich-text editor rather than the whole body.
+
+It is registered only when `HYPERCRAWL_EVALUATE=1`. Fail-closed is deliberate and the
+same call the upload root makes — script in an authenticated session reads anything the
+page can read and acts as the signed-in user, and a version bump should not arm that on
+deployments that never asked for it.
+
+The capability itself is not new. `select` and `download` are both built on
+`page.evaluate`; what was missing was a way for a caller to reach it.
+
+A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
+`(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
+function is not serialisable, so the caller used to get `{ok: true}` carrying nothing. A
+function-shaped script is now wrapped in a call with `arg` inlined, which makes the
+documented parameter behave as the schema says. Plain expressions and IIFEs pass through
+untouched.
+
+The pattern that decides "function-shaped" is written to run in linear time. Two earlier
+spellings let separate parts of it match the same run of characters: `[^)]*` read an
+IIFE's `(()` as an empty parameter list and wrapped it in a second call, and `^\s*` beside
+`\(\s*` made `"(" + " ".repeat(n)` backtrack across every split of that run — the
+polynomial-regex class CodeQL flags. Leading space is trimmed before the test instead, and
+the parameter list is `[^()]*`, which already covers whitespace. A test asserts a 60,000
+character pathological script returns in well under a second.
+
+`async` takes `\s*`, not `\s+`. `async(x) => x*2` is valid JS with no space before the
+parens, and requiring one sent that spelling down the expression path — returning the
+function object and handing the caller `{ok:true, text:"null"}`, the same silent false
+success the wrapping exists to prevent. It does not widen the match: `asyncResults` and
+`asyncthing.value` have no arrow and are still passed through untouched.
 
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
@@ -510,6 +573,21 @@ Two capabilities are wired only when the server is started via `hypercrawl serve
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
+
+### Typing into a rich-text editor
+
+`hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
+you want for ordinary inputs and for most editors. Pass `clear: false` to send real
+keystrokes instead, appending rather than replacing: some editors respond to typing but
+ignore a value replacement, and sometimes you mean to add to a field rather than reset it.
+
+The driver has always supported both paths; the MCP schema did not expose the flag, so
+keystroke mode was unreachable from an MCP client.
+
+One thing to know when checking your work: `hypercrawl_browser_read_page` renders the page
+as markdown, and **not every editable surface appears in it**. LinkedIn's article title is
+one that does not, so a field can be set correctly while the markdown shows nothing.
+Take a screenshot before concluding that typing failed.
 
 ## Deploy to GCP
 
@@ -678,6 +756,21 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
+### Node 22 or newer
+
+`better-sqlite3` carries the registry, and 11.x does not compile against Node 26: V8
+removed the deprecated APIs it uses, so `npm rebuild` fails with
+
+```
+make: *** [Release/obj.target/better_sqlite3/src/better_sqlite3.o] Error 1
+```
+
+13.x builds there. It needs Node 22 or newer, which is what `engines` now says in the
+root and in `hypercrawl-mcp`; both understated the real floor before.
+
+CI pins Node 22, so this only ever showed up on a developer machine running something
+newer, as a single failing registry test that looked like a code fault and was not one.
+
 ### CI
 
 `.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
@@ -695,6 +788,12 @@ newer Node than the prebuild, not looking at a bug.
 `package-lock.json` and runs `npm ci`, so nothing else is consulted at build time. Running `pnpm`
 (or an `npx` that resolves through pnpm) drops a `pnpm-lock.yaml` that is inert but misleading —
 it is gitignored for that reason. If you see one locally, delete it rather than committing it.
+
+`.claude/.evidence-reads` is the same shape of problem and is now ignored for the same reason.
+An agent writes it each run to note which files it read; it is regenerated every session and
+means nothing to anyone else. It reached three separate branches on three separate occasions
+and had to be pulled back out of each, because nothing stopped it — a file that is untracked but
+not ignored shows up in `git status` on every branch and gets swept into the next `git add -A`.
 
 ### The HTTP MCP transport builds a server per request
 
@@ -789,8 +888,8 @@ ignores that field.
 
 ## CAPTCHA as an escalation rung
 
-The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
-has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the
+direct fetch is blocked **and** the page
 carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
 `detectCaptcha`), the page is re-fetched with solving enabled on the _current_ IP before any
 residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
@@ -801,6 +900,14 @@ no key the rung stays absent and the waterfall is unchanged, so the paid solver 
 accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
 Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
 automatic step in the fetch path.
+
+The same waterfall handles browser navigation failures. If the direct browser times out or rejects
+the navigation, HyperCrawl tries the configured residential route and then the managed unblocker.
+If no fallback returns HTML, the caller receives the underlying navigation error. This keeps a
+single bad route from failing a crawl before its configured recovery tiers can run.
+The CLI supplies its session-aware renderer through `renderHtml`, inside this pipeline.
+The `fetchHtml` dependency override replaces the entire pipeline and is reserved for callers
+that supply their own recovery or tests.
 
 ### Tier 2: the managed unblocker
 

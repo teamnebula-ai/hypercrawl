@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { registerBrowserTools } from "./browser-tools.js";
 import { BrowserSessionStore } from "./browser-sessions.js";
+import type { PageDriver } from "@hypercrawl/agent";
 
 /** Minimal McpServer stand-in that records registrations. */
 function fakeServer() {
@@ -18,17 +19,36 @@ function fakeServer() {
   };
 }
 
+// Typed as the real PageDriver rather than cast away, so adding a method to the
+// interface is a compile error here until this fake gains it. The cast that used
+// to stand in its place let `evaluate` be registered as a tool and called in a
+// test while the fake had no such method, which surfaced only at runtime as
+// "d.evaluate is not a function".
 function storeWithFakeDriver() {
-  const driver = {
+  const stub = () => vi.fn(async () => ({ ok: true, detail: "ok" }));
+  const driver: PageDriver = {
     currentUrl: () => "https://example.com/",
     navigate: vi.fn(async () => ({ ok: true, detail: "navigated" })),
     click: vi.fn(async () => ({ ok: true, detail: "clicked" })),
+    type: vi.fn(async () => ({ ok: true, detail: "typed" })),
+    evaluate: vi.fn(async () => ({ ok: true, text: "42" })),
+    upload: stub(),
+    scroll: stub(),
+    key: stub(),
+    openTab: stub(),
+    switchTab: stub(),
+    select: stub(),
+    download: stub(),
+    closeTab: stub(),
+    solveCaptcha: stub(),
+    listTabs: vi.fn(async () => []),
+    readPage: vi.fn(async () => ({ url: "https://example.com/", title: "", markdown: "", elements: [] })),
     screenshot: vi.fn(async () => "iVBORw0KGgo="),
   };
   const store = new BrowserSessionStore({
     open: async () => ({
       drivable: { page: {} as never, close: async () => {} },
-      driver: driver as never,
+      driver,
     }),
   });
   return { store, driver };
@@ -59,6 +79,72 @@ describe("registerBrowserTools", () => {
     ]) {
       expect(s.tools.has(n), `missing ${n}`).toBe(true);
     }
+  });
+
+  it("evaluate is off unless a deployment opts in", async () => {
+    // Running arbitrary script in a live authenticated session reads anything
+    // the page can read and acts as the signed-in user. Like the upload root,
+    // it is fail-closed: a version bump must not arm it on deployments that
+    // never asked for it.
+    const before = process.env.HYPERCRAWL_EVALUATE;
+    delete process.env.HYPERCRAWL_EVALUATE;
+    const off = fakeServer();
+    registerBrowserTools(off as never, storeWithFakeDriver().store);
+    expect(off.tools.has("hypercrawl_browser_evaluate")).toBe(false);
+
+    process.env.HYPERCRAWL_EVALUATE = "1";
+    const on = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(on as never, store);
+    expect(on.tools.has("hypercrawl_browser_evaluate")).toBe(true);
+
+    const { sessionId } = JSON.parse(
+      textOf((await on.call("hypercrawl_browser_open", {})) as never),
+    );
+    await on.call("hypercrawl_browser_evaluate", {
+      sessionId,
+      script: "() => 42",
+      arg: { a: 1 },
+    });
+    expect(driver.evaluate).toHaveBeenCalledWith({ script: "() => 42", arg: { a: 1 } });
+
+    if (before === undefined) delete process.env.HYPERCRAWL_EVALUATE;
+    else process.env.HYPERCRAWL_EVALUATE = before;
+  });
+
+  it("type passes clear through, so keystroke mode is reachable over MCP", async () => {
+    // The driver has always had both paths: clear:true replaces the value in
+    // one shot, clear:false sends real keystrokes. Only the schema omitted the
+    // flag, which left keystroke mode unreachable from an MCP client.
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(s as never, store);
+    const { sessionId } = JSON.parse(
+      textOf((await s.call("hypercrawl_browser_open", {})) as never),
+    );
+
+    await s.call("hypercrawl_browser_type", {
+      sessionId,
+      ref: "e1",
+      text: "a title",
+      clear: false,
+    });
+    expect(driver.type).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "a title", clear: false }),
+    );
+
+    await s.call("hypercrawl_browser_type", { sessionId, ref: "e1", text: "b" });
+    expect(driver.type).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ clear: expect.anything() }),
+    );
+
+    // The handler forwards whatever it is handed, so the call above passes with
+    // or without the schema change. What actually decides whether a caller can
+    // reach keystroke mode is the declared input schema, so assert on that.
+    const config = s.tools.get("hypercrawl_browser_type")!.config as {
+      inputSchema: Record<string, unknown>;
+    };
+    expect(Object.keys(config.inputSchema)).toContain("clear");
   });
 
   it("open returns a session id", async () => {

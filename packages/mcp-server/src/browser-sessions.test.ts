@@ -128,3 +128,19 @@ describe("BrowserSessionStore", () => {
     expect(store.get(id)).toBeNull();
   });
 });
+
+
+it("foreign access cannot refresh TTL or close another tenant's session", async () => {
+  let now = 0;
+  const f = fakeOpener();
+  const store = new BrowserSessionStore({ open: f.open, ttlMs: 100, now: () => now });
+  const id = await store.open({}, "alice");
+  now = 90;
+  expect(store.get(id, "bob")).toBeNull();
+  expect(store.list("bob")).toEqual([]);
+  expect(await store.close(id, "bob")).toBe(false);
+  expect(f.closed).toEqual([]);
+  now = 101;
+  expect(await store.sweep()).toBe(1);
+  expect(f.closed).toHaveLength(1);
+});

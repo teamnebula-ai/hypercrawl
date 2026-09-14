@@ -827,7 +827,7 @@ export function createServer(deps: ServerDeps): McpServer {
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
   const browserSessions = deps.browserSessions ?? createBrowserSessionStore(process.env);
-  registerBrowserTools(server, browserSessions, deps.resolveStorageState);
+  registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId);
 
   const AUTH_UNWIRED =
     "auth is not wired on this server. The session store lives in the CLI, so this tool " +

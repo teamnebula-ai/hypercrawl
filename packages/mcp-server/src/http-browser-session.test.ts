@@ -5,11 +5,11 @@ import { Registry } from "@hypercrawl/registry";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { createServer } from "./index.js";
 
-async function connectedClient(store: BrowserSessionStore) {
+async function connectedClient(store: BrowserSessionStore, tenantId = "tenant-a") {
   const server = createServer({
     fetchHtml: async () => "",
     registry: new Registry(),
-    tenantId: "r2h-linkedin",
+    tenantId,
     version: "test",
     browserSessions: store,
   } as never);
@@ -38,9 +38,10 @@ describe("HTTP browser session lifetime", () => {
         } as never,
       }),
     });
-    const sessionId = await store.open({});
+    const sessionId = await store.open({}, "tenant-a");
     const first = await connectedClient(store);
     const second = await connectedClient(store);
+    const foreign = await connectedClient(store, "tenant-b");
 
     try {
       const [firstListed, secondListed] = await Promise.all([
@@ -50,7 +51,14 @@ describe("HTTP browser session lifetime", () => {
 
       expect(JSON.parse(textOf(firstListed))).toEqual([expect.objectContaining({ id: sessionId })]);
       expect(JSON.parse(textOf(secondListed))).toEqual([expect.objectContaining({ id: sessionId })]);
+      expect(JSON.parse(textOf(await foreign.client.callTool({ name: "hypercrawl_browser_list", arguments: {} })))).toEqual([]);
+      for (const name of ["hypercrawl_browser_read_page", "hypercrawl_browser_screenshot", "hypercrawl_browser_close"]) {
+        expect(textOf(await foreign.client.callTool({ name, arguments: { sessionId } }))).toContain("no open browser session");
+      }
+      expect(store.get(sessionId, "tenant-a")).not.toBeNull();
     } finally {
+      await foreign.client.close();
+      await foreign.server.close();
       await first.client.close();
       await second.client.close();
       await first.server.close();

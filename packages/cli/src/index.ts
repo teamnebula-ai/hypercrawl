@@ -31,7 +31,7 @@ import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.
 import { formatCliFailure } from "./errors.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
-import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
+import { createStatelessHttpMcpHandler, withMcpTenant } from "./http-mcp-handler.js";
 
 const VERSION = "0.2.0";
 
@@ -412,11 +412,11 @@ async function main(): Promise<void> {
         return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
       // Shared base wiring (registry + generate gated on the key) comes from
-      // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
-      // fetcher above and adds a bridge-backed cookie source.
+      // buildServerDeps; keep the session-seeded browser inside its recovery pipeline
+      // so timeouts and blocked pages can reach the configured fallback routes.
       const serveDeps = buildServerDeps(process.env, {
         version: VERSION,
-        fetchHtml,
+        renderHtml: fetchHtml,
         getCookies: async (domain: string): Promise<Cookie[]> => {
           const raw = await bridge.callExtension({ type: "cookies.pull", domain });
           return CookieSchema.array().parse(raw);
@@ -466,7 +466,7 @@ async function main(): Promise<void> {
             disabled: authDisabled,
             sharedToken: mcpSharedToken,
           },
-          mcpHandler,
+          withMcpTenant(mcpHandler, serveDeps.tenantId),
         );
         // Optional shared-secret for the REST shim (the plain-HTTP `/crawl` route
         // below, used by non-MCP clients like the cliqk apply driver). When set,

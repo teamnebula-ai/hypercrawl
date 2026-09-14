@@ -1,6 +1,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { GatedHandler } from "./auth-gate.js";
+import { SERVICE_UID, type GatedHandler } from "./auth-gate.js";
+import { runWithTenant } from "@hypercrawl/mcp-server";
+
+/** Bind verified HTTP identity before constructing or invoking MCP tools. */
+export function withMcpTenant(handler: GatedHandler, serviceTenant: string): GatedHandler {
+  return (req, res, body, uid) => runWithTenant(
+    uid && uid !== SERVICE_UID ? `firebase:${uid}` : serviceTenant,
+    () => handler(req, res, body, uid),
+  );
+}
 
 interface RequestTransport extends Transport {
   handleRequest(
