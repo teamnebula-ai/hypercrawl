@@ -372,6 +372,9 @@ export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): Ser
  * injected by script.
  */
 
+/** Plain-fetch budget per board page. iCIMS pages answered in 1–3 s on 2026-09-15. */
+const MACHINE_FETCH_TIMEOUT_MS = 30_000;
+
 function formatSweepRow(r: SweepResult): string {
   const head = `${r.status.padEnd(21)} ${r.domain}`;
   switch (r.status) {
@@ -407,10 +410,16 @@ export async function jobsCmd(
 
   const sweepFetch: SweepFetch = async (url) => {
     if (isMachineEndpoint(url)) {
+      // Bounded, because a sweep is only as fast as its slowest fetch and this path had no
+      // timeout at all. That was survivable when every vendor answered in one request; iCIMS
+      // pagination makes it up to a hundred sequential fetches per board, and one host that
+      // accepts the connection and never answers would park the whole sweep on it forever.
+      // A timeout throws, which the sweep already treats as "this URL did not answer".
       const res = await fetchApi(url, {
         headers: {
           accept: "application/json, application/rss+xml;q=0.9, text/html;q=0.8, */*;q=0.1",
         },
+        signal: AbortSignal.timeout(MACHINE_FETCH_TIMEOUT_MS),
       });
       return { status: res.status, body: await res.text() };
     }

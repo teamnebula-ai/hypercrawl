@@ -836,7 +836,9 @@ Three rules the module is built around, each from a failure that actually happen
   with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
   reads that and reports `needs_render` at that URL rather than an empty board.
   `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
-  plain-fetch in one place and left routed through the renderer in another.
+  plain-fetch in one place and left routed through the renderer in another. Each plain fetch is
+  bounded at 30 s: with up to a hundred sequential page fetches per board, one host that
+  accepts the connection and never answers would otherwise park the whole sweep.
 - **Go-to-market titles never satisfy the AI leg of the hiring fingerprint.** An "AI Sales
   Executive" beside one data engineer reported the RS21 shape at a firm with no AI builder
   open (cvpcorp.com, 2026-09-15). Sales, marketing, business development, evangelist,
