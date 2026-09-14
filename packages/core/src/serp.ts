@@ -291,6 +291,93 @@ export function enforceSiteOperator(
   return { results: kept, ignored: results.length > 0 && kept.length === 0 };
 }
 
+/**
+ * Words too common to carry topic, so their presence in a result proves nothing.
+ * Deliberately short: every word here is a word we decline to score on, and an
+ * over-long list shrinks the evidence that keeps a good result set from being
+ * discarded.
+ */
+const SERP_STOPWORDS = new Set([
+  "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was",
+  "one", "our", "out", "day", "get", "has", "him", "his", "how", "its", "new", "now", "old",
+  "see", "two", "who", "boy", "did", "way", "with", "from", "that", "this", "have", "what",
+  "when", "where", "which", "your", "about", "into", "than", "then", "them", "these", "some",
+]);
+
+/** Shortest token we will score on. Below this a match is noise, not evidence. */
+const MIN_SCOREABLE_TERM = 3;
+
+/**
+ * Fewest scoreable query terms before we will judge a set off-topic at all.
+ *
+ * A short query gets few chances to match, and legitimate result sets routinely
+ * answer one without repeating its tokens — a brand page, a synonym, a topic
+ * hub, or simply a SERP that returned no snippets, leaving only titles and URLs
+ * to score on. Calling those junk would break working search to catch nothing.
+ *
+ * Three is where "not one row carried any of these" stops being thin. Both junk
+ * sets observed on hypercrawl-vm carried six terms, so the evidence this check
+ * needs is only ever present on longer queries anyway, and the floor costs
+ * nothing real. It was briefly 2, which flagged `foo bar` against three
+ * bare-title results — a set no person would call wrong.
+ */
+const MIN_SCOREABLE_TERMS_TO_JUDGE = 3;
+
+/** Lowercase, drop the `site:` operator, and reduce to ASCII alphanumeric words. */
+function serpTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    // The operator is a FILTER, not a topic. enforceSiteOperator already checked
+    // the host; scoring on it too would let any on-host row pass as on-topic
+    // however unrelated it is to what was asked.
+    .replace(/(?:^|\s)site:[a-z0-9.-]+/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter(Boolean);
+}
+
+/**
+ * Does a result set share NO vocabulary at all with the query it answers?
+ *
+ * The failure this exists for is not a block and not an empty page: it is ten
+ * well-formed organic results about something else. Observed on hypercrawl-vm
+ * 2026-09-14 — "ATARC AI working group federal agency events" came back as ten
+ * rows about a distance calculator, and another query as Chinese-language pizza
+ * pages. Every row parsed cleanly, so `results.length > 0` read as success and
+ * the caller could not tell it from a real answer. That is the worst shape of
+ * failure available: wrong data wearing the costume of right data.
+ *
+ * Shared residential exits are the mechanism — the same one already documented
+ * on {@link siteOperatorHost}, where Bing answered a `site:` query with ten
+ * off-host rows and a DIFFERENT unrelated set on each request.
+ *
+ * The test is deliberately the weakest one that still catches this: junk only
+ * when NOT ONE result carries ANY scoreable query term, across title, snippet
+ * and URL together. A real SERP returns tangential rows all the time, and a
+ * false positive here silently breaks working search — so a single hit anywhere
+ * in the set is enough to keep it. Returns false when there is nothing to judge
+ * (no results, or a query with no scoreable term), because guessing there would
+ * discard real answers to pay for a check that cannot see anything.
+ */
+export function serpResultsOffTopic(query: string, results: readonly SerpResult[]): boolean {
+  if (results.length === 0) return false;
+  const terms = [
+    ...new Set(
+      serpTokens(query).filter((t) => t.length >= MIN_SCOREABLE_TERM && !SERP_STOPWORDS.has(t)),
+    ),
+  ];
+  if (terms.length < MIN_SCOREABLE_TERMS_TO_JUDGE) return false;
+  const haystack = ` ${results
+    .flatMap((r) => serpTokens(`${r.title} ${r.snippet ?? ""} ${r.url}`))
+    .join(" ")} `;
+  // Substring rather than whole-word, plus a trailing-s fold both ways, so
+  // plural/singular drift ("events" vs "event") counts as the match it plainly
+  // is. Both choices err toward KEEPING a set, which is the safe direction.
+  const hit = (t: string) =>
+    haystack.includes(t) || haystack.includes(`${t}s`) || (t.endsWith("s") && haystack.includes(t.slice(0, -1)));
+  return !terms.some(hit);
+}
+
 /** Extra config a provider may need (e.g. a self-hosted SearXNG instance URL). */
 export interface SerpProviderOpts {
   searxngBaseUrl?: string;
