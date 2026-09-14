@@ -102,7 +102,25 @@ describe("sweepDomain", () => {
     expect(r.jobCount).toBeUndefined();
   });
 
-  it("calls an empty parse 'unreadable', never 'no_signal'", async () => {
+  it("distinguishes an empty board from a failed parse", async () => {
+    // Workable's payload is {name, description, jobs}; a real firm had jobs: [].
+    // "We read the board and it is empty" is a finding; "we could not parse it" is not.
+    const empty = fetcherFor({
+      "https://acme.com/careers": {
+        status: 200,
+        body: `<a href="https://apply.workable.com/flexion-inc-1">Jobs</a>`,
+      },
+      "https://apply.workable.com/api/v1/widget/accounts/flexion-inc-1": {
+        status: 200,
+        body: JSON.stringify({ name: "Flexion Inc", description: "<p>…</p>", jobs: [] }),
+      },
+    });
+    const r = await sweepDomain("acme.com", empty);
+    expect(r.status).toBe("empty_board");
+    expect(r.jobCount).toBe(0);
+  });
+
+  it("calls an unparseable payload 'unreadable', never 'no_signal'", async () => {
     const fetch = fetcherFor({
       "https://acme.com/careers": { status: 200, body: GREENHOUSE_PAGE },
       "https://boards-api.greenhouse.io/v1/boards/darkwolf/jobs": {
@@ -112,7 +130,9 @@ describe("sweepDomain", () => {
     });
     const r = await sweepDomain("acme.com", fetch);
     expect(r.status).toBe("unreadable");
-    expect(r.jobCount).toBe(0);
+    // We could not parse it, so we do not know the count. Reporting 0 here would be a
+    // claim we cannot support — and indistinguishable from "not hiring".
+    expect(r.jobCount).toBeUndefined();
   });
 
   it("surfaces a non-200 board as unreadable with the status code", async () => {
@@ -123,6 +143,36 @@ describe("sweepDomain", () => {
     const r = await sweepDomain("acme.com", fetch);
     expect(r.status).toBe("unreadable");
     expect(r.note).toContain("403");
+  });
+
+  it("finds a board that lives on the careers subdomain", async () => {
+    // The Teamtailor shape: the apex careers page is marketing, the board is one
+    // hostname over. Never leaving the apex reports no_ats for a readable board.
+    const fetch = fetcherFor({
+      "https://acme.com/careers": { status: 200, body: "<h1>Join us</h1>" },
+      "https://careers.acme.com/jobs": { status: 200, body: GREENHOUSE_PAGE },
+      "https://boards-api.greenhouse.io/v1/boards/darkwolf/jobs": {
+        status: 200,
+        body: GREENHOUSE_BOARD,
+      },
+    });
+    const r = await sweepDomain("acme.com", fetch);
+    expect(r.status).toBe("matched");
+    expect(r.sourceUrl).toBe("https://careers.acme.com/jobs");
+  });
+
+  it("reports blocked, not no_ats, when a bot challenge answers", async () => {
+    // A challenge is a 200 with plausible HTML. Calling it "no ATS" inverts the
+    // conclusion: we were turned away, not told the firm has no board.
+    const fetch = fetcherFor({
+      "https://walled.com/careers": {
+        status: 200,
+        body: "<html><head><title>Just a moment...</title></head><body>Checking your browser before accessing. cf-browser-verification</body></html>",
+      },
+    });
+    const r = await sweepDomain("walled.com", fetch);
+    expect(r.status).toBe("blocked");
+    expect(r.note).toMatch(/challenge/i);
   });
 
   it("survives a fetch that throws and keeps trying later paths", async () => {

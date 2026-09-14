@@ -272,6 +272,25 @@ export function jobsEndpoint(d: AtsDetection): string | null {
  * empty array here deliberately does not distinguish them.
  */
 export function parseJobs(vendor: AtsVendor, payload: string): AtsJob[] {
+  return parseBoard(vendor, payload).jobs;
+}
+
+/**
+ * Like {@link parseJobs}, but says whether the payload was UNDERSTOOD.
+ *
+ * `{ ok: true, jobs: [] }` is a board we read that has no open roles — a real finding.
+ * `{ ok: false, jobs: [] }` is a payload we could not make sense of. Collapsing those
+ * two into an empty array is what makes "not hiring" and "our parser broke" look
+ * identical, so callers that report to a human should use this.
+ */
+export function parseBoard(vendor: AtsVendor, payload: string): { ok: boolean; jobs: AtsJob[] } {
+  const jobs = parseInner(vendor, payload);
+  if (jobs === null) return { ok: false, jobs: [] };
+  return { ok: true, jobs };
+}
+
+/** Returns null when the payload could not be understood at all. */
+function parseInner(vendor: AtsVendor, payload: string): AtsJob[] | null {
   try {
     switch (vendor) {
       case "greenhouse":
@@ -313,13 +332,21 @@ export function parseJobs(vendor: AtsVendor, payload: string): AtsJob[] {
           postedAt: j.published_at,
           id: j.id != null ? String(j.id) : undefined,
         }));
+      case "workable":
+        return asArray(JSON.parse(payload).jobs).map((j) => ({
+          title: String(j.title ?? ""),
+          location: j.location?.city ?? j.location?.location,
+          url: j.url ?? j.application_url,
+          postedAt: j.published_on ?? j.created_at,
+          id: j.shortcode ?? (j.id != null ? String(j.id) : undefined),
+        }));
       case "teamtailor":
         return parseRss(payload);
       default:
-        return [];
+        return null;
     }
   } catch {
-    return [];
+    return null;
   }
 }
 

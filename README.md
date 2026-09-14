@@ -850,11 +850,14 @@ exactly one status means "no":
 | `no_ats` | Careers page read, no ATS behind it |
 | `vendor_without_token` | ATS known, board identifier absent from the page |
 | `needs_render` | Board located but served as HTML — render it |
-| `unreadable` | Board answered but nothing parsed (empty board *or* wrong shape) |
+| `empty_board` | Board read and understood — no open roles at all |
+| `blocked` | A page answered, but it was a bot challenge, not the careers page |
+| `unreadable` | Board answered but the payload could not be parsed |
 
-`unreadable` deliberately does not collapse into `no_signal`: an empty board and a failed
-parse look identical from inside the sweep, and guessing between them is how a bug becomes
-a business conclusion.
+Three of those distinctions are load-bearing. `empty_board` is a finding ("we read it, they
+have nothing open"); `unreadable` is not ("our parser broke") and carries no `jobCount`,
+because claiming zero would be a number we cannot support. And `blocked` is the opposite
+conclusion from `no_ats` — we were turned away, not told the firm has no board.
 
 **Sequential by default.** Each capture launches a browser (~6 processes, ~460 MB); a dozen
 in flight exhausts a 2 vCPU / 4 GB host, and the residential proxy throttles concurrent

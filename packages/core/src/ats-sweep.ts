@@ -25,11 +25,12 @@
 import {
   detectAts,
   jobsEndpoint,
-  parseJobs,
+  parseBoard,
   matchesHiringFingerprint,
   type AtsJob,
   type AtsVendor,
 } from "./ats.js";
+import { looksBlocked } from "./escalate.js";
 
 /** One fetch. Injected so the sweep is testable without a network or a browser. */
 export interface SweepFetch {
@@ -50,7 +51,15 @@ export type SweepStatus =
   /** Board located, but this vendor serves HTML rather than JSON/RSS: render it. */
   | "needs_render"
   /** Board URL answered, but nothing parsed out of it. */
-  | "unreadable";
+  | "unreadable"
+  /** Board read and understood — it has no open roles at all. A finding, not a gap. */
+  | "empty_board"
+  /**
+   * A page answered, but it was a bot challenge or block rather than the careers page.
+   * Kept separate from `no_ats` because "we were turned away" and "this firm has no ATS"
+   * are opposite conclusions that look identical in the HTML if you do not check.
+   */
+  | "blocked";
 
 export interface SweepResult {
   domain: string;
@@ -84,6 +93,22 @@ export interface SweepOptions {
 const DEFAULT_PATHS = ["/careers", "/careers/", "/jobs", "/about/careers"];
 
 /**
+ * Where a careers page actually lives. The apex paths come first, then the careers
+ * SUBDOMAIN — which is not an edge case: a Teamtailor board sits on `careers.<domain>`
+ * and the apex page may only link to it, so a sweep that never leaves the apex reports
+ * `no_ats` for a company that has a perfectly readable board one hostname over.
+ */
+function candidateUrls(domain: string, paths: string[]): string[] {
+  const apex = paths.map((p) => `https://${domain}${p}`);
+  const subs = [
+    `https://careers.${domain}/jobs`,
+    `https://careers.${domain}`,
+    `https://jobs.${domain}`,
+  ];
+  return [...apex, ...subs];
+}
+
+/**
  * Vendors whose listing endpoint returns JSON or RSS that {@link parseJobs} understands.
  * Everything else serves an HTML board that has to be rendered, which is a different
  * (and much slower) code path — so we say so rather than reporting zero jobs.
@@ -95,6 +120,9 @@ const MACHINE_READABLE: ReadonlySet<AtsVendor> = new Set<AtsVendor>([
   "smartrecruiters",
   "recruitee",
   "teamtailor",
+  // Workable's widget endpoint is public JSON; jobsEndpoint already builds it, so there
+  // is no reason to send the caller off to render an HTML board.
+  "workable",
 ]);
 
 /** Sweep one domain. Never throws: a sweep of hundreds must survive any single failure. */
@@ -107,8 +135,8 @@ export async function sweepDomain(
   const base = { domain, vendor: "unknown" as AtsVendor };
 
   let sawPage = false;
-  for (const path of paths) {
-    const url = `https://${domain}${path}`;
+  let sawBlock = false;
+  for (const url of candidateUrls(domain, paths)) {
     let res: { status: number; body: string };
     try {
       res = await fetch(url);
@@ -116,10 +144,18 @@ export async function sweepDomain(
       continue; // try the next path; only report unreachable if none answer
     }
     if (res.status !== 200 || res.body.length === 0) continue;
-    sawPage = true;
 
     const det = detectAts(res.body, url);
-    if (det.vendor === "unknown") continue; // a marketing page; try a deeper path
+    if (det.vendor === "unknown") {
+      // Only now ask whether we were turned away. Detection order matters: a page we
+      // could read an ATS out of is real content by definition, and `looksBlocked`
+      // treats any short body without an <h1> as a challenge stub — which would
+      // condemn a perfectly good script-driven board.
+      if (looksBlocked(res.body, res.status)) sawBlock = true;
+      else sawPage = true;
+      continue;
+    }
+    sawPage = true;
 
     if (!det.token) {
       return {
@@ -182,20 +218,31 @@ export async function sweepDomain(
       };
     }
 
-    const jobs = parseJobs(det.vendor, board.body);
+    const parsed = parseBoard(det.vendor, board.body);
+    if (!parsed.ok) {
+      return {
+        ...base,
+        vendor: det.vendor,
+        token: det.token,
+        boardUrl,
+        status: "unreadable",
+        sourceUrl: url,
+        note: "board answered but the payload could not be parsed",
+      };
+    }
+    const jobs = parsed.jobs;
     if (jobs.length === 0) {
-      // Deliberately NOT "no_signal": an empty parse and an empty board look identical
-      // from here, and calling it "not hiring" is exactly the error this module exists
-      // to prevent.
+      // Understood the board and it is genuinely empty. That is a finding ("no open
+      // roles"), which is why it is NOT lumped in with a parse failure.
       return {
         ...base,
         vendor: det.vendor,
         token: det.token,
         boardUrl,
         jobCount: 0,
-        status: "unreadable",
+        status: "empty_board",
         sourceUrl: url,
-        note: "board answered but no roles parsed — empty board or unexpected payload shape",
+        note: "board read; no open roles",
       };
     }
 
@@ -213,9 +260,16 @@ export async function sweepDomain(
     };
   }
 
+  if (sawBlock) {
+    return {
+      ...base,
+      status: "blocked",
+      note: "a page answered but looked like a bot challenge, not a careers page",
+    };
+  }
   return sawPage
     ? { ...base, status: "no_ats", note: "careers page read, no ATS behind it" }
-    : { ...base, status: "unreachable", note: `no careers page answered on ${paths.join(", ")}` };
+    : { ...base, status: "unreachable", note: "no careers page answered on any candidate URL" };
 }
 
 /**
@@ -255,6 +309,8 @@ export function summarize(results: SweepResult[]): Record<SweepStatus, number> {
     vendor_without_token: 0,
     needs_render: 0,
     unreadable: 0,
+    blocked: 0,
+    empty_board: 0,
   };
   for (const r of results) out[r.status] += 1;
   return out;
