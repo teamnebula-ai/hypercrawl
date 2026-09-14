@@ -52,6 +52,23 @@ wrong here:
 - Its JSON output is off by default; the instance must set `search.formats:
 [html, json]`, and the escalation asks for `&format=json`.
 
+- **SearXNG needs its own outbound proxies, and they are not HyperCrawl's.** It
+  is a metasearch front end: it queries Brave, DuckDuckGo, Google CSE and
+  Startpage *itself*, from the node's own IP. `HYPERCRAWL_PROXIES` configures
+  HyperCrawl's browser fetches and never reaches those requests. On
+  hypercrawl-vm 2026-09-14 that left every engine suspended at once --
+  `[["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],["google
+  cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]` --
+  and `/search` answered with an empty result set that read as "no hits".
+  `deploy/searxng/install.sh` now writes an `outgoing.proxies` pool into
+  `settings.yml` from `HYPERCRAWL_SEARXNG_PROXIES`, else `HYPERCRAWL_PROXIES`,
+  else `HYPERCRAWL_RESIDENTIAL_PROXY`, and **regenerates that block on every
+  run** between markers. Re-run the installer after changing the pool; the old
+  script only wrote `settings.yml` when absent, so a deployed node kept its
+  proxy-less config forever. Measured on the VM: the same query went from 0
+  results to 20 relevant ones. Proxy URLs carry credentials and live only in
+  `settings.yml` (mode 600, owned by `searxng`) -- never echoed, never committed.
+
 When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
 exactly as below — and on a datacenter host that is not a graceful degradation.
 Every public engine blocks the Cloud Run egress range, so `/v1/search` walked
@@ -83,8 +100,48 @@ to report as "no matches", each of which it used to:
   enforced; an engine that honours none of it is treated as unusable.
 - **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
-  empty result is only returned once EVERY engine agrees, and if all of them
-  were blocked the call throws instead.
+  empty result is only returned once EVERY engine agrees.
+- **A result set that answers a different question.** The worst shape available,
+  because it wears the costume of a real answer: on 2026-09-14 an
+  "ATARC AI working group federal agency events" query returned ten well-formed
+  organic rows about a *distance calculator*, and another returned
+  Chinese-language pizza pages. Every row parsed cleanly, so `results.length > 0`
+  read as success. `serpResultsOffTopic` rejects a set that shares no vocabulary
+  with the query and the engine is treated as blocked. It is deliberately the
+  weakest test that still catches this -- junk only when NOT ONE result carries
+  ANY query term, across title, snippet and URL, and only for queries with three
+  or more scoreable terms -- because a false positive here silently breaks
+  working search, which is worse than the junk it prevents.
+
+### A failure is never an empty list
+
+`/v1/search` returns `{ query, provider, results }`, and when nothing could
+answer it adds **`blocked: true` with `attempts` and a human-readable `error`**,
+`results` being `[]`. That is the same shape `hypercrawl_search` documents on the
+MCP side, so one contract describes both surfaces. An empty `results` *without*
+`blocked` means the query genuinely had no hits. REST used to throw here, which
+the façade rendered as a 500 carrying a prose string: callers could tell
+something broke but not what, and nothing machine-readable distinguished "every
+engine blocked" from "your query is bad".
+
+### `provider` pins the engine; it does not merely reorder
+
+Omit `provider` and search escalates across engines. **Pass one and that engine
+is the only one tried.** It used to be just the head of the ladder, so a blocked
+engine fell through and the response echoed whoever answered -- requests naming
+`duckduckgo` and `searxng` both came back `"provider":"bing"`. A caller
+comparing engines was silently measuring one engine, and a caller pinning our own
+SearXNG node was silently back on a public one. The `provider` echoed now always
+equals the one requested; a pinned engine that cannot answer is reported blocked.
+
+Blocked HTML engines are also **retried from the next exit** before the ladder
+moves on, which the MCP path always did and REST never did. This matters more
+than it sounds: measured across the VM's four residential exits on 2026-09-14,
+exactly one got through to Brave (`HTTP 200`) while the other three were
+rate-limited, so a single-shot attempt had a one-in-four chance on an engine that
+was in fact reachable. An honest zero is *not* retried -- the answer is the same
+from every IP, and burning the pool to rediscover it is the cost the zero-hit
+case exists to avoid.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
@@ -652,6 +709,32 @@ hypercrawl apikey revoke <id> --tenant acme
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
+
+### CLI errors: ours render verbatim, everything else stays redacted
+
+`hypercrawl --help` used to print `hypercrawl: TypeError: command failed` and
+exit non-zero. `help` was not a declared option and `node:util`'s `parseArgs` is
+strict by default, so **every** invocation carrying an unrecognised flag threw
+`TypeError[ERR_PARSE_ARGS_UNKNOWN_OPTION]` before any command ran -- and the
+top-level handler collapsed it, along with every other error, to "command
+failed". A mis-typed flag was indistinguishable from a crash, for every
+subcommand at once.
+
+Parsing now lives in `packages/cli/src/args.ts` so it is unit-testable without
+executing a command, and the redaction rule is by **provenance, not content**:
+
+- An `OperatorError` -- a message this codebase wrote for a person to read --
+  renders verbatim. Its `name` is ignored, so a forged one cannot smuggle text
+  into the output.
+- Anything else still collapses to `hypercrawl: Error: command failed`. That
+  redaction is deliberate (CodeQL baseline, #122): errors on this path routinely
+  carry a DSN, a bearer token, or a proxy URL with credentials.
+- **`HYPERCRAWL_DEBUG_ERRORS=1` prints the underlying error and stack.** It was
+  documented before it existed; it is implemented now.
+
+An unknown option is reported by NAME only: `hypercrawl --token=sk-live-...` is a
+plausible typo, and node's own message quotes the whole token, which would print
+a credential to stderr and into any captured log.
 
 ### Node 22 or newer
 
