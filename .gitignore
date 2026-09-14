@@ -19,3 +19,14 @@ playwright-profiles/
 
 # Claude Code - Local settings
 .claude/settings.local.json
+# Agent scratch: a per-run note of which files were read. It is regenerated every
+# session, means nothing to anyone else, and has been committed three separate times
+# on three separate branches because nothing stopped it.
+.claude/.evidence-reads
+
+# This repo builds with npm (package-lock.json); the Dockerfile copies only
+# package.json + package-lock.json and runs `npm ci`. Running pnpm or a pnpm-
+# backed npx generates this file, and `git add -A` has swept it into a commit
+# twice. Ignore it so it cannot happen again.
+pnpm-lock.yaml
+.claude/.evidence-reads

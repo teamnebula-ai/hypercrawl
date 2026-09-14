@@ -398,15 +398,71 @@ with `provider: brave` or a self-hosted SearXNG rather than Google.
 
 ## Browser sessions
 
-Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 15
+Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the
 same tab. `hypercrawl_browser_open` returns a `sessionId` every other tool takes.
+
+**`hypercrawl_browser_upload` attaches local files to a file input, and it is off by
+default.** Point `selector` at the `<input type="file">` itself, never at the button
+styled over it: the picker a button opens is a native OS dialog no automation can reach,
+while a hidden input is still settable. It is the one browser action that reads the
+host's filesystem and sends what it finds to whichever site the session is on, so an
+unguarded version would be an arbitrary-file-read primitive with delivery included — an
+agent could attach `~/.ssh/id_ed25519` to a form on a site it chose. Paths must therefore
+be absolute and resolve inside `HYPERCRAWL_UPLOAD_ROOT`:
+
+```
+HYPERCRAWL_UPLOAD_ROOT=/var/lib/reddy2help-linkedin/uploads
+```
+
+Leaving it unset disables uploading, which is why shipping this arms nothing on an
+existing deployment. Both the root and each path go through `realpath` before they are
+compared, so a symlink inside the root pointing outside it is refused on where it lands;
+the comparison is on path segments, so `/srv/uploads-secrets` does not pass for root
+`/srv/uploads`. A rejected path returns the same message whether or not it exists, so the
+guard cannot be used to probe the host's layout.
 
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
+
+### Script in the page, off by default
+
+`hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
+result. It exists because the fixed primitives cannot express everything: reading a field
+`read_page` does not serialise, or applying a formatting command to one block of a
+rich-text editor rather than the whole body.
+
+It is registered only when `HYPERCRAWL_EVALUATE=1`. Fail-closed is deliberate and the
+same call the upload root makes — script in an authenticated session reads anything the
+page can read and acts as the signed-in user, and a version bump should not arm that on
+deployments that never asked for it.
+
+The capability itself is not new. `select` and `download` are both built on
+`page.evaluate`; what was missing was a way for a caller to reach it.
+
+A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
+`(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
+function is not serialisable, so the caller used to get `{ok: true}` carrying nothing. A
+function-shaped script is now wrapped in a call with `arg` inlined, which makes the
+documented parameter behave as the schema says. Plain expressions and IIFEs pass through
+untouched.
+
+The pattern that decides "function-shaped" is written to run in linear time. Two earlier
+spellings let separate parts of it match the same run of characters: `[^)]*` read an
+IIFE's `(()` as an empty parameter list and wrapped it in a second call, and `^\s*` beside
+`\(\s*` made `"(" + " ".repeat(n)` backtrack across every split of that run — the
+polynomial-regex class CodeQL flags. Leading space is trimmed before the test instead, and
+the parameter list is `[^()]*`, which already covers whitespace. A test asserts a 60,000
+character pathological script returns in well under a second.
+
+`async` takes `\s*`, not `\s+`. `async(x) => x*2` is valid JS with no space before the
+parens, and requiring one sent that spelling down the expression path — returning the
+function object and handing the caller `{ok:true, text:"null"}`, the same silent false
+success the wrapping exists to prevent. It does not widen the match: `asyncResults` and
+`asyncthing.value` have no arrow and are still passed through untouched.
 
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
@@ -418,6 +474,21 @@ Two capabilities are wired only when the server is started via `hypercrawl serve
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
+
+### Typing into a rich-text editor
+
+`hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
+you want for ordinary inputs and for most editors. Pass `clear: false` to send real
+keystrokes instead, appending rather than replacing: some editors respond to typing but
+ignore a value replacement, and sometimes you mean to add to a field rather than reset it.
+
+The driver has always supported both paths; the MCP schema did not expose the flag, so
+keystroke mode was unreachable from an MCP client.
+
+One thing to know when checking your work: `hypercrawl_browser_read_page` renders the page
+as markdown, and **not every editable surface appears in it**. LinkedIn's article title is
+one that does not, so a field can be set correctly while the markdown shows nothing.
+Take a screenshot before concluding that typing failed.
 
 ## Deploy to GCP
 
@@ -586,9 +657,106 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
 
+### Node 22 or newer
+
+`better-sqlite3` carries the registry, and 11.x does not compile against Node 26: V8
+removed the deprecated APIs it uses, so `npm rebuild` fails with
+
+```
+make: *** [Release/obj.target/better_sqlite3/src/better_sqlite3.o] Error 1
+```
+
+13.x builds there. It needs Node 22 or newer, which is what `engines` now says in the
+root and in `hypercrawl-mcp`; both understated the real floor before.
+
+CI pins Node 22, so this only ever showed up on a developer machine running something
+newer, as a single failing registry test that looked like a code fault and was not one.
+
+### CI
+
+`.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
+`main`. Until it was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
+and the suite's state depended on whoever last ran it locally.
+
+It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
+127; on Node 26 (ABI 147) the `importLegacy` test in `packages/registry` fails with a module-version
+mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
+newer Node than the prebuild, not looking at a bug.
+
+### This repo builds with npm
+
+`package-lock.json` is the lockfile. The Dockerfile copies only `package.json` and
+`package-lock.json` and runs `npm ci`, so nothing else is consulted at build time. Running `pnpm`
+(or an `npx` that resolves through pnpm) drops a `pnpm-lock.yaml` that is inert but misleading —
+it is gitignored for that reason. If you see one locally, delete it rather than committing it.
+
+`.claude/.evidence-reads` is the same shape of problem and is now ignored for the same reason.
+An agent writes it each run to note which files it read; it is regenerated every session and
+means nothing to anyone else. It reached three separate branches on three separate occasions
+and had to be pulled back out of each, because nothing stopped it — a file that is untracked but
+not ignored shows up in `git status` on every branch and gets swept into the next `git add -A`.
+
+### The HTTP MCP transport builds a server per request
+
+`serve --transport http` creates one `McpServer` for the process, and the stdio transport connects to
+it exactly once, which is correct. The HTTP handler must NOT reuse it: the SDK's `Protocol` permits a
+single transport per instance, so connecting a fresh transport to the shared server threw on every
+request after the first that a container instance served:
+
+```
+-32603 Already connected to a transport. Call close() before connecting to a new
+       transport, or use a separate Protocol instance per connection.
+```
+
+The first request on a cold instance succeeded, so a single smoke test looked green and the failure
+only surfaced once a second caller arrived, when NEBOS became the second consumer. The handler now
+builds a server per request, registers cleanup before dispatch, and closes the server with its
+transport. A focused regression sends two sequential requests and proves they receive separate
+Protocol instances.
+
+### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
+
+The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID token is minted from an
+interactive email/password sign-in — the wrong shape for a service caller like NebOS. Set
+`HYPERCRAWL_MCP_TOKEN` and that value is accepted on `Authorization: Bearer` as a shared service
+credential, compared with `timingSafeEqual`, attributed to uid `svc:shared-token`. Firebase remains the
+fallback, so `hypercrawl auth token` and human callers are unaffected. Unset or empty disables the
+branch — it can never turn an absent bearer into a valid credential.
+
+**Why a second header is not needed.** On Cloud Run the two gates would otherwise both want
+`Authorization`: IAM wants a Google-signed OIDC ID token, the app wants its own. Cloud Run publishes
+`X-Serverless-Authorization` for exactly this, and when both are present only that header is checked for
+IAM. Verified against the live service — an OIDC token on the side channel with a sentinel string on
+`Authorization` returns the app's own JSON-RPC `unauthorized`, proving `Authorization` reaches the
+container unmodified:
+
+```
+X-Serverless-Authorization: Bearer <OIDC>   ->  satisfies Cloud Run IAM
+Authorization:              Bearer <token>  ->  reaches this app untouched
+```
+
+Use a secret distinct from `HYPERCRAWL_REST_TOKEN`: that one gates only `POST /crawl` and `POST /apply`
+for the apply driver, and sharing one value would make a single credential grant both the legacy shims
+and the whole MCP tool surface.
+
+**`/crawl` and `/apply` now fail closed.** They were guarded by `if (restToken)`, so an unset or empty
+`HYPERCRAWL_REST_TOKEN` left both routes open to anything that could reach the process — the inverse of
+the guard's intent. With no token configured they are now loopback-only, matching how the
+`HYPERCRAWL_AUTH_DISABLED` bypass behaves.
+
 `HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
 request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
-public bind cannot open the surface. Runs/datasets endpoints are additive once the run-primitives work
+public bind cannot open the surface. That enforcement lives in `withFirebaseAuth`
+(`packages/cli/src/auth-gate.ts`) and is checked per request, not at bind time, so a container that must
+listen on `0.0.0.0` (Cloud Run) still starts and still refuses remote callers. A peer whose address
+cannot be read counts as remote.
+
+This sentence described the intended behaviour long before anything implemented it. Until then the flag
+served **every** caller unguarded, and it is set on the `hypercrawl` Cloud Run service in
+`teamnebula-ai` (`ingress: all`), where only a Cloud Run IAM binding limited to HyperScale's runtime
+service account stood between the internet and an unauthenticated browser API holding `DATABASE_URL`
+and `SESSION_ENC_KEY`. If you deploy with this flag set, the loopback rule is now the backstop — but the
+flag still has no business being set outside local dev. Runs/datasets endpoints are additive once the run-primitives work
 lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
 
 The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
@@ -620,8 +788,8 @@ ignores that field.
 
 ## CAPTCHA as an escalation rung
 
-The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
-has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the
+direct fetch is blocked **and** the page
 carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
 `detectCaptcha`), the page is re-fetched with solving enabled on the _current_ IP before any
 residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
@@ -632,6 +800,14 @@ no key the rung stays absent and the waterfall is unchanged, so the paid solver 
 accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
 Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
 automatic step in the fetch path.
+
+The same waterfall handles browser navigation failures. If the direct browser times out or rejects
+the navigation, HyperCrawl tries the configured residential route and then the managed unblocker.
+If no fallback returns HTML, the caller receives the underlying navigation error. This keeps a
+single bad route from failing a crawl before its configured recovery tiers can run.
+The CLI supplies its session-aware renderer through `renderHtml`, inside this pipeline.
+The `fetchHtml` dependency override replaces the entire pipeline and is reserved for callers
+that supply their own recovery or tests.
 
 ### Tier 2: the managed unblocker
 
