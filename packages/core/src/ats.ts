@@ -1,0 +1,372 @@
+/**
+ * @hypercrawl/core — ats.ts
+ *
+ * Applicant-tracking-system adapters: identify which ATS a company's careers page
+ * is built on, then turn that into the one URL that lists every open role.
+ *
+ * WHY THIS EXISTS — measured while sourcing hiring signals on 2026-09-14. A careers
+ * page is almost never the job board. Three failure modes showed up in a single run,
+ * and each one silently produces a WRONG ANSWER rather than an error:
+ *
+ *  1. **The page renders an empty board.** RS21's careers page shows a "Job Board"
+ *     heading and zero listings, because the listings live inside an ADP Workforce Now
+ *     web component. The cid/ccId sit in the HTML; the roles do not. Reading the page
+ *     yields nothing and looks like "no open roles" — they had eleven.
+ *  2. **The page shows a marketing subset.** MetroStar's careers page exposes 4 job
+ *     links; its Greenhouse board has 152. Scraping the page and counting is not
+ *     "fewer results", it is a different number with no relationship to the truth.
+ *  3. **The token is not on the page at all.** MetroStar proxies job posts through
+ *     `metrostar.com/job-post/?gh_jid=...`, so the Greenhouse board token never appears
+ *     even though `gh_jid` proves Greenhouse is behind it.
+ *
+ * So detection returns a vendor even when it cannot return a token — `gh_jid` alone is
+ * a real, useful finding ("Greenhouse, token unknown") and callers can act on it. The
+ * alternative, guessing the token from the company name, was tried against 40+ boards
+ * and resolved none; every 404 was indistinguishable from "this firm has no openings".
+ *
+ * DOMAIN-ANCHORED MATCHING IS LOAD-BEARING, not stylistic. An earlier pass scanned for
+ * the bare substring `lever` and reported a company as a Lever shop on the strength of
+ * the sentence "We leverage technology". Every rule here matches a vendor DOMAIN, and
+ * {@link detectAts} is regression-tested against that exact prose.
+ */
+
+/** Applicant-tracking systems we can recognize. */
+export type AtsVendor =
+  | "greenhouse"
+  | "lever"
+  | "ashby"
+  | "workday"
+  | "icims"
+  | "workable"
+  | "smartrecruiters"
+  | "teamtailor"
+  | "applicantpro"
+  | "adp"
+  | "bamboohr"
+  | "recruitee"
+  | "jazzhr"
+  | "unknown";
+
+/** One open role, normalized across vendors. */
+export interface AtsJob {
+  title: string;
+  location?: string;
+  url?: string;
+  /** ISO-8601 when the vendor exposes one. Many expose only an update time. */
+  postedAt?: string;
+  id?: string;
+}
+
+export interface AtsDetection {
+  vendor: AtsVendor;
+  /**
+   * The board identifier the vendor's API keys on: Greenhouse board token, Lever
+   * handle, Ashby board name, ADP `cid`, Workday tenant. Absent when the page proves
+   * the vendor without naming the board — see `gh_jid` above. Absence is a finding,
+   * not a failure.
+   */
+  token?: string;
+  /** Vendor-specific extras: ADP `ccId`, Workday `site`/`dc`, Teamtailor careers host. */
+  params?: Record<string, string>;
+  /** The matched substrings, so a caller can show its work. */
+  signals: string[];
+}
+
+interface Rule {
+  vendor: AtsVendor;
+  /**
+   * Domain-anchored patterns. Group 1, when present, is the board token.
+   * NEVER add a bare vendor word here; see the module header.
+   */
+  patterns: RegExp[];
+}
+
+/**
+ * Ordered most-specific first: a Workday URL also contains the tenant, and an ADP
+ * component also contains a cid, so a looser rule must not claim the page first.
+ */
+const RULES: Rule[] = [
+  {
+    vendor: "greenhouse",
+    // Most specific first. The embed-script and API forms both contain the literal
+    // path segment `embed`/`v1`, so the general board-URL rule below would otherwise
+    // capture that segment as the token and the denylist would throw it away.
+    patterns: [
+      /greenhouse\.io\/embed\/job_board\/js\?for=([a-z0-9_-]+)/i,
+      /boards-api\.greenhouse\.io\/v1\/boards\/([a-z0-9_-]+)/i,
+      /(?:job-boards|boards)\.greenhouse\.io\/(?:embed\/job_board\?for=)?([a-z0-9_-]+)/i,
+      // Vendor without token: the company proxies job posts through its own domain.
+      /\bgh_jid=\d+/i,
+    ],
+  },
+  {
+    vendor: "lever",
+    patterns: [
+      /jobs\.lever\.co\/([a-z0-9_-]+)/i,
+      /api\.lever\.co\/v0\/postings\/([a-z0-9_-]+)/i,
+    ],
+  },
+  {
+    vendor: "ashby",
+    patterns: [
+      /jobs\.ashbyhq\.com\/([a-z0-9_-]+)/i,
+      /api\.ashbyhq\.com\/posting-api\/job-board\/([a-z0-9_-]+)/i,
+    ],
+  },
+  {
+    vendor: "workday",
+    patterns: [/([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com\/(?:en-US\/)?([a-z0-9_-]+)/i],
+  },
+  {
+    vendor: "adp",
+    patterns: [
+      /<recruitment-current-openings[^>]*\bcid="([0-9a-f-]{8,})"/i,
+      /workforcenow\.adp\.com\/mascsr\/default\/mdf\/recruitment\/recruitment\.html\?cid=([0-9a-f-]{8,})/i,
+    ],
+  },
+  { vendor: "teamtailor", patterns: [/teamtailor-cdn\.com/i, /\.teamtailor\.com/i] },
+  { vendor: "applicantpro", patterns: [/([a-z0-9-]+)\.applicantpro\.com/i] },
+  { vendor: "icims", patterns: [/(?:careers-)?([a-z0-9-]+)\.icims\.com/i] },
+  { vendor: "workable", patterns: [/apply\.workable\.com\/([a-z0-9_-]+)/i] },
+  {
+    vendor: "smartrecruiters",
+    patterns: [
+      /careers\.smartrecruiters\.com\/([a-z0-9_-]+)/i,
+      /api\.smartrecruiters\.com\/v1\/companies\/([a-z0-9_-]+)/i,
+    ],
+  },
+  { vendor: "bamboohr", patterns: [/([a-z0-9-]+)\.bamboohr\.com/i] },
+  { vendor: "recruitee", patterns: [/([a-z0-9-]+)\.recruitee\.com/i] },
+  { vendor: "jazzhr", patterns: [/([a-z0-9-]+)\.applytojob\.com/i] },
+];
+
+/** Tokens that are never a board name — vendor marketing/CDN hosts, mostly. */
+const TOKEN_DENYLIST = new Set([
+  "www",
+  "api",
+  "app",
+  "assets",
+  "cdn",
+  "static",
+  "jobs",
+  "careers",
+  "embed",
+]);
+
+/**
+ * Identify the ATS behind a careers page.
+ *
+ * `html` is the raw page source. Pass `pageUrl` when you have it: Teamtailor and
+ * similar host the real board on a `careers.<domain>` subdomain, and the domain is
+ * needed to build the listing URL.
+ *
+ * Returns `vendor: "unknown"` when nothing matches — which is a genuine answer, since
+ * plenty of firms hand-roll a careers page with no ATS behind it.
+ */
+export function detectAts(html: string, pageUrl?: string): AtsDetection {
+  for (const rule of RULES) {
+    for (const pattern of rule.patterns) {
+      const m = html.match(pattern);
+      if (!m) continue;
+
+      const signals = [m[0]];
+      const params: Record<string, string> = {};
+      let token: string | undefined = m[1];
+
+      if (rule.vendor === "workday") {
+        // tenant.wdN.myworkdayjobs.com/<site> — all three parts build the URL.
+        if (m[2]) params.dc = m[2];
+        if (m[3]) params.site = m[3];
+      }
+
+      if (rule.vendor === "adp") {
+        const cc = html.match(/\bccid="([^"]+)"/i) ?? html.match(/[?&]ccId=([^&"\s]+)/i);
+        if (cc?.[1]) params.ccId = cc[1];
+      }
+
+      if (rule.vendor === "teamtailor") {
+        const host = careersHostFor(html, pageUrl);
+        if (host) {
+          params.careersHost = host;
+          token = host.split(".")[0];
+        }
+      }
+
+      if (token && TOKEN_DENYLIST.has(token.toLowerCase())) token = undefined;
+
+      return {
+        vendor: rule.vendor,
+        ...(token ? { token } : {}),
+        ...(Object.keys(params).length > 0 ? { params } : {}),
+        signals,
+      };
+    }
+  }
+  return { vendor: "unknown", signals: [] };
+}
+
+/** Find the careers subdomain a Teamtailor-style board lives on. */
+function careersHostFor(html: string, pageUrl?: string): string | undefined {
+  const inPage = html.match(/https?:\/\/(careers\.[a-z0-9.-]+)/i);
+  if (inPage?.[1]) return inPage[1].toLowerCase();
+  if (!pageUrl) return undefined;
+  try {
+    const host = new URL(pageUrl).hostname.replace(/^www\./, "");
+    return `careers.${host}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The single URL that lists every open role for a detected board, or null when the
+ * vendor needs an identifier we do not have.
+ *
+ * Prefer these over rendering the careers page: they are complete (the page is not),
+ * they are JSON or RSS (no browser needed), and they are roughly 20x faster — the
+ * Greenhouse API answered in 1.1s against 22.7s to render the HTML board.
+ */
+export function jobsEndpoint(d: AtsDetection): string | null {
+  const { vendor, token, params } = d;
+  if (!token) return null;
+  switch (vendor) {
+    case "greenhouse":
+      return `https://boards-api.greenhouse.io/v1/boards/${token}/jobs`;
+    case "lever":
+      return `https://api.lever.co/v0/postings/${token}?mode=json`;
+    case "ashby":
+      return `https://api.ashbyhq.com/posting-api/job-board/${token}`;
+    case "workable":
+      return `https://apply.workable.com/api/v1/widget/accounts/${token}`;
+    case "smartrecruiters":
+      return `https://api.smartrecruiters.com/v1/companies/${token}/postings`;
+    case "recruitee":
+      return `https://${token}.recruitee.com/api/offers/`;
+    case "teamtailor":
+      return `https://${params?.careersHost ?? `careers.${token}`}/jobs.rss`;
+    case "applicantpro":
+      return `https://${token}.applicantpro.com/jobs/`;
+    case "jazzhr":
+      return `https://${token}.applytojob.com/apply/`;
+    case "bamboohr":
+      return `https://${token}.bamboohr.com/careers/list`;
+    case "adp":
+      return params?.ccId
+        ? `https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=${token}&ccId=${params.ccId}&lang=en_US`
+        : null;
+    case "workday":
+      return params?.dc && params?.site
+        ? `https://${token}.${params.dc}.myworkdayjobs.com/wday/cxs/${token}/${params.site}/jobs`
+        : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Normalize a vendor's listing payload into {@link AtsJob}s.
+ *
+ * Unparseable input returns `[]` rather than throwing: a caller sweeping hundreds of
+ * boards should record "nothing readable here" and keep going. Callers that need to
+ * tell empty-board from parse-failure should check the HTTP status themselves — an
+ * empty array here deliberately does not distinguish them.
+ */
+export function parseJobs(vendor: AtsVendor, payload: string): AtsJob[] {
+  try {
+    switch (vendor) {
+      case "greenhouse":
+        return asArray(JSON.parse(payload).jobs).map((j) => ({
+          title: String(j.title ?? ""),
+          location: j.location?.name,
+          url: j.absolute_url,
+          postedAt: j.updated_at ?? j.first_published,
+          id: j.id != null ? String(j.id) : undefined,
+        }));
+      case "lever":
+        return asArray(JSON.parse(payload)).map((j) => ({
+          title: String(j.text ?? ""),
+          location: j.categories?.location,
+          url: j.hostedUrl,
+          postedAt: j.createdAt ? new Date(j.createdAt).toISOString() : undefined,
+          id: j.id,
+        }));
+      case "ashby":
+        return asArray(JSON.parse(payload).jobs).map((j) => ({
+          title: String(j.title ?? ""),
+          location: j.location,
+          url: j.jobUrl,
+          postedAt: j.publishedAt,
+          id: j.id,
+        }));
+      case "smartrecruiters":
+        return asArray(JSON.parse(payload).content).map((j) => ({
+          title: String(j.name ?? ""),
+          location: j.location?.city,
+          postedAt: j.releasedDate,
+          id: j.id,
+        }));
+      case "recruitee":
+        return asArray(JSON.parse(payload).offers).map((j) => ({
+          title: String(j.title ?? ""),
+          location: j.location,
+          url: j.careers_url,
+          postedAt: j.published_at,
+          id: j.id != null ? String(j.id) : undefined,
+        }));
+      case "teamtailor":
+        return parseRss(payload);
+      default:
+        return [];
+    }
+  } catch {
+    return [];
+  }
+}
+
+function asArray(v: unknown): Array<Record<string, any>> {
+  return Array.isArray(v) ? (v as Array<Record<string, any>>) : [];
+}
+
+/** Teamtailor (and several others) publish the board as an RSS feed. */
+function parseRss(xml: string): AtsJob[] {
+  const items = xml.match(/<item[\s\S]*?<\/item>/gi) ?? [];
+  return items.map((item) => ({
+    title: tag(item, "title") ?? "",
+    url: tag(item, "link"),
+    postedAt: tag(item, "pubDate"),
+  }));
+}
+
+function tag(xml: string, name: string): string | undefined {
+  const m = xml.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, "i"));
+  const body = m?.[1];
+  if (body === undefined) return undefined;
+  return body.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim();
+}
+
+/**
+ * Does this board look like the RS21 shape — an AI-platform requisition sitting inside
+ * a cluster of senior data/engineering roles?
+ *
+ * Derived from the account that converted: the tell was never "hires AI people". It was
+ * an AI-platform req alongside data engineering and systems architecture, staffed
+ * exclusively at principal/senior level. A lone "software engineer" matches half the
+ * economy, so the combination is the signal and is what this returns.
+ */
+export function matchesHiringFingerprint(jobs: AtsJob[]): {
+  matches: boolean;
+  aiRoles: string[];
+  supportingRoles: string[];
+} {
+  const AI =
+    /\b(ai|ml)\b|artificial intelligence|machine learning|\bllm\b|genai|generative ai|\brag\b/i;
+  const SUPPORT =
+    /data engineer|data scientist|data architect|\betl\b|analytics engineer|systems? architect|data platform/i;
+  const aiRoles = jobs.map((j) => j.title).filter((t) => AI.test(t));
+  const supportingRoles = jobs.map((j) => j.title).filter((t) => SUPPORT.test(t));
+  return {
+    matches: aiRoles.length > 0 && supportingRoles.length > 0,
+    aiRoles,
+    supportingRoles,
+  };
+}

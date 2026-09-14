@@ -782,6 +782,45 @@ The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, co
 injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
 ignores that field.
 
+## Job boards: per-ATS adapters
+
+A company's careers page is almost never its job board, and reading the page instead of the
+board does not fail loudly — it returns a confident wrong answer. Three shapes, all measured
+on 2026-09-14:
+
+| Shape | What the page shows | What the board has |
+|---|---|---|
+| Listings inside a web component | a "Job Board" heading and **zero** roles | 11 roles behind an ADP `<recruitment-current-openings>` element |
+| Marketing subset | 4 job links | 152 on the Greenhouse board |
+| Token absent entirely | `?gh_jid=...` links proxied through the company's own domain | Greenhouse, board token nowhere in the HTML |
+
+`packages/core/src/ats.ts` turns a careers page into the one URL that lists every role:
+
+```ts
+import { detectAts, jobsEndpoint, parseJobs, matchesHiringFingerprint } from "@hypercrawl/core";
+
+const det = detectAts(html, pageUrl);       // { vendor, token?, params?, signals }
+const url = jobsEndpoint(det);              // complete listing URL, or null
+const jobs = parseJobs(det.vendor, body);   // normalized AtsJob[]
+matchesHiringFingerprint(jobs);             // { matches, aiRoles, supportingRoles }
+```
+
+Recognized: Greenhouse, Lever, Ashby, Workday, iCIMS, Workable, SmartRecruiters, Teamtailor,
+ApplicantPro, ADP Workforce Now, BambooHR, Recruitee, JazzHR.
+
+Three rules the module is built around, each from a failure that actually happened:
+
+- **Detection is domain-anchored.** Matching a bare vendor word reported a company as a Lever
+  shop because its About text said "We leverage technology". Every rule matches a vendor
+  *domain*, and there is a regression test on that exact sentence.
+- **A vendor without a token is a real answer.** `gh_jid` proves Greenhouse even when the board
+  name is absent, so `detectAts` returns `{ vendor: "greenhouse" }` with no token and
+  `jobsEndpoint` returns `null` rather than fabricating a board name. Guessing tokens from
+  company names was tried against 40+ boards and resolved none — and each `404` is
+  indistinguishable from "this firm has no openings".
+- **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
+  22.7s to render the same board in a browser, and it is complete where the page is truncated.
+
 ## CAPTCHA as an escalation rung
 
 The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the
