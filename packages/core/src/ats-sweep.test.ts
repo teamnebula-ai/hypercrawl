@@ -21,6 +21,14 @@ function fetcherFor(map: Record<string, { status: number; body: string }>): Swee
   return async (url: string) => map[url] ?? { status: 404, body: "" };
 }
 
+/** A rendered Career Site 2.0 page: titles, the paginator label, the results indicator. */
+function cs2Page(titles: string[], first: number, last: number, total: number): string {
+  const links = titles
+    .map((t, i) => `<a class="job-title-link" href="/careers-home/jobs/${first + i}?lang=en-us"><span itemprop="title">${t}</span></a>`)
+    .join("\n");
+  return `<h2 id="search-results-indicator"> ${total} results </h2>\n${links}\n<div class="mat-paginator-range-label"> ${first} – ${last} of ${total} </div>`;
+}
+
 describe("sweepDomain", () => {
   it("matches when an AI role sits inside a data cluster", async () => {
     const fetch = fetcherFor({
@@ -175,16 +183,22 @@ describe("sweepDomain", () => {
         status: 200,
         body: `<a href="https://careers-acme1.icims.com/jobs/search?ss=1">Openings</a>`,
       },
-      // A Career Site 2.0 tenant: the classic listing URL answers with a redirect stub.
+      // A Career Site 2.0 tenant: the classic listing URL answers with a redirect stub,
+      // and the vanity portal renders ten roles a page.
       "https://careers-acme1.icims.com/jobs/search?ss=1&pr=0&in_iframe=1": {
         status: 200,
         body: `<script>window.top.location.href = 'https:\\/\\/careers.acme.com\\/careers-home\\/jobs';</script>`,
       },
+      "https://careers.acme.com/careers-home/jobs?page=1": { status: 200, body: cs2Page(["AI Software Engineer", "Senior Data Engineer"], 1, 2, 3) },
+      "https://careers.acme.com/careers-home/jobs?page=2": { status: 200, body: cs2Page(["Data Scientist"], 3, 3, 3) },
     });
     const r = await sweepDomain("acme.com", fetch);
-    expect(r.status).toBe("needs_render");
+    expect(r.status).toBe("matched");
     expect(r.boardUrl).toBe("https://careers.acme.com/careers-home/jobs");
     expect(r.sourceUrl).toBe("https://careers.acme.com/jobs");
+    expect(r.jobCount).toBe(3);
+    expect(r.pages).toBe(2);
+    expect(r.truncated).toBeUndefined();
   });
 
   it("pages an iCIMS board until a page adds nothing", async () => {
@@ -233,6 +247,45 @@ describe("sweepDomain", () => {
       }),
     );
     expect(wrapped.status).toBe("unreadable");
+  });
+
+  it("keeps needs_render when the redirected portal does not render as a job list", async () => {
+    const r = await sweepDomain(
+      "acme.com",
+      fetcherFor({
+        "https://acme.com/careers": {
+          status: 200,
+          body: `<a href="https://careers-acme1.icims.com/jobs/search?ss=1">Openings</a>`,
+        },
+        "https://careers-acme1.icims.com/jobs/search?ss=1&pr=0&in_iframe=1": {
+          status: 200,
+          body: `<script>window.top.location.href = 'https:\\/\\/careers.acme.com\\/careers-home\\/jobs';</script>`,
+        },
+        // Whatever this is, it is not the portal: an honest needs_render beats a zero.
+        "https://careers.acme.com/careers-home/jobs?page=1": { status: 200, body: `<h1>Just a moment...</h1>` },
+      }),
+    );
+    expect(r.status).toBe("needs_render");
+    expect(r.boardUrl).toBe("https://careers.acme.com/careers-home/jobs");
+  });
+
+  it("reads a zero-result Career Site portal as empty_board", async () => {
+    const r = await sweepDomain(
+      "acme.com",
+      fetcherFor({
+        "https://acme.com/careers": {
+          status: 200,
+          body: `<a href="https://careers-acme1.icims.com/jobs/search?ss=1">Openings</a>`,
+        },
+        "https://careers-acme1.icims.com/jobs/search?ss=1&pr=0&in_iframe=1": {
+          status: 200,
+          body: `<script>window.top.location.href = 'https:\\/\\/careers.acme.com\\/careers-home\\/jobs';</script>`,
+        },
+        "https://careers.acme.com/careers-home/jobs?page=1": { status: 200, body: cs2Page([], 0, 0, 0) },
+      }),
+    );
+    expect(r.status).toBe("empty_board");
+    expect(r.jobCount).toBe(0);
   });
 
   it("falls back to the weak hit when nothing stronger exists", async () => {

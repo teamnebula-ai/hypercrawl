@@ -6,6 +6,8 @@ import {
   parseBoard,
   pageUrl,
   renderFallback,
+  parseCareerSite,
+  careerSitePageUrl,
   isMachineEndpoint,
   matchesHiringFingerprint,
   type AtsJob,
@@ -397,5 +399,43 @@ describe("iCIMS classic listing", () => {
     expect(isMachineEndpoint("https://apply.workable.com/api/v1/widget/accounts/x")).toBe(true);
     expect(isMachineEndpoint("https://careers.arcfield.com/careers-home/jobs")).toBe(false);
     expect(isMachineEndpoint("https://acme.com/careers")).toBe(false);
+  });
+});
+
+// careers.arcfield.com/careers-home/jobs, rendered 2026-09-15 — the Angular Career Site 2.0
+// portal. A title anchor, its "Read More" twin pointing at the same job, the paginator
+// label and the results indicator, all verbatim (Angular attributes trimmed).
+const CS2_PAGE = `<h2 id="search-results-indicator" aria-live="polite"> 170 results </h2>
+<p class="job-title"><a tabindex="0" itemprop="url" class="job-title-link" href="/careers-home/jobs/8653?lang=en-us" id="link-job-0"><span itemprop="title">Model-Based Systems Engineer</span></a></p>
+<a translate="" class="read-more-button" href="/careers-home/jobs/8653?lang=en-us" aria-label="Read More about Model-Based Systems Engineer 8653"> Read More </a>
+<p class="job-title"><a class="job-title-link" href="/careers-home/jobs/8154?lang=en-us" id="link-job-1"><span itemprop="title">System Engineer</span></a></p>
+<div class="mat-paginator-range-label" aria-label=" 1 – 10 of 170 Total Jobs"> 1 – 10 of 170 </div>`;
+
+const CS2_EMPTY = `<h2 id="search-results-indicator"> 0 results </h2>
+<div class="mat-paginator-range-label"> 0 of 0 </div>`;
+
+describe("iCIMS Career Site 2.0", () => {
+  it("parses titles from job-title-link anchors and skips the Read More twin", () => {
+    const p = parseCareerSite(CS2_PAGE);
+    expect(p.ok).toBe(true);
+    expect(p.jobs.map((j) => j.title)).toEqual(["Model-Based Systems Engineer", "System Engineer"]);
+    expect(p.jobs[0]).toMatchObject({ id: "8653", url: "/careers-home/jobs/8653?lang=en-us" });
+    expect(p.total).toBe(170);
+    expect(p.last).toBe(10);
+  });
+
+  it("reads a zero-result portal as an empty board and a non-portal page as not ok", () => {
+    expect(parseCareerSite(CS2_EMPTY)).toMatchObject({ ok: true, jobs: [], total: 0 });
+    // The unrendered SPA shell: no title links, no indicator, no paginator.
+    expect(parseCareerSite(`<app-root></app-root><script src="search.common.js"></script>`).ok).toBe(false);
+  });
+
+  it("pages the vanity portal with ?page=N", () => {
+    expect(careerSitePageUrl("https://careers.arcfield.com/careers-home/jobs", 2)).toBe(
+      "https://careers.arcfield.com/careers-home/jobs?page=2",
+    );
+    expect(careerSitePageUrl("https://x.example/jobs?lang=en-us&page=1", 7)).toBe(
+      "https://x.example/jobs?lang=en-us&page=7",
+    );
   });
 });

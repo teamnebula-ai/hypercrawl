@@ -331,6 +331,58 @@ export function renderFallback(vendor: AtsVendor, payload: string): string | nul
 }
 
 /**
+ * iCIMS Career Site 2.0 — the newer portal behind `renderFallback`'s redirect. An Angular
+ * SPA: the classic endpoint is a stub, an unrendered fetch of the portal is a shell, and the
+ * list only exists after render. Ten roles a page, paged with `?page=N` (1-based) on the
+ * vanity host (careers.arcfield.com, 2026-09-15: `1 – 10 of 170`). One browser render per
+ * page, so a 170-role board is 17 renders — read the cost before raising any cap.
+ */
+export function careerSitePageUrl(portalUrl: string, page: number): string {
+  return /[?&]page=\d+/.test(portalUrl)
+    ? portalUrl.replace(/([?&])page=\d+/, `$1page=${page}`)
+    : `${portalUrl}${portalUrl.includes("?") ? "&" : "?"}page=${page}`;
+}
+
+export interface CareerSitePage {
+  ok: boolean;
+  jobs: AtsJob[];
+  /** Site-reported total, from the results indicator or the paginator label. */
+  total?: number;
+  /** Index of the last role on this page, from the paginator label — the stop signal. */
+  last?: number;
+}
+
+/**
+ * Parse one rendered Career Site 2.0 page. Titles come from `a.job-title-link`; the
+ * "Read More" anchor points at the same job and is skipped. `ok: false` means this is not
+ * the portal (no title links, no results indicator, no paginator) — never "no roles".
+ */
+export function parseCareerSite(html: string): CareerSitePage {
+  const jobs: AtsJob[] = [];
+  const seen = new Set<string>();
+  const anchors = html.matchAll(
+    /<a\b[^>]*class="[^"]*\bjob-title-link\b[^"]*"[^>]*href="([^"]*\/jobs\/(\d+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi,
+  );
+  for (const m of anchors) {
+    const [, href, id, inner] = m;
+    if (!id || seen.has(id)) continue;
+    const title = decodeEntities((inner ?? "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    if (!title) continue;
+    seen.add(id);
+    // Location is opportunistic: schema.org markup near the title when the tenant emits it.
+    const after = html.slice(m.index ?? 0, (m.index ?? 0) + 2500);
+    const loc = after.match(/itemprop="(?:jobLocation|address|addressLocality)"[^>]*>\s*([^<]{2,80})/i)?.[1];
+    jobs.push({ title, id, ...(href ? { url: href } : {}), ...(loc ? { location: decodeEntities(loc.trim()) } : {}) });
+  }
+  const range = html.match(/mat-paginator-range-label[^>]*>\s*(\d+)\s*[–-]\s*(\d+)\s*of\s*(\d+)/i);
+  const indicator = html.match(/id="search-results-indicator"[^>]*>\s*(\d+)\s*results?/i);
+  const total = range?.[3] !== undefined ? Number(range[3]) : indicator?.[1] !== undefined ? Number(indicator[1]) : undefined;
+  const last = range?.[2] !== undefined ? Number(range[2]) : undefined;
+  if (jobs.length === 0 && total === undefined) return { ok: false, jobs: [] };
+  return { ok: true, jobs, ...(total !== undefined ? { total } : {}), ...(last !== undefined ? { last } : {}) };
+}
+
+/**
  * Board URLs that are fetched with plain HTTP rather than rendered. This is where the
  * Workable JSON bug lived: core promoted a vendor to machine-readable but the CLI's copy
  * of this rule did not know its endpoint, so the JSON went through the renderer and came

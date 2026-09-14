@@ -27,6 +27,8 @@ import {
   jobsEndpoint,
   pageUrl,
   parseBoard,
+  parseCareerSite,
+  careerSitePageUrl,
   renderFallback,
   matchesHiringFingerprint,
   type AtsJob,
@@ -78,6 +80,8 @@ export interface SweepResult {
   sourceUrl?: string;
   /** Board pages fetched — 1 unless the vendor paginates. */
   pages?: number;
+  /** True when a page cap stopped the read, so `jobCount` is a floor, not the total. */
+  truncated?: boolean;
   /** Human-readable detail, always present for non-terminal statuses. */
   note?: string;
 }
@@ -133,8 +137,14 @@ const MACHINE_READABLE: ReadonlySet<AtsVendor> = new Set<AtsVendor>([
   "icims",
 ]);
 
-/** Upper bound on pages per board: 2,000 roles at iCIMS's twenty a page. */
+/** Upper bound on plain-fetched pages per board: 2,000 roles at iCIMS's twenty a page. */
 const MAX_PAGES = 100;
+/**
+ * Upper bound on RENDERED pages per board. Each is a browser render (~40 s through the
+ * proxy), and Career Site 2.0 shows ten roles a page, so this is 500 roles and roughly half
+ * an hour for the largest board it admits. Past it the result says `truncated`.
+ */
+const MAX_RENDER_PAGES = 50;
 
 function jobKey(j: AtsJob): string {
   return j.id ?? `${j.title}|${j.url ?? ""}`;
@@ -250,15 +260,23 @@ export async function sweepDomain(
       // Career Site 2.0 redirect stub). That is a render target, not an unreadable payload.
       const renderAt = renderFallback(det.vendor, board.body);
       if (renderAt) {
-        return {
-          ...base,
-          vendor: det.vendor,
-          token: det.token,
-          boardUrl: renderAt,
-          status: "needs_render",
-          sourceUrl: url,
-          note: `${det.vendor} answered the listing URL with a redirect to a rendered portal; render ${renderAt} to read it`,
-        };
+        // Career Site 2.0: render the vanity portal page by page. `fetch` routes a
+        // non-machine URL to the renderer, which is exactly what this portal needs.
+        const read = await readCareerSite(renderAt, fetch);
+        if (!read) {
+          // The portal did not render as a Career Site page. Say where it is and stop —
+          // an honest needs_render beats a confident zero.
+          return {
+            ...base,
+            vendor: det.vendor,
+            token: det.token,
+            boardUrl: renderAt,
+            status: "needs_render",
+            sourceUrl: url,
+            note: `${det.vendor} redirected to ${renderAt}, which did not render as a job list; render it by hand to read it`,
+          };
+        }
+        return finish(base, det, renderAt, url, read.jobs, read.pages, read.truncated);
       }
       return {
         ...base,
@@ -276,8 +294,13 @@ export async function sweepDomain(
     // which is also exactly what a page past the end looks like — and dedupe on id so a
     // board that shifts under us between requests cannot double-count.
     let pages = 1;
+    let truncated = false;
     const seen = new Set(jobs.map(jobKey));
-    for (let page = 1; page < MAX_PAGES && jobs.length > 0; page++) {
+    for (let page = 1; jobs.length > 0; page++) {
+      if (page >= MAX_PAGES) {
+        truncated = true;
+        break;
+      }
       const next = pageUrl(det.vendor, boardUrl, page);
       if (!next) break;
       let res: { status: number; body: string };
@@ -297,35 +320,7 @@ export async function sweepDomain(
         jobs.push(j);
       }
     }
-    if (jobs.length === 0) {
-      // Understood the board and it is genuinely empty. That is a finding ("no open
-      // roles"), which is why it is NOT lumped in with a parse failure.
-      return {
-        ...base,
-        vendor: det.vendor,
-        token: det.token,
-        boardUrl,
-        jobCount: 0,
-        pages,
-        status: "empty_board",
-        sourceUrl: url,
-        note: "board read; no open roles",
-      };
-    }
-
-    const fp = matchesHiringFingerprint(jobs);
-    return {
-      ...base,
-      vendor: det.vendor,
-      token: det.token,
-      boardUrl,
-      jobCount: jobs.length,
-      pages,
-      aiRoles: fp.aiRoles,
-      supportingRoles: fp.supportingRoles,
-      sourceUrl: url,
-      status: fp.matches ? "matched" : "no_signal",
-    };
+    return finish(base, det, boardUrl, url, jobs, pages, truncated);
   }
 
   // Nothing stronger turned up, so the weak hit is the answer after all.
@@ -341,6 +336,78 @@ export async function sweepDomain(
   return sawPage
     ? { ...base, status: "no_ats", note: "careers page read, no ATS behind it" }
     : { ...base, status: "unreachable", note: "no careers page answered on any candidate URL" };
+}
+
+/** The common ending once a board has been read, whichever path read it. */
+function finish(
+  base: { domain: string; vendor: AtsVendor },
+  det: { vendor: AtsVendor; token?: string },
+  boardUrl: string,
+  sourceUrl: string,
+  jobs: AtsJob[],
+  pages: number,
+  truncated: boolean,
+): SweepResult {
+  const common = {
+    ...base,
+    vendor: det.vendor,
+    token: det.token,
+    boardUrl,
+    pages,
+    ...(truncated ? { truncated: true } : {}),
+    sourceUrl,
+  };
+  if (jobs.length === 0) {
+    // Understood the board and it is genuinely empty. That is a finding ("no open
+    // roles"), which is why it is NOT lumped in with a parse failure.
+    return { ...common, jobCount: 0, status: "empty_board", note: "board read; no open roles" };
+  }
+  const fp = matchesHiringFingerprint(jobs);
+  return {
+    ...common,
+    jobCount: jobs.length,
+    aiRoles: fp.aiRoles,
+    supportingRoles: fp.supportingRoles,
+    status: fp.matches ? "matched" : "no_signal",
+    ...(truncated ? { note: `read stopped at ${pages} rendered pages; jobCount is a floor` } : {}),
+  };
+}
+
+/**
+ * Read a Career Site 2.0 portal page by page. Returns null when page 1 does not parse as
+ * the portal at all. Stops when the paginator says the last role has been shown, when a
+ * page adds nothing new, or at the render cap.
+ */
+async function readCareerSite(
+  portalUrl: string,
+  fetch: SweepFetch,
+): Promise<{ jobs: AtsJob[]; pages: number; truncated: boolean } | null> {
+  const jobs: AtsJob[] = [];
+  const seen = new Set<string>();
+  let pages = 0;
+  for (let page = 1; ; page++) {
+    if (page > MAX_RENDER_PAGES) return { jobs, pages, truncated: true };
+    let res: { status: number; body: string };
+    try {
+      res = await fetch(careerSitePageUrl(portalUrl, page));
+    } catch {
+      return page === 1 ? null : { jobs, pages, truncated: false };
+    }
+    if (res.status !== 200) return page === 1 ? null : { jobs, pages, truncated: false };
+    const parsed = parseCareerSite(res.body);
+    if (!parsed.ok) return page === 1 ? null : { jobs, pages, truncated: false };
+    pages++;
+    const fresh = parsed.jobs.filter((j) => !seen.has(jobKey(j)));
+    for (const j of fresh) {
+      seen.add(jobKey(j));
+      jobs.push(j);
+    }
+    const done =
+      fresh.length === 0 ||
+      (parsed.last !== undefined && parsed.total !== undefined && parsed.last >= parsed.total) ||
+      parsed.total === 0;
+    if (done) return { jobs, pages, truncated: false };
+  }
 }
 
 /**

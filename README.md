@@ -832,9 +832,14 @@ Three rules the module is built around, each from a failure that actually happen
   wrapper whose listing sits in an `<iframe>` the renderer never returns. Rendered, six live
   boards came back as "no roles"; fetched plain, they held 1,964 (Peraton alone was 31
   pages). The sweep pages `pr=` until a page adds nothing, dedupes on req id, and reports
-  `pages` on the result. Tenants on iCIMS Career Site 2.0 (arcfield) answer the classic URL
-  with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
-  reads that and reports `needs_render` at that URL rather than an empty board.
+  `pages` on the result. Tenants on iCIMS Career Site 2.0 (arcfield, tistatech, mcdean) answer the classic
+  URL with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
+  reads that URL and then **renders the portal page by page** (`?page=N`, ten roles a page,
+  titles from `a.job-title-link`, the paginator label as the stop signal), so those boards are
+  read too. The cost is real: one browser render per page, so arcfield's 170 roles are 17
+  renders. Rendered reads cap at 50 pages and plain reads at 100; a capped result carries
+  `truncated: true` and its `jobCount` is a floor. A portal that does not render as a job
+  list stays `needs_render` — an honest gap beats a confident zero.
   `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
   plain-fetch in one place and left routed through the renderer in another. Each plain fetch is
   bounded at 30 s: with up to a hundred sequential page fetches per board, one host that
