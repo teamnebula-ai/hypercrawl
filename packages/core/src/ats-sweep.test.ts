@@ -161,6 +161,42 @@ describe("sweepDomain", () => {
     expect(r.sourceUrl).toBe("https://careers.acme.com/jobs");
   });
 
+  it("keeps looking when the first page names a vendor but no board", async () => {
+    // The arcfield.com shape, 2026-09-15: the apex careers page carries only a
+    // `www.icims.com` marketing link, and the real portal sits on the careers
+    // subdomain. Returning on the first weak hit reported vendor_without_token for a
+    // board that was one candidate URL away.
+    const fetch = fetcherFor({
+      "https://acme.com/careers": {
+        status: 200,
+        body: `<p>Powered by <a href="https://www.icims.com/">iCIMS</a></p>`,
+      },
+      "https://careers.acme.com/jobs": {
+        status: 200,
+        body: `<a href="https://careers-acme1.icims.com/jobs/search?ss=1">Openings</a>`,
+      },
+    });
+    const r = await sweepDomain("acme.com", fetch);
+    expect(r.status).toBe("needs_render");
+    expect(r.boardUrl).toBe("https://careers-acme1.icims.com/jobs/search?ss=1");
+    expect(r.sourceUrl).toBe("https://careers.acme.com/jobs");
+  });
+
+  it("falls back to the weak hit when nothing stronger exists", async () => {
+    // Still a real finding: an iCIMS shop whose portal this site never names.
+    const r = await sweepDomain(
+      "acme.com",
+      fetcherFor({
+        "https://acme.com/careers": {
+          status: 200,
+          body: `<p>Powered by <a href="https://www.icims.com/">iCIMS</a></p>`,
+        },
+      }),
+    );
+    expect(r.status).toBe("vendor_without_token");
+    expect(r.vendor).toBe("icims");
+  });
+
   it("reports blocked, not no_ats, when a bot challenge answers", async () => {
     // A challenge is a 200 with plausible HTML. Calling it "no ATS" inverts the
     // conclusion: we were turned away, not told the firm has no board.

@@ -835,6 +835,14 @@ Three rules the module is built around, each from a failure that actually happen
 hypercrawl jobs darkwolfsolutions.com metrostar.com e-source.com [--json] [--concurrency N]
 ```
 
+A page that names a vendor but not its board is **held, not returned**. The sweep keeps
+trying the remaining candidate URLs and only falls back to that weak hit when nothing
+stronger turns up — because the apex careers page often carries just a vendor marketing
+link while the careers subdomain carries the portal. arcfield.com's `/careers` says only
+`www.icims.com`; `careers.arcfield.com/jobs` says `careers-arcfield1`. Returning on the
+first hit reported `vendor_without_token` for a board one URL away. The cost is that a
+weak-hit domain now spends every candidate URL before answering.
+
 For each domain it finds the careers page, identifies the ATS, reads the real board, and
 reports whether the hiring fingerprint fired:
 

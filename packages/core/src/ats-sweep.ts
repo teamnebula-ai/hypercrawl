@@ -136,6 +136,15 @@ export async function sweepDomain(
 
   let sawPage = false;
   let sawBlock = false;
+  /**
+   * A vendor identified with no usable board name. This is a real finding, but the
+   * WEAKEST one, and holding it instead of returning it is the point: arcfield.com's
+   * apex /careers carries only a `www.icims.com` marketing link, while
+   * careers.arcfield.com/jobs carries the actual `careers-arcfield1` portal. Returning
+   * on the first weak hit ended the search at the worst evidence available and reported
+   * `vendor_without_token` for a company whose board was one candidate URL away.
+   */
+  let weak: SweepResult | undefined;
   for (const url of candidateUrls(domain, paths)) {
     let res: { status: number; body: string };
     try {
@@ -158,18 +167,19 @@ export async function sweepDomain(
     sawPage = true;
 
     if (!det.token) {
-      return {
+      weak ??= {
         ...base,
         vendor: det.vendor,
         status: "vendor_without_token",
         sourceUrl: url,
         note: `${det.vendor} detected but the board identifier is not on the page (signal: ${det.signals[0] ?? "n/a"})`,
       };
+      continue; // a later candidate URL may name the board
     }
 
     const boardUrl = jobsEndpoint(det);
     if (!boardUrl) {
-      return {
+      weak ??= {
         ...base,
         vendor: det.vendor,
         token: det.token,
@@ -177,6 +187,7 @@ export async function sweepDomain(
         sourceUrl: url,
         note: `${det.vendor} needs an identifier this page does not carry`,
       };
+      continue; // a later candidate URL may carry the missing part
     }
 
     if (!MACHINE_READABLE.has(det.vendor)) {
@@ -259,6 +270,9 @@ export async function sweepDomain(
       status: fp.matches ? "matched" : "no_signal",
     };
   }
+
+  // Nothing stronger turned up, so the weak hit is the answer after all.
+  if (weak) return weak;
 
   if (sawBlock) {
     return {
