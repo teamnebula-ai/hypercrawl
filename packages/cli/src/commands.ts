@@ -372,7 +372,7 @@ export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): Ser
  * injected by script.
  */
 const MACHINE_ENDPOINT =
-  /boards-api\.greenhouse\.io|api\.lever\.co|api\.ashbyhq\.com|api\.smartrecruiters\.com|\.recruitee\.com\/api|\/jobs\.rss(?:$|\?)/i;
+  /boards-api\.greenhouse\.io|api\.lever\.co|api\.ashbyhq\.com|api\.smartrecruiters\.com|apply\.workable\.com\/api|\.recruitee\.com\/api|\/jobs\.rss(?:$|\?)/i;
 
 function formatSweepRow(r: SweepResult): string {
   const head = `${r.status.padEnd(21)} ${r.domain}`;
