@@ -53,6 +53,78 @@ describe("fetchWithEscalation", () => {
     expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://x.com", "http://resi:1");
   });
 
+  it("retries through the residential proxy when the direct navigation times out", async () => {
+    const timeout = new Error("page.goto: Timeout 30000ms exceeded.");
+    timeout.name = "TimeoutError";
+    const fetchHtml = vi
+      .fn<(u: string, p?: string) => Promise<string>>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce("<html><body><h1>real content</h1></body></html>");
+
+    const r = await fetchWithEscalation("https://slow.test", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(r).toEqual({
+      html: "<html><body><h1>real content</h1></body></html>",
+      escalated: true,
+      blocked: false,
+      via: "residential",
+    });
+    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://slow.test", undefined);
+    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://slow.test", "http://resi:1");
+  });
+
+  it("propagates a direct navigation failure when no transport fallback is configured", async () => {
+    const timeout = new Error("page.goto: Timeout 30000ms exceeded.");
+    timeout.name = "TimeoutError";
+    const fetchHtml = vi.fn(async () => { throw timeout; });
+
+    await expect(fetchWithEscalation("https://slow.test", { fetchHtml })).rejects.toBe(timeout);
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues to the unblocker when direct and residential navigation both fail", async () => {
+    const fetchHtml = vi.fn(async () => { throw new Error("navigation failed"); });
+    const unblockerFetch = vi.fn(async () => "<html><body><h1>unblocked content</h1></body></html>");
+
+    const r = await fetchWithEscalation("https://slow.test", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+      unblockerFetch,
+    });
+
+    expect(r).toEqual({
+      html: "<html><body><h1>unblocked content</h1></body></html>",
+      escalated: true,
+      blocked: false,
+      via: "unblocker",
+    });
+    expect(fetchHtml).toHaveBeenCalledTimes(2);
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the direct blocked result when the residential navigation fails", async () => {
+    const blocked = "<html>Access Denied</html>";
+    const fetchHtml = vi
+      .fn<(u: string, p?: string) => Promise<string>>()
+      .mockResolvedValueOnce(blocked)
+      .mockRejectedValueOnce(new Error("proxy navigation failed"));
+
+    const r = await fetchWithEscalation("https://blocked.test", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(r).toEqual({
+      html: blocked,
+      escalated: true,
+      blocked: true,
+      via: "direct",
+    });
+  });
+
   it("does not escalate when blocked but no residential proxy is configured", async () => {
     const fetchHtml = vi.fn(async () => "<html>Access Denied</html>");
     const r = await fetchWithEscalation("https://x.com", { fetchHtml });
