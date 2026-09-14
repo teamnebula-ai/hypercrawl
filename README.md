@@ -494,10 +494,6 @@ runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
 
 ## Fingerprint rotation
-  Sales, marketing, business-development, evangelist and recruiting titles never satisfy the AI
-  leg: an "AI Sales Executive" beside one data engineer reported the RS21 shape at a firm
-  with no AI builder open (2026-09-15). That hire may be a signal of another kind; it is not
-  the platform requisition this fingerprint looks for.
 
 The stealth layer spoofs the WebDriver flag, plugins, a Chrome runtime, WebGL vendor/renderer,
 canvas and audio noise, screen and device props, `navigator.platform`, notification permission, and
@@ -841,6 +837,12 @@ Three rules the module is built around, each from a failure that actually happen
   reads that and reports `needs_render` at that URL rather than an empty board.
   `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
   plain-fetch in one place and left routed through the renderer in another.
+- **Go-to-market titles never satisfy the AI leg of the hiring fingerprint.** An "AI Sales
+  Executive" beside one data engineer reported the RS21 shape at a firm with no AI builder
+  open (cvpcorp.com, 2026-09-15). Sales, marketing, business development, evangelist,
+  partnerships, customer success and recruiting titles are excluded from the AI leg only;
+  support roles are not filtered. That hire may be a signal of another kind — it is not the
+  platform requisition `matchesHiringFingerprint` exists to find.
 - **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
   22.7s to render the same board in a browser, and it is complete where the page is truncated.
 

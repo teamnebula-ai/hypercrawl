@@ -522,6 +522,8 @@ export function matchesHiringFingerprint(jobs: AtsJob[]): {
   // not filtered — no data-engineer title is a sales title.
   const GTM =
     /\bsales\b|marketing|account (?:executive|manager|director)|business development|\bbd\b|evangelist|\bgrowth\b|partnerships?|customer success|pre-?sales|recruit|talent acquisition|sourcer/i;
+  const SUPPORT =
+    /data engineer|data scientist|data architect|\betl\b|analytics engineer|systems? architect|data platform/i;
   const aiRoles = jobs.map((j) => j.title).filter((t) => AI.test(t) && !GTM.test(t));
   const supportingRoles = jobs.map((j) => j.title).filter((t) => SUPPORT.test(t));
   return {
