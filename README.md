@@ -54,11 +54,11 @@ wrong here:
 
 - **SearXNG needs its own outbound proxies, and they are not HyperCrawl's.** It
   is a metasearch front end: it queries Brave, DuckDuckGo, Google CSE and
-  Startpage _itself_, from the node's own IP. `HYPERCRAWL_PROXIES` configures
+  Startpage *itself*, from the node's own IP. `HYPERCRAWL_PROXIES` configures
   HyperCrawl's browser fetches and never reaches those requests. On
   hypercrawl-vm 2026-09-14 that left every engine suspended at once --
   `[["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],["google
-cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]` --
+  cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]` --
   and `/search` answered with an empty result set that read as "no hits".
   `deploy/searxng/install.sh` now writes an `outgoing.proxies` pool into
   `settings.yml` from `HYPERCRAWL_SEARXNG_PROXIES`, else `HYPERCRAWL_PROXIES`,
@@ -104,7 +104,7 @@ to report as "no matches", each of which it used to:
 - **A result set that answers a different question.** The worst shape available,
   because it wears the costume of a real answer: on 2026-09-14 an
   "ATARC AI working group federal agency events" query returned ten well-formed
-  organic rows about a _distance calculator_, and another returned
+  organic rows about a *distance calculator*, and another returned
   Chinese-language pizza pages. Every row parsed cleanly, so `results.length > 0`
   read as success. `serpResultsOffTopic` rejects a set that shares no vocabulary
   with the query and the engine is treated as blocked. It is deliberately the
@@ -118,7 +118,7 @@ to report as "no matches", each of which it used to:
 `/v1/search` returns `{ query, provider, results }`, and when nothing could
 answer it adds **`blocked: true` with `attempts` and a human-readable `error`**,
 `results` being `[]`. That is the same shape `hypercrawl_search` documents on the
-MCP side, so one contract describes both surfaces. An empty `results` _without_
+MCP side, so one contract describes both surfaces. An empty `results` *without*
 `blocked` means the query genuinely had no hits. REST used to throw here, which
 the façade rendered as a 500 carrying a prose string: callers could tell
 something broke but not what, and nothing machine-readable distinguished "every
@@ -139,7 +139,7 @@ moves on, which the MCP path always did and REST never did. This matters more
 than it sounds: measured across the VM's four residential exits on 2026-09-14,
 exactly one got through to Brave (`HTTP 200`) while the other three were
 rate-limited, so a single-shot attempt had a one-in-four chance on an engine that
-was in fact reachable. An honest zero is _not_ retried -- the answer is the same
+was in fact reachable. An honest zero is *not* retried -- the answer is the same
 from every IP, and burning the pool to rediscover it is the cost the zero-hit
 case exists to avoid.
 
