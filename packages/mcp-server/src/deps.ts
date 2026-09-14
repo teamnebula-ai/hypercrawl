@@ -34,8 +34,10 @@ type Env = Record<string, string | undefined>;
 export interface BuildServerDepsOptions {
   /** Version string the server reports (caller owns its own source of truth). */
   version: string;
-  /** Override the rendered-HTML fetcher (e.g. a session-seeded one). */
+  /** Override the complete fetch pipeline (tests and callers supplying their own recovery). */
   fetchHtml?: ServerDeps["fetchHtml"];
+  /** Session-aware browser fetch used inside the normal recovery pipeline. */
+  renderHtml?: typeof fetchRenderedHtml;
   /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
   registry?: Registry;
   /**
@@ -110,9 +112,10 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // unchanged (no wasted work, no accidental paid solves). When present, a blocked
   // page carrying a solvable captcha widget is re-fetched with solving enabled.
   const captchaSolverConfigured = solverFromEnv(env) !== null;
+  const renderHtml = opts.renderHtml ?? fetchRenderedHtml;
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
-      fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
+      fetchHtml: (uu, proxy) => renderHtml(uu, proxy ? { ...fopts, proxy } : fopts),
       env,
       specialistFetch: (uu) =>
         platformFetchHtml(uu, {
@@ -130,7 +133,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       ...(captchaSolverConfigured
         ? {
             captchaFetch: (uu: string) =>
-              fetchRenderedHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
+              renderHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
           }
         : {}),
     });
