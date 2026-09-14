@@ -282,7 +282,8 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
   it("never retries a .gov host through the proxy the vendor refuses", async () => {
     // The vendor answers CONNECT for .gov with 403, so this rung cannot succeed; trying
     // costs ~20-30s and reports a failure that walks the breaker through the whole pool.
-    const fetchHtml = vi.fn(async () => BLOCKED);
+    // Typed params so the mock's call tuple has an index 1 to assert on.
+    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => BLOCKED);
     const r = await fetchWithEscalation("https://www.sbir.gov/awards", {
       fetchHtml,
       residentialProxy: "http://resi:1",
