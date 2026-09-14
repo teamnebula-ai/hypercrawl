@@ -266,6 +266,23 @@ describe("parseJobs", () => {
 describe("matchesHiringFingerprint", () => {
   const titles = (t: string[]): AtsJob[] => t.map((title) => ({ title }));
 
+  it("does not let a sales or marketing title carry the AI leg", () => {
+    // cvpcorp.com, 2026-09-15: this pair reported the RS21 shape at a firm with no AI
+    // builder open. The seller is a different kind of signal, not this one.
+    const r = matchesHiringFingerprint(
+      titles(["Federal AI Sales Executive", "Senior Data Engineer", "AI Evangelist"]),
+    );
+    expect(r.matches).toBe(false);
+    expect(r.aiRoles).toEqual([]);
+    expect(r.supportingRoles).toEqual(["Senior Data Engineer"]);
+    // The exclusion must not eat builders whose titles happen to sit near GTM words.
+    const ok = matchesHiringFingerprint(
+      titles(["AI Solutions Architect", "Senior AI Integration Developer", "Senior Data Engineer"]),
+    );
+    expect(ok.matches).toBe(true);
+    expect(ok.aiRoles).toEqual(["AI Solutions Architect", "Senior AI Integration Developer"]);
+  });
+
   it("fires on an AI role sitting inside a data/architecture cluster", () => {
     const r = matchesHiringFingerprint(
       titles([

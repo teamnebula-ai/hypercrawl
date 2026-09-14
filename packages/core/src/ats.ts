@@ -514,9 +514,15 @@ export function matchesHiringFingerprint(jobs: AtsJob[]): {
 } {
   const AI =
     /\b(ai|ml)\b|artificial intelligence|machine learning|\bllm\b|genai|generative ai|\brag\b/i;
-  const SUPPORT =
-    /data engineer|data scientist|data architect|\betl\b|analytics engineer|systems? architect|data platform/i;
-  const aiRoles = jobs.map((j) => j.title).filter((t) => AI.test(t));
+  // Go-to-market and people titles carry the word "AI" without building anything: cvpcorp's
+  // "Federal AI Sales Executive" fired the AI leg on 2026-09-15 beside one data engineer
+  // and reported the RS21 shape at a firm with no AI builder open. An AI seller or
+  // evangelist may be a signal of a different kind, but it is not the platform requisition
+  // this fingerprint exists to find, so it never satisfies the AI leg. Support roles are
+  // not filtered — no data-engineer title is a sales title.
+  const GTM =
+    /\bsales\b|marketing|account (?:executive|manager|director)|business development|\bbd\b|evangelist|\bgrowth\b|partnerships?|customer success|pre-?sales|recruit|talent acquisition|sourcer/i;
+  const aiRoles = jobs.map((j) => j.title).filter((t) => AI.test(t) && !GTM.test(t));
   const supportingRoles = jobs.map((j) => j.title).filter((t) => SUPPORT.test(t));
   return {
     matches: aiRoles.length > 0 && supportingRoles.length > 0,

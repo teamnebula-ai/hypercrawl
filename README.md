@@ -494,6 +494,10 @@ runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
 
 ## Fingerprint rotation
+  Sales, marketing, business-development, evangelist and recruiting titles never satisfy the AI
+  leg: an "AI Sales Executive" beside one data engineer reported the RS21 shape at a firm
+  with no AI builder open (2026-09-15). That hire may be a signal of another kind; it is not
+  the platform requisition this fingerprint looks for.
 
 The stealth layer spoofs the WebDriver flag, plugins, a Chrome runtime, WebGL vendor/renderer,
 canvas and audio noise, screen and device props, `navigator.platform`, notification permission, and
