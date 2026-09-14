@@ -574,9 +574,16 @@ export function matchesHiringFingerprint(jobs: AtsJob[]): {
   // not filtered — no data-engineer title is a sales title.
   const GTM =
     /\bsales\b|marketing|account (?:executive|manager|director)|business development|\bbd\b|evangelist|\bgrowth\b|partnerships?|customer success|pre-?sales|recruit|talent acquisition|sourcer/i;
+  // Test and QA seats sit next to an AI platform without building it. arcfield.com matched
+  // on "Integration & Test Automation Engineer (AI Platform)" beside two data scientists
+  // (2026-09-15) — a verification role on something already built, the opposite of the
+  // requisition this fingerprint looks for. Word-bounded so "Latest" does not trip it.
+  const QA = /\btests?\b|testing|\bqa\b|quality (?:assurance|engineer)|\bsdet\b/i;
   const SUPPORT =
     /data engineer|data scientist|data architect|\betl\b|analytics engineer|systems? architect|data platform/i;
-  const aiRoles = jobs.map((j) => j.title).filter((t) => AI.test(t) && !GTM.test(t));
+  const aiRoles = jobs
+    .map((j) => j.title)
+    .filter((t) => AI.test(t) && !GTM.test(t) && !QA.test(t));
   const supportingRoles = jobs.map((j) => j.title).filter((t) => SUPPORT.test(t));
   return {
     matches: aiRoles.length > 0 && supportingRoles.length > 0,

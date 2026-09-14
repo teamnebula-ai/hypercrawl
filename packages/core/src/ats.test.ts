@@ -285,6 +285,21 @@ describe("matchesHiringFingerprint", () => {
     expect(ok.aiRoles).toEqual(["AI Solutions Architect", "Senior AI Integration Developer"]);
   });
 
+  it("does not let a test or QA title carry the AI leg", () => {
+    // careers.arcfield.com, 2026-09-15: verbatim title, and the whole reason it matched.
+    const r = matchesHiringFingerprint(
+      titles(["Integration & Test Automation Engineer (AI Platform)", "Data Scientist I", "Cyber Data Scientist"]),
+    );
+    expect(r.matches).toBe(false);
+    expect(r.aiRoles).toEqual([]);
+    // Builders still fire, and "test" inside another word does not trip the exclusion.
+    const ok = matchesHiringFingerprint(
+      titles(["Senior AI/ML Engineer", "Latest-Gen ML Platform Engineer", "Data Engineer"]),
+    );
+    expect(ok.aiRoles).toEqual(["Senior AI/ML Engineer", "Latest-Gen ML Platform Engineer"]);
+    expect(ok.matches).toBe(true);
+  });
+
   it("fires on an AI role sitting inside a data/architecture cluster", () => {
     const r = matchesHiringFingerprint(
       titles([

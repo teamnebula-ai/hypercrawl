@@ -844,11 +844,13 @@ Three rules the module is built around, each from a failure that actually happen
   plain-fetch in one place and left routed through the renderer in another. Each plain fetch is
   bounded at 30 s: with up to a hundred sequential page fetches per board, one host that
   accepts the connection and never answers would otherwise park the whole sweep.
-- **Go-to-market titles never satisfy the AI leg of the hiring fingerprint.** An "AI Sales
-  Executive" beside one data engineer reported the RS21 shape at a firm with no AI builder
-  open (cvpcorp.com, 2026-09-15). Sales, marketing, business development, evangelist,
-  partnerships, customer success and recruiting titles are excluded from the AI leg only;
-  support roles are not filtered. That hire may be a signal of another kind — it is not the
+- **Go-to-market and test/QA titles never satisfy the AI leg of the hiring fingerprint.** An
+  "AI Sales Executive" beside one data engineer reported the RS21 shape at a firm with no AI
+  builder open (cvpcorp.com, 2026-09-15), and an "Integration & Test Automation Engineer (AI
+  Platform)" did the same at arcfield.com — a verification seat on something already built.
+  Sales, marketing, business development, evangelist, partnerships, customer success,
+  recruiting, test, QA and SDET titles are excluded from the AI leg only; support roles are
+  not filtered. That hire may be a signal of another kind — it is not the
   platform requisition `matchesHiringFingerprint` exists to find.
 - **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
   22.7s to render the same board in a browser, and it is complete where the page is truncated.
