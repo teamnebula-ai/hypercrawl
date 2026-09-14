@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult } from "@hypercrawl/core";
+import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
@@ -371,8 +371,6 @@ export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): Ser
  * else is a careers page that has to be rendered, because the listings are usually
  * injected by script.
  */
-const MACHINE_ENDPOINT =
-  /boards-api\.greenhouse\.io|api\.lever\.co|api\.ashbyhq\.com|api\.smartrecruiters\.com|apply\.workable\.com\/api|\.recruitee\.com\/api|\/jobs\.rss(?:$|\?)/i;
 
 function formatSweepRow(r: SweepResult): string {
   const head = `${r.status.padEnd(21)} ${r.domain}`;
@@ -408,9 +406,11 @@ export async function jobsCmd(
   const fetchApi = opts.fetchApi ?? globalThis.fetch;
 
   const sweepFetch: SweepFetch = async (url) => {
-    if (MACHINE_ENDPOINT.test(url)) {
+    if (isMachineEndpoint(url)) {
       const res = await fetchApi(url, {
-        headers: { accept: "application/json, application/rss+xml;q=0.9, */*;q=0.1" },
+        headers: {
+          accept: "application/json, application/rss+xml;q=0.9, text/html;q=0.8, */*;q=0.1",
+        },
       });
       return { status: res.status, body: await res.text() };
     }

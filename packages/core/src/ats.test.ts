@@ -3,6 +3,10 @@ import {
   detectAts,
   jobsEndpoint,
   parseJobs,
+  parseBoard,
+  pageUrl,
+  renderFallback,
+  isMachineEndpoint,
   matchesHiringFingerprint,
   type AtsJob,
 } from "./ats.js";
@@ -175,7 +179,7 @@ describe("jobsEndpoint", () => {
         params: { host: "careers-arcfield1.icims.com" },
         signals: [],
       }),
-    ).toBe("https://careers-arcfield1.icims.com/jobs/search?ss=1");
+    ).toBe("https://careers-arcfield1.icims.com/jobs/search?ss=1&pr=0&in_iframe=1");
     // A secondary portal keeps its own prefix — `careers-hotjobs-teksynap` is not a host.
     expect(
       jobsEndpoint({
@@ -184,7 +188,7 @@ describe("jobsEndpoint", () => {
         params: { host: "hotjobs-teksynap.icims.com" },
         signals: [],
       }),
-    ).toBe("https://hotjobs-teksynap.icims.com/jobs/search?ss=1");
+    ).toBe("https://hotjobs-teksynap.icims.com/jobs/search?ss=1&pr=0&in_iframe=1");
   });
 
   it("returns null rather than a guess when the identifier is missing", () => {
@@ -300,5 +304,81 @@ describe("matchesHiringFingerprint", () => {
     // match on "ai" would wrongly fire on "Claims".
     const r = matchesHiringFingerprint(titles(["Claims Adjuster", "Data Engineer"]));
     expect(r.matches).toBe(false);
+  });
+});
+
+// Two cards from careers-cvpcorp.icims.com/jobs/search?ss=1&pr=0&in_iframe=1, fetched
+// unrendered on 2026-09-15. Note the visually-hidden "Title" label inside the anchor and
+// the absence of any location field on this tenant's cards.
+const ICIMS_CARDS = `<div class="iCIMS_MainWrapper"><div class="iCIMS_JobsTable"><ul>
+<li class="iCIMS_JobCardItem"><div class="row"><div class="col-xs-6 header left">
+<span class="sr-only field-label">ID</span><span>2026-3328</span></div><div class="col-xs-12 title">
+<a href="https://careers-cvpcorp.icims.com/jobs/3328/breast-radiologist/job?in_iframe=1" class="iCIMS_Anchor" title="3328 - Breast Radiologist">
+<span class="sr-only field-label">Title</span><h3>Breast Radiologist</h3></a></div></div></li>
+<li class="iCIMS_JobCardItem"><div class="row"><div class="col-xs-12 title">
+<a href="https://careers-cvpcorp.icims.com/jobs/3327/safe-release-train-engineer/job?in_iframe=1" class="iCIMS_Anchor" title="3327 - SAFe Release Train Engineer &amp; Coach">
+<span class="sr-only field-label">Title</span><h3>SAFe Release Train Engineer &amp; Coach</h3></a></div>
+<dl><dt>Job Locations</dt><dd>US-VA-Fairfax</dd></dl></div></li>
+</ul></div></div>`;
+
+const ICIMS_EMPTY_SHELL = `<div class="iCIMS_MainWrapper"><div class="iCIMS_SearchResultsHeader">Search Results</div>
+<div class="iCIMS_JobsTable"><ul></ul></div></div>`;
+
+// careers-arcfield1.icims.com's answer to the classic listing URL: 159 bytes, verbatim.
+const ICIMS_CS2_STUB = `\n\n\n<script type="text/javascript">
+window.top.location.href = 'https:\\/\\/careers.arcfield.com\\/careers-home\\/jobs';
+</script>\n`;
+
+describe("iCIMS classic listing", () => {
+  it("parses cards from the unrendered in_iframe listing", () => {
+    const r = parseBoard("icims", ICIMS_CARDS);
+    expect(r.ok).toBe(true);
+    expect(r.jobs.map((j) => j.title)).toEqual([
+      "Breast Radiologist",
+      "SAFe Release Train Engineer & Coach",
+    ]);
+    expect(r.jobs[0]).toMatchObject({
+      id: "3328",
+      url: "https://careers-cvpcorp.icims.com/jobs/3328/breast-radiologist/job?in_iframe=1",
+    });
+    expect(r.jobs[0]?.location).toBeUndefined();
+    expect(r.jobs[1]?.location).toBe("US-VA-Fairfax");
+  });
+
+  it("reads an empty search shell as an empty board, not a parse failure", () => {
+    expect(parseBoard("icims", ICIMS_EMPTY_SHELL)).toEqual({ ok: true, jobs: [] });
+  });
+
+  it("refuses the Career Site 2.0 redirect stub and says where to render instead", () => {
+    // Reporting this as an empty board would say "no openings" for a company with 170.
+    expect(parseBoard("icims", ICIMS_CS2_STUB).ok).toBe(false);
+    expect(renderFallback("icims", ICIMS_CS2_STUB)).toBe(
+      "https://careers.arcfield.com/careers-home/jobs",
+    );
+    expect(renderFallback("icims", ICIMS_CARDS)).toBeNull();
+    expect(renderFallback("greenhouse", ICIMS_CS2_STUB)).toBeNull();
+  });
+
+  it("builds the unrendered listing URL and pages it with pr=", () => {
+    const url = jobsEndpoint({
+      vendor: "icims",
+      token: "cvpcorp",
+      params: { host: "careers-cvpcorp.icims.com" },
+      signals: [],
+    });
+    expect(url).toBe("https://careers-cvpcorp.icims.com/jobs/search?ss=1&pr=0&in_iframe=1");
+    expect(pageUrl("icims", url as string, 3)).toBe(
+      "https://careers-cvpcorp.icims.com/jobs/search?ss=1&pr=3&in_iframe=1",
+    );
+    expect(pageUrl("greenhouse", "https://boards-api.greenhouse.io/v1/boards/x/jobs", 1)).toBeNull();
+  });
+
+  it("routes the iCIMS listing to a plain fetch, never the renderer", () => {
+    // Rendering it runs the frame-buster and returns a wrapper with no listing.
+    expect(isMachineEndpoint("https://careers-cvpcorp.icims.com/jobs/search?ss=1&pr=4&in_iframe=1")).toBe(true);
+    expect(isMachineEndpoint("https://boards-api.greenhouse.io/v1/boards/x/jobs")).toBe(true);
+    expect(isMachineEndpoint("https://apply.workable.com/api/v1/widget/accounts/x")).toBe(true);
+    expect(isMachineEndpoint("https://careers.arcfield.com/careers-home/jobs")).toBe(false);
+    expect(isMachineEndpoint("https://acme.com/careers")).toBe(false);
   });
 });

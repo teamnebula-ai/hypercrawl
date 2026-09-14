@@ -175,11 +175,64 @@ describe("sweepDomain", () => {
         status: 200,
         body: `<a href="https://careers-acme1.icims.com/jobs/search?ss=1">Openings</a>`,
       },
+      // A Career Site 2.0 tenant: the classic listing URL answers with a redirect stub.
+      "https://careers-acme1.icims.com/jobs/search?ss=1&pr=0&in_iframe=1": {
+        status: 200,
+        body: `<script>window.top.location.href = 'https:\\/\\/careers.acme.com\\/careers-home\\/jobs';</script>`,
+      },
     });
     const r = await sweepDomain("acme.com", fetch);
     expect(r.status).toBe("needs_render");
-    expect(r.boardUrl).toBe("https://careers-acme1.icims.com/jobs/search?ss=1");
+    expect(r.boardUrl).toBe("https://careers.acme.com/careers-home/jobs");
     expect(r.sourceUrl).toBe("https://careers.acme.com/jobs");
+  });
+
+  it("pages an iCIMS board until a page adds nothing", async () => {
+    const card = (id: string, title: string) =>
+      `<li class="iCIMS_JobCardItem"><div class="col-xs-12 title"><a href="https://careers-acme.icims.com/jobs/${id}/x/job?in_iframe=1" class="iCIMS_Anchor" title="${id} - ${title}"><h3>${title}</h3></a></div></li>`;
+    const shell = (cards: string) =>
+      `<div class="iCIMS_MainWrapper"><div class="iCIMS_JobsTable"><ul>${cards}</ul></div></div>`;
+    const base = "https://careers-acme.icims.com/jobs/search?ss=1";
+    const fetch = fetcherFor({
+      "https://acme.com/careers": {
+        status: 200,
+        body: `<a href="https://careers-acme.icims.com/jobs/search?ss=1">Jobs</a>`,
+      },
+      [`${base}&pr=0&in_iframe=1`]: {
+        status: 200,
+        body: shell(card("1", "AI Software Engineer") + card("2", "Senior Data Engineer")),
+      },
+      [`${base}&pr=1&in_iframe=1`]: { status: 200, body: shell(card("3", "Data Scientist")) },
+      [`${base}&pr=2&in_iframe=1`]: { status: 200, body: shell("") },
+    });
+    const r = await sweepDomain("acme.com", fetch);
+    // Reading page 0 alone would have said 2 roles. Peraton's board was 31 pages.
+    expect(r.status).toBe("matched");
+    expect(r.jobCount).toBe(3);
+    expect(r.pages).toBe(3);
+  });
+
+  it("reads an empty iCIMS shell as empty_board, and a wrapper as unreadable", async () => {
+    const shell = `<div class="iCIMS_MainWrapper"><div class="iCIMS_JobsTable"><ul></ul></div></div>`;
+    const careers = {
+      status: 200,
+      body: `<a href="https://careers-acme.icims.com/jobs/search?ss=1">Jobs</a>`,
+    };
+    const board = "https://careers-acme.icims.com/jobs/search?ss=1&pr=0&in_iframe=1";
+    const empty = await sweepDomain(
+      "acme.com",
+      fetcherFor({ "https://acme.com/careers": careers, [board]: { status: 200, body: shell } }),
+    );
+    expect(empty.status).toBe("empty_board");
+    // The branded wrapper (what a RENDER of this URL returns) has no cards and no shell.
+    const wrapped = await sweepDomain(
+      "acme.com",
+      fetcherFor({
+        "https://acme.com/careers": careers,
+        [board]: { status: 200, body: `<h1>Acme Careers</h1><iframe src="${board}"></iframe>` },
+      }),
+    );
+    expect(wrapped.status).toBe("unreadable");
   });
 
   it("falls back to the weak hit when nothing stronger exists", async () => {

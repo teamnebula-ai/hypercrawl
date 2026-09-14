@@ -25,7 +25,9 @@
 import {
   detectAts,
   jobsEndpoint,
+  pageUrl,
   parseBoard,
+  renderFallback,
   matchesHiringFingerprint,
   type AtsJob,
   type AtsVendor,
@@ -74,6 +76,8 @@ export interface SweepResult {
   supportingRoles?: string[];
   /** Which careers URL produced the detection. */
   sourceUrl?: string;
+  /** Board pages fetched — 1 unless the vendor paginates. */
+  pages?: number;
   /** Human-readable detail, always present for non-terminal statuses. */
   note?: string;
 }
@@ -123,7 +127,18 @@ const MACHINE_READABLE: ReadonlySet<AtsVendor> = new Set<AtsVendor>([
   // Workable's widget endpoint is public JSON; jobsEndpoint already builds it, so there
   // is no reason to send the caller off to render an HTML board.
   "workable",
+  // iCIMS is HTML, but server-rendered HTML fetched with plain HTTP — and it MUST be
+  // plain HTTP, because rendering it runs a frame-buster that swaps in a branded wrapper
+  // with no listing. Machine-readable here means "no browser", not "JSON".
+  "icims",
 ]);
+
+/** Upper bound on pages per board: 2,000 roles at iCIMS's twenty a page. */
+const MAX_PAGES = 100;
+
+function jobKey(j: AtsJob): string {
+  return j.id ?? `${j.title}|${j.url ?? ""}`;
+}
 
 /** Sweep one domain. Never throws: a sweep of hundreds must survive any single failure. */
 export async function sweepDomain(
@@ -231,6 +246,20 @@ export async function sweepDomain(
 
     const parsed = parseBoard(det.vendor, board.body);
     if (!parsed.ok) {
+      // Not the board — but sometimes the answer says where the board is (the iCIMS
+      // Career Site 2.0 redirect stub). That is a render target, not an unreadable payload.
+      const renderAt = renderFallback(det.vendor, board.body);
+      if (renderAt) {
+        return {
+          ...base,
+          vendor: det.vendor,
+          token: det.token,
+          boardUrl: renderAt,
+          status: "needs_render",
+          sourceUrl: url,
+          note: `${det.vendor} answered the listing URL with a redirect to a rendered portal; render ${renderAt} to read it`,
+        };
+      }
       return {
         ...base,
         vendor: det.vendor,
@@ -241,7 +270,33 @@ export async function sweepDomain(
         note: "board answered but the payload could not be parsed",
       };
     }
-    const jobs = parsed.jobs;
+    const jobs = [...parsed.jobs];
+
+    // Page through vendors that paginate. Stop the moment a page adds nothing new —
+    // which is also exactly what a page past the end looks like — and dedupe on id so a
+    // board that shifts under us between requests cannot double-count.
+    let pages = 1;
+    const seen = new Set(jobs.map(jobKey));
+    for (let page = 1; page < MAX_PAGES && jobs.length > 0; page++) {
+      const next = pageUrl(det.vendor, boardUrl, page);
+      if (!next) break;
+      let res: { status: number; body: string };
+      try {
+        res = await fetch(next);
+      } catch {
+        break;
+      }
+      if (res.status !== 200) break;
+      const more = parseBoard(det.vendor, res.body);
+      if (!more.ok) break;
+      pages++;
+      const fresh = more.jobs.filter((j) => !seen.has(jobKey(j)));
+      if (fresh.length === 0) break;
+      for (const j of fresh) {
+        seen.add(jobKey(j));
+        jobs.push(j);
+      }
+    }
     if (jobs.length === 0) {
       // Understood the board and it is genuinely empty. That is a finding ("no open
       // roles"), which is why it is NOT lumped in with a parse failure.
@@ -251,6 +306,7 @@ export async function sweepDomain(
         token: det.token,
         boardUrl,
         jobCount: 0,
+        pages,
         status: "empty_board",
         sourceUrl: url,
         note: "board read; no open roles",
@@ -264,6 +320,7 @@ export async function sweepDomain(
       token: det.token,
       boardUrl,
       jobCount: jobs.length,
+      pages,
       aiRoles: fp.aiRoles,
       supportingRoles: fp.supportingRoles,
       sourceUrl: url,

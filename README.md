@@ -826,6 +826,17 @@ Three rules the module is built around, each from a failure that actually happen
   uses it verbatim. This matters because `*.icims.com` is **wildcard DNS** — a guessed
   `careers-arcfield` resolves, looks right, and only fails when something fetches it, so DNS
   cannot be used to confirm a tenant.
+- **iCIMS is read with plain HTTP, never a browser, and it is paginated.** The classic
+  listing at `/jobs/search?ss=1&pr=0&in_iframe=1` is server-rendered HTML, twenty cards a
+  page — but it carries a frame-buster, so *rendering* that URL redirects to a branded
+  wrapper whose listing sits in an `<iframe>` the renderer never returns. Rendered, six live
+  boards came back as "no roles"; fetched plain, they held 1,964 (Peraton alone was 31
+  pages). The sweep pages `pr=` until a page adds nothing, dedupes on req id, and reports
+  `pages` on the result. Tenants on iCIMS Career Site 2.0 (arcfield) answer the classic URL
+  with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
+  reads that and reports `needs_render` at that URL rather than an empty board.
+  `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
+  plain-fetch in one place and left routed through the renderer in another.
 - **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
   22.7s to render the same board in a browser, and it is complete where the page is truncated.
 

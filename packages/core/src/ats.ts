@@ -270,11 +270,12 @@ export function jobsEndpoint(d: AtsDetection): string | null {
     case "ashby":
       return `https://api.ashbyhq.com/posting-api/job-board/${token}`;
     case "icims":
-      // iCIMS serves an HTML portal, never JSON, so the sweep routes this to
-      // `needs_render`. Until this case existed the switch fell to `default: null` and
-      // every iCIMS row came back `vendor_without_token` with a perfectly good tenant
-      // sitting in the detection — the note blamed a missing identifier that was there.
-      return `https://${params?.host ?? `careers-${token}.icims.com`}/jobs/search?ss=1`;
+      // The classic iCIMS listing is server-rendered HTML at `in_iframe=1`, and it must
+      // be fetched WITHOUT a browser. The page carries a frame-buster: loaded top-level
+      // it redirects to a branded wrapper whose listing sits in an <iframe> the renderer
+      // never returns. Plain HTTP gets the cards; a render gets the wrapper. Twenty cards
+      // a page, paginated with `pr=` — see `pageUrl`.
+      return `https://${params?.host ?? `careers-${token}.icims.com`}/jobs/search?ss=1&pr=0&in_iframe=1`;
     case "workable":
       return `https://apply.workable.com/api/v1/widget/accounts/${token}`;
     case "smartrecruiters":
@@ -300,6 +301,47 @@ export function jobsEndpoint(d: AtsDetection): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * The URL of page `page` (0-based) of a board, for vendors that paginate; null for the
+ * JSON APIs, which return everything at once. iCIMS serves twenty cards a page — Peraton's
+ * board was 31 pages on 2026-09-15, and reading page 0 alone reports 20 roles for a
+ * company with 1,459.
+ */
+export function pageUrl(vendor: AtsVendor, boardUrl: string, page: number): string | null {
+  if (vendor !== "icims") return null;
+  return /[?&]pr=\d+/.test(boardUrl)
+    ? boardUrl.replace(/([?&])pr=\d+/, `$1pr=${page}`)
+    : `${boardUrl}${boardUrl.includes("?") ? "&" : "?"}pr=${page}`;
+}
+
+/**
+ * When a machine fetch answers with something that is not the board but says where the
+ * board is, return that URL so the sweep reports `needs_render` there rather than
+ * `unreadable`. iCIMS tenants on Career Site 2.0 answer the classic listing URL with a
+ * 159-byte stub whose only content is `window.top.location.href = '<vanity url>'`:
+ * arcfield.com's board lives at careers.arcfield.com/careers-home/jobs, reachable only by
+ * rendering, and that stub is the one place the hostname is written down.
+ */
+export function renderFallback(vendor: AtsVendor, payload: string): string | null {
+  if (vendor !== "icims") return null;
+  const m = payload.match(/window\.top\.location\.href\s*=\s*['"]([^'"]+)['"]/i);
+  return m?.[1] ? m[1].replace(/\\\//g, "/") : null;
+}
+
+/**
+ * Board URLs that are fetched with plain HTTP rather than rendered. This is where the
+ * Workable JSON bug lived: core promoted a vendor to machine-readable but the CLI's copy
+ * of this rule did not know its endpoint, so the JSON went through the renderer and came
+ * back wrapped in <pre>. Keeping the rule beside `jobsEndpoint` means a new endpoint and
+ * its routing change in one place. The iCIMS entry is load-bearing in the other direction:
+ * rendering that URL runs the frame-buster and returns the wrapper (see `jobsEndpoint`).
+ */
+export function isMachineEndpoint(url: string): boolean {
+  return /boards-api\.greenhouse\.io|api\.lever\.co|api\.ashbyhq\.com|api\.smartrecruiters\.com|apply\.workable\.com\/api|\.recruitee\.com\/api|\/jobs\.rss(?:$|\?)|[a-z0-9-]+\.icims\.com\/jobs\/search/i.test(
+    url,
+  );
 }
 
 /**
@@ -381,6 +423,8 @@ function parseInner(vendor: AtsVendor, payload: string): AtsJob[] | null {
         }));
       case "teamtailor":
         return parseRss(payload);
+      case "icims":
+        return parseIcims(payload);
       default:
         return null;
     }
@@ -391,6 +435,50 @@ function parseInner(vendor: AtsVendor, payload: string): AtsJob[] | null {
 
 function asArray(v: unknown): Array<Record<string, any>> {
   return Array.isArray(v) ? (v as Array<Record<string, any>>) : [];
+}
+
+/**
+ * The classic iCIMS listing: one `<li class="iCIMS_JobCardItem">` per role, the title
+ * carried twice — as the anchor's `title="<req> - <Title>"` and as an <h3> beside a
+ * visually-hidden "Title" label that leaks into any text extraction. The attribute is the
+ * clean source. Location is per tenant: some cards carry a "Job Locations" field, cvpcorp's
+ * carry only ID and title, so it is read when present and never required.
+ *
+ * Returns `[]` for the search shell with no cards (a board we read that is empty) and
+ * `null` when the payload is not the listing at all — the Career Site 2.0 redirect stub,
+ * or a branded wrapper — so the sweep never reports either as "no open roles".
+ */
+function parseIcims(html: string): AtsJob[] | null {
+  const cards = html.match(/<li class="iCIMS_JobCardItem">[\s\S]*?<\/li>/gi) ?? [];
+  if (cards.length === 0) {
+    return /iCIMS_(?:MainWrapper|JobsTable|SearchResultsHeader)/.test(html) ? [] : null;
+  }
+  const jobs: AtsJob[] = [];
+  for (const card of cards) {
+    const anchor = card.match(/<a\b([^>]*class="iCIMS_Anchor"[^>]*)>/i)?.[1];
+    if (!anchor) continue;
+    const [, req, title] = anchor.match(/title="(\d+)\s*-\s*([^"]+)"/i) ?? [];
+    if (!req || !title) continue;
+    const href = anchor.match(/href="([^"]+)"/i)?.[1];
+    const loc = card.match(/Job Locations?<\/[^>]+>\s*(?:<dd[^>]*>|<span[^>]*>)?\s*([^<]{2,80})/i)?.[1];
+    jobs.push({
+      title: decodeEntities(title.trim()),
+      id: req,
+      ...(href ? { url: decodeEntities(href) } : {}),
+      ...(loc ? { location: decodeEntities(loc.trim()) } : {}),
+    });
+  }
+  return jobs;
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
 }
 
 /** Teamtailor (and several others) publish the board as an RSS feed. */
