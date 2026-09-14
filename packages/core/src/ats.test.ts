@@ -38,6 +38,31 @@ const TEAMTAILOR_WITH_LEVERAGE_PROSE = `
 <link rel="stylesheet" href="https://assets-aws.teamtailor-cdn.com/assets/careersite-0a52459d.css">
 <a href="https://careers.bixal.com/jobs">See our openings</a>`;
 
+// arcfield.com. The tenant is `arcfield1`, which no derivation from the company domain
+// produces — and because *.icims.com is wildcard DNS, a guessed `careers-arcfield`
+// resolves happily and only fails at fetch time.
+const ICIMS_SUFFIXED_TENANT = `
+<a href="https://careers-arcfield1.icims.com/jobs/search?ss=1">Search all openings</a>`;
+
+// valiantsolutions.com serves its asset hosts alongside the portal. Before the label
+// denylist grew a `\d*`, `cdn02` was a candidate board name.
+const ICIMS_WITH_CDN_HOSTS = `
+<link rel="preconnect" href="https://cdn02.icims.com/">
+<img src="https://images.icims.com/banner.png">
+<a href="https://careers-valiantsolutions.icims.com/jobs/search">Open roles</a>`;
+
+// mcdean.com answers on three iCIMS hosts. `careers-` is the primary; `intcareers-`
+// returned byte-identical content when fetched on 2026-09-15, so treat it as an alias
+// rather than a second board. The bare `mcdean.icims.com` is a different, jobless page
+// — which is why the host must be used as found and never rebuilt from the tenant.
+const ICIMS_MULTIPLE_PORTALS = `
+<a href="https://intcareers-mcdean.icims.com/jobs/search">International</a>
+<a href="https://careers-mcdean.icims.com/jobs/search">US careers</a>`;
+
+// An iCIMS shop whose portal lives somewhere this page never names.
+const ICIMS_MARKETING_ONLY = `
+<p>Applicant tracking powered by <a href="https://www.icims.com/">iCIMS</a>.</p>`;
+
 describe("detectAts", () => {
   it("reads cid and ccId out of an ADP web component", () => {
     const d = detectAts(ADP_COMPONENT);
@@ -87,6 +112,36 @@ describe("detectAts", () => {
     ).toMatchObject({ vendor: "applicantpro", token: "davidsontech" });
   });
 
+  it("keeps the iCIMS host verbatim instead of rebuilding it from the tenant", () => {
+    const d = detectAts(ICIMS_SUFFIXED_TENANT);
+    expect(d.vendor).toBe("icims");
+    expect(d.params?.host).toBe("careers-arcfield1.icims.com");
+    // The tenant is exposed for display, but it is NOT what addresses the board.
+    expect(d.token).toBe("arcfield1");
+  });
+
+  it("skips iCIMS asset hosts, including numbered ones", () => {
+    const d = detectAts(ICIMS_WITH_CDN_HOSTS);
+    // cdn02 appears first in the HTML; picking by match order named it the board.
+    expect(d.params?.host).toBe("careers-valiantsolutions.icims.com");
+    expect(d.token).toBe("valiantsolutions");
+  });
+
+  it("prefers the primary careers- portal when a company runs several", () => {
+    const d = detectAts(ICIMS_MULTIPLE_PORTALS);
+    // `intcareers-mcdean` is first in the document, so document order alone would
+    // pick it; the primary portal is the right default for a sweep.
+    expect(d.params?.host).toBe("careers-mcdean.icims.com");
+  });
+
+  it("still reports iCIMS when only a marketing link is on the page", () => {
+    const d = detectAts(ICIMS_MARKETING_ONLY);
+    // "This is an iCIMS shop, portal elsewhere" is a finding worth keeping.
+    expect(d.vendor).toBe("icims");
+    expect(d.token).toBeUndefined();
+    expect(d.params?.host).toBeUndefined();
+  });
+
   it("returns unknown for a hand-rolled careers page", () => {
     const d = detectAts(`<h1>Careers</h1><p>Email us at talent@example.com</p>`);
     expect(d.vendor).toBe("unknown");
@@ -112,6 +167,26 @@ describe("jobsEndpoint", () => {
     ).toContain("cid=2bc5c215-45f7-45eb-ac14-3ff3df50c280&ccId=9202792485934_3");
   });
 
+  it("addresses an iCIMS board at the host that was detected", () => {
+    expect(
+      jobsEndpoint({
+        vendor: "icims",
+        token: "arcfield1",
+        params: { host: "careers-arcfield1.icims.com" },
+        signals: [],
+      }),
+    ).toBe("https://careers-arcfield1.icims.com/jobs/search?ss=1");
+    // A secondary portal keeps its own prefix — `careers-hotjobs-teksynap` is not a host.
+    expect(
+      jobsEndpoint({
+        vendor: "icims",
+        token: "hotjobs-teksynap",
+        params: { host: "hotjobs-teksynap.icims.com" },
+        signals: [],
+      }),
+    ).toBe("https://hotjobs-teksynap.icims.com/jobs/search?ss=1");
+  });
+
   it("returns null rather than a guess when the identifier is missing", () => {
     // Greenhouse proven by gh_jid but no token: we must not fabricate a board name.
     expect(jobsEndpoint({ vendor: "greenhouse", signals: [] })).toBeNull();
@@ -119,6 +194,8 @@ describe("jobsEndpoint", () => {
     expect(jobsEndpoint({ vendor: "adp", token: "abc12345", signals: [] })).toBeNull();
     // Workday needs all three parts.
     expect(jobsEndpoint({ vendor: "workday", token: "intuitive", signals: [] })).toBeNull();
+    // iCIMS with no tenant at all: a marketing link proves the vendor, not the board.
+    expect(jobsEndpoint({ vendor: "icims", signals: [] })).toBeNull();
   });
 });
 

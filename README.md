@@ -816,8 +816,16 @@ Three rules the module is built around, each from a failure that actually happen
 - **A vendor without a token is a real answer.** `gh_jid` proves Greenhouse even when the board
   name is absent, so `detectAts` returns `{ vendor: "greenhouse" }` with no token and
   `jobsEndpoint` returns `null` rather than fabricating a board name. Guessing tokens from
-  company names was tried against 40+ boards and resolved none — and each `404` is
-  indistinguishable from "this firm has no openings".
+  company names was tried against 40+ boards and resolved none — a 22-token batch was rerun
+  on 2026-09-15 and returned `404` on all 22, twice — and each `404` is indistinguishable
+  from "this firm has no openings".
+- **Keep the host you found; never rebuild it from the token.** An iCIMS tenant is not
+  derivable from the company domain: arcfield.com runs `careers-arcfield1`, peratonlabs.com
+  sits on the parent `careers-peraton`, and metrostar.com's Greenhouse board is
+  `metrostarsystems`. Detection puts the portal hostname in `params.host` and `jobsEndpoint`
+  uses it verbatim. This matters because `*.icims.com` is **wildcard DNS** — a guessed
+  `careers-arcfield` resolves, looks right, and only fails when something fetches it, so DNS
+  cannot be used to confirm a tenant.
 - **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
   22.7s to render the same board in a browser, and it is complete where the page is truncated.
 

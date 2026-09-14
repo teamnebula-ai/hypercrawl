@@ -66,7 +66,11 @@ export interface AtsDetection {
    * not a failure.
    */
   token?: string;
-  /** Vendor-specific extras: ADP `ccId`, Workday `site`/`dc`, Teamtailor careers host. */
+  /**
+   * Vendor-specific extras: ADP `ccId`, Workday `site`/`dc`, Teamtailor careers host,
+   * iCIMS `host` (the portal hostname exactly as found — not reconstructable from
+   * `token`).
+   */
   params?: Record<string, string>;
   /** The matched substrings, so a caller can show its work. */
   signals: string[];
@@ -126,7 +130,7 @@ const RULES: Rule[] = [
   },
   { vendor: "teamtailor", patterns: [/teamtailor-cdn\.com/i, /\.teamtailor\.com/i] },
   { vendor: "applicantpro", patterns: [/([a-z0-9-]+)\.applicantpro\.com/i] },
-  { vendor: "icims", patterns: [/(?:careers-)?([a-z0-9-]+)\.icims\.com/i] },
+  { vendor: "icims", patterns: [/\b([a-z0-9][a-z0-9-]*)\.icims\.com/i] },
   { vendor: "workable", patterns: [/apply\.workable\.com\/([a-z0-9_-]+)/i] },
   {
     vendor: "smartrecruiters",
@@ -140,18 +144,22 @@ const RULES: Rule[] = [
   { vendor: "jazzhr", patterns: [/([a-z0-9-]+)\.applytojob\.com/i] },
 ];
 
-/** Tokens that are never a board name — vendor marketing/CDN hosts, mostly. */
-const TOKEN_DENYLIST = new Set([
-  "www",
-  "api",
-  "app",
-  "assets",
-  "cdn",
-  "static",
-  "jobs",
-  "careers",
-  "embed",
-]);
+/**
+ * Labels that are never a board name — vendor marketing and asset hosts.
+ *
+ * The trailing `\d*` is the point. This was a Set of bare words, so `cdn` and `static`
+ * were caught but `cdn02` was not: valiantsolutions.com serves `cdn02.icims.com` and
+ * `images.icims.com` next to its real portal, and whichever host appeared first in the
+ * HTML became the board name. A page listing its CDN first resolved to a board called
+ * `cdn02` — a plausible-looking token for a board that cannot exist.
+ */
+const DENY_LABEL =
+  /^(?:www|api|app|assets|cdn|static|img|images|media|files|content|secure|jobs|careers|embed)\d*$/i;
+
+/** True when a captured label is an asset or marketing host rather than a board name. */
+function isDenylistedToken(token: string): boolean {
+  return DENY_LABEL.test(token);
+}
 
 /**
  * Identify the ATS behind a careers page.
@@ -184,6 +192,31 @@ export function detectAts(html: string, pageUrl?: string): AtsDetection {
         if (cc?.[1]) params.ccId = cc[1];
       }
 
+      if (rule.vendor === "icims") {
+        // One page routinely carries several *.icims.com hosts: the real portal, asset
+        // hosts, and secondary portals under their own prefix (`hotjobs-`,
+        // `austincareers-`, `intcareers-`, all observed 2026-09-15). The old code took
+        // whichever matched first and stripped `careers-` to a token, so the host had to
+        // be rebuilt as `careers-<token>` downstream — wrong twice over: the tenant is
+        // not derivable from the company domain (arcfield.com runs `careers-arcfield1`),
+        // and a secondary portal's prefix is not `careers-` at all. Keep the host
+        // verbatim and expose the tenant separately.
+        const labels = [...html.matchAll(/\b([a-z0-9][a-z0-9-]*)\.icims\.com/gi)]
+          .map((x) => x[1] as string)
+          .filter((l) => !isDenylistedToken(l));
+        const chosen = labels.find((l) => /^careers-/i.test(l)) ?? labels[0];
+        if (chosen) {
+          params.host = `${chosen}.icims.com`;
+          token = chosen.replace(/^careers-/i, "");
+          signals[0] = params.host;
+        } else {
+          // Only asset or marketing hosts. The vendor is still a real finding — a
+          // `www.icims.com` link means an iCIMS shop whose portal is elsewhere — so
+          // report the vendor with no token rather than discarding the detection.
+          token = undefined;
+        }
+      }
+
       if (rule.vendor === "teamtailor") {
         const host = careersHostFor(html, pageUrl);
         if (host) {
@@ -192,7 +225,7 @@ export function detectAts(html: string, pageUrl?: string): AtsDetection {
         }
       }
 
-      if (token && TOKEN_DENYLIST.has(token.toLowerCase())) token = undefined;
+      if (token && isDenylistedToken(token)) token = undefined;
 
       return {
         vendor: rule.vendor,
@@ -236,6 +269,12 @@ export function jobsEndpoint(d: AtsDetection): string | null {
       return `https://api.lever.co/v0/postings/${token}?mode=json`;
     case "ashby":
       return `https://api.ashbyhq.com/posting-api/job-board/${token}`;
+    case "icims":
+      // iCIMS serves an HTML portal, never JSON, so the sweep routes this to
+      // `needs_render`. Until this case existed the switch fell to `default: null` and
+      // every iCIMS row came back `vendor_without_token` with a perfectly good tenant
+      // sitting in the detection — the note blamed a missing identifier that was there.
+      return `https://${params?.host ?? `careers-${token}.icims.com`}/jobs/search?ss=1`;
     case "workable":
       return `https://apply.workable.com/api/v1/widget/accounts/${token}`;
     case "smartrecruiters":
