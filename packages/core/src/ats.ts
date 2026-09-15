@@ -66,7 +66,11 @@ export interface AtsDetection {
    * not a failure.
    */
   token?: string;
-  /** Vendor-specific extras: ADP `ccId`, Workday `site`/`dc`, Teamtailor careers host. */
+  /**
+   * Vendor-specific extras: ADP `ccId`, Workday `site`/`dc`, Teamtailor careers host,
+   * iCIMS `host` (the portal hostname exactly as found — not reconstructable from
+   * `token`).
+   */
   params?: Record<string, string>;
   /** The matched substrings, so a caller can show its work. */
   signals: string[];
@@ -126,7 +130,7 @@ const RULES: Rule[] = [
   },
   { vendor: "teamtailor", patterns: [/teamtailor-cdn\.com/i, /\.teamtailor\.com/i] },
   { vendor: "applicantpro", patterns: [/([a-z0-9-]+)\.applicantpro\.com/i] },
-  { vendor: "icims", patterns: [/(?:careers-)?([a-z0-9-]+)\.icims\.com/i] },
+  { vendor: "icims", patterns: [/\b([a-z0-9][a-z0-9-]*)\.icims\.com/i] },
   { vendor: "workable", patterns: [/apply\.workable\.com\/([a-z0-9_-]+)/i] },
   {
     vendor: "smartrecruiters",
@@ -140,18 +144,22 @@ const RULES: Rule[] = [
   { vendor: "jazzhr", patterns: [/([a-z0-9-]+)\.applytojob\.com/i] },
 ];
 
-/** Tokens that are never a board name — vendor marketing/CDN hosts, mostly. */
-const TOKEN_DENYLIST = new Set([
-  "www",
-  "api",
-  "app",
-  "assets",
-  "cdn",
-  "static",
-  "jobs",
-  "careers",
-  "embed",
-]);
+/**
+ * Labels that are never a board name — vendor marketing and asset hosts.
+ *
+ * The trailing `\d*` is the point. This was a Set of bare words, so `cdn` and `static`
+ * were caught but `cdn02` was not: valiantsolutions.com serves `cdn02.icims.com` and
+ * `images.icims.com` next to its real portal, and whichever host appeared first in the
+ * HTML became the board name. A page listing its CDN first resolved to a board called
+ * `cdn02` — a plausible-looking token for a board that cannot exist.
+ */
+const DENY_LABEL =
+  /^(?:www|api|app|assets|cdn|static|img|images|media|files|content|secure|jobs|careers|embed)\d*$/i;
+
+/** True when a captured label is an asset or marketing host rather than a board name. */
+function isDenylistedToken(token: string): boolean {
+  return DENY_LABEL.test(token);
+}
 
 /**
  * Identify the ATS behind a careers page.
@@ -184,6 +192,31 @@ export function detectAts(html: string, pageUrl?: string): AtsDetection {
         if (cc?.[1]) params.ccId = cc[1];
       }
 
+      if (rule.vendor === "icims") {
+        // One page routinely carries several *.icims.com hosts: the real portal, asset
+        // hosts, and secondary portals under their own prefix (`hotjobs-`,
+        // `austincareers-`, `intcareers-`, all observed 2026-09-15). The old code took
+        // whichever matched first and stripped `careers-` to a token, so the host had to
+        // be rebuilt as `careers-<token>` downstream — wrong twice over: the tenant is
+        // not derivable from the company domain (arcfield.com runs `careers-arcfield1`),
+        // and a secondary portal's prefix is not `careers-` at all. Keep the host
+        // verbatim and expose the tenant separately.
+        const labels = [...html.matchAll(/\b([a-z0-9][a-z0-9-]*)\.icims\.com/gi)]
+          .map((x) => x[1] as string)
+          .filter((l) => !isDenylistedToken(l));
+        const chosen = labels.find((l) => /^careers-/i.test(l)) ?? labels[0];
+        if (chosen) {
+          params.host = `${chosen}.icims.com`;
+          token = chosen.replace(/^careers-/i, "");
+          signals[0] = params.host;
+        } else {
+          // Only asset or marketing hosts. The vendor is still a real finding — a
+          // `www.icims.com` link means an iCIMS shop whose portal is elsewhere — so
+          // report the vendor with no token rather than discarding the detection.
+          token = undefined;
+        }
+      }
+
       if (rule.vendor === "teamtailor") {
         const host = careersHostFor(html, pageUrl);
         if (host) {
@@ -192,7 +225,7 @@ export function detectAts(html: string, pageUrl?: string): AtsDetection {
         }
       }
 
-      if (token && TOKEN_DENYLIST.has(token.toLowerCase())) token = undefined;
+      if (token && isDenylistedToken(token)) token = undefined;
 
       return {
         vendor: rule.vendor,
@@ -236,6 +269,13 @@ export function jobsEndpoint(d: AtsDetection): string | null {
       return `https://api.lever.co/v0/postings/${token}?mode=json`;
     case "ashby":
       return `https://api.ashbyhq.com/posting-api/job-board/${token}`;
+    case "icims":
+      // The classic iCIMS listing is server-rendered HTML at `in_iframe=1`, and it must
+      // be fetched WITHOUT a browser. The page carries a frame-buster: loaded top-level
+      // it redirects to a branded wrapper whose listing sits in an <iframe> the renderer
+      // never returns. Plain HTTP gets the cards; a render gets the wrapper. Twenty cards
+      // a page, paginated with `pr=` — see `pageUrl`.
+      return `https://${params?.host ?? `careers-${token}.icims.com`}/jobs/search?ss=1&pr=0&in_iframe=1`;
     case "workable":
       return `https://apply.workable.com/api/v1/widget/accounts/${token}`;
     case "smartrecruiters":
@@ -264,6 +304,99 @@ export function jobsEndpoint(d: AtsDetection): string | null {
 }
 
 /**
+ * The URL of page `page` (0-based) of a board, for vendors that paginate; null for the
+ * JSON APIs, which return everything at once. iCIMS serves twenty cards a page — Peraton's
+ * board was 31 pages on 2026-09-15, and reading page 0 alone reports 20 roles for a
+ * company with 1,459.
+ */
+export function pageUrl(vendor: AtsVendor, boardUrl: string, page: number): string | null {
+  if (vendor !== "icims") return null;
+  return /[?&]pr=\d+/.test(boardUrl)
+    ? boardUrl.replace(/([?&])pr=\d+/, `$1pr=${page}`)
+    : `${boardUrl}${boardUrl.includes("?") ? "&" : "?"}pr=${page}`;
+}
+
+/**
+ * When a machine fetch answers with something that is not the board but says where the
+ * board is, return that URL so the sweep reports `needs_render` there rather than
+ * `unreadable`. iCIMS tenants on Career Site 2.0 answer the classic listing URL with a
+ * 159-byte stub whose only content is `window.top.location.href = '<vanity url>'`:
+ * arcfield.com's board lives at careers.arcfield.com/careers-home/jobs, reachable only by
+ * rendering, and that stub is the one place the hostname is written down.
+ */
+export function renderFallback(vendor: AtsVendor, payload: string): string | null {
+  if (vendor !== "icims") return null;
+  const m = payload.match(/window\.top\.location\.href\s*=\s*['"]([^'"]+)['"]/i);
+  return m?.[1] ? m[1].replace(/\\\//g, "/") : null;
+}
+
+/**
+ * iCIMS Career Site 2.0 — the newer portal behind `renderFallback`'s redirect. An Angular
+ * SPA: the classic endpoint is a stub, an unrendered fetch of the portal is a shell, and the
+ * list only exists after render. Ten roles a page, paged with `?page=N` (1-based) on the
+ * vanity host (careers.arcfield.com, 2026-09-15: `1 – 10 of 170`). One browser render per
+ * page, so a 170-role board is 17 renders — read the cost before raising any cap.
+ */
+export function careerSitePageUrl(portalUrl: string, page: number): string {
+  return /[?&]page=\d+/.test(portalUrl)
+    ? portalUrl.replace(/([?&])page=\d+/, `$1page=${page}`)
+    : `${portalUrl}${portalUrl.includes("?") ? "&" : "?"}page=${page}`;
+}
+
+export interface CareerSitePage {
+  ok: boolean;
+  jobs: AtsJob[];
+  /** Site-reported total, from the results indicator or the paginator label. */
+  total?: number;
+  /** Index of the last role on this page, from the paginator label — the stop signal. */
+  last?: number;
+}
+
+/**
+ * Parse one rendered Career Site 2.0 page. Titles come from `a.job-title-link`; the
+ * "Read More" anchor points at the same job and is skipped. `ok: false` means this is not
+ * the portal (no title links, no results indicator, no paginator) — never "no roles".
+ */
+export function parseCareerSite(html: string): CareerSitePage {
+  const jobs: AtsJob[] = [];
+  const seen = new Set<string>();
+  const anchors = html.matchAll(
+    /<a\b[^>]*class="[^"]*\bjob-title-link\b[^"]*"[^>]*href="([^"]*\/jobs\/(\d+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi,
+  );
+  for (const m of anchors) {
+    const [, href, id, inner] = m;
+    if (!id || seen.has(id)) continue;
+    const title = decodeEntities((inner ?? "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    if (!title) continue;
+    seen.add(id);
+    // Location is opportunistic: schema.org markup near the title when the tenant emits it.
+    const after = html.slice(m.index ?? 0, (m.index ?? 0) + 2500);
+    const loc = after.match(/itemprop="(?:jobLocation|address|addressLocality)"[^>]*>\s*([^<]{2,80})/i)?.[1];
+    jobs.push({ title, id, ...(href ? { url: href } : {}), ...(loc ? { location: decodeEntities(loc.trim()) } : {}) });
+  }
+  const range = html.match(/mat-paginator-range-label[^>]*>\s*(\d+)\s*[–-]\s*(\d+)\s*of\s*(\d+)/i);
+  const indicator = html.match(/id="search-results-indicator"[^>]*>\s*(\d+)\s*results?/i);
+  const total = range?.[3] !== undefined ? Number(range[3]) : indicator?.[1] !== undefined ? Number(indicator[1]) : undefined;
+  const last = range?.[2] !== undefined ? Number(range[2]) : undefined;
+  if (jobs.length === 0 && total === undefined) return { ok: false, jobs: [] };
+  return { ok: true, jobs, ...(total !== undefined ? { total } : {}), ...(last !== undefined ? { last } : {}) };
+}
+
+/**
+ * Board URLs that are fetched with plain HTTP rather than rendered. This is where the
+ * Workable JSON bug lived: core promoted a vendor to machine-readable but the CLI's copy
+ * of this rule did not know its endpoint, so the JSON went through the renderer and came
+ * back wrapped in <pre>. Keeping the rule beside `jobsEndpoint` means a new endpoint and
+ * its routing change in one place. The iCIMS entry is load-bearing in the other direction:
+ * rendering that URL runs the frame-buster and returns the wrapper (see `jobsEndpoint`).
+ */
+export function isMachineEndpoint(url: string): boolean {
+  return /boards-api\.greenhouse\.io|api\.lever\.co|api\.ashbyhq\.com|api\.smartrecruiters\.com|apply\.workable\.com\/api|\.recruitee\.com\/api|\/jobs\.rss(?:$|\?)|[a-z0-9-]+\.icims\.com\/jobs\/search/i.test(
+    url,
+  );
+}
+
+/**
  * Normalize a vendor's listing payload into {@link AtsJob}s.
  *
  * Unparseable input returns `[]` rather than throwing: a caller sweeping hundreds of
@@ -272,6 +405,25 @@ export function jobsEndpoint(d: AtsDetection): string | null {
  * empty array here deliberately does not distinguish them.
  */
 export function parseJobs(vendor: AtsVendor, payload: string): AtsJob[] {
+  return parseBoard(vendor, payload).jobs;
+}
+
+/**
+ * Like {@link parseJobs}, but says whether the payload was UNDERSTOOD.
+ *
+ * `{ ok: true, jobs: [] }` is a board we read that has no open roles — a real finding.
+ * `{ ok: false, jobs: [] }` is a payload we could not make sense of. Collapsing those
+ * two into an empty array is what makes "not hiring" and "our parser broke" look
+ * identical, so callers that report to a human should use this.
+ */
+export function parseBoard(vendor: AtsVendor, payload: string): { ok: boolean; jobs: AtsJob[] } {
+  const jobs = parseInner(vendor, payload);
+  if (jobs === null) return { ok: false, jobs: [] };
+  return { ok: true, jobs };
+}
+
+/** Returns null when the payload could not be understood at all. */
+function parseInner(vendor: AtsVendor, payload: string): AtsJob[] | null {
   try {
     switch (vendor) {
       case "greenhouse":
@@ -313,18 +465,72 @@ export function parseJobs(vendor: AtsVendor, payload: string): AtsJob[] {
           postedAt: j.published_at,
           id: j.id != null ? String(j.id) : undefined,
         }));
+      case "workable":
+        return asArray(JSON.parse(payload).jobs).map((j) => ({
+          title: String(j.title ?? ""),
+          location: j.location?.city ?? j.location?.location,
+          url: j.url ?? j.application_url,
+          postedAt: j.published_on ?? j.created_at,
+          id: j.shortcode ?? (j.id != null ? String(j.id) : undefined),
+        }));
       case "teamtailor":
         return parseRss(payload);
+      case "icims":
+        return parseIcims(payload);
       default:
-        return [];
+        return null;
     }
   } catch {
-    return [];
+    return null;
   }
 }
 
 function asArray(v: unknown): Array<Record<string, any>> {
   return Array.isArray(v) ? (v as Array<Record<string, any>>) : [];
+}
+
+/**
+ * The classic iCIMS listing: one `<li class="iCIMS_JobCardItem">` per role, the title
+ * carried twice — as the anchor's `title="<req> - <Title>"` and as an <h3> beside a
+ * visually-hidden "Title" label that leaks into any text extraction. The attribute is the
+ * clean source. Location is per tenant: some cards carry a "Job Locations" field, cvpcorp's
+ * carry only ID and title, so it is read when present and never required.
+ *
+ * Returns `[]` for the search shell with no cards (a board we read that is empty) and
+ * `null` when the payload is not the listing at all — the Career Site 2.0 redirect stub,
+ * or a branded wrapper — so the sweep never reports either as "no open roles".
+ */
+function parseIcims(html: string): AtsJob[] | null {
+  const cards = html.match(/<li class="iCIMS_JobCardItem">[\s\S]*?<\/li>/gi) ?? [];
+  if (cards.length === 0) {
+    return /iCIMS_(?:MainWrapper|JobsTable|SearchResultsHeader)/.test(html) ? [] : null;
+  }
+  const jobs: AtsJob[] = [];
+  for (const card of cards) {
+    const anchor = card.match(/<a\b([^>]*class="iCIMS_Anchor"[^>]*)>/i)?.[1];
+    if (!anchor) continue;
+    const [, req, title] = anchor.match(/title="(\d+)\s*-\s*([^"]+)"/i) ?? [];
+    if (!req || !title) continue;
+    const href = anchor.match(/href="([^"]+)"/i)?.[1];
+    const loc = card.match(/Job Locations?<\/[^>]+>\s*(?:<dd[^>]*>|<span[^>]*>)?\s*([^<]{2,80})/i)?.[1];
+    jobs.push({
+      title: decodeEntities(title.trim()),
+      id: req,
+      ...(href ? { url: decodeEntities(href) } : {}),
+      ...(loc ? { location: decodeEntities(loc.trim()) } : {}),
+    });
+  }
+  return jobs;
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
 }
 
 /** Teamtailor (and several others) publish the board as an RSS feed. */
@@ -360,9 +566,24 @@ export function matchesHiringFingerprint(jobs: AtsJob[]): {
 } {
   const AI =
     /\b(ai|ml)\b|artificial intelligence|machine learning|\bllm\b|genai|generative ai|\brag\b/i;
+  // Go-to-market and people titles carry the word "AI" without building anything: cvpcorp's
+  // "Federal AI Sales Executive" fired the AI leg on 2026-09-15 beside one data engineer
+  // and reported the RS21 shape at a firm with no AI builder open. An AI seller or
+  // evangelist may be a signal of a different kind, but it is not the platform requisition
+  // this fingerprint exists to find, so it never satisfies the AI leg. Support roles are
+  // not filtered — no data-engineer title is a sales title.
+  const GTM =
+    /\bsales\b|marketing|account (?:executive|manager|director)|business development|\bbd\b|evangelist|\bgrowth\b|partnerships?|customer success|pre-?sales|recruit|talent acquisition|sourcer/i;
+  // Test and QA seats sit next to an AI platform without building it. arcfield.com matched
+  // on "Integration & Test Automation Engineer (AI Platform)" beside two data scientists
+  // (2026-09-15) — a verification role on something already built, the opposite of the
+  // requisition this fingerprint looks for. Word-bounded so "Latest" does not trip it.
+  const QA = /\btests?\b|testing|\bqa\b|quality (?:assurance|engineer)|\bsdet\b/i;
   const SUPPORT =
     /data engineer|data scientist|data architect|\betl\b|analytics engineer|systems? architect|data platform/i;
-  const aiRoles = jobs.map((j) => j.title).filter((t) => AI.test(t));
+  const aiRoles = jobs
+    .map((j) => j.title)
+    .filter((t) => AI.test(t) && !GTM.test(t) && !QA.test(t));
   const supportingRoles = jobs.map((j) => j.title).filter((t) => SUPPORT.test(t));
   return {
     matches: aiRoles.length > 0 && supportingRoles.length > 0,
