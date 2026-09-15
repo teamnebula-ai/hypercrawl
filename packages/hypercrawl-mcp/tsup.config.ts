@@ -13,7 +13,18 @@ export default defineConfig({
   target: "node18",
   bundle: true,
   // Inline everything except the native deps, which must load their own binaries.
-  external: ["playwright", "better-sqlite3"],
+  // Keep browser runtimes and the stealth plugin outside the bundle. The
+  // stealth plugin depends on lazy-cache/clone-deep, whose reassigned
+  // CommonJS require pattern is not preserved by esbuild's bundling pass.
+  // They are direct runtime dependencies so both workspace and published
+  // installs resolve the exact same modules.
+  external: [
+    "playwright",
+    "better-sqlite3",
+    "puppeteer",
+    "puppeteer-extra",
+    "puppeteer-extra-plugin-stealth",
+  ],
   banner: { js: "#!/usr/bin/env node" },
   clean: true,
   dts: false,

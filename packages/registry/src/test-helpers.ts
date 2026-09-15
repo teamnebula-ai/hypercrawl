@@ -18,6 +18,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { Client, Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
@@ -64,8 +65,19 @@ function ensureDockerHost(): void {
  * mirroring how the real-browser suites are environment-validated, not deleted.
  */
 export function hasContainerRuntime(): boolean {
-  if (process.env.DOCKER_HOST) return true;
-  return dockerSocketCandidates().some((p) => existsSync(p));
+  ensureDockerHost();
+  try {
+    execFileSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
+      env: process.env,
+      stdio: "ignore",
+      timeout: 2_000,
+    });
+    return true;
+  } catch {
+    // A stale socket, missing Docker CLI, or stopped daemon is not a usable
+    // test runtime. The Postgres suites should skip cleanly in all three cases.
+    return false;
+  }
 }
 
 /**

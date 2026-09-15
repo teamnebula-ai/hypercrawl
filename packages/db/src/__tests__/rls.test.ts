@@ -20,6 +20,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,10 +54,21 @@ if (!process.env.DOCKER_HOST) {
   }
 }
 
-// The socket probe above sets DOCKER_HOST when a runtime is reachable. Where
-// none is (e.g. the headless autoloop box), skip cleanly instead of hard-failing
-// in beforeAll — the suite still runs fully on CI/dev where Docker is present.
-const RUN = Boolean(process.env.DOCKER_HOST);
+// A socket can survive after Colima/Docker stops. Confirm the daemon itself is
+// reachable before enabling the suite; otherwise beforeAll would hard-fail
+// instead of skipping cleanly on a machine without a usable container runtime.
+const RUN = (() => {
+  try {
+    execFileSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
+      env: process.env,
+      stdio: "ignore",
+      timeout: 2_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(__dirname, "..", "..");
