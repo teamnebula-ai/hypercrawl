@@ -68,5 +68,68 @@ class TestClaudeTransport(unittest.TestCase):
         self.assertEqual(_calls()[0], {"argv": ["--probe"], "stdin_len": 0})
 
 
+class TestHealth(unittest.TestCase):
+    """GET /health is unauthenticated, so it must describe legs, not accounts."""
+
+    def setUp(self):
+        self._saved = {k: getattr(neb_llm_shim, k) for k in
+                       ("CLAUDE_BIN", "CLAUDE_TOKEN_PRIMARY", "CLAUDE_TOKEN_BACKUP",
+                        "HERMES_PY", "NEXT_URL", "TOKEN")}
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(neb_llm_shim, k, v)
+
+    def _get_health(self):
+        from http.server import ThreadingHTTPServer
+        import threading
+        import urllib.request
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), neb_llm_shim.Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/health"
+            with urllib.request.urlopen(url, timeout=10) as res:
+                return res.status, json.loads(res.read().decode())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_primary_follows_the_claude_leg_not_hermes(self):
+        neb_llm_shim.HERMES_PY = ""  # the retired Codex leg is not configured on the box
+        neb_llm_shim.CLAUDE_TOKEN_PRIMARY = "tok-a"
+        neb_llm_shim.CLAUDE_TOKEN_BACKUP = "tok-b"
+        neb_llm_shim.NEXT_URL = ""
+        status, body = self._get_health()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"status": "ok", "primary": "claude-admin",
+                                "fallback": "claude-backup", "next": "none"})
+
+    def test_missing_tokens_or_cli_report_unconfigured(self):
+        neb_llm_shim.HERMES_PY = "/usr/bin/python3"  # set, and still irrelevant
+        neb_llm_shim.CLAUDE_TOKEN_PRIMARY = ""
+        neb_llm_shim.CLAUDE_TOKEN_BACKUP = ""
+        _, body = self._get_health()
+        self.assertEqual((body["primary"], body["fallback"]), ("unconfigured", "absent"))
+
+        neb_llm_shim.CLAUDE_TOKEN_PRIMARY = "tok-a"
+        neb_llm_shim.CLAUDE_TOKEN_BACKUP = "tok-b"
+        neb_llm_shim.CLAUDE_BIN = ""
+        _, body = self._get_health()
+        self.assertEqual((body["primary"], body["fallback"]), ("unconfigured", "absent"))
+
+    def test_health_carries_no_account_identity_and_needs_no_bearer(self):
+        neb_llm_shim.TOKEN = "shim-bearer"  # auth on for POST; /health stays open
+        neb_llm_shim.CLAUDE_TOKEN_PRIMARY = "tok-a"
+        neb_llm_shim.CLAUDE_TOKEN_BACKUP = "tok-b"
+        status, body = self._get_health()
+        self.assertEqual(status, 200)
+        raw = json.dumps(body)
+        self.assertNotIn("@", raw)
+        self.assertNotIn("org", raw)
+        self.assertNotIn("tok-", raw)
+        self.assertEqual(set(body), {"status", "primary", "fallback", "next"})
+
+
 if __name__ == "__main__":
     unittest.main()

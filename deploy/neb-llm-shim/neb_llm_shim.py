@@ -30,9 +30,8 @@ SHAPE
 
     `imageB64` (optional, base64 PNG, <= ~8MB decoded) makes this a VISION call:
     the image is written to a fresh temp dir and the Claude leg reads it via the
-    CLI's Read tool, scoped to that one directory. The Hermes/Codex primary is
-    text-only, so an image request SKIPS it and goes straight to Claude — `via`
-    still reports honestly which leg served.
+    CLI's Read tool, scoped to that one directory. Both local legs are Claude, so
+    either can serve it — `via` still reports honestly which leg did.
 
     `via` is additive: HyperCrawl reads only `.text`, but without it a silent
     failover is invisible until the fallback ALSO breaks -- which is exactly how
@@ -224,6 +223,22 @@ def call_next(body: dict) -> tuple[str, str]:
     return text, str(payload.get("via") or "unknown")
 
 
+def _health_payload() -> dict:
+    """Leg status for GET /health, keyed off the config each leg really needs.
+
+    Both local legs are `claude -p` runs, so a leg is live exactly when the CLI is
+    installed and that leg has its token. HERMES_PY plays no part: the Codex leg
+    is no longer called, and keying `primary` off it reported "unconfigured"
+    while claude-admin was serving.
+    """
+    return {
+        "status": "ok",
+        "primary": "claude-admin" if CLAUDE_BIN and CLAUDE_TOKEN_PRIMARY else "unconfigured",
+        "fallback": "claude-backup" if CLAUDE_BIN and CLAUDE_TOKEN_BACKUP else "absent",
+        "next": NEXT_URL or "none",
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "neb-llm-shim/1.0"
 
@@ -254,13 +269,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") != "/health":
             self._json(404, {"error": "not found"})
             return
-        self._json(200, {
-            "status": "ok",
-            "primary": "claude-admin" if HERMES_PY else "unconfigured",
-            "primary_account": "admin (org 88ee55d4)" if CLAUDE_TOKEN_PRIMARY else "absent",
-            "fallback": "claude-backup (shawn.reddy1@gmail.com, org 3ac7ac65)" if CLAUDE_TOKEN_BACKUP else "absent",
-            "next": NEXT_URL or "none",
-        })
+        # /health is unauthenticated (monitors curl it without the bearer), so it
+        # reports structure only: which legs are configured, never whose account
+        # backs them. Each leg's status follows what do_POST actually calls.
+        self._json(200, _health_payload())
 
     def do_POST(self) -> None:  # noqa: N802
         if self.path.rstrip("/") != "/llm/generate":
@@ -358,8 +370,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not TOKEN:
         LOG.warning("NEB_LLM_SHIM_TOKEN unset — auth disabled (loopback only)")
-    LOG.info("listening on %s:%s primary=%s fallback=%s",
-             HOST, PORT, bool(HERMES_PY), bool(CLAUDE_BIN))
+    health = _health_payload()
+    LOG.info("listening on %s:%s primary=%s fallback=%s next=%s",
+             HOST, PORT, health["primary"], health["fallback"], health["next"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 
