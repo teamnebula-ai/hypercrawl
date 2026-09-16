@@ -487,8 +487,11 @@ on process input:
 ```bash
 HYPERCRAWL_BROWSER_CDP=http://127.0.0.1:9224 \
   npx tsx packages/cli/src/index.ts linkedin login \
-  --organization 141324024 --company Reddy2help
+  --organization 000000000 --company "Example Co"
 ```
+
+Replace `000000000` with the page's numeric LinkedIn organization id and `Example Co` with
+its exact page name; the command matches both before it reports success.
 
 The command reads newline-delimited username and password values from stdin only. It
 recognizes visible labeled login fields as well as LinkedIn's legacy field identifiers,
@@ -511,7 +514,7 @@ agent could attach `~/.ssh/id_ed25519` to a form on a site it chose. Paths must 
 be absolute and resolve inside `HYPERCRAWL_UPLOAD_ROOT`:
 
 ```
-HYPERCRAWL_UPLOAD_ROOT=/var/lib/reddy2help-linkedin/uploads
+HYPERCRAWL_UPLOAD_ROOT=/var/lib/example-co-linkedin/uploads
 ```
 
 Leaving it unset disables uploading, which is why shipping this arms nothing on an

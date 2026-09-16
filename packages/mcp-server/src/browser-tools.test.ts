@@ -190,7 +190,7 @@ describe("registerBrowserTools", () => {
     registerBrowserTools(s as never, store);
 
     const result = await s.call("hypercrawl_browser_open", {
-      url: "https://www.linkedin.com/company/141324024/admin/",
+      url: "https://www.linkedin.com/company/000000000/admin/",
     });
 
     expect(textOf(result as never)).toContain("page is navigating");

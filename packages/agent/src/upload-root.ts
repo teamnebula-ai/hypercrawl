@@ -11,7 +11,7 @@
  *
  * The rule is one allowlisted root, set explicitly:
  *
- *     HYPERCRAWL_UPLOAD_ROOT=/var/lib/reddy2help-linkedin/uploads
+ *     HYPERCRAWL_UPLOAD_ROOT=/var/lib/example-co-linkedin/uploads
  *
  * Unset means uploading is off. Fail-closed is deliberate — a default of "the
  * working directory" would arm the capability on every existing deployment the

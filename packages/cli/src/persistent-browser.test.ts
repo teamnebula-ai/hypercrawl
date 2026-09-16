@@ -5,13 +5,13 @@ import {
 } from "./persistent-browser.js";
 
 const BASE_ENV = {
-  HYPERCRAWL_BROWSER_PROFILE_DIR: "/var/lib/reddy2help-linkedin/profile",
+  HYPERCRAWL_BROWSER_PROFILE_DIR: "/var/lib/example-co-linkedin/profile",
 };
 
 describe("buildPersistentBrowserConfig", () => {
   it("uses loopback CDP and headful mode by default", () => {
     expect(buildPersistentBrowserConfig(BASE_ENV)).toEqual({
-      profileDir: "/var/lib/reddy2help-linkedin/profile",
+      profileDir: "/var/lib/example-co-linkedin/profile",
       cdpHost: "127.0.0.1",
       cdpPort: 9224,
       headless: false,
@@ -212,7 +212,7 @@ describe("runPersistentBrowser", () => {
     });
 
     expect(launchPersistentContext).toHaveBeenCalledWith(
-      "/var/lib/reddy2help-linkedin/profile",
+      "/var/lib/example-co-linkedin/profile",
       expect.objectContaining({
         headless: false,
         args: expect.arrayContaining([
@@ -278,7 +278,7 @@ describe("runPersistentBrowser", () => {
       password: "pw",
     });
     expect(launchPersistentContext).toHaveBeenCalledWith(
-      "/var/lib/reddy2help-linkedin/profile",
+      "/var/lib/example-co-linkedin/profile",
       expect.objectContaining({
         proxy: {
           server: "http://127.0.0.1:43123",

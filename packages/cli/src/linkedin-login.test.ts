@@ -10,7 +10,7 @@ import {
   type LinkedInPageSnapshot,
 } from "./linkedin-login.js";
 
-const ORG = "141324024";
+const ORG = "000000000";
 
 it("uses visible labeled login fields when LinkedIn omits legacy identifiers", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -34,17 +34,17 @@ it("uses visible labeled login fields when LinkedIn omits legacy identifiers", a
     await browser.close();
   }
 });
-const COMPANY = "Reddy2help";
+const COMPANY = "Example Co";
 const COMPOSER =
-  "https://www.linkedin.com/company/141324024/admin/page-posts/published/" +
+  "https://www.linkedin.com/company/000000000/admin/page-posts/published/" +
   "?share=true&shareActorType=ORGANIZATION&shareOrganizationActor=" +
-  "urn%3Ali%3Afsd_company%3A141324024";
+  "urn%3Ali%3Afsd_company%3A000000000";
 
 function readySnapshot(overrides: Partial<LinkedInPageSnapshot> = {}): LinkedInPageSnapshot {
   return {
     url: COMPOSER,
-    title: "Reddy2help: Company Page Admin | LinkedIn",
-    text: "Create post\nReddy2help Post to Anyone",
+    title: "Example Co: Company Page Admin | LinkedIn",
+    text: "Create post\nExample Co Post to Anyone",
     hasUsername: false,
     hasPassword: false,
     hasVerificationCode: false,
@@ -265,7 +265,7 @@ describe("runLinkedInLogin", () => {
     expect(result).toEqual({
       state: "ready",
       organizationId: ORG,
-      message: 'LinkedIn company composer verified for "Reddy2help".',
+      message: 'LinkedIn company composer verified for "Example Co".',
     });
   });
 
