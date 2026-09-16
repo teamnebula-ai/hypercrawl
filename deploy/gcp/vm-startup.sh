@@ -199,8 +199,13 @@ EOF
 # Liveness probe. Restart=always only covers a process that EXITS; the failure seen on
 # 2026-09-14 was the other kind — the server stayed up and stopped ANSWERING, so systemd
 # saw a healthy main PID throughout while every request timed out. Liveness has to be
-# tested from outside the process, over the interface callers actually use. Two
-# consecutive failures, so one slow moment under load is not mistaken for death.
+# tested from outside the process, over the interface callers actually use. But a long
+# crawl_site call (headful Chromium, up to the tool's 300s deadline) starves this
+# single-process server, so /health times out for the whole crawl — a BUSY server, not a
+# dead one. Two-strikes-and-restart killed every enterprise crawl at ~60s, which is exactly
+# the request tmn-email-agent's ICP verifier depends on. So: count CONSECUTIVE failing
+# probes (the timer fires every 60s) and only restart once the server has been unresponsive
+# longer than any legitimate crawl — a real hang, not one slow crawl. A single 200 clears it.
 cat > /etc/systemd/system/hypercrawl-health.service <<EOF
 [Unit]
 Description=HyperCrawl health probe — restart the service when it stops answering
@@ -208,7 +213,7 @@ After=hypercrawl.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'for i in 1 2; do if curl -fsS -m 10 -o /dev/null http://127.0.0.1:${HTTP_PORT}/health; then exit 0; fi; sleep 5; done; echo "hypercrawl /health failed twice — restarting"; systemctl restart hypercrawl.service'
+ExecStart=/bin/sh -c 'C=/run/hypercrawl-health.failcount; if curl -fsS -m 20 -o /dev/null http://127.0.0.1:${HTTP_PORT}/health; then rm -f "\$C"; exit 0; fi; n=\$(cat "\$C" 2>/dev/null || echo 0); n=\$((n+1)); printf %s "\$n" > "\$C"; if [ "\$n" -ge 8 ]; then rm -f "\$C"; echo "hypercrawl /health failed \$n consecutive probes (~8 min) — restarting"; systemctl restart hypercrawl.service; else echo "hypercrawl /health probe failed (\$n/8) — a long crawl can starve /health; not restarting yet"; fi'
 EOF
 
 cat > /etc/systemd/system/hypercrawl-health.timer <<'EOF'

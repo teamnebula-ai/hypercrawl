@@ -10,13 +10,15 @@ Type=oneshot
 # saw a perfectly healthy main PID throughout. Liveness has to be tested from outside
 # the process, over the interface callers actually use.
 #
-# Two consecutive failures, not one, so a single slow moment under load is not treated
-# as death. The probe is deliberately dumb: no jq, no parsing, just "does /health answer
-# 200 within 10s".
+# The catch: a long crawl_site call (headful Chromium, up to the tool's 300s deadline)
+# starves this single-process server, so /health times out for the whole crawl — a BUSY
+# server, not a dead one. Two-strikes-and-restart killed every enterprise crawl at ~60s,
+# the exact request tmn-email-agent's ICP verifier depends on. So count CONSECUTIVE failing
+# probes (this timer fires every 60s) and only restart once the server has been unresponsive
+# longer than any legitimate crawl could run — a real hang, not one slow crawl. A 200 clears it.
 ExecStart=/bin/sh -c '\
-  for i in 1 2; do \
-    if curl -fsS -m 10 -o /dev/null "http://127.0.0.1:${HYPERCRAWL_HTTP_PORT:-9967}/health"; then exit 0; fi; \
-    sleep 5; \
-  done; \
-  echo "hypercrawl /health failed twice — restarting"; \
-  systemctl --user restart hypercrawl.service'
+  C=/run/hypercrawl-health.failcount; \
+  if curl -fsS -m 20 -o /dev/null "http://127.0.0.1:${HYPERCRAWL_HTTP_PORT:-9967}/health"; then rm -f "$C"; exit 0; fi; \
+  n=$(cat "$C" 2>/dev/null || echo 0); n=$((n+1)); printf %s "$n" > "$C"; \
+  if [ "$n" -ge 8 ]; then rm -f "$C"; echo "hypercrawl /health failed $n consecutive probes (~8 min) — restarting"; systemctl --user restart hypercrawl.service; \
+  else echo "hypercrawl /health probe failed ($n/8) — a long crawl can starve /health; not restarting yet"; fi'
