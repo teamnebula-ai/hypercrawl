@@ -80,6 +80,8 @@ export interface PlaywrightProxy {
   server: string;
   username?: string;
   password?: string;
+  /** Chromium proxy-bypass list: hosts routed direct (see {@link DEFAULT_PROXY_BYPASS}). */
+  bypass?: string;
 }
 
 /**
@@ -118,6 +120,72 @@ export function withProxySession(
 }
 
 /**
+ * Hosts routed DIRECT, never through the configured proxy.
+ *
+ * Not a preference — a hard requirement imposed by the proxy vendor. Every lease in
+ * the IPRoyal pool answers `CONNECT <host>.gov:443` with `HTTP/1.1 403 Forbidden`
+ * (verified on all four exits, 2026-09-14), which Chromium surfaces as the opaque
+ * `net::ERR_TUNNEL_CONNECTION_FAILED`. It is vendor policy, not a dead exit, so
+ * rotating to another proxy cannot help: every member fails identically, the
+ * circuit-breaker trips the whole pool, and a caller researching federal contract
+ * data gets nothing.
+ *
+ * The VM's own egress reaches these hosts perfectly well (www.sbir.gov 200,
+ * api.usaspending.gov 200), so the fix is to not proxy them at all. `.gov` and `.mil`
+ * are public-record sources with no bot-defence reason to hide our origin IP behind a
+ * residential exit, which is why bypassing them costs nothing.
+ *
+ * Syntax is Chromium's proxy-bypass list, which Playwright passes through verbatim:
+ * a leading dot is a domain-suffix match, so `.gov` covers `sbir.gov` and
+ * `api.www.sbir.gov` alike. Override with HYPERCRAWL_PROXY_BYPASS (empty string
+ * disables bypassing entirely).
+ */
+export const DEFAULT_PROXY_BYPASS = ".gov,.mil";
+
+/** The configured bypass list, defaulting to {@link DEFAULT_PROXY_BYPASS}. */
+export function proxyBypassList(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.HYPERCRAWL_PROXY_BYPASS;
+  return raw === undefined ? DEFAULT_PROXY_BYPASS : raw;
+}
+
+/**
+ * Does `host` match one entry of a Chromium-style bypass list?
+ *
+ * Implements the subset of Chromium's syntax we actually emit: a leading-dot or
+ * `*.`-prefixed entry is a domain-suffix match (`.gov` matches `sbir.gov` AND
+ * `api.www.sbir.gov`), anything else is an exact hostname match. Case-insensitive.
+ * Exists so the non-browser paths (plain HTTP fetch, the unblocker rung) honour the
+ * same list Chromium enforces for the browser paths — one rule, two enforcers.
+ */
+export function hostMatchesBypass(host: string, list: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (!h) return false;
+  return list
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .some((entry) => {
+      const suffix = entry.startsWith("*.") ? entry.slice(1) : entry;
+      if (suffix.startsWith(".")) return h === suffix.slice(1) || h.endsWith(suffix);
+      return h === suffix;
+    });
+}
+
+/**
+ * Should this URL skip the proxy entirely? True when its host matches the configured
+ * bypass list. Unparseable input is never bypassed (fail closed onto the proxy).
+ */
+export function shouldBypassProxy(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const list = proxyBypassList(env);
+  if (!list.trim()) return false;
+  try {
+    return hostMatchesBypass(new URL(url).hostname, list);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Parse a proxy URL (`http`/`https`/`socks5`, optional `user:pass@`) into Playwright's
  * proxy shape. Residential-proxy credentials frequently contain reserved characters,
  * so userinfo is URL-decoded. Returns undefined for empty/unparseable input.
@@ -141,6 +209,15 @@ export function parseProxyUrl(
   const proxy: PlaywrightProxy = { server: `${u.protocol}//${u.host}` };
   if (u.username) proxy.username = decodeURIComponent(u.username);
   if (u.password) proxy.password = decodeURIComponent(u.password);
+  // Attach the bypass list so Chromium routes .gov/.mil DIRECT instead of asking the
+  // proxy to CONNECT to a host it answers 403 for. Done here, at the single place a
+  // proxy URL becomes a browser proxy, so every capture path (fetch, paginated fetch,
+  // the drivable agent page) inherits it — including the drivable path, which opens a
+  // browser before it knows which URL it will visit and so could not be fixed by a
+  // per-URL check. Omitted when the list is empty, to keep the object shape unchanged
+  // for callers that disable bypassing.
+  const bypass = proxyBypassList(env);
+  if (bypass.trim()) proxy.bypass = bypass;
   return withProxySession(proxy, sessionId ?? env.HYPERCRAWL_PROXY_SESSION);
 }
 
@@ -236,6 +313,66 @@ export function reportEnvProxyResult(url: string | undefined, ok: boolean): void
   if (!url || !envPool) return;
   if (ok) envPool.markSuccess(url);
   else envPool.markFailure(url);
+}
+
+/**
+ * Markers of a proxy refusing to open a tunnel at all, as opposed to a site blocking us.
+ *
+ * Chromium collapses every CONNECT failure into `net::ERR_TUNNEL_CONNECTION_FAILED`,
+ * and curl into `CONNECT tunnel failed, response 403`. Both mean the request never
+ * reached the origin: the PROXY declined it. That distinction is what makes this worth
+ * detecting separately — a site block is worth escalating against (a stealthier
+ * browser, an agent, a specialist), while a refused tunnel is refused identically for
+ * every rung, so climbing the ladder just spends the budget to collect the same error
+ * five more times. That is precisely what burned a whole acquire slot budget on
+ * sbir.gov on 2026-09-14.
+ */
+const TUNNEL_FAILURE_MARKERS = [
+  "err_tunnel_connection_failed",
+  "connect tunnel failed",
+  "err_proxy_connection_failed",
+  "err_no_supported_proxies",
+  "proxy connection failed",
+];
+
+/**
+ * Is this error the proxy refusing to tunnel, rather than the origin blocking us?
+ *
+ * Callers use it to fail LOUDLY and immediately instead of escalating: no rung can
+ * reach a host the transport itself declines, so the honest outcome is a named block
+ * ("the proxy refused this host") delivered in seconds, not a silent budget burn
+ * ending in a generic timeout.
+ */
+export function isProxyTunnelFailure(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+  if (!msg) return false;
+  return TUNNEL_FAILURE_MARKERS.some((m) => msg.includes(m));
+}
+
+/**
+ * What a refused tunnel means for the rest of an acquire ladder on `url`:
+ *
+ *  - `bypass_listed` — the host is on the bypass list, so the vendor is known to refuse it
+ *    on every exit. A rung that still tunnelled it ignored the list; no rotation can help.
+ *  - `single_exit`   — at most one exit is configured (a single `HYPERCRAWL_PROXY`, a pool
+ *    of one, or none from the env, meaning an explicit per-call proxy). Every later rung
+ *    draws the same exit and hits the same refusal.
+ *  - `rotatable`     — a pool of two or more exits. Each rung resolves its own proxy and
+ *    round-robins the pool, so one dead or blacklisted exit is exactly the failure the
+ *    next rung's draw (and the circuit breaker) can route around.
+ *
+ * Only the first two are worth stopping the ladder for.
+ */
+export type TunnelFailureScope = "bypass_listed" | "single_exit" | "rotatable";
+
+export function classifyTunnelFailure(
+  url: string,
+  env: NodeJS.ProcessEnv = process.env,
+): TunnelFailureScope {
+  if (shouldBypassProxy(url, env)) return "bypass_listed";
+  // A single HYPERCRAWL_PROXY wins over any pool in nextEnvProxy, so no rotation happens.
+  if (env.HYPERCRAWL_PROXY?.trim()) return "single_exit";
+  return envProxyPoolUrls(env).length > 1 ? "rotatable" : "single_exit";
 }
 
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */

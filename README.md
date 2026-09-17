@@ -449,6 +449,108 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+### Hosts the proxy refuses: the bypass list
+
+Residential vendors keep their own blocklists, and a refused host is **not** a failing
+exit — every exit refuses it identically, so rotation cannot help and the circuit breaker
+walks the whole pool trying.
+
+Measured against the deployed IPRoyal pool on 2026-09-14, all four exits:
+
+```
+> CONNECT www.sbir.gov:443 HTTP/1.1
+< HTTP/1.1 403 Forbidden
+* CONNECT tunnel failed, response 403
+```
+
+Chromium reports that as the opaque `net::ERR_TUNNEL_CONNECTION_FAILED`, which reads like
+a network fault and sent a real investigation looking for a broken proxy. Meanwhile the
+VM's own egress reached the same hosts perfectly well (`www.sbir.gov` 200,
+`api.usaspending.gov` 200) — the proxy was the only thing in the way.
+
+So government hosts are routed **direct**, and are never offered to the proxy at all:
+
+```bash
+HYPERCRAWL_PROXY_BYPASS=".gov,.mil"   # the default
+HYPERCRAWL_PROXY_BYPASS=""            # disable: proxy everything, including .gov
+HYPERCRAWL_PROXY_BYPASS=".gov,.mil,.example.internal"
+```
+
+Syntax is Chromium's proxy-bypass list: a leading dot is a domain-suffix match, so `.gov`
+covers `sbir.gov` and `api.www.sbir.gov` alike. It is attached to the parsed proxy
+(`proxy.bypass`, and `--proxy-bypass-list` on the Puppeteer backend), so **every** capture
+path inherits it — including the drivable agent page, which opens a browser before it
+knows which URL it will visit. A proxy is still resolved and passed, so guards that
+require one are unaffected; Chromium simply does not tunnel these hosts.
+
+Two related behaviours follow from the same list:
+
+- The residential retry rung in `escalate.ts` is **skipped** for bypassed hosts. Retrying
+  a host the vendor refuses costs ~20-30s and reports a failure against the exit, which
+  takes the proxy down for the sites that genuinely need it.
+- A refused tunnel **stops the acquire ladder immediately** with
+  `blocked: true, reason: "proxy_tunnel_blocked: …"`, but only when no later rung could
+  draw a different exit: the host is on the bypass list, or at most one exit is configured
+  (a single `HYPERCRAWL_PROXY`, a one-member pool, or an explicit per-call proxy). There,
+  climbing only re-collects the same error at rising cost, which is exactly how one
+  `sbir.gov` acquire burned a whole slot budget before timing out. With a pool of two or
+  more exits the ladder records the error and **keeps climbing**: each rung resolves its
+  own proxy and round-robins the pool, so one dead or blacklisted exit is the failure the
+  next draw and the circuit breaker route around. `classifyTunnelFailure(url)` in
+  `proxy.ts` makes that call.
+
+There is one caveat the bypass cannot fix: `api.www.sbir.gov` currently answers
+`{"message":"Forbidden"}` (`x-amzn-errortype: ForbiddenException`) to **every** caller,
+including SBIR's own documented examples and a plain residential connection. That is an
+upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
+API both serve normally.
+
+## Concurrency: the browser pool cap
+
+Captures used to call `chromium.launch()` each for themselves, with nothing bounding how
+many ran at once. Measured on `hypercrawl-vm` (e2-medium: 2 vCPU, 3.9 GB), each launch
+costs **6 OS processes and ~460 MB RSS**:
+
+| concurrent captures | processes | browser RSS | free memory after |
+|---|---|---|---|
+| 4  | 24 | ~1.7 GB | 2.17 GB |
+| 10 | 60 | ~4.6 GB | 1.65 GB |
+
+Past roughly a dozen in flight the box is out of memory, and the run fails in a
+characteristic order: individual fetches time out, then a fetch of `example.com` dies with
+`Connection closed` as Chromium is OOM-killed mid-handshake, then the server stops
+answering at all. Nothing leaks — the teardown path was always correct — the machine was
+simply asked to run more browsers than it can hold.
+
+Every capture now takes a lease from a bounded pool:
+
+```bash
+HYPERCRAWL_BROWSER_MAX_CONCURRENCY=3   # default: CPU count, clamped to [2, 6]
+HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
+HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
+```
+
+Over the cap, callers **queue** rather than launch, and fail after
+`queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
+becomes a slow, attributable error instead of an outage. Browsers are reused between
+captures and retired after `HYPERCRAWL_BROWSER_MAX_USES`, on any failed capture, or when
+one disconnects; each capture still gets its **own context**, so reuse never shares
+cookies, storage or proxy state between jobs.
+
+The cap counts leases, not live browsers — gating on the total would deadlock as soon as
+the idle set filled it — and a slot is claimed in the same synchronous turn as the
+decision to admit, so a burst of simultaneous callers cannot slip past it.
+
+Two backstops sit behind the cap in the systemd unit, for anything that bypasses it:
+`MemoryHigh=2500M` / `MemoryMax=3G` with `OOMPolicy=stop` confine a blow-up to the
+service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
+(not `on-failure`) brings the service back however it died. Because the observed outage
+left the process *running but unanswering* — a state `Restart=` cannot see — a
+`hypercrawl-health.timer` probes `GET /health` every minute and restarts the service after
+two consecutive failures. The probe unit loads the same `~/.config/hypercrawl/env` as the
+service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listens on
+(9967 when unset); a probe stuck on the default port would restart-loop a healthy server.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16

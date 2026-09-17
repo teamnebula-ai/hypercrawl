@@ -275,3 +275,36 @@ describe("fetchWithEscalation — captcha rung", () => {
     expect(r.via).toBe("residential");
   });
 });
+
+describe("escalation skips the residential rung for bypassed hosts", () => {
+  const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+
+  it("never retries a .gov host through the proxy the vendor refuses", async () => {
+    // The vendor answers CONNECT for .gov with 403, so this rung cannot succeed; trying
+    // costs ~20-30s and reports a failure that walks the breaker through the whole pool.
+    // Typed params so the mock's call tuple has an index 1 to assert on.
+    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => BLOCKED);
+    const r = await fetchWithEscalation("https://www.sbir.gov/awards", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    // Only the direct attempt ran — no call carried a proxy argument.
+    expect(fetchHtml.mock.calls.every((c) => c[1] === undefined)).toBe(true);
+    expect(r.via).not.toBe("residential");
+  });
+
+  it("still uses the residential rung for an ordinary host", async () => {
+    const fetchHtml = vi.fn(async (_u: string, proxy?: string) =>
+      proxy ? "<html><body><h1>through the proxy</h1></body></html>" : BLOCKED,
+    );
+    const r = await fetchWithEscalation("https://example.com/x", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
+});

@@ -243,6 +243,45 @@ export function serpLooksBlocked(
 }
 
 /**
+ * Pull SearXNG's own explanation of an empty result set out of its JSON.
+ *
+ * SearXNG reports upstream failures in `unresponsive_engines` — pairs of engine name
+ * and reason — and a body carrying them is NOT a working search that found nothing, it
+ * is a meta-search whose engines all refused it. Observed on hypercrawl-vm 2026-09-14:
+ *
+ *   [["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],
+ *    ["google cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]
+ *
+ * That is a precise, actionable diagnosis — every upstream engine is rate-limiting the
+ * exit IP — and the parser used to discard it, leaving the caller a generic "returned a
+ * challenge/interstitial" that pointed at the wrong thing entirely. Surfacing it is the
+ * difference between an operator fixing egress and an operator re-running the query.
+ *
+ * Returns [] for HTML bodies, malformed JSON, or a genuinely clean response.
+ */
+export function searxngUnresponsiveEngines(body: string): string[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const raw = (data as { unresponsive_engines?: unknown }).unresponsive_engines;
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (Array.isArray(item)) {
+      const [engine, reason] = item as unknown[];
+      if (typeof engine !== "string") continue;
+      out.push(typeof reason === "string" && reason ? `${engine}: ${reason}` : engine);
+    } else if (typeof item === "string") {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/**
  * Pull the host out of a `site:<host>` operator, if the query carries one.
  *
  * Exists because an engine that IGNORES the operator is indistinguishable, from
