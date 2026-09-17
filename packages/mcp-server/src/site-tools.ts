@@ -492,19 +492,32 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       let body = "";
       let hits: SerpResult[] = [];
       let blocked = false;
+      let blockError: string | undefined;
       let attempts = 0;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         attempts = attempt + 1;
         // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
         let fetchBlocked = false;
-        if (provider.json) {
-          body = await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl);
-        } else if (deps.fetchPage) {
-          const page = await deps.fetchPage(searchUrl, fetchOpts);
-          body = page.html;
-          fetchBlocked = page.blocked;
-        } else {
-          body = await deps.fetchHtml(searchUrl, fetchOpts);
+        try {
+          if (provider.json) {
+            body = await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl);
+          } else if (deps.fetchPage) {
+            const page = await deps.fetchPage(searchUrl, fetchOpts);
+            body = page.html;
+            fetchBlocked = page.blocked;
+          } else {
+            body = await deps.fetchHtml(searchUrl, fetchOpts);
+          }
+        } catch (err) {
+          // Pool exhaustion must preserve the structured blocked search contract.
+          // No exit is usable until cooldown ends, so another retry cannot help.
+          if (!(err instanceof Error) || err.message !== "No healthy proxy available; configured proxy pool is cooling down") {
+            throw err;
+          }
+          blocked = true;
+          hits = [];
+          blockError = err.message;
+          break;
         }
         hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
@@ -545,11 +558,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
                   ? {
                       blocked: true,
                       attempts,
-                      error:
+                      error: blockError ?? (
                         `${provider.id} returned a challenge/interstitial instead of results after ` +
                         `${attempts} attempt(s). Configure a rotation pool ` +
                         `(HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) ` +
-                        `or try another provider.`,
+                        `or try another provider.`),
                     }
                   : {}),
               },
