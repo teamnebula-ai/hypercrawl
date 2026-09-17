@@ -759,6 +759,15 @@ builds a server per request, registers cleanup before dispatch, and closes the s
 transport. A focused regression sends two sequential requests and proves they receive separate
 Protocol instances.
 
+**The browser session store is per process, not per request.** A server per request must not bring
+its own `hypercrawl_browser_*` session store. `createServer` used to build one on every call, and
+each store started a 60-second sweep timer and joined the shutdown set. On the HTTP transport that
+meant one more timer and one more retained store per MCP request, so memory and timers grew with
+traffic. A session opened in one request was also gone by the next, because the next request had a
+new, empty store. `createServer` now uses one store for the whole process, built on first use, unless
+the caller injects `browserSessions`. `browser-session-store-lifetime.test.ts` builds five servers
+and asserts one store and one sweep timer.
+
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
 The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID token is minted from an
