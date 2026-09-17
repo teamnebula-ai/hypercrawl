@@ -567,8 +567,17 @@ Two backstops sit behind the cap in the systemd unit, for anything that bypasses
 service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
 (not `on-failure`) brings the service back however it died. Because the observed outage
 left the process *running but unanswering* — a state `Restart=` cannot see — a
-`hypercrawl-health.timer` probes `GET /health` every minute and restarts the service after
-two consecutive failures.
+`hypercrawl-health.timer` probes `GET /health` every minute and restarts the service only when
+it is truly **hung** — distinguishing that from merely *busy*. The earlier two-strikes rule
+conflated the two: a long `crawl_site` (headful Chromium, up to the tool's 300s deadline) does
+heavy synchronous work that starves this single-process server, so `/health` times out for the
+whole crawl, and restarting on that killed every enterprise crawl at ~60s — the exact request
+`tmn-email-agent`'s ICP verifier depends on. The tell is CPU: a healthy-but-idle server would
+answer `/health` (its loop is free), so a `/health` timeout means the loop is blocked — if the
+service is burning CPU it's a busy crawl (leave it), if CPU is flat nothing is progressing (a
+hang, restart it). It restarts after two consecutive hung readings (~2 min, tracked in
+`/run/hypercrawl-health.failcount`); a single `200` clears the count. So a genuine hang recovers
+in ~2 min while no legitimate crawl is ever killed.
 
 ## Browser sessions
 
