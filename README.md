@@ -118,9 +118,13 @@ own engines:
    (`FOR UPDATE SKIP LOCKED`), so an in-process executor can split into a separate worker unit
    without code changes. This is what makes scheduled recrawl → diff → alert possible.
 3. **Ghost parity** — the full `gotghost.io` MCP surface, plus nine runtime gaps identified against
-   the recon doc. Two of them (WebRTC and WebGL spoofing) are prerequisites for the account pool
+   the recon doc. Two of them (WebRTC and WebGL spoofing) were prerequisites for the account pool
    rather than cosmetic: without them, every pooled account leaks the same host IP and burns as a
-   unit.
+   unit. Both are built. `packages/core/src/stealth.ts` (#22) strips ICE servers from every
+   `RTCPeerConnection` so STUN cannot report the host IP, and answers the WebGL vendor and
+   renderer queries itself. Since #193 those answers come from a fingerprint profile sampled per
+   browser context (see [Fingerprint rotation](#fingerprint-rotation)). Pinning one profile to
+   each pooled account is still open.
 
 Requires Postgres in production, which the current GCP deploy does not provision — see milestone 0.
 
@@ -129,15 +133,20 @@ Requires Postgres in production, which the current GCP deploy does not provision
 The spec's nine milestones cover three independent subsystems, so they split into five plans. Each
 ships working software on its own:
 
-| Plan                                                                                              | Covers                                                                                            | Status          | Blocked on                         |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------- |
-| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | —                                  |
-| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md)           | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache          | written         | nothing — DB-free                  |
-| 2 — Run primitives                                                                                | Runs, schedules, datasets, webhooks                                                               | not written     | Postgres provisioned               |
-| 3 — Identity isolation + account pool                                                             | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts`                                        | not written     | accounts + residential IPs sourced |
-| 4 — Medium/hard natives                                                                           | TikTok, X, Instagram, LinkedIn, Facebook                                                          | not written     | Plans 1 and 3                      |
+| Plan                                                                                              | Covers                                                                                            | Status          | Blocked on                               |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------- |
+| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | —                                        |
+| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md)           | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, response cache          | written         | nothing — DB-free                        |
+| 2 — Run primitives                                                                                | Runs, schedules, datasets, webhooks                                                               | not written     | Postgres provisioned                     |
+| 3 — Identity isolation + account pool                                                             | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts`                                        | **implemented** | — (per-account fingerprint pinning open) |
+| 4 — Medium/hard natives                                                                           | TikTok, X, Instagram, LinkedIn, Facebook                                                          | **implemented** | —                                        |
 
 Plans 1 and 5 are both database-free and mutually independent, so they can run in parallel.
+
+Plans 3 and 4 shipped without separate plan documents, mostly through #193. The code is the
+record: `packages/core/src/stealth.ts` and `fingerprint.ts` for identity isolation,
+`packages/platforms/src/pool.ts` and the `platform_accounts` table for the account pool, and
+`packages/platforms/src/providers/` for the natives.
 
 ### Platform providers (Plan 1, shipped)
 
