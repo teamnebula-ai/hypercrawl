@@ -48,8 +48,11 @@ import {
   createPuppeteerDriver,
   createPuppeteerDriverPage,
   createClaudeCliComputerUseTransport,
+  createClaudeCliSomTransport,
   createFailoverComputerUseTransport,
+  createFailoverSomTransport,
   createShimComputerUseTransport,
+  createShimSomTransport,
   detectFormActionViaPage,
   executeApplication as executeApplicationReal,
   isToolType,
@@ -130,6 +133,50 @@ function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeC
   }
 
   // Default: the raw Anthropic API via the loop's own SDK path, unchanged.
+  return {};
+}
+
+/**
+ * SoM-model transport selection (acquire ladder tier 4), gated by the SAME
+ * `HYPERCRAWL_VISION_PROVIDER` switch as the vision rung — the two rungs share
+ * an auth shape, so a deployment that can't reach the raw Messages API for one
+ * can't reach it for the other either. "shim": the primary shim
+ * (HERMES_LLM_URL) carries the whole remote ladder, with the local Claude CLI
+ * as the one client-side fallback. "claude-cli": local CLI only. Default: the
+ * raw API, unchanged. Both alternate legs report zero token usage.
+ */
+function somTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliSomTransport> } {
+  const provider = process.env.HYPERCRAWL_VISION_PROVIDER;
+
+  if (provider === "shim" && process.env.HERMES_LLM_URL) {
+    return {
+      transport: createFailoverSomTransport({
+        primary: createShimSomTransport({
+          url: process.env.HERMES_LLM_URL,
+          token: process.env.HERMES_LLM_TOKEN,
+        }),
+        fallback: createClaudeCliSomTransport({
+          model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+        }),
+        onFailover: (error) => {
+          console.error(
+            `[hypercrawl] SoM shim leg failed, falling back to the local Claude CLI: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        },
+      }),
+    };
+  }
+
+  if (provider === "claude-cli") {
+    return {
+      transport: createClaudeCliSomTransport({
+        model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+      }),
+    };
+  }
+
   return {};
 }
 
@@ -621,6 +668,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
+        ...somTransportFromEnv(),
       });
       return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
