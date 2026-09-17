@@ -23,9 +23,40 @@ function mapSameSite(s: Cookie["sameSite"]): "Lax" | "Strict" | "None" {
   return "Lax";
 }
 
+/**
+ * Chromium's per-cookie ceiling: name + value must fit in 4096 bytes. CDP
+ * enforces it on the whole batch, so one oversized entry is not a partial loss.
+ */
+export const MAX_COOKIE_BYTES = 4096;
+
+/** name + value measured the way the browser measures it, not in UTF-16 units. */
+export function cookieByteLength(c: Pick<Cookie, "name" | "value">): number {
+  return Buffer.byteLength(c.name ?? "", "utf8") + Buffer.byteLength(c.value ?? "", "utf8");
+}
+
+/**
+ * Split captured cookies into the ones a browser will accept and the names of
+ * the ones it will not.
+ *
+ * This exists because `Storage.setCookies` rejects the ENTIRE batch with
+ * "Invalid cookie fields" when any single cookie breaks the 4096-byte limit.
+ * A Cloudflare challenge blob routinely does, so without this a saved session
+ * looks healthy in `auth list` and then fails every crawl that loads it. Losing
+ * one transient cookie beats losing the whole login.
+ */
+export function splitOversizedCookies(cookies: Cookie[]): { kept: Cookie[]; dropped: string[] } {
+  const kept: Cookie[] = [];
+  const dropped: string[] = [];
+  for (const c of cookies) {
+    if (cookieByteLength(c) > MAX_COOKIE_BYTES) dropped.push(c.name);
+    else kept.push(c);
+  }
+  return { kept, dropped };
+}
+
 export function cookiesToStorageState(cookies: Cookie[]): StorageState {
   return {
-    cookies: cookies.map((c) => ({
+    cookies: splitOversizedCookies(cookies).kept.map((c) => ({
       name: c.name,
       value: c.value,
       domain: c.domain,
@@ -55,6 +86,8 @@ export interface AuthSaveOpts {
 export interface AuthSaveResult {
   domain: string;
   cookieCount: number;
+  /** Names of cookies left out for exceeding the 4096-byte browser limit. */
+  droppedOversized: string[];
 }
 
 /** Capture cookies for a domain from the Collector extension via the WS bridge.
@@ -94,9 +127,10 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
 export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}): Promise<AuthSaveResult> {
   const pull = opts.pullCookies ?? ((d: string) => pullViaBridge(env, d));
   const cookies = await pull(domain);
+  const { dropped } = splitOversizedCookies(cookies);
   const state = cookiesToStorageState(cookies);
   await putSession(tenantOf(env), domain, state);
-  return { domain, cookieCount: state.cookies.length };
+  return { domain, cookieCount: state.cookies.length, droppedOversized: dropped };
 }
 
 export interface AuthListEntry {
