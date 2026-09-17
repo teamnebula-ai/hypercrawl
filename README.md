@@ -34,6 +34,17 @@ never returned. `DELETE /v1/accounts` removes one by `{platform, label}`. The li
 pool on hypercrawl-vm currently holds zero accounts; these routes are how it gets
 filled.
 
+**Oversized cookies are dropped when a session is captured.** Chromium caps a
+single cookie's name plus value at 4096 bytes, and CDP's `Storage.setCookies`
+rejects the WHOLE batch with `Invalid cookie fields` if one entry breaks it —
+so a single bloated cookie silently cost you the entire session on every later
+crawl, while `hypercrawl auth list` still showed it as saved. Capture now filters
+those out and names them: `skipped 1 cookie(s) over 4096 bytes: __cf_ob`. A
+Cloudflare challenge blob is the usual offender and is not needed for auth.
+Note this only fixes the cookie shape — a `cf_clearance` cookie is bound to the
+IP and User-Agent that earned it, so a session captured on a laptop does not by
+itself get a server past Cloudflare; that is what the residential proxy is for.
+
 ## Private SearXNG is the first search engine, when configured
 
 `HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
