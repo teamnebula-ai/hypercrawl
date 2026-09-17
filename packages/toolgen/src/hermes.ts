@@ -7,6 +7,17 @@ import type { LlmClient } from "./generate.js";
  */
 export type HermesApiShape = "native" | "openai";
 
+/**
+ * Drops trailing "/" from a base URL with a loop rather than
+ * `replace(/\/+$/, "")`, which backtracks quadratically on a long run of
+ * slashes that is not at the end (CodeQL js/polynomial-redos).
+ */
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end--;
+  return url.slice(0, end);
+}
+
 export function createHermesClient(opts: {
   baseUrl: string;
   token?: string;
@@ -16,7 +27,7 @@ export function createHermesClient(opts: {
 }): LlmClient {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const shape = opts.apiShape ?? "native";
-  const root = opts.baseUrl.replace(/\/+$/, "");
+  const root = stripTrailingSlashes(opts.baseUrl);
   const url = shape === "openai" ? `${root}/v1/chat/completions` : `${root}/llm/generate`;
   return {
     async complete(prompt: string): Promise<string> {

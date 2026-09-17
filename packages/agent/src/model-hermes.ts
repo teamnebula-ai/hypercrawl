@@ -106,6 +106,18 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export type HermesApiShape = "native" | "openai";
 
 /**
+ * Drops trailing "/" from a base URL. A loop, not `replace(/\/+$/, "")`: that
+ * regex backtracks quadratically on a long run of slashes that is not at the
+ * end, and the base URL comes from config the caller controls (CodeQL
+ * js/polynomial-redos).
+ */
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end--;
+  return url.slice(0, end);
+}
+
+/**
  * Build the default HTTP transport for the given API shape, with the Bearer
  * token when one is present.
  *
@@ -136,7 +148,7 @@ function makeHttpTransport(
   timeoutMs: number,
   shape: HermesApiShape = "native",
 ): HermesTransport {
-  const root = baseUrl.replace(/\/+$/, "");
+  const root = stripTrailingSlashes(baseUrl);
   return async (body) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token) {

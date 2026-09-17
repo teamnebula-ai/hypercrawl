@@ -330,6 +330,13 @@ describe("default HTTP transport shapes", () => {
     expect(seen[0]!.url).toBe("http://h.local/llm/generate");
   });
 
+  it("strips a run of trailing slashes and keeps inner ones", async () => {
+    const seen = stubFetch(200, { text: '{"tool":"read_page","input":{}}' });
+    const m = createHermesAgentModel({ baseUrl: "http://h.local/hermes///", model: "m" });
+    await oneStep(m);
+    expect(seen[0]!.url).toBe("http://h.local/hermes/llm/generate");
+  });
+
   it("throws on a non-2xx instead of returning an empty completion", async () => {
     // The silent version made a 404 from the wrong path, a 401 from a stale
     // token and an empty completion the same event: "" and a run that stopped

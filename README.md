@@ -492,6 +492,11 @@ MCP server and silently dropped by `hypercrawl agent` — the CLI went to Anthro
 config said, and with no key that is an error on the first step. Both paths go through the seam
 now, and `--model` overrides the provider's default on either.
 
+`HERMES_LLM_URL` may end in any number of slashes; the agent and toolgen transports both strip
+them before appending the path. The strip is a loop, not `replace(/\/+$/, "")`: CodeQL flags that
+regex as polynomial-time on a config value, since a long run of slashes that is not at the end
+makes it backtrack quadratically.
+
 Toolgen (`hypercrawl generate`) goes through the same seam and the same `HERMES_LLM_API`
 switch. `generateCmd` had the identical bypass the agent did — it built an Anthropic client
 directly, so a Hermes-configured project was told to set `ANTHROPIC_API_KEY`, advice that was
