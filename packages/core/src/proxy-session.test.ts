@@ -4,6 +4,37 @@ import { parseProxyUrl, withProxySession } from "./proxy.js";
 const APIFY = "http://groups-RESIDENTIAL,country-US:secret@proxy.apify.com:8000";
 
 describe("withProxySession", () => {
+  it("keeps dedicated IP proxy credentials unchanged when a session is requested", () => {
+    const proxy = { server: "http://192.0.2.1:12323", username: "user", password: "secret" };
+    expect(withProxySession(proxy, "browser-session")).toEqual(proxy);
+  });
+
+  it("puts IPRoyal residential session and lifetime in the password", () => {
+    const proxy = { server: "http://geo.iproyal.com:12321", username: "user", password: "secret_country-us" };
+    expect(withProxySession(proxy, "abcd1234")).toEqual({
+      ...proxy, password: "secret_country-us_session-abcd1234_lifetime-10m",
+    });
+  });
+
+  it("derives stable eight-character IPRoyal IDs from arbitrary session names", () => {
+    const proxy = { server: "http://geo.iproyal.com:12321", username: "user", password: "secret_lifetime-2h" };
+    const pinned = withProxySession(proxy, "browser/session-one");
+    expect(pinned?.password).toMatch(/^secret_lifetime-2h_session-[a-zA-Z0-9]{8}$/);
+    expect(withProxySession(proxy, "browser/session-one")).toEqual(pinned);
+    expect(withProxySession(proxy, "browser/session-two")).not.toEqual(pinned);
+    expect(pinned?.username).toBe("user");
+  });
+
+  it("preserves an explicit IPRoyal session", () => {
+    const proxy = { server: "http://geo.iproyal.com:12321", username: "user", password: "secret_session-abcd1234_lifetime-1h" };
+    expect(withProxySession(proxy, "other")).toEqual(proxy);
+  });
+
+  it("does not invent IPRoyal password credentials", () => {
+    const proxy = { server: "http://geo.iproyal.com:12321", username: "user" };
+    expect(withProxySession(proxy, "abcd1234")).toEqual(proxy);
+  });
+
   // The failure this prevents, seen on LinkedIn: with a rotating exit, the
   // password POST and the 2FA callback arrive from different cities, the site
   // reads it as credential stuffing, and the login is refused. One attempt
