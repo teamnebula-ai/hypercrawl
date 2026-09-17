@@ -18,7 +18,7 @@ Per the review protocol, only **blocker** and **high** findings were fixed on th
 | CORRECTNESS + TESTS | low | packages/cli/src/index.ts | www. normalization asymmetry between save and serve silently misses sessions | deferred |
 | CORRECTNESS + TESTS | low | packages/cli/src/index.ts | Usage string implies `auth list` takes a domain | deferred |
 | SECRET-SAFETY + SILENT-FAILURE | high | packages/cli/src/secrets.ts | loadSession collapses ALL Secret Manager errors into secret_unavailable → silent unauthed-fetch fallback | **fixed** |
-| SECRET-SAFETY + SILENT-FAILURE | low | packages/cli/src/index.ts | HYPERCRAWL_AUTH_DISABLED=1 does not enforce loopback-only binding | deferred |
+| SECRET-SAFETY + SILENT-FAILURE | low | packages/cli/src/index.ts | HYPERCRAWL_AUTH_DISABLED=1 does not enforce loopback-only binding | FIXED — enforced per request in auth-gate.ts; severity was understated, the flag is live on a public-ingress Cloud Run service |
 | SECRET-SAFETY + SILENT-FAILURE | low | packages/cli/src/session.ts | authList crashes on a single corrupt session file (no per-file guard) | deferred |
 | SECRET-SAFETY + SILENT-FAILURE | low | deploy/gcp/vm-startup.sh | Production service runs un-built TS via `npx tsx` and self-updates via `git pull` | deferred |
 | SECRET-SAFETY + SILENT-FAILURE | low | packages/cli/src/secrets.ts | Cosmetic: secretId is `session__<domain>` but human-facing strings say `session/<domain>` | deferred |
@@ -77,7 +77,7 @@ None. The blocker was independently confirmed at runtime before fixing; no block
 - **[TYPE-DESIGN high]** Extract a shared `pullCookiesViaBridge(env, domain): Promise<Cookie[]>` helper; have `cookiesSyncCmd` and `authSave` both call it. Removes ~18 duplicated lines + drift risk.
 - **[CORRECTNESS low]** Normalize the domain (strip `www.`) in one shared helper used by `auth save`, `auth push`, and the serve lookup so the three sides agree. Today `auth push www.example.com` stores `session__www_example_com` while a crawl of `https://www.example.com` looks up `session__example_com`.
 - **[CORRECTNESS low]** Split the usage string: `auth save <domain> | auth list | auth push <domain>` (`list` takes no domain).
-- **[SECRET-SAFETY low]** When `HYPERCRAWL_AUTH_DISABLED=1`, refuse to bind a non-loopback host (or warn loudly). The shipped `vm-startup.sh` is safe; this is defense-in-depth.
+- **[SECRET-SAFETY low → FIXED]** When `HYPERCRAWL_AUTH_DISABLED=1`, remote peers are refused. Enforced per request in `withFirebaseAuth` rather than at bind time, so Cloud Run (which must bind `0.0.0.0`) still starts. Filed as defense-in-depth because `vm-startup.sh` never sets the flag; that reasoning missed the Cloud Run deployment, which does set it with `ingress: all`.
 - **[SECRET-SAFETY low]** `authList` should guard each `JSON.parse` per-file so one corrupt session file doesn't blank the whole listing.
 - **[SECRET-SAFETY low]** `vm-startup.sh`: build once (`tsc -b`) and run the compiled output instead of `npx tsx` on TS in prod; use `npm ci` against the lockfile; pin to a tag/sha instead of `git pull`.
 - **[SECRET-SAFETY low]** Make log/error/README naming match the real secret id (`session__<domain>`) so operators can grep Secret Manager.
