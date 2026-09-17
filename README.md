@@ -386,6 +386,24 @@ HYPERCRAWL_PROXY_TEMPLATE="http://user-US-{session}:pass@p.webshare.io:80"
 HYPERCRAWL_PROXY_POOL_SIZE=12   # default 10
 ```
 
+For IPRoyal dedicated ISP proxies, put the supplied URLs in `HYPERCRAWL_PROXIES`
+to rotate across the purchased IPs. Use one supplied URL in `HYPERCRAWL_NATIVE_PROXY`
+for a stable native-browser exit. Dedicated IP endpoints keep their credentials
+unchanged even when `HYPERCRAWL_PROXY_SESSION` is set.
+
+For IPRoyal's rotating residential gateway (`geo.iproyal.com`), session pinning adds
+`_session-<id>` to the **password**, preserving country and lifetime parameters.
+An eight-character alphanumeric session ID passes through; other names map to a
+stable eight-character hash. The default lifetime is 10 minutes unless the password
+already specifies one. Existing explicit sessions remain unchanged. See
+[IPRoyal rotation settings](https://docs.iproyal.com/proxies/residential/proxy/rotation).
+
+When all configured pool members trip their circuit breakers, the fetch fails with
+`No healthy proxy available` until an exit's cooldown expires. It does not open a
+browser context using the server's direct IP. Search returns its structured
+`blocked: true` response with the cooldown error and attempt count. With no proxy
+configured, direct requests remain available.
+
 `{session}` is substituted with 1..N. The template stays vendor-neutral — it covers
 Webshare (`user-US-7`), Bright Data (`user-session-7`), and Apify
 (`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template _missing_
@@ -942,3 +960,25 @@ export DATABASE_URL='postgresql://.../host_db'
 npm run db:migrate        # creates the schema and the tables inside it
 npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
 ```
+
+
+### Mac MCP execution on GCP
+
+`deploy/gcp/remote-stdio.py` launches the deployed CLI through the SSH alias
+`hypercrawl-gcp`. Configure that alias with the VM address, SSH identity and verified
+host key. The launcher requires noninteractive SSH and permission to run Python as
+`hypercrawl`; it never falls back to a local browser.
+
+The remote process reads the running `hypercrawl.service` environment in memory,
+requires proxy configuration and the existing `local` tenant, and keeps credentials
+on the VM. Each MCP connection gets its own stdio process and Collector bridge port;
+if a competing process claims that port before startup, initialization fails rather
+than attaching to that process. Closing stdin ends the remote process. Browser
+sessions and saved account context belong to the VM. A Mac Chrome Collector is not
+connected by this transport.
+
+The personal Codex plugin can invoke this launcher from its `scripts` directory.
+Update both the plugin source and its installed cache, then reconnect the MCP client
+or start a new task. Existing connected clients retain their original process.
+Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
+the returned address with the configured proxy exits.
