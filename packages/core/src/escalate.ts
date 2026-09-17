@@ -188,14 +188,18 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // Tier 1.5: residential proxy retry.
   const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
   if (proxy) {
-    escalated = true;
-    via = "residential";
-    if (deps.throttle) await deps.throttle.wait(url);
-    const viaResidential = await deps.fetchHtml(url, proxy);
-    if (!looksBlocked(viaResidential)) {
-      return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
+    // Through `rung` like the others: a proxy timeout or auth failure is reported
+    // and falls through to the unblocker, the tier that exists for this case,
+    // instead of throwing out of the whole ladder.
+    const viaResidential = await rung("residential", () => deps.fetchHtml(url, proxy));
+    if (viaResidential !== null) {
+      escalated = true;
+      via = "residential";
+      if (!looksBlocked(viaResidential)) {
+        return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
+      }
+      best = viaResidential;
     }
-    best = viaResidential;
   }
 
   // Tier 2: general managed unblocker — the most capable tier (defeats TLS/behavioral/

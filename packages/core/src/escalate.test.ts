@@ -266,4 +266,37 @@ describe("a rung that throws is reported, not swallowed", () => {
     expect(seen).toEqual([["unblocker", "bad api key"]]);
     expect(r.blocked).toBe(true);
   });
+
+  it("reports a throwing residential proxy and still reaches the unblocker", async () => {
+    const seen: Array<[string, string]> = [];
+    const OK = "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";
+
+    const r = await fetchWithEscalation("https://x.test/p", {
+      fetchHtml: async (_u, proxy) => {
+        if (proxy) throw new Error("proxy auth failed");
+        return BLOCKED;
+      },
+      residentialProxy: "http://proxy.test:8080",
+      unblockerFetch: async () => OK,
+      onRungError: (rung, err) => seen.push([rung, (err as Error).message]),
+      env: {},
+    });
+
+    expect(seen).toEqual([["residential", "proxy auth failed"]]);
+    expect(r).toMatchObject({ html: OK, blocked: false, via: "unblocker" });
+  });
+
+  it("keeps the direct attempt when a throwing residential proxy is the last rung", async () => {
+    const r = await fetchWithEscalation("https://x.test/p", {
+      fetchHtml: async (_u, proxy) => {
+        if (proxy) throw new Error("proxy timeout");
+        return BLOCKED;
+      },
+      residentialProxy: "http://proxy.test:8080",
+      onRungError: () => {},
+      env: {},
+    });
+
+    expect(r).toMatchObject({ html: BLOCKED, blocked: true, escalated: false, via: "direct" });
+  });
 });

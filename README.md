@@ -448,7 +448,10 @@ Two smaller guarantees:
   which leaks in a long-lived server.
 - A rung that throws is reported through `onRungError` rather than swallowed. A
   wrong solver key otherwise makes every blocked page try, fail, and fall through
-  with nothing to say the rung is dead.
+  with nothing to say the rung is dead. The residential retry follows the same
+  rule: a proxy timeout or auth failure is reported and the ladder moves on to the
+  unblocker, instead of throwing out of `fetchWithEscalation` and failing a whole
+  `hypercrawl_search` call.
 
 ### Where we stand on robots directives
 
