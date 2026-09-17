@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerSiteTools } from "./site-tools.js";
+import { buildServerDeps } from "./deps.js";
 
 const SITE: Record<string, string> = {
   "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
@@ -80,7 +81,7 @@ describe("site tools", () => {
     expect(out.count).toBe(4);
   });
 
-  it("paces robots, root sitemap, child sitemaps, and traversed pages with one throttle", async () => {
+  it("sends robots, root sitemap, child sitemaps, and traversed pages through the server throttle once each", async () => {
     const events: string[] = [];
     const docs: Record<string, string> = {
       "https://paced.test/robots.txt": "User-agent: *\nAllow: /",
@@ -91,17 +92,25 @@ describe("site tools", () => {
       "https://paced.test/": "<h1>Home</h1>",
       "https://paced.test/page": "<h1>Page</h1>",
     };
-    const server = new McpServer({ name: "t", version: "0" });
-    registerSiteTools(server, {
-      fetchHtml: async (url) => {
-        events.push(`fetch:${url}`);
-        return docs[url] ?? "";
-      },
-      crawlThrottle: {
-        wait: async (url) => {
-          events.push(`wait:${url}`);
+    // The server's fetch pipeline paces every request; the site tools do not wait
+    // again. A second wait per fetch would halve the crawl rate for nothing.
+    const deps = buildServerDeps(
+      {},
+      {
+        version: "t",
+        robotsFetch: async () => null,
+        fetchHtml: async (url) => {
+          events.push(`fetch:${url}`);
+          return docs[url] ?? "";
         },
       },
+    );
+    vi.spyOn(deps.crawlThrottle!, "wait").mockImplementation(async (url) => {
+      events.push(`wait:${url}`);
+    });
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: deps.fetchHtml,
       registry: { recordRequest: async () => undefined },
       tenantId: "t",
     });

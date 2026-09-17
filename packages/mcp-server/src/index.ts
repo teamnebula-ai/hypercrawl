@@ -192,7 +192,10 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
-  /** Shared per-host throttle for traversal metadata, pages, and escalation rungs. */
+  /**
+   * The server's per-host throttle. `fetchHtml` and `fetchPage` already wait on it for
+   * every request they send, so callers must not wait on it again.
+   */
   crawlThrottle?: { wait: (url: string) => Promise<void> };
   /**
    * Process-owned browser sessions. HTTP transport injects one shared store so
@@ -1001,7 +1004,6 @@ export function createServer(deps: ServerDeps): McpServer {
   const snapshotStore = process.env.DATABASE_URL ? new SnapshotStore() : undefined;
   registerSiteTools(server, {
     fetchHtml: deps.fetchHtml,
-    ...(deps.crawlThrottle ? { crawlThrottle: deps.crawlThrottle } : {}),
     registry: deps.registry,
     tenantId: deps.tenantId,
     runAcquire: acquireRunner,

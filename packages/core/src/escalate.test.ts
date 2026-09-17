@@ -281,9 +281,26 @@ describe("fetchWithEscalation — captcha rung", () => {
  * once before the direct fetch and the up-to-four escalation requests went out
  * back to back as fast as the network allowed.
  */
-describe("escalation is paced, not just the direct fetch", () => {
+describe("every request the ladder sends is paced", () => {
   const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
   const OK = "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";
+
+  it("waits before the direct fetch", async () => {
+    const events: string[] = [];
+    const throttle = { wait: async (u: string) => void events.push(`wait:${u}`) };
+
+    const r = await fetchWithEscalation("https://slow.test/p", {
+      throttle,
+      fetchHtml: async (u) => {
+        events.push(`fetch:${u}`);
+        return OK;
+      },
+      env: {},
+    });
+
+    expect(r.via).toBe("direct");
+    expect(events).toEqual(["wait:https://slow.test/p", "fetch:https://slow.test/p"]);
+  });
 
   it("waits before every rung it actually runs", async () => {
     const waits: string[] = [];
@@ -297,8 +314,8 @@ describe("escalation is paced, not just the direct fetch", () => {
     });
 
     expect(r.via).toBe("residential");
-    // one for the residential rung — the direct fetch is paced by the traversal
-    expect(waits).toEqual(["https://slow.test/p"]);
+    // direct, then residential
+    expect(waits).toEqual(["https://slow.test/p", "https://slow.test/p"]);
   });
 
   it("paces the unblocker rung too", async () => {
@@ -312,7 +329,7 @@ describe("escalation is paced, not just the direct fetch", () => {
       env: {},
     });
 
-    expect(waited).toBe(1);
+    expect(waited).toBe(2); // direct, then unblocker
   });
 });
 
@@ -373,7 +390,8 @@ describe("a rung that throws is reported, not swallowed", () => {
       env: {},
     });
 
-    expect(events).toEqual(["wait", "residential", "residential: proxy timeout"]);
+    // direct wait, residential wait, the failed residential request, its report
+    expect(events).toEqual(["wait", "wait", "residential", "residential: proxy timeout"]);
     expect(r).toEqual({ html: BLOCKED, blocked: true, escalated: true, via: "direct" });
   });
 

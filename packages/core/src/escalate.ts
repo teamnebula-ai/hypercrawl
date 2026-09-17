@@ -85,11 +85,11 @@ export interface EscalateDeps {
    */
   captchaFetch?: (url: string) => Promise<string | null>;
   /**
-   * Await politeness before EACH escalation rung, not just before the direct
-   * fetch. The ladder can make up to four requests to the same host, and it only
-   * runs because that host just signalled it is unhappy — so it is precisely the
-   * case pacing exists for. Without this the one host that blocked us is the one
-   * host we hit four times back to back, as fast as the network allows.
+   * Await politeness before EACH request the ladder sends: the direct fetch and every
+   * escalation rung. The ladder can make up to four requests to the same host, and it
+   * only runs past the direct fetch because that host just signalled it is unhappy,
+   * so it is the case pacing exists for. Callers pass one shared throttle and do not
+   * wait again before calling in, or each request would take two slots.
    */
   throttle?: { wait: (url: string) => Promise<void> };
 
@@ -166,6 +166,9 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // unblocker could run, so an intermittent page.goto timeout failed the whole crawl.
   let direct: string | undefined;
   let lastError: unknown;
+  // Paced like every other rung, so every request this ladder sends to a host shares
+  // one per-host schedule, including the site's own robots.txt Crawl-delay.
+  if (deps.throttle) await deps.throttle.wait(url);
   try {
     direct = await deps.fetchHtml(url, undefined);
   } catch (err) {

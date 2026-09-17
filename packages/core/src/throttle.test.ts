@@ -5,8 +5,9 @@
  * (plus optional jitter); different hosts are independent.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { HostThrottle, crawlThrottleFromEnv } from "./throttle.js";
+import { RobotsDelayCache } from "./robots-delay.js";
 
 /** A fake clock: now() reads t; sleep(ms) records the delay and advances t. */
 function fakeClock() {
@@ -161,5 +162,113 @@ describe("the per-host map does not grow without bound", () => {
     clock.advance(120_001); // past the sweep interval, but slots are 60s out
     await t.wait("https://a.test/");
     expect(t.trackedHosts).toBeGreaterThanOrEqual(1);
+  });
+});
+
+/**
+ * A site can ask for its own spacing with robots.txt `Crawl-delay`. The throttle
+ * spaces each host by the longer of that and HyperCrawl's own delay.
+ */
+describe("HostThrottle with a site delay", () => {
+  it("uses the site's delay when it is longer than ours", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({
+      minIntervalMs: 250,
+      siteDelayMs: async () => 5_000,
+      now: c.now,
+      sleep: c.sleep,
+    });
+
+    await throttle.wait("https://slow.test/a");
+    await throttle.wait("https://slow.test/b");
+
+    expect(c.slept).toEqual([5_000]);
+  });
+
+  it("uses our delay when it is longer than the site's", async () => {
+    const c = fakeClock();
+    const siteDelayMs = vi.fn(async () => 100);
+    const throttle = new HostThrottle({
+      minIntervalMs: 1_000,
+      siteDelayMs,
+      now: c.now,
+      sleep: c.sleep,
+    });
+
+    await throttle.wait("https://fast.test/a");
+    await throttle.wait("https://fast.test/b");
+
+    expect(siteDelayMs).toHaveBeenCalledWith("https://fast.test/a");
+    expect(siteDelayMs).toHaveBeenCalledTimes(2);
+    expect(c.slept).toEqual([1_000]);
+  });
+
+  it("still spaces concurrent callers for one host into separate slots", async () => {
+    // A frozen clock: every caller reserves at t=0, and sleep records when it would wake.
+    const wakeAt: number[] = [];
+    const throttle = new HostThrottle({
+      minIntervalMs: 0,
+      siteDelayMs: async () => 2_000,
+      now: () => 0,
+      sleep: async (ms) => void wakeAt.push(ms),
+    });
+
+    await Promise.all([
+      throttle.wait("https://slow.test/1"),
+      throttle.wait("https://slow.test/2"),
+      throttle.wait("https://slow.test/3"),
+    ]);
+
+    expect([...wakeAt].sort((a, b) => a - b)).toEqual([2_000, 4_000]);
+  });
+
+  it("looks robots.txt up once per host through RobotsDelayCache", async () => {
+    const c = fakeClock();
+    const fetchText = vi.fn(async () => "User-agent: *\nCrawl-delay: 3");
+    const robots = new RobotsDelayCache({ fetchText, now: c.now });
+    const throttle = new HostThrottle({
+      minIntervalMs: 250,
+      siteDelayMs: (u) => robots.delayMs(u),
+      now: c.now,
+      sleep: c.sleep,
+    });
+
+    await throttle.wait("https://site.test/a");
+    await throttle.wait("https://site.test/b");
+    await throttle.wait("https://site.test/c");
+
+    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect(c.slept).toEqual([3_000, 3_000]);
+  });
+});
+
+describe("crawlThrottleFromEnv with a site delay", () => {
+  it("keeps honoring the site's delay when HYPERCRAWL_CRAWL_DELAY_MS=0 turns ours off", async () => {
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_DELAY_MS: "0" },
+      { now: c.now, sleep: c.sleep },
+      250,
+      async () => 1_500,
+    );
+
+    expect(throttle).toBeDefined();
+    await throttle!.wait("https://site.test/a");
+    await throttle!.wait("https://site.test/b");
+    expect(c.slept).toEqual([1_500]);
+  });
+
+  it("paces at ours when the site asks for nothing", async () => {
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_JITTER_MS: "0" },
+      { now: c.now, sleep: c.sleep },
+      250,
+      async () => 0,
+    );
+
+    await throttle!.wait("https://site.test/a");
+    await throttle!.wait("https://site.test/b");
+    expect(c.slept).toEqual([250]);
   });
 });

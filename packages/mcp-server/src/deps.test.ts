@@ -19,10 +19,67 @@ describe("buildServerDeps", () => {
     expect(buildServerDeps({}, { version: "test" }).crawlThrottle).toBeDefined();
   });
 
-  it("lets a deployment turn pacing off explicitly", () => {
-    expect(
-      buildServerDeps({ HYPERCRAWL_CRAWL_DELAY_MS: "0" }, { version: "test" }).crawlThrottle,
-    ).toBeUndefined();
+  it("keeps a site's robots.txt Crawl-delay when a deployment turns its own delay off", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetched: string[] = [];
+      const robotsFetch = vi.fn(async () => "User-agent: *\nCrawl-delay: 2");
+      const deps = buildServerDeps(
+        { HYPERCRAWL_CRAWL_DELAY_MS: "0" },
+        {
+          version: "test",
+          robotsFetch,
+          fetchHtml: async (url) => {
+            fetched.push(url);
+            return "<h1>ok</h1>";
+          },
+        },
+      );
+
+      await deps.fetchHtml("https://polite.test/a");
+      const second = deps.fetchHtml("https://polite.test/b");
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fetched).toEqual(["https://polite.test/a"]);
+      await vi.advanceTimersByTimeAsync(1);
+      await second;
+
+      expect(fetched).toEqual(["https://polite.test/a", "https://polite.test/b"]);
+      expect(robotsFetch).toHaveBeenCalledTimes(1);
+      expect(robotsFetch).toHaveBeenCalledWith("https://polite.test/robots.txt");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("spaces the direct fetch and an escalation rung by the site's Crawl-delay", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: Array<string | undefined> = [];
+      const renderHtml = vi.fn(async (_url: string, opts?: { proxy?: string }) => {
+        calls.push(opts?.proxy);
+        return opts?.proxy
+          ? "<html><h1>a real page with enough words to not look like a stub at all</h1></html>"
+          : "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+      });
+      const deps = buildServerDeps(
+        { HYPERCRAWL_CRAWL_DELAY_MS: "0", HYPERCRAWL_RESIDENTIAL_PROXY: "http://proxy.example:8080" },
+        {
+          version: "test",
+          renderHtml: renderHtml as never,
+          robotsFetch: async () => "User-agent: hypercrawl\nCrawl-delay: 3",
+        },
+      );
+
+      const page = deps.fetchPage!("https://polite.test/p", {});
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(calls).toEqual([undefined]);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect((await page).via).toBe("residential");
+      expect(calls).toEqual([undefined, "http://proxy.example:8080"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a session-aware renderer inside the recovery pipeline", async () => {
@@ -30,7 +87,7 @@ describe("buildServerDeps", () => {
       .mockRejectedValueOnce(Object.assign(new Error("navigation timeout"), { name: "TimeoutError" }))
       .mockResolvedValueOnce("<html><h1>Company</h1></html>");
     const deps = buildServerDeps({ HYPERCRAWL_RESIDENTIAL_PROXY: "http://proxy.example:8080" }, {
-      version: "1", renderHtml,
+      version: "1", renderHtml, robotsFetch: async () => null,
     });
     const result = await deps.fetchPage!("https://example.com", { backend: "puppeteer", headless: true });
     expect(result).toEqual({ html: "<html><h1>Company</h1></html>", blocked: false, via: "residential" });
@@ -70,19 +127,25 @@ describe("buildServerDeps", () => {
     expect(typeof deps.generate).toBe("function");
   });
 
-  it("honors injected overrides (registry / tenantId / fetchHtml / generate / getCookies / runAgent)", () => {
+  it("honors injected overrides (registry / tenantId / fetchHtml / generate / getCookies / runAgent)", async () => {
     const registry = new Registry();
     const fetchHtml = async () => "<html></html>";
     const generate = async () => ({}) as never;
     const getCookies = async () => [];
     const runAgent = async () => ({}) as never;
+    const fetchHtmlSpy = vi.fn(fetchHtml);
     const deps = buildServerDeps(
       {},
-      { version: "9.9.9", registry, tenantId: "injected", fetchHtml, generate, getCookies, runAgent },
+      {
+        version: "9.9.9", registry, tenantId: "injected", fetchHtml: fetchHtmlSpy, generate, getCookies, runAgent,
+        robotsFetch: async () => null,
+      },
     );
     expect(deps.registry).toBe(registry);
     expect(deps.tenantId).toBe("injected");
-    expect(deps.fetchHtml).toBe(fetchHtml);
+    // Wrapped only to wait on the throttle; the injected fetch still answers.
+    await expect(deps.fetchHtml("https://x.test/", { headless: true })).resolves.toBe("<html></html>");
+    expect(fetchHtmlSpy).toHaveBeenCalledWith("https://x.test/", { headless: true });
     expect(deps.generate).toBe(generate);
     expect(deps.getCookies).toBe(getCookies);
     expect(deps.runAgent).toBe(runAgent);

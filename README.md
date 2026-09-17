@@ -401,41 +401,6 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
-## Crawl politeness
-
-A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
-concurrency cap and a page budget — no delay between requests to the same host. A per-host
-throttle now spaces same-host requests, so a crawl never hammers one target regardless of wave
-concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
-the cadence from looking mechanical.
-
-Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
-would slow every caller, including the async run executor). Turn it on in the deployment:
-
-```bash
-HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (server default 250; 0 = off)
-HYPERCRAWL_CRAWL_JITTER_MS=63    # extra random spacing; defaults to a quarter of the delay
-```
-
-The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
-injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
-ignores that field.
-
-## CAPTCHA as an escalation rung
-
-The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
-has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
-carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
-`detectCaptcha`), the page is re-fetched with solving enabled on the *current* IP before any
-residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
-is both cheaper and more likely to work.
-
-The rung is gated on a solver being configured — set `HYPERCRAWL_CAPTCHA_API_KEY` (CapSolver). With
-no key the rung stays absent and the waterfall is unchanged, so the paid solver never fires by
-accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
-Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
-automatic step in the fetch path.
-
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
@@ -537,35 +502,42 @@ auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
 
-### Politeness covers the escalation ladder, not just the crawl
+### Politeness covers every request the fetch pipeline sends
 
-`HYPERCRAWL_CRAWL_DELAY_MS` paces requests per host. It applies to the traversal
-**and** to every rung of the block-escalation ladder — captcha solve, residential
-retry, unblocker, specialist. That matters more than the traversal case: the
-ladder only runs because a host just signalled it is unhappy, so without it the
-one host that blocked us is the one host we hit four times back to back.
+HyperCrawl paces requests per host. The server builds one `HostThrottle`, and every
+request its fetch pipeline sends waits on it: the direct fetch and each escalation
+rung (specialist, captcha, residential, unblocker). That covers every tool that
+fetches through `deps.fetchHtml` or `deps.fetchPage`: the site crawl with its
+robots.txt and sitemap requests, single-page crawl and extract, analyze, the page
+fetches inside acquire, search with an HTML engine, and the REST routes. The browser
+session tools and the agent drive a page directly and do not wait. The site tools do
+not wait again before calling in, so each request takes one slot.
+The escalation ladder matters most: it only runs past the direct fetch because a
+host just signalled it is unhappy.
 
-The server builds one throttle from its injected environment and shares it across
-robots.txt, the root sitemap, child sitemaps, traversed pages, and escalation
-rungs. Separate instances would each see an empty host map and would not enforce
-spacing across request paths.
+**Each host is spaced by the longer of two delays.** One is HyperCrawl's own delay.
+The other is the site's robots.txt `Crawl-delay` for the `hypercrawl` user agent, or
+for `*` when no group names `hypercrawl`. `RobotsDelayCache`
+(`packages/core/src/robots-delay.ts`) fetches `/robots.txt` with a plain HTTP GET once
+per origin and reuses the answer for an hour. The GET uses the same exit as a page
+fetch (`HYPERCRAWL_PROXY` or the next pool member) and goes direct only when no proxy
+is configured. A missing, unreachable, non-2xx, or
+malformed robots.txt means no site delay. A `Crawl-delay` above 60 seconds is paced
+at 60 seconds, and the server logs that the cap applied. The specialist rung runs,
+and takes a slot, only for a domain a platform provider handles.
 
 **The server paces by default.** `buildServerDeps` passes
 `DEFAULT_CRAWL_DELAY_MS` (250ms), so a deployment that sets nothing is still
-polite. Leaving it opt-in would have meant the problem this exists to fix — the
-crawler can hammer one host — stayed true everywhere until someone remembered an
-env var, which makes it a capability rather than a fix. `HYPERCRAWL_CRAWL_DELAY_MS=0`
-turns it off explicitly.
+polite. `HYPERCRAWL_CRAWL_DELAY_MS=0` turns off HyperCrawl's own delay. The site's
+`Crawl-delay` still applies.
 
-The **library** is unchanged: `crawlThrottleFromEnv` defaults to no delay, so
-constructing one by hand never injects surprise latency and the async executor is
-unaffected. Only the long-lived server, the thing that actually crawls other
-people's sites, opts itself in.
+The **library** is unchanged: `crawlThrottleFromEnv` defaults to no delay and no
+site lookup, so constructing one by hand never injects surprise latency and the
+async executor is unaffected.
 
-`HYPERCRAWL_CRAWL_JITTER_MS` defaults to a **quarter** of the delay, so spacing
-lands in `[delay, 1.25*delay)` and the configured number is recognisable in the
-result: 2000 averages 2250. It used to default to the delay itself, which made
-2000 average 3000. Set it to `0` for exact spacing.
+`HYPERCRAWL_CRAWL_JITTER_MS` defaults to a **quarter** of HyperCrawl's delay, so
+spacing lands in `[delay, 1.25*delay)`: 2000 averages 2250. Set it to `0` for exact
+spacing.
 
 Two smaller guarantees:
 
@@ -579,24 +551,12 @@ Two smaller guarantees:
   before the ladder moves on to the unblocker. When no tier returns HTML, the
   ladder still throws the most recent transport error.
 
-### Where we stand on robots directives
+### Crawler policy
 
-Worth stating rather than leaving to drift, because this PR and the fingerprint
-rotation one together ship deliberate anti-detection: solving visible challenges
-and varying the browser identity per context. That is a normal product category
-and the competitors do the same, so the position is not that we avoid it.
-
-The position is about naming. What the delay above provides is **rate limiting
-we chose**, not compliance with anything a host asked for. Calling that
-"politeness" is a stretch while the crawler reads `robots.txt` for URL discovery
-and ignores its `Crawl-delay`, which is the one directive that says what the
-delay should be. The honest version reads the host's own value and takes the
-larger of the two.
-
-Not in this PR. It is a real follow-up, not an intention: `robots.txt` is already
-fetched and parsed on the sitemap path in `site-tools.ts`, so the work is
-threading a per-host `Crawl-delay` into the same `HostThrottle` this already
-builds.
+[`docs/crawler-policy.md`](docs/crawler-policy.md) states what HyperCrawl does about
+pacing, robots.txt, CAPTCHA solving, and fingerprint rotation, and lists the open
+questions. It describes the code as it runs, including where robots.txt is not
+honored.
 
 ## Fingerprint rotation
 
@@ -878,23 +838,21 @@ returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth pa
 
 ## Crawl politeness
 
-A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
-concurrency cap and a page budget — no delay between requests to the same host. A per-host
-throttle now spaces same-host requests, so a crawl never hammers one target regardless of wave
-concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
-the cadence from looking mechanical.
-
-Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
-would slow every caller, including the async run executor). Turn it on in the deployment:
+A per-host throttle spaces same-host requests, so a crawl never hammers one target
+regardless of wave concurrency: concurrent requests for a host queue into separate
+time slots, and jitter keeps the cadence from looking mechanical. Each host is spaced
+by the longer of HyperCrawl's delay and the site's robots.txt `Crawl-delay`, capped at
+60 seconds.
 
 ```bash
-HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (server default 250; 0 = off)
+HYPERCRAWL_CRAWL_DELAY_MS=250    # HyperCrawl's min ms between requests to a host (server default 250; 0 = off)
 HYPERCRAWL_CRAWL_JITTER_MS=63    # extra random spacing; defaults to a quarter of the delay
 ```
 
-The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
-injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
-ignores that field.
+The primitives are `HostThrottle` in `packages/core/src/throttle.ts` (per-host,
+concurrency-safe, injectable clock) and `RobotsDelayCache` in
+`packages/core/src/robots-delay.ts`. See "Politeness covers every request the fetch
+pipeline sends" and [`docs/crawler-policy.md`](docs/crawler-policy.md).
 
 ## CAPTCHA as an escalation rung
 
