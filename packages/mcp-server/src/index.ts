@@ -194,6 +194,11 @@ function pathOfApi(url: string): string {
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   /**
+   * Process-owned browser sessions. HTTP transport injects one shared store so
+   * its request-scoped MCP servers can drive the same live pages.
+   */
+  browserSessions?: BrowserSessionStore;
+  /**
    * Path-B capture seams: HyperCrawl's own hardened browser through a
    * residential proxy. Built by the dep builders and previously kept local to
    * them, which meant only the acquire ladder could reach a walled platform.
@@ -773,6 +778,39 @@ function registerForShutdown(store: BrowserSessionStore): void {
   });
 }
 
+/**
+ * Build one process-owned browser session store, including idle sweeping and
+ * shutdown cleanup. HTTP callers create this once and inject it into each
+ * request-scoped MCP server; stdio callers let createServer build its store.
+ */
+export function createBrowserSessionStore(
+  env: NodeJS.ProcessEnv = process.env,
+): BrowserSessionStore {
+  const store = new BrowserSessionStore({
+    open: openBrowserSession,
+    maxSessions: Number(env.HYPERCRAWL_MAX_SESSIONS ?? 4),
+  });
+  const sweepTimer = setInterval(() => {
+    void store.sweep();
+  }, 60_000);
+  sweepTimer.unref();
+  registerForShutdown(store);
+  return store;
+}
+
+/**
+ * The store createServer uses when the caller injects none, built on first use
+ * and then shared. The HTTP transport builds a server per request, so a store
+ * per createServer call added a sweep timer on every request, kept every store
+ * alive in `shutdownStores`, and dropped each session when its request ended.
+ */
+let processBrowserSessions: BrowserSessionStore | undefined;
+
+function processBrowserSessionStore(): BrowserSessionStore {
+  processBrowserSessions ??= createBrowserSessionStore(process.env);
+  return processBrowserSessions;
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
@@ -791,10 +829,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
-  const browserSessions = new BrowserSessionStore({
-    open: openBrowserSession,
-    maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
-  });
+  const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions);
 
   const AUTH_UNWIRED =
@@ -941,12 +976,6 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   });
 
-  const sweepTimer = setInterval(() => {
-    void browserSessions.sweep();
-  }, 60_000);
-  // unref so the sweep timer never keeps the process alive on its own.
-  sweepTimer.unref();
-  registerForShutdown(browserSessions);
   // Retain acquisition records so metrics/events/speed can report on them. The
   // ring is fed by tapping the metric emission the acquire runner already does,
   // so there is exactly one place records are produced.
