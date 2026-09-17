@@ -409,8 +409,9 @@ throttle now spaces same-host requests, so a crawl never hammers one target rega
 concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
 the cadence from looking mechanical.
 
-Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
-would slow every caller, including the async run executor). Turn it on in the deployment:
+The **server** paces by default (250ms). The core **library** is opt-in — it never
+injects per-request latency unless the caller asks, so the async executor is unaffected.
+Override in the deployment:
 
 ```bash
 HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (server default 250; 0 = off)
@@ -884,8 +885,9 @@ throttle now spaces same-host requests, so a crawl never hammers one target rega
 concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
 the cadence from looking mechanical.
 
-Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
-would slow every caller, including the async run executor). Turn it on in the deployment:
+The **server** paces by default (250ms). The core **library** is opt-in — it never
+injects per-request latency unless the caller asks, so the async executor is unaffected.
+Override in the deployment:
 
 ```bash
 HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (server default 250; 0 = off)
