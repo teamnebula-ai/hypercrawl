@@ -2,10 +2,10 @@
  * Block-triggered residential escalation.
  *
  * Most front ends load fine from a direct (datacenter) IP, so routing everything
- * through pay-per-GB residential is wasteful. Instead: fetch direct first, detect a
- * block, and ONLY THEN retry once through a residential proxy. This keeps residential
- * bandwidth spent on the hard tail (IP-reputation blocks) while the common case stays
- * free and fast.
+ * through pay-per-GB residential is wasteful. Instead: fetch direct first, then retry
+ * once through a residential proxy when the response is blocked or the direct browser
+ * navigation fails. This keeps residential bandwidth spent on the hard tail while the
+ * common case stays free and fast.
  *
  * The residential proxy is just an HTTP-proxy URL (vendor-agnostic) — e.g. Apify
  * residential `http://groups-RESIDENTIAL,country-US:<pw>@proxy.apify.com:8000`, set via
@@ -133,8 +133,8 @@ export interface EscalateResult {
  *   Tier 3 (specialist) — if a per-domain specialist handles this URL, use it
  *     directly and skip the browser (those domains wall every self-hosted crawl).
  *   Tier 1 (direct)      — datacenter-IP fetch; the common, free, fast case.
- *   Tier 1.5 (residential) — on a block, retry ONCE through a residential proxy
- *     (defeats IP-reputation blocks).
+ *   Tier 1.5 (residential) — on a block or direct navigation failure, retry ONCE
+ *     through a residential proxy (defeats IP-reputation blocks and bad routes).
  *   Tier 2 (unblocker)   — still blocked: try the general managed unblocker
  *     (defeats TLS/behavioral/JS-challenge fortresses).
  *
@@ -161,11 +161,22 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     }
   }
 
-  // Tier 1: direct.
-  const direct = await deps.fetchHtml(url, undefined);
-  if (!looksBlocked(direct)) return { html: direct, escalated: false, blocked: false, via: "direct" };
+  // Tier 1: direct. A browser navigation failure is itself a reason to try the next
+  // configured transport. Previously this exception escaped before residential or the
+  // unblocker could run, so an intermittent page.goto timeout failed the whole crawl.
+  let direct: string | undefined;
+  let lastError: unknown;
+  try {
+    direct = await deps.fetchHtml(url, undefined);
+  } catch (err) {
+    lastError = err;
+  }
+  if (direct !== undefined && !looksBlocked(direct)) {
+    return { html: direct, escalated: false, blocked: false, via: "direct" };
+  }
 
-  let best = direct;
+  let best = direct ?? "";
+  let hasResult = direct !== undefined;
   let escalated = false;
   let via: EscalateVia = "direct";
 
@@ -173,7 +184,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // so when the block IS a solvable captcha, try solving it on the current IP before
   // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
   // fires on a plain IP-reputation or JS-challenge block.
-  if (deps.captchaFetch && detectCaptcha(direct)) {
+  if (direct !== undefined && deps.captchaFetch && detectCaptcha(direct)) {
     const viaCaptcha = await rung("captcha", () => deps.captchaFetch!(url));
     if (viaCaptcha) {
       escalated = true;
@@ -188,12 +199,21 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // Tier 1.5: residential proxy retry.
   const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
   if (proxy) {
-    // Through `rung` like the others: a proxy timeout or auth failure is reported
-    // and falls through to the unblocker, the tier that exists for this case,
-    // instead of throwing out of the whole ladder.
-    const viaResidential = await rung("residential", () => deps.fetchHtml(url, proxy));
+    escalated = true;
+    // Through `rung` like the others, so the retry is paced and a proxy timeout or
+    // auth failure is reported before the ladder falls through to the unblocker.
+    // The error is also kept as `lastError`, so a run where no tier returns HTML
+    // still throws the most recent transport failure.
+    const viaResidential = await rung("residential", async () => {
+      try {
+        return await deps.fetchHtml(url, proxy);
+      } catch (err) {
+        lastError = err;
+        throw err;
+      }
+    });
     if (viaResidential !== null) {
-      escalated = true;
+      hasResult = true;
       via = "residential";
       if (!looksBlocked(viaResidential)) {
         return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
@@ -214,11 +234,19 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     if (viaUnblocker) {
       escalated = true;
       via = "unblocker";
+      hasResult = true;
       if (!looksBlocked(viaUnblocker)) {
         return { html: viaUnblocker, escalated: true, blocked: false, via: "unblocker" };
       }
       best = viaUnblocker;
     }
+  }
+
+  // Preserve the old failure contract when every configured transport failed to
+  // return HTML. Callers still receive the underlying navigation/network exception.
+  if (!hasResult) {
+    if (lastError !== undefined) throw lastError;
+    throw new Error("all configured fetch tiers failed");
   }
 
   // Exhausted every configured tier — return the best (still-blocked) attempt.
