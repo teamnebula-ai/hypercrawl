@@ -9,7 +9,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authList, authSave } from "./session.js";
+import { authList, authSave, MAX_COOKIE_BYTES } from "./session.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
@@ -139,6 +139,14 @@ async function main(): Promise<void> {
           : await authSave(process.env, domain);
         const via = fromBrowser ? ` from ${fromBrowser}` : "";
         console.log(`Saved session for ${result.domain}${via}: ${result.cookieCount} cookies (encrypted, per-tenant)`);
+        if (result.droppedOversized.length > 0) {
+          // Loud on purpose: the session still works, but the operator should know
+          // which cookies are not in it before debugging a site that half-loads.
+          console.log(
+            `  skipped ${result.droppedOversized.length} cookie(s) over ${MAX_COOKIE_BYTES} bytes: ` +
+              `${result.droppedOversized.join(", ")}`,
+          );
+        }
         return;
       }
       if (sub === "list") {
