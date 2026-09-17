@@ -15,12 +15,24 @@
  *    spread across IPs while each page load stays on ONE IP (a plain rotating
  *    endpoint hops IPs per connection, which the platform rejects).
  *
- * Gated on a proxy being configured (`HYPERCRAWL_NATIVE_PROXY`, else
- * `HYPERCRAWL_PROXY`): with none, returns undefined so a native provider falls
- * back to its bridge/signed path rather than launching a doomed datacenter browser.
+ * Gated on a proxy being configured. Resolution order is
+ * `HYPERCRAWL_NATIVE_PROXY` (explicit native override), then `HYPERCRAWL_PROXY`
+ * (single), then the shared rotation pool `HYPERCRAWL_PROXIES` /
+ * `HYPERCRAWL_PROXY_TEMPLATE`. With none, returns undefined so a native provider
+ * falls back to its bridge/signed path rather than launching a doomed datacenter
+ * browser.
+ *
+ * The pool fallback exists because the split cost a production outage. A host
+ * configured the documented way, with only `HYPERCRAWL_PROXIES`, built all three
+ * seams as `undefined`. The account-aware wrappers still presented as functions,
+ * so nothing looked unwired; they just answered empty in a few milliseconds,
+ * without ever launching a browser, and `/v1/instagram/discover` reported
+ * "instagram profile unavailable" as though Instagram had refused us. Two
+ * deployments then drifted into opposite halves of the same config: one had the
+ * pool and no native proxy, the other a native proxy and no pool.
  */
 
-import { withDrivablePage } from "@hypercrawl/core";
+import { withDrivablePage, nextEnvProxy } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
@@ -36,13 +48,52 @@ export function withSession(proxy: string, rng: () => number = Math.random): str
   return proxy.split("{session}").join(id);
 }
 
+/**
+ * The proxy this capture should use, or undefined when none is configured.
+ *
+ * Resolved per capture, not once at build time: the rotation pool hands out a
+ * different member each call, which is exactly the stickiness these seams want
+ * (one IP for the whole page load, successive captures spread across IPs).
+ */
+export function resolveNativeProxy(env: Env): string | undefined {
+  const explicit = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
+  if (explicit) return explicit;
+  return nextEnvProxy(env as NodeJS.ProcessEnv);
+}
+
+/** True when any proxy source is configured, so the seams are worth building. */
+export function nativeProxyConfigured(env: Env): boolean {
+  return resolveNativeProxy(env) !== undefined;
+}
+
+let warnedNoProxy = false;
+
+/**
+ * Say so, once, when native capture is disabled. Silence here reads as "the
+ * platform blocked us" downstream, which sends the next person hunting proxies
+ * and anti-bot behaviour instead of an unset variable.
+ */
+function warnNativeCaptureDisabled(): void {
+  if (warnedNoProxy) return;
+  warnedNoProxy = true;
+  console.error(
+    "native browser capture disabled: no proxy configured. Set " +
+      "HYPERCRAWL_NATIVE_PROXY, HYPERCRAWL_PROXY, or HYPERCRAWL_PROXIES. " +
+      "Platform providers that need their own browser (Instagram, TikTok, X, " +
+      "Facebook) will report their target as unavailable until one is set.",
+  );
+}
+
 export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
 
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
-  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  if (!base) return undefined;
+  if (!nativeProxyConfigured(env)) {
+    warnNativeCaptureDisabled();
+    return undefined;
+  }
   return async (navigateUrl, matchUrlSubstring) => {
-    const proxy = withSession(base);
+    const base = resolveNativeProxy(env);
+    const proxy = base ? withSession(base) : undefined;
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureJsonAfterNavigate(
@@ -79,10 +130,13 @@ export type BrowserCaptureAll = (
  * residential IP, and proxy gating; undefined when no proxy is configured.
  */
 export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
-  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  if (!base) return undefined;
+  if (!nativeProxyConfigured(env)) {
+    warnNativeCaptureDisabled();
+    return undefined;
+  }
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
-    const proxy = withSession(base);
+    const base = resolveNativeProxy(env);
+    const proxy = base ? withSession(base) : undefined;
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureAllJsonAfterNavigate(
@@ -117,10 +171,13 @@ export type BrowserRenderHtml = (navigateUrl: string) => Promise<string | null>;
  * parses. Same proxy gating as buildBrowserCapture; undefined when no proxy is set.
  */
 export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined {
-  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  if (!base) return undefined;
+  if (!nativeProxyConfigured(env)) {
+    warnNativeCaptureDisabled();
+    return undefined;
+  }
   return async (navigateUrl) => {
-    const proxy = withSession(base);
+    const base = resolveNativeProxy(env);
+    const proxy = base ? withSession(base) : undefined;
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       const p = page as unknown as {

@@ -81,13 +81,35 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 **Native social (Path B, no-KYC).** Bright Data KYC-gates social platforms, so TikTok, Instagram, and
 X are served by HyperCrawl's OWN puppeteer-extra-stealth browser through a commodity **sticky
-residential proxy** (`HYPERCRAWL_NATIVE_PROXY`): the platform's own JS establishes the session and
+residential proxy**: the platform's own JS establishes the session and
 signs its requests, so no signer is reverse-engineered — we capture what the page fetches or embeds.
 Two seams carry this: `ctx.browserCapture(url, marker)` returns the JSON body of the first matching
 XHR (TikTok `item_list`, IG `web_profile_info`, X `UserTweets`), and `ctx.browserRenderHtml(url)`
 returns the fully-rendered document so a provider can parse data EMBEDDED in a
 `<script type="application/json">` blob — Instagram's robust primary path, since IG ships the profile
 + first page of media inline even when the graphql XHR is IP-gated.
+
+**Which proxy arms the native seams.** Resolution order is `HYPERCRAWL_NATIVE_PROXY` (explicit
+native override), then `HYPERCRAWL_PROXY` (single), then the shared rotation pool
+`HYPERCRAWL_PROXIES` / `HYPERCRAWL_PROXY_TEMPLATE`. The pool is resolved **per capture**, which is
+exactly the stickiness these seams need: one IP for a whole page load, successive captures spread
+across IPs. With none of them set, the builders return `undefined` and log once saying native
+capture is disabled.
+
+That pool fallback and that log exist because the split cost an outage on 2026-08-26. A host
+configured the documented general way, with only `HYPERCRAWL_PROXIES`, built all three seams as
+`undefined`. Nothing looked unwired — with a `DATABASE_URL` present the account-aware wrappers still
+present as functions — but they answered empty in 5–50ms without ever launching a browser, and
+`/v1/instagram/discover` reported `instagram profile unavailable`, which reads as "Instagram refused
+us" rather than "no browser was attempted". Two deployments had meanwhile drifted into opposite
+halves of the same configuration: the SRC box had the pool and no native proxy, the GCP VM a native
+proxy and no pool.
+
+**On Ubuntu 23.10+ set `HYPERCRAWL_BROWSER_NOSANDBOX=1`.** Those releases restrict unprivileged user
+namespaces through AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`), and Puppeteer's
+bundled Chromium then dies at launch with `No usable sandbox!`. Playwright is unaffected, so the
+general crawl waterfall keeps working while every native capture fails — the same misleading shape as
+above. Debian 12 does not carry the restriction and needs nothing.
 
 **Instagram web schema, verified live 2026-08-25.** A logged-out profile render no longer ships
 `edge_followed_by`, `web_profile_info`, or `window._sharedData`. The current page embeds the user

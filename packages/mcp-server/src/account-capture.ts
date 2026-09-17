@@ -24,7 +24,13 @@ import {
   type AccountSessionDeps,
   type SessionOutcome,
 } from "./account-session.js";
-import { withSession, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
+import {
+  resolveNativeProxy,
+  withSession,
+  type BrowserCapture,
+  type BrowserCaptureAll,
+  type BrowserRenderHtml,
+} from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -71,9 +77,9 @@ function tenantOf(opts: AccountCaptureOpts): string {
   return typeof opts.tenantId === "function" ? opts.tenantId() : opts.tenantId;
 }
 
-/** Proxy for a capture: the account's sticky exit, else the configured native proxy. */
+/** Proxy for a capture: the account's sticky exit, else the configured native proxy/pool. */
 function proxyFor(session: { proxyUrl?: string }, env: Env): string | undefined {
-  const base = session.proxyUrl ?? env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
+  const base = session.proxyUrl ?? resolveNativeProxy(env);
   return base ? withSession(base) : undefined;
 }
 
