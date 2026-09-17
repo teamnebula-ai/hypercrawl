@@ -149,8 +149,16 @@ class FakeDriver implements PageDriver {
     this.calls.push({ method: "select" });
     return { ok: false, error: "not implemented in fake" };
   }
+  async evaluate(): Promise<DriverResult> {
+    this.calls.push({ method: "evaluate" });
+    return { ok: false, error: "not implemented in fake" };
+  }
   async download(): Promise<DriverResult> {
     this.calls.push({ method: "download" });
+    return { ok: false, error: "not implemented in fake" };
+  }
+  async upload(): Promise<DriverResult> {
+    this.calls.push({ method: "upload" });
     return { ok: false, error: "not implemented in fake" };
   }
   async listTabs(): Promise<TabInfo[]> {

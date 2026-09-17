@@ -112,17 +112,69 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
   server.registerTool(
     "hypercrawl_browser_type",
     {
-      description: "Type text into an element, optionally submitting afterwards.",
+      description:
+        "Type text into an element, optionally submitting afterwards. Defaults " +
+        "to replacing the field's value in one shot. Pass `clear: false` to " +
+        "send real keystrokes instead, appending to whatever is already there " +
+        "— use it for an editor that responds to typing but not to a value " +
+        "replacement, and when you mean to add to a field rather than reset it.",
       inputSchema: {
         sessionId,
         text: z.string(),
         ref: z.string().optional(),
         selector: z.string().optional(),
+        clear: z.boolean().optional(),
         submit: z.boolean().optional(),
       },
     },
     async ({ sessionId: id, ...params }) =>
       withSession(id, async (d) => text(JSON.stringify(await d.type(params)))),
+  );
+
+  // Off unless a deployment opts in. Running arbitrary script in a live,
+  // authenticated session is the broadest thing this surface can do: it reads
+  // anything the page can read and acts as the signed-in user. The upload root
+  // is gated the same way and for the same reason, and a version bump should
+  // not arm either one on deployments that never asked for it.
+  if ((process.env.HYPERCRAWL_EVALUATE ?? "").trim() === "1") {
+    server.registerTool(
+      "hypercrawl_browser_evaluate",
+      {
+        description:
+          "Run JavaScript in the page and return its JSON result. Use when the " +
+          "fixed primitives cannot express what you need: reading a field " +
+          "read_page does not serialise, or applying a formatting command to " +
+          "one block of a rich-text editor. `script` is an expression or an " +
+          "`(arg) => …` function; `arg` must be serialisable.",
+        inputSchema: {
+          sessionId,
+          script: z.string(),
+          arg: z.unknown().optional(),
+        },
+      },
+      async ({ sessionId: id, script, arg }) =>
+        withSession(id, async (d) => text(JSON.stringify(await d.evaluate({ script, arg })))),
+    );
+  }
+
+  server.registerTool(
+    "hypercrawl_browser_upload",
+    {
+      description:
+        "Attach local files to a file input. `selector` must target the " +
+        '<input type="file"> itself, not the button styled over it: the picker a ' +
+        "button opens is a native dialog no automation can reach, and a hidden " +
+        "input is still settable. Paths must be absolute and inside " +
+        "HYPERCRAWL_UPLOAD_ROOT, which is unset (and uploading therefore off) " +
+        "unless a deployment opts in.",
+      inputSchema: {
+        sessionId,
+        selector: z.string(),
+        paths: z.array(z.string()).min(1),
+      },
+    },
+    async ({ sessionId: id, selector, paths }) =>
+      withSession(id, async (d) => text(JSON.stringify(await d.upload({ selector, paths })))),
   );
 
   server.registerTool(
