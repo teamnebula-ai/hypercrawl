@@ -716,6 +716,43 @@ describe("hypercrawl_search block handling", () => {
     }
   });
 
+  it.each(["fetchPage", "fetchHtml"] as const)(
+    "returns a structured blocked result when %s exhausts the proxy pool during retry",
+    async (fetchMethod) => {
+      const prev = process.env.HYPERCRAWL_PROXIES;
+      process.env.HYPERCRAWL_PROXIES = "http://x:1,http://y:2,http://z:3";
+      try {
+        let calls = 0;
+        const statuses: string[] = [];
+        const fetchHtml = async () => {
+          calls += 1;
+          if (calls === 2) {
+            throw new Error("No healthy proxy available; configured proxy pool is cooling down");
+          }
+          return CHALLENGE;
+        };
+        const c = await connect({
+          fetchHtml,
+          ...(fetchMethod === "fetchPage"
+            ? { fetchPage: async () => ({ html: await fetchHtml(), blocked: true }) }
+            : {}),
+          registry: { recordRequest: async (_t, _h, status) => { statuses.push(status); } },
+          tenantId: "t",
+        });
+        const response = await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } });
+        expect(response.isError).not.toBe(true);
+        const out = parse(response);
+        expect(out).toMatchObject({ results: [], count: 0, blocked: true, attempts: 2 });
+        expect(out.error).toContain("proxy pool is cooling down");
+        expect(calls).toBe(2);
+        expect(statuses).toEqual(["blocked"]);
+      } finally {
+        if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+        else process.env.HYPERCRAWL_PROXIES = prev;
+      }
+    },
+  );
+
   it("does not retry when no rotation pool is configured (same IP, futile)", async () => {
     const prev = process.env.HYPERCRAWL_PROXIES;
     delete process.env.HYPERCRAWL_PROXIES;
