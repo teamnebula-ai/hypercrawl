@@ -54,6 +54,8 @@ import {
   runAgent as runAgentReal,
   runSomRungReal,
   createClaudeCliComputerUseTransport,
+  createHermesComputerUseTransport,
+  createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
@@ -77,13 +79,70 @@ import type { Page as PlaywrightPage } from "playwright";
  * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
  * maxUsd never trips under it — maxSteps is the effective guard.
  */
-function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  if (process.env.HYPERCRAWL_VISION_PROVIDER !== "claude-cli") return {};
+/**
+ * Which backend the two VISION rungs (the computer-use loop and the SoM rung)
+ * talk to. Returns `{}` for the Anthropic default, so the call sites spread it
+ * and nothing changes when no override is configured.
+ *
+ * HYPERCRAWL_VISION_PROVIDER pins it explicitly ("claude-cli" | "hermes").
+ * When it is UNSET the vision rungs INHERIT the DOM tier's provider — if
+ * HYPERCRAWL_LLM_PROVIDER is hermes/auto and HERMES_LLM_URL is set, vision goes
+ * to the same shim.
+ *
+ * That inheritance is the fix, not a convenience. Before it, a deployment could
+ * be fully configured for Hermes, run every cheap rung on it, and still fail
+ * acquire() at the vision rung with "Could not resolve authentication method"
+ * because that one tier read ANTHROPIC_API_KEY directly. A host with a
+ * CLAUDE_CODE_OAUTH_TOKEN and no raw API key has no way to satisfy it, so the
+ * deepest rung was permanently dead on exactly the hosts the shim exists for.
+ * Requiring a second env var to say the same thing twice would have left that
+ * trap armed for the next operator.
+ *
+ * A pinned provider whose backing config is missing (hermes without
+ * HERMES_LLM_URL) falls back to `{}` rather than constructing a transport that
+ * would fail on every call.
+ */
+function resolveVisionProvider(env: NodeJS.ProcessEnv): "anthropic" | "claude-cli" | "hermes" {
+  const pinned = env.HYPERCRAWL_VISION_PROVIDER;
+  if (pinned === "claude-cli") return "claude-cli";
+  if (pinned === "hermes") return env.HERMES_LLM_URL ? "hermes" : "anthropic";
+  if (pinned) return "anthropic";
+  const dom = env.HYPERCRAWL_LLM_PROVIDER;
+  if ((dom === "hermes" || dom === "auto") && env.HERMES_LLM_URL) return "hermes";
+  return "anthropic";
+}
+
+function hermesVisionOpts(env: NodeJS.ProcessEnv) {
   return {
-    transport: createClaudeCliComputerUseTransport({
-      model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
-    }),
+    baseUrl: env.HERMES_LLM_URL!,
+    ...(env.HERMES_LLM_TOKEN ? { token: env.HERMES_LLM_TOKEN } : {}),
+    ...(env.HERMES_LLM_MODEL ? { model: env.HERMES_LLM_MODEL } : {}),
   };
+}
+
+function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
+  const provider = resolveVisionProvider(process.env);
+  if (provider === "claude-cli") {
+    return {
+      transport: createClaudeCliComputerUseTransport({
+        model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+      }),
+    };
+  }
+  if (provider === "hermes") {
+    return { transport: createHermesComputerUseTransport(hermesVisionOpts(process.env)) };
+  }
+  return {};
+}
+
+/**
+ * The SoM rung's transport. Only Hermes is wired: the local Claude CLI path
+ * predates this and speaks the computer-use shape alone, so pinning
+ * "claude-cli" leaves SoM on Anthropic exactly as before.
+ */
+function somTransportFromEnv(): { transport?: ReturnType<typeof createHermesSomTransport> } {
+  if (resolveVisionProvider(process.env) !== "hermes") return {};
+  return { transport: createHermesSomTransport(hermesVisionOpts(process.env)) };
 }
 
 import type { Page as PuppeteerPage } from "puppeteer";
@@ -600,6 +659,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
+        ...somTransportFromEnv(),
       });
       return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
@@ -712,6 +772,12 @@ async function openBrowserSession(
  */
 const shutdownStores = new Set<BrowserSessionStore>();
 let shutdownHookInstalled = false;
+
+// The executor, scheduler, and webhook delivery worker belong to the process, not
+// to one server. The HTTP transport builds a server per request (the SDK allows one
+// transport per server), so starting them in every createServer call would add a
+// full set of polling loops on each MCP request.
+let runWorkersStarted = false;
 
 function registerForShutdown(store: BrowserSessionStore): void {
   shutdownStores.add(store);
@@ -961,7 +1027,8 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     });
     registerRunTools(server, buildRunSeams(() => deps.tenantId, runHandlers));
-    if (envFlag(process.env.HYPERCRAWL_RUN_WORKERS)) {
+    if (envFlag(process.env.HYPERCRAWL_RUN_WORKERS) && !runWorkersStarted) {
+      runWorkersStarted = true;
       startRunWorkers(runStores, runHandlers);
     }
   }
