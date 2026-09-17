@@ -808,6 +808,19 @@ export function createBrowserSessionStore(
   return store;
 }
 
+/**
+ * The store createServer uses when the caller injects none, built on first use
+ * and then shared. The HTTP transport builds a server per request, so a store
+ * per createServer call added a sweep timer on every request, kept every store
+ * alive in `shutdownStores`, and dropped each session when its request ended.
+ */
+let processBrowserSessions: BrowserSessionStore | undefined;
+
+function processBrowserSessionStore(): BrowserSessionStore {
+  processBrowserSessions ??= createBrowserSessionStore(process.env);
+  return processBrowserSessions;
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
@@ -826,7 +839,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
-  const browserSessions = deps.browserSessions ?? createBrowserSessionStore(process.env);
+  const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId);
 
   const AUTH_UNWIRED =
