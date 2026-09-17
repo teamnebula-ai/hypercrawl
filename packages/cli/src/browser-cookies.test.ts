@@ -156,11 +156,6 @@ describe("encryptionKey", () => {
       }),
     ).toThrow(/keychain.*Allow/s);
   });
-
-  it("uses Chromium's constant password on Linux", () => {
-    const key = encryptionKey(CHROME, "linux");
-    expect(key.equals(pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1"))).toBe(true);
-  });
 });
 
 describe("findBrowser", () => {

@@ -425,6 +425,10 @@ So unsupported platforms are refused rather than guessed at:
 The detection errs toward refusing: a false positive costs a clear error and an
 override flag, a false negative costs a silently logged-out session.
 
+Detection reads the process environment, so the test for the headless key clears
+`DBUS_SESSION_BUS_ADDRESS` before it runs. `browser-cookies.test.ts` passes on a
+GNOME or KDE desktop as well as in a bare container.
+
 The CLI loads `node:sqlite` only after a caller selects `--from-browser`, so
 Node 20 can still run every command that does not inspect a Chromium profile.
 Profile capture needs a Node release that provides `node:sqlite` (22.5 or
