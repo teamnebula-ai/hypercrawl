@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
@@ -464,8 +464,14 @@ async function main(): Promise<void> {
         // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
         // database; without one, authed routes fail closed (no key can resolve).
         const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        // ONE readiness reporter for both surfaces. The plain /health shim and
+        // /v1/health used to be independent constants, so "verify the deploy with
+        // GET /health" checked nothing at all; sharing the reporter means the
+        // documented deploy check is the same check the façade answers.
+        const health = buildHealthReporter({ version: VERSION });
         const restFacade = createRestFacade(
           buildRestFacadeDeps(serveDeps, {
+            health,
             ...(authDisabled ? { authDisabled: true } : {}),
             ...(apiKeyStore
               ? {
@@ -483,11 +489,35 @@ async function main(): Promise<void> {
             restFacade(req, res);
             return;
           }
-          // Lightweight health probe (readiness for the apply driver / ops).
-          if (req.method === "GET" && (req.url === "/health" || req.url === "/healthz")) {
+          // Liveness: the process is up. A constant is the whole answer.
+          if (req.method === "GET" && req.url === "/healthz") {
             res.statusCode = 200;
             res.setHeader("content-type", "application/json");
-            res.end(JSON.stringify({ ok: true }));
+            res.end(JSON.stringify({ ok: true, status: "alive" }));
+            return;
+          }
+          // Readiness: can we serve? Same reporter as /v1/health, so the deploy
+          // check documented in the README fails when the data path is dead
+          // instead of confirming a socket.
+          if (req.method === "GET" && req.url === "/health") {
+            void health()
+              .then((report) => {
+                res.statusCode = report.ok ? 200 : 503;
+                res.setHeader("content-type", "application/json");
+                res.end(JSON.stringify(report));
+              })
+              .catch((err: unknown) => {
+                res.statusCode = 503;
+                res.setHeader("content-type", "application/json");
+                res.end(
+                  JSON.stringify({
+                    ok: false,
+                    status: "down",
+                    checks: {},
+                    detail: err instanceof Error ? err.message : String(err),
+                  }),
+                );
+              });
             return;
           }
           // REST crawl shim: `POST /crawl { url, waitUntil?, actions?, format? }`
