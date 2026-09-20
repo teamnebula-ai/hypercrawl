@@ -210,6 +210,35 @@ const SERP_BLOCK_MARKERS = [
 const MIN_PLAUSIBLE_SERP_BYTES = 1500;
 
 /**
+ * The upstream engines a metasearch response admits it could not reach.
+ *
+ * SearXNG answers 200 with `{"results":[], "unresponsive_engines":[["brave",
+ * "Suspended: too many requests"], ["duckduckgo","CAPTCHA"], ...]}` when every
+ * engine behind it is blocked. Parsed for results alone that is indistinguishable
+ * from an honest zero-hit query — so a metasearch node whose upstreams were ALL
+ * rate-limited used to be reported to the caller as a genuine empty answer, which
+ * is the precise silent failure the escalation ladder exists to prevent.
+ * Measured on hypercrawl-vm 2026-09-10: brave suspended, duckduckgo CAPTCHA,
+ * startpage CAPTCHA, all while `/v1/search` looked like it was working.
+ *
+ * Returns the engine names, so the caller can say WHICH ones failed. Empty for a
+ * response that names none, is not JSON, or is not SearXNG-shaped.
+ */
+export function unresponsiveEngines(body: string): string[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const raw = (data as { unresponsive_engines?: unknown }).unresponsive_engines;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((e) => (Array.isArray(e) ? e[0] : e))
+    .filter((e): e is string => typeof e === "string" && e.length > 0);
+}
+
+/**
  * Heuristic: does this SERP response look like a block/challenge rather than real results?
  *
  * A challenge marker alone is not enough — a legitimate results page can mention
@@ -238,6 +267,11 @@ export function serpLooksBlocked(
   // every other engine to rediscover the same nothing. That is the exact cost
   // the zero-hit case exists to avoid.
   if (!opts.json && body.trim().length < MIN_PLAUSIBLE_SERP_BYTES) return true;
+  // A JSON metasearch answer has its own admission of failure. Zero results
+  // AND named unresponsive upstreams is a block, not an empty query -- without
+  // this the honest-zero path returns `[]` for a node whose every engine was
+  // rate-limited, and the caller cannot tell the difference.
+  if (opts.json && unresponsiveEngines(body).length > 0) return true;
   const lower = body.toLowerCase();
   return SERP_BLOCK_MARKERS.some((m) => lower.includes(m));
 }
@@ -306,6 +340,39 @@ export interface SerpProviderOpts {
  */
 export function serpOptsFromEnv(env: Record<string, string | undefined>): SerpProviderOpts {
   return env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {};
+}
+
+/** Wall-clock limits on a search: the whole escalation, and any single engine. */
+export interface SearchBudget {
+  totalMs: number;
+  perEngineMs: number;
+}
+
+/**
+ * How long a search may take before it must answer with an error.
+ *
+ * THE ESCALATION LADDER HAD NO CLOCK. It walks up to four engines, each a real
+ * browser navigation whose own timeout is 30s, so a fully-blocked engine set cost
+ * ~85-95s of wall time with nothing returned until the last one gave up.
+ * Measured on hypercrawl-vm 2026-09-10 with the egress proxy 407ing: duckduckgo
+ * 22.8s, brave 30.6s, bing 30.7s. Every caller's HTTP read timeout fired first,
+ * so the request surfaced as a bare `ReadTimeout` -- no engine names, no reason,
+ * nothing to act on. The server knew exactly what was wrong and never got to say
+ * it.
+ *
+ * A budget fixes the shape of the failure, not the failure: the ladder still
+ * tries every engine it has time for, then RETURNS an error naming what it tried.
+ * Defaults are chosen to land inside a typical 60s client timeout.
+ */
+export function searchBudgetFromEnv(env: Record<string, string | undefined>): SearchBudget {
+  const num = (raw: string | undefined, fallback: number): number => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  return {
+    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 45_000),
+    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 20_000),
+  };
 }
 
 /** A pluggable search provider: builds the query URL and parses the response body. */
