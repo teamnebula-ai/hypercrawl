@@ -305,6 +305,7 @@ export async function runAgent(
     try {
       turn = await deps.model.step(messages, BROWSER_TOOL_SPECS);
     } catch (err) {
+      console.error(`[hypercrawl:agent] model step failed: ${(err as Error).message ?? err}`);
       return finalize(undefined, "error");
     }
 
