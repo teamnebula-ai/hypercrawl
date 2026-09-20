@@ -7,6 +7,90 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## The health probe can fail, and how to verify a deploy
+
+`GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
+held a listening socket. Nothing else.
+
+On 2026-09-10 that probe stayed green through a total outage. The IPRoyal proxy
+account had started answering every CONNECT with `407 Proxy Authentication
+Required`, and since every browser fetch routes through that pool, each
+navigation hung until Playwright's 30s timeout fired. Measured on hypercrawl-vm
+that day: `https://example.com` took 30.5s and returned nothing, DuckDuckGo 22.8s,
+Brave 30.6s, Bing 30.7s, one `acquire` of `example.com` 383s ending `blocked:
+true`. `/v1/search`, `/v1/crawl` and `/v1/acquire` were all dead. `/v1/health`
+answered `{"ok":true}` in 18ms throughout, so a research fan-out spent its whole
+budget before anyone looked closer.
+
+Liveness and readiness are now separate endpoints, because they answer different
+questions:
+
+```
+GET /v1/healthz   -> { ok: true, status: "alive" }        # is the process up
+GET /v1/health    -> per-subsystem report, 200 or 503     # can it serve requests
+GET /health       -> same report as /v1/health            # the plain shim
+```
+
+A healthy box looks like this:
+
+```json
+{ "ok": true, "status": "ok", "version": "0.2.0",
+  "checks": {
+    "egress":  { "status": "ok", "detail": "egress proxy 81.22.139.34:12323 tunnels", "latencyMs": 210 },
+    "searxng": { "status": "ok", "latencyMs": 740 },
+    "search":  { "status": "ok", "detail": "4 recent search request(s) succeeded" },
+    "crawl":   { "status": "ok", "detail": "2 recent crawl request(s) succeeded" },
+    "acquire": { "status": "unknown", "detail": "no acquire traffic in the last 10m" } } }
+```
+
+The 2026-09-10 outage looks like this, and returns **503**:
+
+```json
+{ "ok": false, "status": "down",
+  "checks": {
+    "egress": { "status": "down",
+                "detail": "egress proxy 81.22.139.34:12323 rejected our credentials (407); rotate the proxy account password" },
+    "crawl":  { "status": "down", "detail": "last 3 crawl request(s) failed: page.goto: Timeout 30000ms exceeded." } } }
+```
+
+Two kinds of check feed it, split by what they cost to run:
+
+- **Active probes** run on the request. `egress` opens one CONNECT tunnel through
+  the first entry of the proxy pool and reads the status line, which caught the
+  407 above in 215ms. `searxng` asks the configured node for one JSON query. Both
+  are cheap enough to poll, and the whole report caches for 10s so a monitor
+  hitting it every second cannot turn into a CONNECT storm against a metered
+  proxy.
+- **Passive observation** covers `search`, `crawl` and `acquire`. Driving a real
+  browser costs seconds and paid bandwidth, so synthesizing one on every poll
+  would be worse than the outage. Instead each handler records how its real
+  traffic went, and health reports the last 10 minutes of it. Every request
+  failing reads `down`; a mix reads `degraded`; no traffic reads `unknown`.
+
+`unknown` is deliberate. An idle path has shown you nothing, and calling that
+`ok` is the exact bug this section exists to describe. `unconfigured` is likewise
+distinct: if you set no proxy, nothing about your proxy is broken.
+
+`egress`, `search`, `crawl` and `acquire` are the critical checks. Any of them
+`down` clears `ok` and returns 503. A `down` `searxng` reports `degraded` and
+keeps `ok` true, since the public engines still exist.
+
+**Verify a deploy with `/v1/health` and read `ok`, not the HTTP status alone.**
+The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
+
+```bash
+curl -sS -f http://127.0.0.1:9967/v1/health | jq .
+# non-zero exit = a critical subsystem is down; `checks` names which one
+```
+
+Then exercise the path you care about, because readiness on a freshly restarted
+box reports `unknown` for every data path until real traffic arrives:
+
+```bash
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
+```
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -96,6 +180,43 @@ to report as "no matches", each of which it used to:
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
   empty result is only returned once EVERY engine agrees, and if all of them
   were blocked the call throws instead.
+- **A metasearch node whose own engines all failed.** SearXNG answers 200 with
+  `{"results": [], "unresponsive_engines": [["brave","Suspended: too many
+  requests"], ["duckduckgo","CAPTCHA"], ["startpage","Suspended: CAPTCHA"]]}`,
+  which reads as an honest zero if you parse the results and stop. That exact
+  body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
+  the field, and a JSON zero that names failed upstreams counts as blocked.
+
+### Search answers inside a budget
+
+The ladder now carries a clock. It walks up to four engines and each public one
+is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
+single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned
+nothing for ~85s. Every caller's read timeout fired first, so the failure reached
+them as a bare `ReadTimeout`. The server knew which engines it had tried and why
+each one failed, and never got to say so.
+
+`HYPERCRAWL_SEARCH_BUDGET_MS` (default 45000) bounds the whole escalation and
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` (default 20000) bounds any single engine.
+The per-engine value does two jobs, because one engine is not one page load:
+`deps.fetchHtml` is `fetchWithEscalation`, which climbs direct, then captcha,
+then residential proxy, then managed unblocker. It goes to the browser as a
+navigation timeout, which cancels a doomed page load, and the ladder also stops
+waiting after the same interval so four tiers cannot spend four times the cap.
+Run out of clock and you get an error naming what happened:
+
+```
+search exhausted its 45000ms budget before the engines agreed
+(blocked or unreachable: brave, duckduckgo; out of time before: bing)
+```
+
+Running out of time never returns `[]`. One engine reporting zero plus three
+engines never tried is not agreement, and reporting it as an empty result would
+be the same silent failure wearing a different hat.
+
+The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
+so a node that accepted the connection and then hung would have hung the whole
+request with no ceiling at all.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
@@ -651,7 +772,8 @@ POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
                   { referenceUrl, searchTerms?, limit? }
                                           -> { profile, candidates }
-GET  /v1/health                           -> { ok: true }
+GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
+GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
