@@ -155,9 +155,22 @@ npx playwright install chromium              # REQUIRED when the lockfile bumped
                                              #   else scraping fails with "Executable doesn't exist"
 sudo systemctl restart hypercrawl.service
 # verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
-curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 401)
+curl -sS http://127.0.0.1:9967/healthz       # -> {"ok":true,"status":"alive"}  (the process is up)
+curl -sS -f http://127.0.0.1:9967/health | jq .   # readiness; non-zero exit = a critical subsystem is down
+# then exercise the data path, which readiness reports as "unknown" until real traffic arrives:
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
 
 Skipping `npm install` leaves the running service on stale dependencies; skipping
 `npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
-so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime even though `/health` is 200.
+so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime.
+
+`/health` is the readiness report and it can fail. It checks egress (one CONNECT
+through the proxy pool), the configured SearXNG node, and the recent real
+outcomes of search/crawl/acquire. A 503 with `checks.egress.status: "down"` and a
+407 in its detail means the proxy account's credentials are dead: rotate them in
+the vendor dashboard, update `HYPERCRAWL_PROXIES`, `HYPERCRAWL_NATIVE_PROXY` and
+`HYPERCRAWL_RESIDENTIAL_PROXY` in `~/hypercrawl-residential.env`, then restart.
+That was the state of the box on 2026-09-10, when the old constant `/health`
+reported `{"ok":true}` while every browser fetch timed out.
