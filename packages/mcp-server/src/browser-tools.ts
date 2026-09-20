@@ -56,8 +56,8 @@ export function registerBrowserTools(
     },
     async ({ url, headless, proxy }) => {
       let id: string | undefined;
+      const owner = tenantId();
       try {
-        const owner = tenantId();
         const storageState = url ? await resolveStorageState?.(url) : undefined;
         id = await store.open({
           headless,
@@ -67,7 +67,7 @@ export function registerBrowserTools(
         if (url) await store.get(id, owner)?.driver.navigate({ url });
         return text(JSON.stringify({ sessionId: id, url: url ?? null }, null, 2));
       } catch (err) {
-        if (id !== undefined) await store.close(id, tenantId());
+        if (id !== undefined) await store.close(id, owner);
         return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);
       }
     },
