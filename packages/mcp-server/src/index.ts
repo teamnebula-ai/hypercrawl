@@ -168,6 +168,13 @@ export interface FetchOpts {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /**
+   * Navigation budget for this capture, in ms (core's FetchOptions.timeoutMs;
+   * default 30000 there). Threaded so a caller that is itself on a clock -- the
+   * search ladder, which has up to four engines to get through -- can shorten a
+   * single page load instead of racing it and leaving the browser running.
+   */
+  timeoutMs?: number;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -1556,5 +1563,5 @@ export function createServer(deps: ServerDeps): McpServer {
 }
 
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
-export { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
