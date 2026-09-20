@@ -979,6 +979,25 @@ routes, `403` otherwise), an authed route with **no key store configured returns
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
+## Public-company research
+
+Use `fetchMode: "public-http-first"` with `hypercrawl_crawl_site` or `hypercrawl_map`
+for anonymous company research. The crawler fetches raw HTML, robots.txt, and sitemaps
+before using the existing browser/proxy recovery path. Empty application shells and
+challenge pages do not count as usable content. The default remains `browser`, so
+authenticated workflows keep their existing behavior.
+
+The crawler normalizes `text/markdown` responses to HTML so company facts and
+discovery links survive the existing extraction pipeline.
+
+The HTTP path sends no cookies or credentials. It checks the address used by the
+socket, rejects private and special-use destinations, permits only default HTTP(S)
+ports, and follows at most four same-company redirects without HTTPS downgrades.
+Each HTTP operation has an eight-second deadline and a two-MiB response limit.
+HTTP 404/410 metadata responses skip missing sitemaps or robots files without
+opening a browser for the error page. Callers still own business eligibility and
+first-party evidence checks; an HTTP 200 alone is not proof of enterprise scale.
+
 ## Crawl politeness
 
 A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
