@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv} from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv, unresponsiveEngines, searchBudgetFromEnv } from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
@@ -283,3 +283,69 @@ describe("serpOptsFromEnv (single source for provider config)", () => {
     expect(serpOptsFromEnv({ HYPERCRAWL_SEARXNG_URL: "" })).toEqual({});
   });
 })
+
+describe("unresponsiveEngines (a metasearch node admitting it could not answer)", () => {
+  it("names the upstreams SearXNG reports as unresponsive", () => {
+    // The literal shape observed on hypercrawl-vm 2026-09-10, when every public
+    // engine behind SearXNG was rate-limited or captcha-walled at once.
+    const body = JSON.stringify({
+      results: [],
+      unresponsive_engines: [
+        ["brave", "Suspended: too many requests"],
+        ["duckduckgo", "CAPTCHA"],
+        ["startpage", "Suspended: CAPTCHA"],
+      ],
+    });
+    expect(unresponsiveEngines(body)).toEqual(["brave", "duckduckgo", "startpage"]);
+  });
+
+  it("is empty for a healthy answer, non-JSON, and a body without the field", () => {
+    expect(unresponsiveEngines(JSON.stringify({ results: [{ url: "https://a.test/" }] }))).toEqual([]);
+    expect(unresponsiveEngines("<html>not json</html>")).toEqual([]);
+    expect(unresponsiveEngines(JSON.stringify({ results: [] }))).toEqual([]);
+  });
+});
+
+describe("serpLooksBlocked treats a failed metasearch as blocked, not empty", () => {
+  it("flags a JSON zero whose upstream engines all failed", () => {
+    // Without this, a node whose every engine was blocked reads as an honest
+    // zero-hit query and the caller is handed [] as a real answer.
+    const body = JSON.stringify({ results: [], unresponsive_engines: [["brave", "Suspended"]] });
+    expect(serpLooksBlocked(body, [], { json: true })).toBe(true);
+  });
+
+  it("still calls a clean JSON zero an honest empty result", () => {
+    expect(serpLooksBlocked(JSON.stringify({ results: [] }), [], { json: true })).toBe(false);
+  });
+
+  it("ignores unresponsive upstreams when the node still returned rows", () => {
+    // Partial degradation that still answered the question is not a block.
+    const body = JSON.stringify({
+      results: [{ url: "https://a.test/" }],
+      unresponsive_engines: [["brave", "Suspended"]],
+    });
+    expect(serpLooksBlocked(body, [{ url: "https://a.test/", title: "a" }], { json: true })).toBe(false);
+  });
+});
+
+describe("searchBudgetFromEnv", () => {
+  it("defaults inside a typical client read timeout", () => {
+    // Measured worst case with the egress proxy dead: ddg 22.8s + brave 30.6s +
+    // bing 30.7s = ~84s, which every caller timed out on before the server could
+    // report what was wrong.
+    expect(searchBudgetFromEnv({})).toEqual({ totalMs: 45_000, perEngineMs: 20_000 });
+  });
+
+  it("takes an operator override", () => {
+    expect(
+      searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "9000", HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS: "3000" }),
+    ).toEqual({ totalMs: 9_000, perEngineMs: 3_000 });
+  });
+
+  it("ignores junk and zero rather than disabling the budget", () => {
+    // A budget of 0 would make every search fail before it started; "unset it by
+    // typing nonsense" is not a feature.
+    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "0" }).totalMs).toBe(45_000);
+    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(45_000);
+  });
+});
