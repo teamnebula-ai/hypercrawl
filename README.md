@@ -341,6 +341,12 @@ did not implement. It now wraps both in `model-failover.ts`, which:
 The latch is per-model-instance and models are resolved per run, so a recovered
 primary is picked up on the next run rather than being written off.
 
+The shim's Claude image leg scopes the CLI's Read tool with a path rule
+(`Read(<tmpdir>/**)`) rather than a bare `Read` allow — bare `Read` is not
+restricted by cwd, and a screenshot is attacker-influenced input, so an
+on-screen injection could otherwise read any host file and leak it in the
+reply.
+
 ### The chain lives in the shim, not in every client
 
 The remote ladder is built ONCE, inside neb-llm-shim (`deploy/neb-llm-shim/`),

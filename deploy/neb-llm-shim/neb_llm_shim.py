@@ -157,10 +157,13 @@ def call_claude(system: str, prompt: str, image_path: str | None = None) -> str:
         argv += ["--system-prompt", system]
     cwd = None
     if image_path:
-        # cwd pinned to the image's own temp dir + an explicit Read allowlist:
-        # the model can read exactly that one screenshot and nothing else.
-        argv += ["--allowed-tools", "Read"]
-        cwd = os.path.dirname(image_path)
+        # A bare "Read" allow is NOT scoped by cwd — the model could read any
+        # host path an injected screenshot names and leak it via the reply.
+        # The path-scoped rule makes the permission engine deny reads outside
+        # the image's temp dir (verified: outside read => DENIED).
+        img_dir = os.path.dirname(image_path)
+        argv += ["--allowed-tools", "Read(%s/**)" % img_dir]
+        cwd = img_dir
     return _run(argv, TIMEOUT_S, cwd=cwd)
 
 
