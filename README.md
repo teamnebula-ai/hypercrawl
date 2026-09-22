@@ -1016,6 +1016,130 @@ The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, co
 injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
 ignores that field.
 
+## Job boards: per-ATS adapters
+
+A company's careers page is almost never its job board, and reading the page instead of the
+board does not fail loudly — it returns a confident wrong answer. Three shapes, all measured
+on 2026-09-14:
+
+| Shape | What the page shows | What the board has |
+|---|---|---|
+| Listings inside a web component | a "Job Board" heading and **zero** roles | 11 roles behind an ADP `<recruitment-current-openings>` element |
+| Marketing subset | 4 job links | 152 on the Greenhouse board |
+| Token absent entirely | `?gh_jid=...` links proxied through the company's own domain | Greenhouse, board token nowhere in the HTML |
+
+`packages/core/src/ats.ts` turns a careers page into the one URL that lists every role:
+
+```ts
+import { detectAts, jobsEndpoint, parseJobs, matchesHiringFingerprint } from "@hypercrawl/core";
+
+const det = detectAts(html, pageUrl);       // { vendor, token?, params?, signals }
+const url = jobsEndpoint(det);              // complete listing URL, or null
+const jobs = parseJobs(det.vendor, body);   // normalized AtsJob[]
+matchesHiringFingerprint(jobs);             // { matches, aiRoles, supportingRoles }
+```
+
+Recognized: Greenhouse, Lever, Ashby, Workday, iCIMS, Workable, SmartRecruiters, Teamtailor,
+ApplicantPro, ADP Workforce Now, BambooHR, Recruitee, JazzHR.
+
+Three rules the module is built around, each from a failure that actually happened:
+
+- **Detection is domain-anchored.** Matching a bare vendor word reported a company as a Lever
+  shop because its About text said "We leverage technology". Every rule matches a vendor
+  *domain*, and there is a regression test on that exact sentence.
+- **A vendor without a token is a real answer.** `gh_jid` proves Greenhouse even when the board
+  name is absent, so `detectAts` returns `{ vendor: "greenhouse" }` with no token and
+  `jobsEndpoint` returns `null` rather than fabricating a board name. Guessing tokens from
+  company names was tried against 40+ boards and resolved none — a 22-token batch was rerun
+  on 2026-09-15 and returned `404` on all 22, twice — and each `404` is indistinguishable
+  from "this firm has no openings".
+- **Keep the host you found; never rebuild it from the token.** An iCIMS tenant is not
+  derivable from the company domain: arcfield.com runs `careers-arcfield1`, peratonlabs.com
+  sits on the parent `careers-peraton`, and metrostar.com's Greenhouse board is
+  `metrostarsystems`. Detection puts the portal hostname in `params.host` and `jobsEndpoint`
+  uses it verbatim. This matters because `*.icims.com` is **wildcard DNS** — a guessed
+  `careers-arcfield` resolves, looks right, and only fails when something fetches it, so DNS
+  cannot be used to confirm a tenant.
+- **iCIMS is read with plain HTTP, never a browser, and it is paginated.** The classic
+  listing at `/jobs/search?ss=1&pr=0&in_iframe=1` is server-rendered HTML, twenty cards a
+  page — but it carries a frame-buster, so *rendering* that URL redirects to a branded
+  wrapper whose listing sits in an `<iframe>` the renderer never returns. Rendered, six live
+  boards came back as "no roles"; fetched plain, they held 1,964 (Peraton alone was 31
+  pages). The sweep pages `pr=` until a page adds nothing, dedupes on req id, and reports
+  `pages` on the result. Tenants on iCIMS Career Site 2.0 (arcfield, tistatech, mcdean) answer the classic
+  URL with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
+  reads that URL and then **renders the portal page by page** (`?page=N`, ten roles a page,
+  titles from `a.job-title-link`, the paginator label as the stop signal), so those boards are
+  read too. The cost is real: one browser render per page, so arcfield's 170 roles are 17
+  renders. Rendered reads cap at 50 pages and plain reads at 100; a capped result carries
+  `truncated: true` and its `jobCount` is a floor. A portal that does not render as a job
+  list stays `needs_render` — an honest gap beats a confident zero.
+  `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
+  plain-fetch in one place and left routed through the renderer in another. Each plain fetch is
+  bounded at 30 s: with up to a hundred sequential page fetches per board, one host that
+  accepts the connection and never answers would otherwise park the whole sweep.
+- **Go-to-market and test/QA titles never satisfy the AI leg of the hiring fingerprint.** An
+  "AI Sales Executive" beside one data engineer reported the RS21 shape at a firm with no AI
+  builder open (cvpcorp.com, 2026-09-15), and an "Integration & Test Automation Engineer (AI
+  Platform)" did the same at arcfield.com — a verification seat on something already built.
+  Sales, marketing, business development, evangelist, partnerships, customer success,
+  recruiting, test, QA and SDET titles are excluded from the AI leg only; support roles are
+  not filtered. That hire may be a signal of another kind — it is not the
+  platform requisition `matchesHiringFingerprint` exists to find.
+- **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
+  22.7s to render the same board in a browser, and it is complete where the page is truncated.
+
+### Sweeping many companies: `hypercrawl jobs`
+
+```bash
+hypercrawl jobs darkwolfsolutions.com metrostar.com e-source.com [--json] [--concurrency N]
+```
+
+A page that names a vendor but not its board is **held, not returned**. The sweep keeps
+trying the remaining candidate URLs and only falls back to that weak hit when nothing
+stronger turns up — because the apex careers page often carries just a vendor marketing
+link while the careers subdomain carries the portal. arcfield.com's `/careers` says only
+`www.icims.com`; `careers.arcfield.com/jobs` says `careers-arcfield1`. Returning on the
+first hit reported `vendor_without_token` for a board one URL away. The cost is that a
+weak-hit domain now spends every candidate URL before answering.
+
+For each domain it finds the careers page, identifies the ATS, reads the real board, and
+reports whether the hiring fingerprint fired:
+
+```
+matched               darkwolfsolutions.com  greenhouse/darkwolfsolutions · 126 roles · AI: AI Software Engineer, …
+vendor_without_token  metrostar.com          greenhouse · board identifier is not on the page (signal: gh_jid=7994192003)
+needs_render          rs21.io                adp · serves an HTML board; render <url> to read it
+```
+
+**The status vocabulary is the point.** A sweep that prints zeros gets read as "these
+companies aren't hiring", and on 2026-09-14 that exact misreading was produced four times
+in one session by four *different* bugs — wrong board tokens, a shell-quoting error, a
+throttled proxy, and a careers page rendering its listings inside a web component. So
+exactly one status means "no":
+
+| Status | Meaning |
+|---|---|
+| `matched` | Board read, fingerprint fired |
+| `no_signal` | **Board read, fingerprint did not fire — the only "no"** |
+| `unreachable` | No careers page answered |
+| `no_ats` | Careers page read, no ATS behind it |
+| `vendor_without_token` | ATS known, board identifier absent from the page |
+| `needs_render` | Board located but served as HTML — render it |
+| `empty_board` | Board read and understood — no open roles at all |
+| `blocked` | A page answered, but it was a bot challenge, not the careers page |
+| `unreadable` | Board answered but the payload could not be parsed |
+
+Three of those distinctions are load-bearing. `empty_board` is a finding ("we read it, they
+have nothing open"); `unreadable` is not ("our parser broke") and carries no `jobCount`,
+because claiming zero would be a number we cannot support. And `blocked` is the opposite
+conclusion from `no_ats` — we were turned away, not told the firm has no board.
+
+**Sequential by default.** Each capture launches a browser (~6 processes, ~460 MB); a dozen
+in flight exhausts a 2 vCPU / 4 GB host, and the residential proxy throttles concurrent
+tunnels on top of that. `--concurrency` exists, but raising it is a decision, not a
+convenience.
+
 ## CAPTCHA as an escalation rung
 
 The escalation waterfall is `specialist → direct → captcha → residential → unblocker`. When the
