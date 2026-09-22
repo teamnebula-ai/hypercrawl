@@ -384,7 +384,7 @@ async function main(): Promise<void> {
       ): Promise<string> => {
         let domain: string;
         try {
-          domain = new URL(u).hostname.replace(/^www\./, "");
+          domain = new URL(u).hostname;
         } catch {
           return fetchRenderedHtml(u, fopts);
         }
@@ -392,6 +392,10 @@ async function main(): Promise<void> {
         // that hypercrawl_auth_save writes), then the legacy GCP Secret Manager source,
         // then unauthed. Tenant follows per-request tenancy so the lookup matches the
         // tenant every other handler runs under (deps.tenantId's resolution).
+        // The real hostname is passed through here too (see commands.ts) — the
+        // candidate walk in getSession/resolveAuthedSession already tries the
+        // exact host before falling back to apex, so stripping www here would
+        // hide www-saved sessions from their own serve requests.
         const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
         const { storageState } = await resolveAuthedSession({
           domain,
