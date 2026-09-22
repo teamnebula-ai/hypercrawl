@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions } from "@hypercrawl/core";
+import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
@@ -364,4 +364,87 @@ export function buildServeOptions(env: Env, overrides: ServeOverrides = {}): Ser
     httpHost: overrides.httpHost ?? env.HYPERCRAWL_HTTP_HOST ?? "127.0.0.1",
     httpPort: resolveHttpPort(overrides.httpPort, env.HYPERCRAWL_HTTP_PORT),
   };
+}
+
+/**
+ * Endpoints that answer with JSON or RSS and therefore need no browser. Everything
+ * else is a careers page that has to be rendered, because the listings are usually
+ * injected by script.
+ */
+
+/** Plain-fetch budget per board page. iCIMS pages answered in 1–3 s on 2026-09-15. */
+const MACHINE_FETCH_TIMEOUT_MS = 30_000;
+
+function formatSweepRow(r: SweepResult): string {
+  const head = `${r.status.padEnd(21)} ${r.domain}`;
+  switch (r.status) {
+    case "matched":
+      return `${head}  ${r.vendor}/${r.token} · ${r.jobCount} roles · AI: ${(r.aiRoles ?? []).join(", ")}`;
+    case "no_signal":
+      return `${head}  ${r.vendor}/${r.token} · ${r.jobCount} roles · fingerprint did not fire`;
+    default:
+      return `${head}  ${r.vendor}${r.note ? ` · ${r.note}` : ""}`;
+  }
+}
+
+/**
+ * Sweep company domains for hiring signals.
+ *
+ * Sequential by default. Raising `--concurrency` risks both the crawler host (each
+ * capture is a browser) and the residential proxy's concurrent-tunnel limit, so it is
+ * an explicit decision rather than a default.
+ */
+export async function jobsCmd(
+  env: Env,
+  domains: string[],
+  opts: {
+    concurrency?: number;
+    json?: boolean;
+    // Injectable for tests; defaults to the real renderer and global fetch.
+    fetchHtml?: typeof fetchRenderedHtml;
+    fetchApi?: typeof globalThis.fetch;
+  } = {},
+): Promise<string> {
+  const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
+  const fetchApi = opts.fetchApi ?? globalThis.fetch;
+
+  const sweepFetch: SweepFetch = async (url) => {
+    if (isMachineEndpoint(url)) {
+      // Bounded, because a sweep is only as fast as its slowest fetch and this path had no
+      // timeout at all. That was survivable when every vendor answered in one request; iCIMS
+      // pagination makes it up to a hundred sequential fetches per board, and one host that
+      // accepts the connection and never answers would park the whole sweep on it forever.
+      // A timeout throws, which the sweep already treats as "this URL did not answer".
+      const res = await fetchApi(url, {
+        headers: {
+          accept: "application/json, application/rss+xml;q=0.9, text/html;q=0.8, */*;q=0.1",
+        },
+        signal: AbortSignal.timeout(MACHINE_FETCH_TIMEOUT_MS),
+      });
+      return { status: res.status, body: await res.text() };
+    }
+    try {
+      return { status: 200, body: await fetchHtml(url, { waitUntil: "networkidle" }) };
+    } catch {
+      // A path that does not render is not an error for the sweep — it tries the next.
+      return { status: 0, body: "" };
+    }
+  };
+
+  const streamed: string[] = [];
+  const results = await sweepDomains(domains, sweepFetch, {
+    concurrency: opts.concurrency ?? 1,
+    onResult: (r) => {
+      if (!opts.json) streamed.push(formatSweepRow(r));
+    },
+  });
+
+  const summary = summarize(results);
+  if (opts.json) return JSON.stringify({ summary, results }, null, 2);
+
+  const counts = Object.entries(summary)
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${k}=${n}`)
+    .join("  ");
+  return [...streamed, "", `${domains.length} domains · ${counts}`].join("\n");
 }

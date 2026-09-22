@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
+import { looksBlocked } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
@@ -45,6 +47,8 @@ export interface SiteToolDeps {
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
   httpFetch?: (url: string) => Promise<string>;
+  /** Anonymous public HTTP transport; never the authenticated/session browser path. */
+  publicHttpFetch?: (url: string) => Promise<string>;
   /** DB-backed snapshot store for `track` (structural — keeps this module decoupled).
    *  Absent when the server runs without a database; track then degrades loud. */
   snapshots?: {
@@ -65,6 +69,7 @@ const scopeShape = {
   concurrency: z.number().int().positive().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
   headless: z.boolean().optional(),
+  fetchMode: z.enum(["browser", "public-http-first"]).optional(),
 };
 
 interface ScopeArgs {
@@ -80,6 +85,7 @@ interface ScopeArgs {
   concurrency?: number;
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
+  fetchMode?: "browser" | "public-http-first";
 }
 
 /** crawl_site adds intent selection + the data-intent knobs (needle + aggregate budget). */
@@ -117,6 +123,29 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; head
     ...(a.backend ? { backend: a.backend } : {}),
     ...(a.headless !== undefined ? { headless: a.headless } : {}),
   };
+}
+
+async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {
+  if (a.fetchMode === "public-http-first") {
+    try {
+      const text = await (deps.publicHttpFetch ?? fetchPublicText)(url);
+      const validMetadata = metadata && (text === "" || (metadata === "robots"
+        ? /^\s*user-agent\s*:/im.test(text)
+        : /<(?:urlset|sitemapindex)\b/i.test(text)));
+      // HTML block heuristics treat short plaintext/XML as an empty HTML stub.
+      // Parseable crawler metadata has its own shape and must bypass that heuristic.
+      if (validMetadata || (!metadata && !looksBlocked(text) && htmlToMarkdown(text).length >= 80)) return text;
+    } catch (error) {
+      // A public-only policy failure must not fall through to a browser that can
+      // reach private destinations. Ordinary fetch failures may use recovery.
+      if (error instanceof UnsafePublicUrl) throw error;
+    }
+  }
+  // Existing session-aware browser, residential and unblocker recovery are intact.
+  const html = await deps.fetchHtml(url, fetchOptsOf(a));
+  if (a.fetchMode === "public-http-first" && !metadata &&
+      (looksBlocked(html) || !htmlToMarkdown(html).trim())) throw new Error("public research returned blocked or empty content");
+  return html;
 }
 
 interface TrackingReport {
@@ -222,7 +251,7 @@ async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilt
   if (!a.respectRobots) return undefined;
   try {
     const origin = new URL(a.url).origin;
-    const txt = await deps.fetchHtml(`${origin}/robots.txt`, fetchOptsOf(a));
+    const txt = await fetchSiteHtml(deps, a, `${origin}/robots.txt`, "robots");
     return parseRobots(txt, "hypercrawl");
   } catch {
     return undefined; // no/failed robots.txt -> allow all
@@ -231,7 +260,6 @@ async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilt
 
 /** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding + robots. */
 function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): TraverseDeps {
-  const fetchOpts = fetchOptsOf(a);
   const scope = {
     ...(a.sameOrigin !== undefined ? { sameOrigin: a.sameOrigin } : {}),
     ...(a.includePaths ? { includePaths: a.includePaths } : {}),
@@ -255,7 +283,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
   // crawl so its per-host spacing state is scoped to this traversal.
   const throttle = crawlThrottleFromEnv();
   return {
-    fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
+    fetchPage: (url) => fetchSiteHtml(deps, a, url),
     ...(throttle ? { throttle: (url: string) => throttle.wait(url) } : {}),
     discoverLinks: (html, base) => extractLinks(html, base, scope).filter(robotsOk),
     seedUrls: async (seed) => {
@@ -265,7 +293,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       const inScope = (u: string): boolean => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0;
       try {
         const origin = new URL(seed).origin;
-        const root = parseSitemap(await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts));
+        const root = parseSitemap(await fetchSiteHtml(deps, a, `${origin}/sitemap.xml`, "sitemap"));
         const collected = [...root.urls];
         // One level of sitemap-index recursion: a sitemapindex points at child sitemaps
         // rather than pages, so fetch each child and merge its URLs (bounded so a huge
@@ -273,7 +301,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
         const MAX_CHILDREN = 25;
         for (const child of root.sitemaps.slice(0, MAX_CHILDREN)) {
           try {
-            collected.push(...parseSitemap(await deps.fetchHtml(child, fetchOpts)).urls);
+            collected.push(...parseSitemap(await fetchSiteHtml(deps, a, child, "sitemap")).urls);
           } catch {
             // unreachable child sitemap -> skip
           }
@@ -329,7 +357,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "full acquire() ladder per page (API replay/hydration → learned tool → DOM agent → SoM → " +
         "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
-        "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
+        "`needle` to steer extraction. fetchMode='public-http-first' tries anonymous, bounded " +
+        "HTTP for public research before browser/proxy recovery; browser remains the default. " +
+        "Same scope + auth threading as hypercrawl_map. Per-page " +
         "failures are isolated (ok:false), never fatal. CHANGE TRACKING (both intents): pass " +
         "`previousHashes` (a prior crawl's {url:hash} map) and each page is classified " +
         "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +

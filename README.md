@@ -7,6 +7,90 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## The health probe can fail, and how to verify a deploy
+
+`GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
+held a listening socket. Nothing else.
+
+On 2026-09-10 that probe stayed green through a total outage. The IPRoyal proxy
+account had started answering every CONNECT with `407 Proxy Authentication
+Required`, and since every browser fetch routes through that pool, each
+navigation hung until Playwright's 30s timeout fired. Measured on hypercrawl-vm
+that day: `https://example.com` took 30.5s and returned nothing, DuckDuckGo 22.8s,
+Brave 30.6s, Bing 30.7s, one `acquire` of `example.com` 383s ending `blocked:
+true`. `/v1/search`, `/v1/crawl` and `/v1/acquire` were all dead. `/v1/health`
+answered `{"ok":true}` in 18ms throughout, so a research fan-out spent its whole
+budget before anyone looked closer.
+
+Liveness and readiness are now separate endpoints, because they answer different
+questions:
+
+```
+GET /v1/healthz   -> { ok: true, status: "alive" }        # is the process up
+GET /v1/health    -> per-subsystem report, 200 or 503     # can it serve requests
+GET /health       -> same report as /v1/health            # the plain shim
+```
+
+A healthy box looks like this:
+
+```json
+{ "ok": true, "status": "ok", "version": "0.2.0",
+  "checks": {
+    "egress":  { "status": "ok", "detail": "egress proxy 81.22.139.34:12323 tunnels", "latencyMs": 210 },
+    "searxng": { "status": "ok", "latencyMs": 740 },
+    "search":  { "status": "ok", "detail": "4 recent search request(s) succeeded" },
+    "crawl":   { "status": "ok", "detail": "2 recent crawl request(s) succeeded" },
+    "acquire": { "status": "unknown", "detail": "no acquire traffic in the last 10m" } } }
+```
+
+The 2026-09-10 outage looks like this, and returns **503**:
+
+```json
+{ "ok": false, "status": "down",
+  "checks": {
+    "egress": { "status": "down",
+                "detail": "egress proxy 81.22.139.34:12323 rejected our credentials (407); rotate the proxy account password" },
+    "crawl":  { "status": "down", "detail": "last 3 crawl request(s) failed: page.goto: Timeout 30000ms exceeded." } } }
+```
+
+Two kinds of check feed it, split by what they cost to run:
+
+- **Active probes** run on the request. `egress` opens one CONNECT tunnel through
+  the first entry of the proxy pool and reads the status line, which caught the
+  407 above in 215ms. `searxng` asks the configured node for one JSON query. Both
+  are cheap enough to poll, and the whole report caches for 10s so a monitor
+  hitting it every second cannot turn into a CONNECT storm against a metered
+  proxy.
+- **Passive observation** covers `search`, `crawl` and `acquire`. Driving a real
+  browser costs seconds and paid bandwidth, so synthesizing one on every poll
+  would be worse than the outage. Instead each handler records how its real
+  traffic went, and health reports the last 10 minutes of it. Every request
+  failing reads `down`; a mix reads `degraded`; no traffic reads `unknown`.
+
+`unknown` is deliberate. An idle path has shown you nothing, and calling that
+`ok` is the exact bug this section exists to describe. `unconfigured` is likewise
+distinct: if you set no proxy, nothing about your proxy is broken.
+
+`egress`, `search`, `crawl` and `acquire` are the critical checks. Any of them
+`down` clears `ok` and returns 503. A `down` `searxng` reports `degraded` and
+keeps `ok` true, since the public engines still exist.
+
+**Verify a deploy with `/v1/health` and read `ok`, not the HTTP status alone.**
+The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
+
+```bash
+curl -sS -f http://127.0.0.1:9967/v1/health | jq .
+# non-zero exit = a critical subsystem is down; `checks` names which one
+```
+
+Then exercise the path you care about, because readiness on a freshly restarted
+box reports `unknown` for every data path until real traffic arrives:
+
+```bash
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
+```
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -96,6 +180,43 @@ to report as "no matches", each of which it used to:
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
   empty result is only returned once EVERY engine agrees, and if all of them
   were blocked the call throws instead.
+- **A metasearch node whose own engines all failed.** SearXNG answers 200 with
+  `{"results": [], "unresponsive_engines": [["brave","Suspended: too many
+  requests"], ["duckduckgo","CAPTCHA"], ["startpage","Suspended: CAPTCHA"]]}`,
+  which reads as an honest zero if you parse the results and stop. That exact
+  body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
+  the field, and a JSON zero that names failed upstreams counts as blocked.
+
+### Search answers inside a budget
+
+The ladder now carries a clock. It walks up to four engines and each public one
+is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
+single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned
+nothing for ~85s. Every caller's read timeout fired first, so the failure reached
+them as a bare `ReadTimeout`. The server knew which engines it had tried and why
+each one failed, and never got to say so.
+
+`HYPERCRAWL_SEARCH_BUDGET_MS` (default 45000) bounds the whole escalation and
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` (default 20000) bounds any single engine.
+The per-engine value does two jobs, because one engine is not one page load:
+`deps.fetchHtml` is `fetchWithEscalation`, which climbs direct, then captcha,
+then residential proxy, then managed unblocker. It goes to the browser as a
+navigation timeout, which cancels a doomed page load, and the ladder also stops
+waiting after the same interval so four tiers cannot spend four times the cap.
+Run out of clock and you get an error naming what happened:
+
+```
+search exhausted its 45000ms budget before the engines agreed
+(blocked or unreachable: brave, duckduckgo; out of time before: bing)
+```
+
+Running out of time never returns `[]`. One engine reporting zero plus three
+engines never tried is not agreement, and reporting it as an empty result would
+be the same silent failure wearing a different hat.
+
+The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
+so a node that accepted the connection and then hung would have hung the whole
+request with no ceiling at all.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
@@ -234,6 +355,12 @@ did not implement. It now wraps both in `model-failover.ts`, which:
 
 The latch is per-model-instance and models are resolved per run, so a recovered
 primary is picked up on the next run rather than being written off.
+
+The shim's Claude image leg scopes the CLI's Read tool with a path rule
+(`Read(<tmpdir>/**)`) rather than a bare `Read` allow — bare `Read` is not
+restricted by cwd, and a screenshot is attacker-influenced input, so an
+on-screen injection could otherwise read any host file and leak it in the
+reply.
 
 ### The chain lives in the shim, not in every client
 
@@ -666,7 +793,8 @@ POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
                   { referenceUrl, searchTerms?, limit? }
                                           -> { profile, candidates }
-GET  /v1/health                           -> { ok: true }
+GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
+GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
@@ -824,6 +952,25 @@ routes, `403` otherwise), an authed route with **no key store configured returns
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
+## Public-company research
+
+Use `fetchMode: "public-http-first"` with `hypercrawl_crawl_site` or `hypercrawl_map`
+for anonymous company research. The crawler fetches raw HTML, robots.txt, and sitemaps
+before using the existing browser/proxy recovery path. Empty application shells and
+challenge pages do not count as usable content. The default remains `browser`, so
+authenticated workflows keep their existing behavior.
+
+The crawler normalizes `text/markdown` responses to HTML so company facts and
+discovery links survive the existing extraction pipeline.
+
+The HTTP path sends no cookies or credentials. It checks the address used by the
+socket, rejects private and special-use destinations, permits only default HTTP(S)
+ports, and follows at most four same-company redirects without HTTPS downgrades.
+Each HTTP operation has an eight-second deadline and a two-MiB response limit.
+HTTP 404/410 metadata responses skip missing sitemaps or robots files without
+opening a browser for the error page. Callers still own business eligibility and
+first-party evidence checks; an HTTP 200 alone is not proof of enterprise scale.
+
 ## Crawl politeness
 
 A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
@@ -843,6 +990,130 @@ HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (
 The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
 injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
 ignores that field.
+
+## Job boards: per-ATS adapters
+
+A company's careers page is almost never its job board, and reading the page instead of the
+board does not fail loudly — it returns a confident wrong answer. Three shapes, all measured
+on 2026-09-14:
+
+| Shape | What the page shows | What the board has |
+|---|---|---|
+| Listings inside a web component | a "Job Board" heading and **zero** roles | 11 roles behind an ADP `<recruitment-current-openings>` element |
+| Marketing subset | 4 job links | 152 on the Greenhouse board |
+| Token absent entirely | `?gh_jid=...` links proxied through the company's own domain | Greenhouse, board token nowhere in the HTML |
+
+`packages/core/src/ats.ts` turns a careers page into the one URL that lists every role:
+
+```ts
+import { detectAts, jobsEndpoint, parseJobs, matchesHiringFingerprint } from "@hypercrawl/core";
+
+const det = detectAts(html, pageUrl);       // { vendor, token?, params?, signals }
+const url = jobsEndpoint(det);              // complete listing URL, or null
+const jobs = parseJobs(det.vendor, body);   // normalized AtsJob[]
+matchesHiringFingerprint(jobs);             // { matches, aiRoles, supportingRoles }
+```
+
+Recognized: Greenhouse, Lever, Ashby, Workday, iCIMS, Workable, SmartRecruiters, Teamtailor,
+ApplicantPro, ADP Workforce Now, BambooHR, Recruitee, JazzHR.
+
+Three rules the module is built around, each from a failure that actually happened:
+
+- **Detection is domain-anchored.** Matching a bare vendor word reported a company as a Lever
+  shop because its About text said "We leverage technology". Every rule matches a vendor
+  *domain*, and there is a regression test on that exact sentence.
+- **A vendor without a token is a real answer.** `gh_jid` proves Greenhouse even when the board
+  name is absent, so `detectAts` returns `{ vendor: "greenhouse" }` with no token and
+  `jobsEndpoint` returns `null` rather than fabricating a board name. Guessing tokens from
+  company names was tried against 40+ boards and resolved none — a 22-token batch was rerun
+  on 2026-09-15 and returned `404` on all 22, twice — and each `404` is indistinguishable
+  from "this firm has no openings".
+- **Keep the host you found; never rebuild it from the token.** An iCIMS tenant is not
+  derivable from the company domain: arcfield.com runs `careers-arcfield1`, peratonlabs.com
+  sits on the parent `careers-peraton`, and metrostar.com's Greenhouse board is
+  `metrostarsystems`. Detection puts the portal hostname in `params.host` and `jobsEndpoint`
+  uses it verbatim. This matters because `*.icims.com` is **wildcard DNS** — a guessed
+  `careers-arcfield` resolves, looks right, and only fails when something fetches it, so DNS
+  cannot be used to confirm a tenant.
+- **iCIMS is read with plain HTTP, never a browser, and it is paginated.** The classic
+  listing at `/jobs/search?ss=1&pr=0&in_iframe=1` is server-rendered HTML, twenty cards a
+  page — but it carries a frame-buster, so *rendering* that URL redirects to a branded
+  wrapper whose listing sits in an `<iframe>` the renderer never returns. Rendered, six live
+  boards came back as "no roles"; fetched plain, they held 1,964 (Peraton alone was 31
+  pages). The sweep pages `pr=` until a page adds nothing, dedupes on req id, and reports
+  `pages` on the result. Tenants on iCIMS Career Site 2.0 (arcfield, tistatech, mcdean) answer the classic
+  URL with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
+  reads that URL and then **renders the portal page by page** (`?page=N`, ten roles a page,
+  titles from `a.job-title-link`, the paginator label as the stop signal), so those boards are
+  read too. The cost is real: one browser render per page, so arcfield's 170 roles are 17
+  renders. Rendered reads cap at 50 pages and plain reads at 100; a capped result carries
+  `truncated: true` and its `jobCount` is a floor. A portal that does not render as a job
+  list stays `needs_render` — an honest gap beats a confident zero.
+  `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
+  plain-fetch in one place and left routed through the renderer in another. Each plain fetch is
+  bounded at 30 s: with up to a hundred sequential page fetches per board, one host that
+  accepts the connection and never answers would otherwise park the whole sweep.
+- **Go-to-market and test/QA titles never satisfy the AI leg of the hiring fingerprint.** An
+  "AI Sales Executive" beside one data engineer reported the RS21 shape at a firm with no AI
+  builder open (cvpcorp.com, 2026-09-15), and an "Integration & Test Automation Engineer (AI
+  Platform)" did the same at arcfield.com — a verification seat on something already built.
+  Sales, marketing, business development, evangelist, partnerships, customer success,
+  recruiting, test, QA and SDET titles are excluded from the AI leg only; support roles are
+  not filtered. That hire may be a signal of another kind — it is not the
+  platform requisition `matchesHiringFingerprint` exists to find.
+- **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
+  22.7s to render the same board in a browser, and it is complete where the page is truncated.
+
+### Sweeping many companies: `hypercrawl jobs`
+
+```bash
+hypercrawl jobs darkwolfsolutions.com metrostar.com e-source.com [--json] [--concurrency N]
+```
+
+A page that names a vendor but not its board is **held, not returned**. The sweep keeps
+trying the remaining candidate URLs and only falls back to that weak hit when nothing
+stronger turns up — because the apex careers page often carries just a vendor marketing
+link while the careers subdomain carries the portal. arcfield.com's `/careers` says only
+`www.icims.com`; `careers.arcfield.com/jobs` says `careers-arcfield1`. Returning on the
+first hit reported `vendor_without_token` for a board one URL away. The cost is that a
+weak-hit domain now spends every candidate URL before answering.
+
+For each domain it finds the careers page, identifies the ATS, reads the real board, and
+reports whether the hiring fingerprint fired:
+
+```
+matched               darkwolfsolutions.com  greenhouse/darkwolfsolutions · 126 roles · AI: AI Software Engineer, …
+vendor_without_token  metrostar.com          greenhouse · board identifier is not on the page (signal: gh_jid=7994192003)
+needs_render          rs21.io                adp · serves an HTML board; render <url> to read it
+```
+
+**The status vocabulary is the point.** A sweep that prints zeros gets read as "these
+companies aren't hiring", and on 2026-09-14 that exact misreading was produced four times
+in one session by four *different* bugs — wrong board tokens, a shell-quoting error, a
+throttled proxy, and a careers page rendering its listings inside a web component. So
+exactly one status means "no":
+
+| Status | Meaning |
+|---|---|
+| `matched` | Board read, fingerprint fired |
+| `no_signal` | **Board read, fingerprint did not fire — the only "no"** |
+| `unreachable` | No careers page answered |
+| `no_ats` | Careers page read, no ATS behind it |
+| `vendor_without_token` | ATS known, board identifier absent from the page |
+| `needs_render` | Board located but served as HTML — render it |
+| `empty_board` | Board read and understood — no open roles at all |
+| `blocked` | A page answered, but it was a bot challenge, not the careers page |
+| `unreadable` | Board answered but the payload could not be parsed |
+
+Three of those distinctions are load-bearing. `empty_board` is a finding ("we read it, they
+have nothing open"); `unreadable` is not ("our parser broke") and carries no `jobCount`,
+because claiming zero would be a number we cannot support. And `blocked` is the opposite
+conclusion from `no_ats` — we were turned away, not told the firm has no board.
+
+**Sequential by default.** Each capture launches a browser (~6 processes, ~460 MB); a dozen
+in flight exhausts a 2 vCPU / 4 GB host, and the residential proxy throttles concurrent
+tunnels on top of that. `--concurrency` exists, but raising it is a decision, not a
+convenience.
 
 ## CAPTCHA as an escalation rung
 
