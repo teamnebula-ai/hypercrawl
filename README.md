@@ -112,6 +112,10 @@ analysis but skips that upload (`upload: never`) and publishes the SARIF as a bu
 GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
 `upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
 
+Repository automation must preserve `AGENTS.md`, `CLAUDE.md`, and
+`.claude/settings.json`. These files connect contributors to Team Nebula context
+and select the repository's LangSmith project.
+
 ## Roadmap: native platform providers
 
 Design approved 2026-08-07:
