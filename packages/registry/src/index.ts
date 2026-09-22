@@ -7,3 +7,5 @@ export * from "./snapshots.js";
 export * from "./api-keys.js";
 export * from "./crypto.js";
 export * from "./accounts.js";
+
+export * from "./nebos-credentials.js";
