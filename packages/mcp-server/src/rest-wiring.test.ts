@@ -4,7 +4,7 @@
  * search's fetch->parse are verified directly.
  */
 
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
@@ -447,13 +447,36 @@ describe("search answers inside a budget instead of hanging", () => {
   });
 
   it("stops climbing when the budget is spent, and says so", async () => {
+    vi.useFakeTimers();
+    try {
     process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
     process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "100";
     const { deps, tried } = slowDeps();
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
+    const result = expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
+    await vi.advanceTimersByTimeAsync(200);
+    await result;
     // It gave up mid-ladder rather than walking all three public engines.
     expect(tried.length).toBeLessThan(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports budget exhaustion when the last engine uses the remaining time", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "180";
+      process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "60";
+      const { deps, tried } = slowDeps();
+      const result = expect(buildRestFacadeDeps(deps, {}).search("coffee", {}))
+        .rejects.toThrow(/exhausted its 180ms budget/);
+      await vi.advanceTimersByTimeAsync(180);
+      await result;
+      expect(tried).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("bounds a single engine even when its fetch climbs several tiers", async () => {

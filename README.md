@@ -954,7 +954,7 @@ The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID t
 interactive email/password sign-in — the wrong shape for a service caller like NebOS. Set
 `HYPERCRAWL_MCP_TOKEN` and that value is accepted on `Authorization: Bearer` as a shared service
 credential, compared with `timingSafeEqual`, attributed to uid `svc:shared-token`. Firebase remains the
-fallback, so `hypercrawl auth token` and human callers are unaffected. Unset or empty disables the
+fallback, with the verified UID resolved through `users.active_tenant_id` before tools run. Unset or empty disables the
 branch — it can never turn an absent bearer into a valid credential.
 
 **Why a second header is not needed.** On Cloud Run the two gates would otherwise both want
@@ -991,7 +991,7 @@ served **every** caller unguarded, and it is set on the `hypercrawl` Cloud Run s
 service account stood between the internet and an unauthenticated browser API holding `DATABASE_URL`
 and `SESSION_ENC_KEY`. If you deploy with this flag set, the loopback rule is now the backstop — but the
 flag still has no business being set outside local dev. Runs/datasets endpoints are additive once the run-primitives work
-lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+lands. The MCP HTTP transport also resolves per-user API keys and Firebase user tenant assignments; only the shared service credential and loopback development bypass use the deployment tenant.
 
 The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
 (413) before the auth check** (so no key is needed to exhaust memory), API keys carry **per-route
@@ -1261,3 +1261,40 @@ Update both the plugin source and its installed cache, then reconnect the MCP cl
 or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
+
+### HTTP MCP account credentials
+
+A per-user `hc_` API key works on the HTTP MCP endpoint with
+`Authorization: Bearer <key>`. The server requires `DATABASE_URL`, resolves the key
+on each request, and runs tools in that key's tenant context. Revoked, expired,
+unknown, malformed, and deleted-tenant keys fail closed. An unscoped key retains full access;
+a scoped key must include `mcp` to access the MCP tool surface. REST-only scopes
+such as `crawl` do not grant MCP access. Session and platform-account adapters
+use the authenticated request tenant too.
+
+Firebase callers must have a server-owned `users.active_tenant_id` assignment
+pointing to an existing, non-deleted tenant. A valid Firebase token alone no longer
+grants access to the process tenant. Provision these assignments before deploying
+this change for existing Firebase callers. The shared `HYPERCRAWL_MCP_TOKEN`
+continues to identify a deployment-level service caller. The `hc_` prefix is
+reserved for database API keys; a shared service token must use another prefix.
+Replace any shared service token using `hc_` before adopting this authentication path.
+
+Key provisioning remains an operator command:
+`hypercrawl apikey create --tenant <id> --user <id> --name <label>`.
+This command requires existing tenant and user rows. This repository does not yet
+provide account signup or automatic key creation when a user adds an MCP client.
+The SSH-backed stdio plugin uses the service environment and does not exercise
+HTTP account authentication.
+
+Focused validation:
+
+```bash
+npm test -- packages/cli/src/auth-gate.test.ts packages/cli/src/mcp-account-auth.test.ts packages/registry/src/api-keys.test.ts
+npm run typecheck
+```
+
+The HTTP test uses the real MCP SDK transport for initialize, tool discovery,
+overlapping tenant calls, scoped keys, revoked keys, and Firebase mapping.
+The registry suite checks key storage and tenant mapping in ephemeral Postgres.
+These local checks do not prove the deployed service has this version.

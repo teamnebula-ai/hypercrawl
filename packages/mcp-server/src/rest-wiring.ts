@@ -723,6 +723,9 @@ export function buildRestFacadeDeps(
         }
         blocked.push(id);
       }
+      // The last engine can consume the remaining budget without another loop
+      // iteration to notice it. Preserve that timeout diagnosis too.
+      ranOutOfTime ||= Date.now() >= deadline;
       // Every engine that could answer said "nothing". THAT is a real empty
       // result, and returning it is honest -- unlike returning the first
       // engine's silence.
