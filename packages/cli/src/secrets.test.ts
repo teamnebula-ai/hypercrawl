@@ -171,4 +171,45 @@ describe("loadSession", () => {
     const { client } = fakeClient({ accessPayload: JSON.stringify(sampleState) });
     await expect(loadSession({}, "linkedin.com", { client })).rejects.toThrow(/HYPERCRAWL_GCP_PROJECT/);
   });
+
+  // A session pushed for the apex domain (`linkedin.com`) must still serve a
+  // crawl resolved as `www.linkedin.com` on this fallback path — mirrors the
+  // DB store's exact-host-then-parent walk so both sources agree.
+  it("falls back from the exact host to a parent domain's secret", async () => {
+    const calls: string[] = [];
+    const client: SecretClient = {
+      async createSecret() {
+        throw new Error("not used");
+      },
+      async addSecretVersion() {
+        throw new Error("not used");
+      },
+      async accessSecretVersion(req) {
+        calls.push(req.name);
+        if (req.name.includes("session__linkedin_com")) {
+          return { payload: { data: Buffer.from(JSON.stringify(sampleState), "utf8") } };
+        }
+        const err = new Error("not found") as Error & { code?: number };
+        err.code = 5; // NOT_FOUND
+        throw err;
+      },
+    };
+    const state = await loadSession(
+      { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
+      "www.linkedin.com",
+      { client },
+    );
+    expect(state).toEqual(sampleState);
+    expect(calls).toEqual([
+      "projects/hypercrawl-neb/secrets/session__www_linkedin_com/versions/latest",
+      "projects/hypercrawl-neb/secrets/session__linkedin_com/versions/latest",
+    ]);
+  });
+
+  it("throws secret_unavailable when neither the exact host nor any parent has a secret", async () => {
+    const { client } = fakeClient({ accessPayload: null });
+    await expect(
+      loadSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "www.linkedin.com", { client }),
+    ).rejects.toThrow("secret_unavailable: session/www.linkedin.com");
+  });
 });
