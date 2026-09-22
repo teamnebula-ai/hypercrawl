@@ -17,6 +17,7 @@ import { numericOption } from "./options.js";
 import { pushSession } from "./secrets.js";
 import { resolveAuthedSession } from "./session-resolve.js";
 import type { IncomingMessage } from "node:http";
+import { requestTenantEnv } from "./request-tenant-env.js";
 import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
 import { formatCliFailure } from "./errors.js";
 import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
@@ -418,12 +419,12 @@ async function main(): Promise<void> {
         // The session store lives here in the CLI; mcp-server takes these as
         // injected deps because it cannot import from this package (the CLI
         // depends on mcp-server, so the import would be a cycle).
-        authSave: (domain: string) => authSave(process.env, domain),
-        authList: () => authList(process.env),
-        accountSave: (input) => accountSave(process.env, input),
-        accountList: () => accountList(process.env),
+        authSave: (domain: string) => authSave(requestTenantEnv(process.env), domain),
+        authList: () => authList(requestTenantEnv(process.env)),
+        accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
+        accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>
-          verifyAccount(process.env, {
+          verifyAccount(requestTenantEnv(process.env), {
             ...input,
             probe: (p) => probeAccount(process.env, p.platform, p.storageState, p.proxyUrl),
           }),
@@ -447,9 +448,10 @@ async function main(): Promise<void> {
         // verifyIdToken. Requiring HYPERCRAWL_GCP_PROJECT anyway would refuse to
         // start a deployment whose only intended caller is a service.
         const mcpSharedToken = process.env.HYPERCRAWL_MCP_TOKEN ?? "";
-        if (!authDisabled && !gcpProject && !mcpSharedToken) {
+        const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        if (!authDisabled && !gcpProject && !mcpSharedToken && !apiKeyStore) {
           throw new Error(
-            "HTTP transport requires HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
+            "HTTP transport requires DATABASE_URL (for per-user API keys), HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
               "HYPERCRAWL_MCP_TOKEN (for a shared service credential), " +
               "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
           );
@@ -463,6 +465,8 @@ async function main(): Promise<void> {
             verify: firebaseVerifier(gcpProject ?? ""),
             disabled: authDisabled,
             sharedToken: mcpSharedToken,
+            resolveApiKey: apiKeyStore ? (key) => apiKeyStore.resolveTenant(key) : undefined,
+            resolveUserTenant: apiKeyStore ? (uid) => apiKeyStore.resolveUserTenant(uid) : undefined,
           },
           mcpHandler,
         );
@@ -483,7 +487,6 @@ async function main(): Promise<void> {
         };
         // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
         // database; without one, authed routes fail closed (no key can resolve).
-        const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
         // ONE readiness reporter for both surfaces. The plain /health shim and
         // /v1/health used to be independent constants, so "verify the deploy with
         // GET /health" checked nothing at all; sharing the reporter means the
