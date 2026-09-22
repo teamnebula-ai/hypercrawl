@@ -1298,3 +1298,29 @@ The HTTP test uses the real MCP SDK transport for initialize, tool discovery,
 overlapping tenant calls, scoped keys, revoked keys, and Firebase mapping.
 The registry suite checks key storage and tenant mapping in ephemeral Postgres.
 These local checks do not prove the deployed service has this version.
+
+### Personal MCP setup through NEBOS
+
+The credential broker at `POST /internal/mcp-credentials` supports NEBOS's signed-in
+setup screen. Configure a dedicated `HYPERCRAWL_PROVISIONING_TOKEN` on both services;
+the existing MCP service token and personal API keys cannot administer this broker.
+Set `HYPERCRAWL_AUTH_DISABLED=0`; the server refuses to start with personal
+provisioning and the development auth bypass enabled together. Keep the
+HyperCrawl Cloud Run service behind IAM. NEBOS forwards personal MCP requests
+through `/api/hypercrawl/mcp` using its service identity for Cloud Run invocation.
+
+Create accepts `{tenantId, actorId, name, requestId}`. A UUID v4 request ID makes
+retries idempotent: repeated requests return HTTP 409 and the record ID, never the
+raw key again. List, revoke, and revoke-all use POST to the corresponding subpaths;
+list and revoke require the same owner pair, and revoke also takes `id`.
+Keys expire after 30 days, carry only the `mcp` permission, and belong to reserved
+`nebos:<tenantId>` tenants and `nebos:<tenantId>:<actorId>` users. Standalone accounts
+are never reassigned or linked by email. The database stores only key hashes.
+
+Set `HYPERCRAWL_NEBOS_AUTHORIZATION_URL` to NEBOS's
+`/api/internal/hypercrawl/authorize` endpoint. Every use of a broker key checks the
+original user's current workspace membership there with the dedicated broker token.
+Missing configuration, removed users, timeouts, and callback failures deny access.
+This also applies to REST authentication, so an offboarded user cannot reuse the key
+through another transport. Revocation does not depend on that callback succeeding.
+Deploy the NEBOS callback before enabling this broker in the setup screen.

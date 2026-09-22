@@ -7,6 +7,7 @@
  * itself run under a tenant context.
  */
 
+import { authorizeNebosOwner } from "./nebos-credentials.js";
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { getDb, apiKeys, users, tenants, type Db } from "@hypercrawl/db";
@@ -102,6 +103,12 @@ export class ApiKeyStore {
     if (!row) return null;
     if (!row.isActive) return null;
     if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
+
+    if (row.tenantId.startsWith("nebos:") || row.userId.startsWith("nebos:")) {
+      const match = /^nebos:([A-Za-z0-9_-]{1,128}):([A-Za-z0-9_-]{1,128})$/.exec(row.userId);
+      if (!match || row.tenantId !== `nebos:${match[1]}` ||
+          !await authorizeNebosOwner({ tenantId: match[1]!, actorId: match[2]! })) return null;
+    }
 
     // Best-effort usage stamp — fire-and-forget so it never adds a write
     // round-trip to the hot auth path, and never fails the resolution.
