@@ -7,9 +7,10 @@
  * itself run under a tenant context.
  */
 
+import { authorizeNebosOwner } from "./nebos-credentials.js";
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
-import { getDb, apiKeys, type Db } from "@hypercrawl/db";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { getDb, apiKeys, users, tenants, type Db } from "@hypercrawl/db";
 
 /**
  * sha256 hex of a raw API key — the only form ever persisted.
@@ -95,12 +96,19 @@ export class ApiKeyStore {
         expiresAt: apiKeys.expiresAt,
       })
       .from(apiKeys)
-      .where(eq(apiKeys.keyHash, keyHash))
+      .innerJoin(tenants, eq(apiKeys.tenantId, tenants.id))
+      .where(and(eq(apiKeys.keyHash, keyHash), isNull(tenants.deletedAt)))
       .limit(1);
     const row = rows[0];
     if (!row) return null;
     if (!row.isActive) return null;
     if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
+
+    if (row.tenantId.startsWith("nebos:") || row.userId.startsWith("nebos:")) {
+      const match = /^nebos:([A-Za-z0-9_-]{1,128}):([A-Za-z0-9_-]{1,128})$/.exec(row.userId);
+      if (!match || row.tenantId !== `nebos:${match[1]}` ||
+          !await authorizeNebosOwner({ tenantId: match[1]!, actorId: match[2]! })) return null;
+    }
 
     // Best-effort usage stamp — fire-and-forget so it never adds a write
     // round-trip to the hot auth path, and never fails the resolution.
@@ -115,6 +123,17 @@ export class ApiKeyStore {
       userId: row.userId,
       permissions: (row.permissions as string[] | null) ?? [],
     };
+  }
+
+  /** Resolve a verified Firebase UID through the existing server-owned tenant assignment. */
+  async resolveUserTenant(uid: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ tenantId: tenants.id })
+      .from(users)
+      .innerJoin(tenants, eq(users.activeTenantId, tenants.id))
+      .where(and(eq(users.id, uid), isNull(tenants.deletedAt)))
+      .limit(1);
+    return row?.tenantId ?? null;
   }
 
   /** Revoke a key by id (tenant-scoped). Sets is_active = false. */
