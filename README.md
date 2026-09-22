@@ -651,6 +651,54 @@ as markdown, and **not every editable surface appears in it**. LinkedIn's articl
 one that does not, so a field can be set correctly while the markdown shows nothing.
 Take a screenshot before concluding that typing failed.
 
+### Saved-session lookup and agent errors
+
+**A saved session serves the host it was captured for and every host under it.**
+`getSession` tries the exact host first, then each parent, stopping before a bare TLD, so a
+login captured for `linkedin.com` now serves `www.linkedin.com`. It used to match the
+domain string exactly: the lookup returned null, the context opened unauthenticated, and
+the run ended on an authwall with nothing logged. That reads as an expired login, which
+sends you to re-capture the session — the one action that cannot fix it. Exact-first is the
+guarantee that matters when both are stored: a session deliberately saved for
+`m.facebook.com` still beats the apex one. `sessionDomainCandidates` is pure and unit-tested.
+
+That walk also widens where a credential goes. A session saved for an apex domain is
+offered to every host under it, including subdomains that serve other people's content, such
+as user pages or support portals on a vendor's domain. Save a session under the most specific
+host that needs it when the apex hosts content you do not trust with that login.
+
+**An agent that dies on its first model call now says why.** `AgentResult.error` carries the
+message out when `stoppedReason` is `"error"`. The loop used to swallow it, so an expired
+`ANTHROPIC_API_KEY`, a blocked endpoint and a malformed request all produced the same
+`{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
+itself.
+
+## Testing
+
+`npm test` runs everything. Two kinds of suite need more than Node:
+
+- **Postgres-backed suites** (registry, sessions, the DB-touching CLI commands) start an
+  ephemeral `postgres:16` via testcontainers. They need a reachable Docker daemon — the
+  harness probes `DOCKER_HOST` and the usual sockets, Colima included — and
+  `describe.skipIf` skips them cleanly where there is none, so a machine without Docker
+  gets a green but *smaller* run. Check the skipped count before reading a pass as coverage.
+- **Real-browser suites** drive the Playwright Chromium the crawler itself uses.
+
+`packages/cli/src/authed-run.test.ts` is the end-to-end one: it runs `auth save` through
+encrypted Postgres, resolves the session through the parent-domain walk, opens a real
+Chromium context, and asserts against a local HTTP origin that decides what to serve by
+reading the `Cookie` header it actually received. Its unauthenticated control asserts the
+sign-in page rather than a thrown error, because a missed session never errors — that
+silence is what made the bug expensive.
+
+It also holds one opt-in case that talks to the real Anthropic API with a deliberately
+invalid key, to prove a dead credential surfaces as a named `401 … authentication_error`
+rather than a bare `"error"`. It is off by default since it needs outbound network:
+
+```bash
+HYPERCRAWL_E2E_LIVE=1 npm test
+```
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
