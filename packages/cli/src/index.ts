@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-import { createNebosCredentialHandler } from "./nebos-credentials.js";
+import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
@@ -507,6 +507,7 @@ async function main(): Promise<void> {
               : {}),
           }),
         );
+        assertBrokerAuthConfiguration();
         const credentialHandler = createNebosCredentialHandler();
         const httpServer = http.createServer((req, res) => {
           if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {

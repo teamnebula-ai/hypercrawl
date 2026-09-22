@@ -1289,7 +1289,9 @@ These local checks do not prove the deployed service has this version.
 The credential broker at `POST /internal/mcp-credentials` supports NEBOS's signed-in
 setup screen. Configure a dedicated `HYPERCRAWL_PROVISIONING_TOKEN` on both services;
 the existing MCP service token and personal API keys cannot administer this broker.
-Keep the HyperCrawl Cloud Run service behind IAM. NEBOS forwards personal MCP requests
+Set `HYPERCRAWL_AUTH_DISABLED=0`; the server refuses to start with personal
+provisioning and the development auth bypass enabled together. Keep the
+HyperCrawl Cloud Run service behind IAM. NEBOS forwards personal MCP requests
 through `/api/hypercrawl/mcp` using its service identity for Cloud Run invocation.
 
 Create accepts `{tenantId, actorId, name, requestId}`. A UUID v4 request ID makes

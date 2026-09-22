@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-import { createNebosCredentialHandler } from "./nebos-credentials.js";
+import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import type { NebosCredentialStore } from "@hypercrawl/registry";
 const list=vi.fn(async()=>[]);
 const store={list, create:vi.fn(), revoke:vi.fn(async()=>false)} as unknown as NebosCredentialStore;
@@ -27,4 +27,12 @@ describe("NEBOS broker HTTP gate",()=>{
    expect((await request("/list","Bearer broker-test",{tenantId:"tenant",actorId:"nebos:spoof"})).status).toBe(400);
    expect((await request("/revoke","Bearer broker-test",{tenantId:"tenant",actorId:"actor",id:"bad"})).status).toBe(400);
  });
+});
+
+it("refuses personal provisioning while the development auth bypass is enabled",()=>{
+ vi.stubEnv("HYPERCRAWL_PROVISIONING_TOKEN","broker-test");
+ vi.stubEnv("HYPERCRAWL_AUTH_DISABLED","1");
+ expect(()=>assertBrokerAuthConfiguration()).toThrow("HYPERCRAWL_AUTH_DISABLED=0");
+ vi.stubEnv("HYPERCRAWL_AUTH_DISABLED","0");
+ expect(()=>assertBrokerAuthConfiguration()).not.toThrow();
 });
