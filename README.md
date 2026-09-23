@@ -365,10 +365,14 @@ reply.
 ### The chain lives in the shim, not in every client
 
 The remote ladder is built ONCE, inside neb-llm-shim (`deploy/neb-llm-shim/`),
-not per consumer. Each shim tries Codex, then its own local Claude CLI, and —
-when `NEB_LLM_NEXT_URL` is set — FORWARDS the request verbatim (`imageB64`
-included) to the next shim in the chain, returning `via: "next:<downstream
-leg>"` so a served-by-forward is never silent. A forwarded request carries
+not per consumer. Each shim tries its local Claude CLI on the primary account,
+then the same CLI on a backup account, and — when `NEB_LLM_NEXT_URL` is set —
+FORWARDS the request verbatim (`imageB64` included) to the next shim in the
+chain, returning `via: "next:<downstream leg>"` so a served-by-forward is never
+silent. The prompt reaches `claude -p` on stdin, not argv: Linux caps one argv
+element at 128 KiB and a long page (or a two-hour meeting transcript, the
+meeting-recap service shares this shim) crossed it with `Argument list too
+long` on 2026-09-03. See `deploy/neb-llm-shim/README.md`, "Prompt transport". A forwarded request carries
 `x-neb-llm-forwarded: 1` and is never forwarded again: one hop max, so a
 misconfigured NEXT cannot cycle.
 
