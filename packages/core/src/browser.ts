@@ -472,6 +472,35 @@ async function applyResourceBlocking(page: Page, blocked: string[]): Promise<voi
 /** Options for {@link withDrivablePage}. */
 export interface DrivablePageOptions {
   /**
+   * Reuse a persistent browser profile on disk instead of a fresh throwaway one.
+   *
+   * Every other path here launches an ephemeral browser and injects cookies into
+   * a brand-new context, which presents a machine the site has never seen: no
+   * localStorage, no IndexedDB, no accumulated device state, a fresh
+   * fingerprint every run. Sites that bind a session to a device treat that as
+   * a stolen cookie and terminate it. LinkedIn does exactly this — a valid,
+   * unexpired `li_at` injected into a fresh context bought a handful of
+   * requests before the session was invalidated server-side and the account
+   * was pushed back to a "Welcome back" re-authentication wall.
+   *
+   * A persistent profile is the same browser every time. State accrues, and the
+   * identity stays put across runs.
+   *
+   * Two caveats worth knowing before reaching for it. A profile directory is a
+   * single-writer resource: two runs against one directory corrupt it, so
+   * serialise them or give each its own. And a profile copied from another
+   * browser brings cookies encrypted under THAT browser's OS keychain entry, so
+   * Chromium cannot read them — seed a fresh profile once via `storageState`
+   * and let it accumulate, rather than copying somebody else's.
+   */
+  userDataDir?: string;
+  /**
+   * Launch a specific Chromium-family binary instead of Playwright's bundled
+   * one. Only meaningful with `userDataDir`, and the reason it exists: a
+   * profile written by a Chromium fork is only fully readable by that fork.
+   */
+  executablePath?: string;
+  /**
    * Drive a browser that is already running, at this CDP endpoint, using its
    * own profile. Defaults to HYPERCRAWL_BROWSER_CDP. When set, no browser is
    * launched and the signed-in state of that browser is what the page sees.
@@ -575,6 +604,16 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
           "HYPERCRAWL_BROWSER_CDP to launch a fresh browser seeded with that session.",
       );
     }
+    // Attaching and a persistent profile are both "use a real profile", and this branch
+    // wins. Say so: resolveCdpUrl also reads HYPERCRAWL_BROWSER_CDP, so a caller that set
+    // userDataDir explicitly can have it ignored by an environment variable it never saw,
+    // and would then debug a profile that was never opened.
+    if (opts.userDataDir) {
+      console.warn(
+        `attaching to ${cdpUrl}; ignoring userDataDir ${opts.userDataDir}. ` +
+          "Unset HYPERCRAWL_BROWSER_CDP (or cdpUrl) to launch the profile instead.",
+      );
+    }
     const attach = opts.browserFactory ?? attachBrowser;
     const browser = await attach(cdpUrl);
     const contexts = browser.contexts();
@@ -627,6 +666,49 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
         await context.close();
       };
       return { page, close };
+    } catch (err) {
+      await context.close();
+      throw err;
+    }
+  }
+
+  // Persistent profile: launchPersistentContext returns a context that IS the
+  // browser, so there is no separate Browser handle and closing the context
+  // tears the whole thing down. Kept ahead of the backend path because that
+  // path is built around launch()+newContext(), which by construction cannot
+  // reuse a profile.
+  if (opts.userDataDir) {
+    const persistentProxy = parseProxyUrl(resolveProxyUrl(opts.proxy));
+    const context = await chromium.launchPersistentContext(opts.userDataDir, {
+      headless: opts.headless ?? true,
+      ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
+      args: serverBrowserArgs(process.env, opts.launch?.args ?? []),
+      userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
+      locale: "en-US",
+      viewport: opts.viewport ?? { width: 1366, height: 900 },
+      extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+      ...(persistentProxy ? { proxy: persistentProxy } : {}),
+    });
+    try {
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      // launchPersistentContext has no storageState option, so honor the documented
+      // "seed a fresh profile once via storageState" flow by injecting the cookies
+      // directly; the profile persists them on disk from there.
+      const seedCookies = (opts.storageState as StorageState | undefined)?.cookies;
+      if (Array.isArray(seedCookies) && seedCookies.length > 0) {
+        await context.addCookies(seedCookies as Parameters<typeof context.addCookies>[0]);
+      }
+      // A persistent context opens with one page already; reuse it rather than
+      // leaving an orphan blank tab behind.
+      const page = context.pages()[0] ?? (await context.newPage());
+      await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      return {
+        page,
+        close: async (): Promise<void> => {
+          await context.close();
+        },
+      };
     } catch (err) {
       await context.close();
       throw err;

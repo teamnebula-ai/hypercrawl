@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCliFailure } from "./errors.js";
+import { CliError, DEBUG_ERRORS_ENV, formatCliFailure } from "./errors.js";
 
 describe("formatCliFailure", () => {
   it.each([
@@ -8,8 +8,8 @@ describe("formatCliFailure", () => {
     { token: "bearer-sensitive", nested: { secret: "value" } },
     "DATABASE_URL=postgres://user:password@example.test/db",
   ])("never renders arbitrary error payloads", (error) => {
-    const output = formatCliFailure(error);
-    expect(output).toMatch(/^hypercrawl: (Error|TypeError): command failed$/);
+    const output = formatCliFailure(error, {});
+    expect(output).toMatch(/^hypercrawl: (Error|TypeError): command failed \(set /);
     expect(output).not.toContain("sensitive");
     expect(output).not.toContain("hunter2");
     expect(output).not.toContain("password@example");
@@ -18,6 +18,49 @@ describe("formatCliFailure", () => {
   it("rejects attacker-controlled error names", () => {
     const error = new Error("safe");
     error.name = "TokenError: sk-live-sensitive";
-    expect(formatCliFailure(error)).toBe("hypercrawl: Error: command failed");
+    expect(formatCliFailure(error, {})).toContain("hypercrawl: Error: command failed");
+    expect(formatCliFailure(error, {})).not.toContain("sensitive");
+  });
+
+  it("points the operator at the opt-in debug switch", () => {
+    expect(formatCliFailure(new Error("boom"), {})).toContain(`set ${DEBUG_ERRORS_ENV}=1`);
+  });
+
+  it("renders messages this codebase authored, verbatim", () => {
+    const usage = "usage: hypercrawl apikey create --tenant <id> --user <id> --name <label>";
+    expect(formatCliFailure(new CliError(usage), {})).toBe(`hypercrawl: ${usage}`);
+  });
+
+  it("keeps a CliError readable without the debug switch", () => {
+    // The regression this whole change exists for: a deliberate diagnosis must
+    // not be flattened into "command failed".
+    const output = formatCliFailure(new CliError("no user 'shawn' exists"), {});
+    expect(output).not.toContain("command failed");
+    expect(output).toContain("no user 'shawn' exists");
+  });
+
+  it("detects a CliError from a duplicated module copy via its marker", () => {
+    const foreign = Object.assign(new Error("usage: something"), { isCliError: true });
+    expect(formatCliFailure(foreign, {})).toBe("hypercrawl: usage: something");
+  });
+
+  it("prints the underlying error only when the operator opts in", () => {
+    const output = formatCliFailure(new Error("fk violation detail"), {
+      [DEBUG_ERRORS_ENV]: "1",
+    });
+    expect(output).toContain("fk violation detail");
+  });
+
+  it("stays redacted for any value other than exactly '1'", () => {
+    for (const value of ["0", "true", "", undefined]) {
+      const output = formatCliFailure(new Error("leak-me"), { [DEBUG_ERRORS_ENV]: value });
+      expect(output).not.toContain("leak-me");
+    }
+  });
+
+  it("does not throw on a circular non-Error payload under debug", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(() => formatCliFailure(circular, { [DEBUG_ERRORS_ENV]: "1" })).not.toThrow();
   });
 });
