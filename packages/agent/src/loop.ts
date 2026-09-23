@@ -266,6 +266,7 @@ export async function runAgent(
   const finalize = async (
     data: unknown,
     stoppedReason: StoppedReason,
+    error?: string,
   ): Promise<AgentResult> => {
     const { finalUrl, finalMarkdown } = await finalSnapshot(deps);
     return {
@@ -276,6 +277,7 @@ export async function runAgent(
       stoppedReason,
       steps,
       usdSpent,
+      ...(error ? { error } : {}),
     };
   };
 
@@ -305,7 +307,12 @@ export async function runAgent(
     try {
       turn = await deps.model.step(messages, BROWSER_TOOL_SPECS);
     } catch (err) {
-      return finalize(undefined, "error");
+      // Carry the reason out. This used to be a bare `finalize(undefined,
+      // "error")`, so a run that died on its very first model call reported
+      // `steps: 0` and no cause at all: an expired ANTHROPIC_API_KEY, a
+      // blocked endpoint and a malformed request all looked identical, and
+      // identical to a bug in the loop itself.
+      return finalize(undefined, "error", err instanceof Error ? err.message : String(err));
     }
 
     steps += 1;

@@ -38,7 +38,8 @@ export interface ResolvedSession {
 }
 
 export interface ResolveAuthedSessionOptions {
-  /** Host (sans leading www.) the crawl is for. */
+  /** Host the crawl is for (raw, including any leading www. — the DB/secret
+   *  lookups walk exact-host-then-parent so the caller must not strip it). */
   domain: string;
   /** Tenant to look the DB session up under (per-request tenancy or the default). */
   tenantId: string;

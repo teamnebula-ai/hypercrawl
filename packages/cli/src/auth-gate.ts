@@ -1,11 +1,15 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { runWithTenant } from "@hypercrawl/mcp-server";
 
 export type TokenVerifier = (token: string) => Promise<{ uid: string }>;
 
 export interface AuthGateOptions {
   verify: TokenVerifier;
   disabled?: boolean;
+  resolveApiKey?: (key: string) => Promise<{ tenantId: string; userId: string; permissions: string[] } | null>;
+  /** Server-owned user mapping, never a tenant supplied by the request. */
+  resolveUserTenant?: (uid: string) => Promise<string | null>;
   /**
    * Optional shared service credential, accepted INSTEAD of a Firebase ID token.
    *
@@ -117,9 +121,29 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
       sendUnauthorized(res);
       return;
     }
+    // API keys never fall through to Firebase or the shared service identity.
+    if (token.startsWith("hc_")) {
+      if (!/^hc_[a-f0-9]{48}$/.test(token) || !opts.resolveApiKey) {
+        sendUnauthorized(res);
+        return;
+      }
+      let identity;
+      try {
+        identity = await opts.resolveApiKey(token);
+      } catch {
+        sendUnauthorized(res);
+        return;
+      }
+      if (!identity?.tenantId || (identity.permissions.length > 0 && !identity.permissions.includes("mcp"))) {
+        sendUnauthorized(res);
+        return;
+      }
+      await runWithTenant(identity.tenantId, () => handler(req, res, parsedBody, identity.userId));
+      return;
+    }
     // Shared service credential first: cheap, and it keeps a service caller off
     // the Firebase path entirely. Firebase remains the fallback so the
-    // `hypercrawl auth token` flow and human callers are unaffected.
+    // `hypercrawl auth token` flow requires a server-owned tenant assignment.
     if (opts.sharedToken && sharedTokenMatches(token, opts.sharedToken)) {
       await handler(req, res, parsedBody, SERVICE_UID);
       return;
@@ -132,7 +156,18 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
       sendUnauthorized(res);
       return;
     }
-    await handler(req, res, parsedBody, uid);
+    let tenantId;
+    try {
+      tenantId = await opts.resolveUserTenant?.(uid);
+    } catch {
+      sendUnauthorized(res);
+      return;
+    }
+    if (!tenantId) {
+      sendUnauthorized(res);
+      return;
+    }
+    await runWithTenant(tenantId, () => handler(req, res, parsedBody, uid));
   };
 }
 

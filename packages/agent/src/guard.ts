@@ -34,9 +34,11 @@ interface TargetUrl {
  * Strip a leading `www.` so the allowlist treats `www.example.com` and
  * `example.com` as the same site. Only the conventional `www.` alias is removed
  * (not `www2.`), matching every other host comparison in the repo
- * (waterfall.splitUrl / mcp-server.hostOfApi / specialists) — and matching the
- * production agent path, which builds the default allowDomains from a www-stripped
- * host. Without this the guard over-denies a same-site nav to the www variant.
+ * (waterfall.splitUrl / mcp-server.hostOfApi / specialists). The production
+ * agent path now passes the start URL's raw hostname straight through (no
+ * www-stripping — that's the session store's job via its candidate walk), so
+ * this normalization is what keeps a same-site nav to the www variant from
+ * being over-denied.
  */
 function stripWww(host: string): string {
   return host.replace(/^www\./, "");
