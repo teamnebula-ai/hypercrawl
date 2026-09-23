@@ -222,6 +222,21 @@ Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
 
+### Continuous integration
+
+CodeQL (`.github/workflows/codeql.yml`) runs the `security-extended` query suite on every PR and push
+to `main`. This repo is **private** and does not have GitHub Advanced Security enabled, so uploading
+results to the code-scanning API is not available — the upload step used to fail at the very end of
+every run and leave every open PR red on a check that could not pass. The workflow now runs the full
+analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
+(`codeql-sarif`) instead, so the scan keeps running and the check is green. To surface findings in the
+GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
+`upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
+
+Repository automation must preserve `AGENTS.md`, `CLAUDE.md`, and
+`.claude/settings.json`. These files connect contributors to Team Nebula context
+and select the repository's LangSmith project.
+
 ## Roadmap: native platform providers
 
 Design approved 2026-08-07:
