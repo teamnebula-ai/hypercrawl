@@ -4,11 +4,21 @@
  * search's fetch->parse are verified directly.
  */
 
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
+import { mapProfile } from "@hypercrawl/platforms";
+
+const platformMocks = vi.hoisted(() => ({
+  platformFetch: vi.fn(),
+}));
+
+vi.mock("@hypercrawl/platforms", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hypercrawl/platforms")>()),
+  platformFetch: platformMocks.platformFetch,
+}));
 
 function fakeDeps(html: string): ServerDeps {
   return {
@@ -65,6 +75,51 @@ describe("buildRestFacadeDeps", () => {
     );
     expect(res.status).toBe(503);
   });
+
+  it("preserves the provider record ID in an Instagram discovery profile", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: [
+        {
+          id: "987654321",
+          url: "https://www.instagram.com/americatechinc/",
+          fields: { username: "americatechinc", followerCount: 1200, postCount: 34 },
+        },
+      ],
+      meta: { fetchedAt: "2026-09-05T00:00:00.000Z" },
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+
+    const out = await rest.instagramDiscover("https://www.instagram.com/americatechinc/", {
+      searchTerms: [],
+      limit: 25,
+    });
+
+    expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc" });
+  });
+
+  it.each([987654321, "987654321"])("carries a mapped provider ID %s through discovery", async (id) => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: mapProfile({ id, username: "americatechinc", follower_count: 1200 }),
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    const out = await rest.instagramDiscover("https://www.instagram.com/americatechinc/", {
+      searchTerms: [], limit: 1,
+    });
+    expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc", followersCount: 1200 });
+  });
+
+  it("does not turn a numeric username into an Instagram identity", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: mapProfile({ username: "12345", follower_count: 1200 }),
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    const out = await rest.instagramDiscover("https://www.instagram.com/12345/", { searchTerms: [], limit: 1 });
+    expect(out.profile).not.toHaveProperty("id");
+    expect(out.profile.username).toBe("12345");
+  });
 });
 
 describe("toDiscoveryProfile", () => {
@@ -92,6 +147,30 @@ describe("toDiscoveryProfile", () => {
     const out = toDiscoveryProfile({ username: "a", followerCount: "many" });
     expect(out).not.toHaveProperty("followersCount");
     expect(out).not.toHaveProperty("posts");
+  });
+
+  it("omits an absent, empty, or non-string provider identity", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+
+    expect(toDiscoveryProfile({ username: "a" })).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, "")).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, 123)).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, "americatechinc")).not.toHaveProperty("id");
+  });
+
+  it("uses the provider identity instead of an untrusted fields.id value", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+
+    expect(toDiscoveryProfile({ username: "a", id: "field-id" }, "987654321")).toMatchObject({
+      id: "987654321",
+    });
+  });
+
+  it("omits a fields.id when no valid provider identity exists", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+    for (const id of [undefined, "", "username:12345", 123]) {
+      expect(toDiscoveryProfile({ username: "a", id: "987654321" }, id)).not.toHaveProperty("id");
+    }
   });
 });
 
@@ -447,13 +526,36 @@ describe("search answers inside a budget instead of hanging", () => {
   });
 
   it("stops climbing when the budget is spent, and says so", async () => {
+    vi.useFakeTimers();
+    try {
     process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
     process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "100";
     const { deps, tried } = slowDeps();
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
+    const result = expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
+    await vi.advanceTimersByTimeAsync(200);
+    await result;
     // It gave up mid-ladder rather than walking all three public engines.
     expect(tried.length).toBeLessThan(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports budget exhaustion when the last engine uses the remaining time", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "180";
+      process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "60";
+      const { deps, tried } = slowDeps();
+      const result = expect(buildRestFacadeDeps(deps, {}).search("coffee", {}))
+        .rejects.toThrow(/exhausted its 180ms budget/);
+      await vi.advanceTimersByTimeAsync(180);
+      await result;
+      expect(tried).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("bounds a single engine even when its fetch climbs several tiers", async () => {
