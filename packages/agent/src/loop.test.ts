@@ -392,6 +392,59 @@ describe("runAgent", () => {
     assertEveryToolUseAnswered(correctiveMessages);
   });
 
+  it("carries the model's error message out when the very first call throws", async () => {
+    // The failure this covers looked like a bug in the agent: an expired
+    // ANTHROPIC_API_KEY produced stoppedReason "error", steps 0 and nothing
+    // else, so an auth problem, a blocked endpoint and a malformed request
+    // were indistinguishable from each other.
+    const model: AgentModel = {
+      async step(): Promise<AssistantTurn> {
+        throw new Error("401 invalid x-api-key");
+      },
+    };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({});
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("error");
+    expect(result.steps).toBe(0);
+    expect(result.error).toBe("401 invalid x-api-key");
+    // still a well-formed partial result
+    expect(result.finalUrl).toBe("https://example.com/");
+  });
+
+  it("stringifies a non-Error throw rather than dropping it", async () => {
+    const model: AgentModel = {
+      async step(): Promise<AssistantTurn> {
+        throw "socket hang up";
+      },
+    };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({});
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("error");
+    expect(result.error).toBe("socket hang up");
+  });
+
+  it("leaves error unset when the run did not fail", async () => {
+    const queue: AssistantTurn[] = [];
+    for (let i = 0; i < 10; i++) queue.push(turn([call("read_page", {})]));
+    const model = new FakeModel(queue);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { maxSteps: 2 } });
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("max_steps");
+    expect(result.error).toBeUndefined();
+  });
+
   it("stops with partial result and max_steps when the step cap trips", async () => {
     // model keeps reading the page forever; never finishes
     const queue: AssistantTurn[] = [];

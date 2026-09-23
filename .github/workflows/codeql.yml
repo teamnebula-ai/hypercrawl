@@ -37,3 +37,22 @@ jobs:
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4
+        with:
+          # This repo is PRIVATE and GitHub Advanced Security (code scanning) is
+          # not enabled, so uploading SARIF to the code-scanning API fails at the
+          # end of every run — turning every open PR red on a check that cannot
+          # pass (see the automated PR sweep on #147 / #149 / #151). The analysis
+          # itself succeeds (all queries evaluate); only the upload is impossible.
+          # So run the analysis fully, skip the upload, and publish the SARIF as a
+          # build artifact instead — the scan keeps running without deleting it or
+          # paying for GHAS. Flip `upload` back to `always` the day Advanced
+          # Security is enabled, and drop the artifact step.
+          upload: never
+          output: sarif-results
+
+      - name: Upload CodeQL results (SARIF) as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-sarif
+          path: sarif-results
+          if-no-files-found: warn
