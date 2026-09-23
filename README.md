@@ -222,6 +222,21 @@ Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
 
+### Continuous integration
+
+CodeQL (`.github/workflows/codeql.yml`) runs the `security-extended` query suite on every PR and push
+to `main`. This repo is **private** and does not have GitHub Advanced Security enabled, so uploading
+results to the code-scanning API is not available — the upload step used to fail at the very end of
+every run and leave every open PR red on a check that could not pass. The workflow now runs the full
+analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
+(`codeql-sarif`) instead, so the scan keeps running and the check is green. To surface findings in the
+GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
+`upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
+
+Repository automation must preserve `AGENTS.md`, `CLAUDE.md`, and
+`.claude/settings.json`. These files connect contributors to Team Nebula context
+and select the repository's LangSmith project.
+
 ## Roadmap: native platform providers
 
 Design approved 2026-08-07:
@@ -350,10 +365,14 @@ reply.
 ### The chain lives in the shim, not in every client
 
 The remote ladder is built ONCE, inside neb-llm-shim (`deploy/neb-llm-shim/`),
-not per consumer. Each shim tries Codex, then its own local Claude CLI, and —
-when `NEB_LLM_NEXT_URL` is set — FORWARDS the request verbatim (`imageB64`
-included) to the next shim in the chain, returning `via: "next:<downstream
-leg>"` so a served-by-forward is never silent. A forwarded request carries
+not per consumer. Each shim tries its local Claude CLI on the primary account,
+then the same CLI on a backup account, and — when `NEB_LLM_NEXT_URL` is set —
+FORWARDS the request verbatim (`imageB64` included) to the next shim in the
+chain, returning `via: "next:<downstream leg>"` so a served-by-forward is never
+silent. The prompt reaches `claude -p` on stdin, not argv: Linux caps one argv
+element at 128 KiB and a long page (or a two-hour meeting transcript, the
+meeting-recap service shares this shim) crossed it with `Argument list too
+long` on 2026-09-03. See `deploy/neb-llm-shim/README.md`, "Prompt transport". A forwarded request carries
 `x-neb-llm-forwarded: 1` and is never forwarded again: one hop max, so a
 misconfigured NEXT cannot cycle.
 
@@ -636,6 +655,44 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+### Capturing a session without the Collector extension
+
+`auth save` normally pulls cookies from the Collector extension over the WS bridge. With no
+extension loaded it waits 30 seconds and dies, which also rules out any browser the
+extension does not load into. `--from-browser` reads the profile's own cookie database
+instead, decrypting with the key the browser keeps in the OS keychain:
+
+```bash
+hypercrawl auth save linkedin.com --from-browser comet
+hypercrawl auth save linkedin.com --from-browser chrome --profile "Profile 1"
+```
+
+Supported: `chrome`, `chromium`, `comet`, `brave`, `edge`, `arc`, `vivaldi`. macOS prompts
+for keychain access the first time — click Allow. Everything after the pull is the ordinary
+path, so the session is encrypted per-tenant exactly as the bridge route stores it.
+
+**This reads httpOnly cookies, and that is the entire point.** Session cookies are httpOnly:
+LinkedIn's `li_at` is, while `JSESSIONID`, `liap` and `bcookie` beside it are not. An
+importer that skips them copies 30 cookies, reports success, and produces a browser that is
+silently signed out — every visible signal says it worked. `readBrowserCookies` therefore
+refuses to return a session holding none of the domain's httpOnly cookies when the profile
+plainly has some.
+
+A saved session still meets the target's bot detection on use. That is what the stealth and
+proxy layers are for; this only gets a real session in.
+
+### Persistent browser profiles
+
+By default every drivable page runs in a fresh throwaway context with cookies injected —
+which sites that bind sessions to a device (LinkedIn above all) treat as a stolen cookie
+and invalidate server-side. `withDrivablePage` therefore also accepts `userDataDir` (reuse
+a persistent Chromium profile on disk, so the same accumulated identity returns every run)
+and `executablePath` (drive the Chromium fork that wrote that profile). Seed a fresh
+profile once via `storageState` and let it accumulate; never point two concurrent runs at
+one profile directory (single-writer), and never copy a profile from another browser (its
+cookies are encrypted under that browser's OS keychain). See the doc comments on
+`DrivablePageOptions` in `packages/core/src/browser.ts`.
+
 ### Typing into a rich-text editor
 
 `hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
@@ -698,7 +755,6 @@ rather than a bare `"error"`. It is off by default since it needs outbound netwo
 ```bash
 HYPERCRAWL_E2E_LIVE=1 npm test
 ```
-
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
@@ -837,7 +893,14 @@ the generic ladder would hand it a markdown blob. It drives the Instagram provid
 short-circuits to HyperCrawl's own browser through a residential proxy because Instagram authwalls
 the cheap fetch tiers.
 
-Two details worth knowing before consuming it. The profile carries **both spellings** of its counts
+Three details worth knowing before consuming it. The profile carries the provider record's stable,
+decimal Instagram identity as `id`; username fallbacks and malformed IDs stay out of the response.
+The provider normalizes safe integer `id` values (or `pk` when `id` is absent) to strings,
+preserves decimal strings without rounding, and rejects unsafe numeric values. Records without
+an identity use a `username:` prefix internally, so an all-digit username cannot become an
+account ID. The REST adapter also discards any `fields.id` before applying the provider ID.
+EngageMate persists that value as `ig_user_id` and refuses to import a profile when it is absent.
+The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as
@@ -866,6 +929,42 @@ hypercrawl apikey revoke <id> --tenant acme
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
+
+**`--tenant` and `--user` must already exist.** Both are foreign keys (`api_keys.tenant_id` →
+`tenants.id`, `api_keys.user_id` → `users.id`), so minting a key for an id that has no row fails on
+the insert. The CLI now names which of the two is missing. Passing a person's name to `--user` when
+`users` holds only service ids is the usual way to hit this:
+
+```
+$ hypercrawl apikey create --tenant local --user shawn --name smoke
+hypercrawl: no user 'shawn' exists, so the api_keys.user_id foreign key rejected the insert.
+```
+
+### CLI errors say what failed
+
+`formatCliFailure` redacts thrown values on purpose (CodeQL baseline, #122): an arbitrary error can
+carry a DSN or a bearer token, and the CLI must not print one. Redacting every error also swallowed
+the messages this repo writes deliberately, so usage text and validation errors reached the operator
+as a bare `hypercrawl: Error: command failed`. A foreign-key violation on `apikey create` then read
+as a connection fault, and the only other line on screen — node-postgres's `sslmode` deprecation
+warning — looked like the cause. It was not; that warning is cosmetic, and the DSN was fine.
+
+The split is by provenance rather than by content:
+
+- **`CliError`** carries a message this codebase authored. It renders verbatim.
+- **Everything else** stays redacted, and now points at the switch below instead of dead-ending.
+- **`HYPERCRAWL_DEBUG_ERRORS=1`** prints the underlying error and stack, opt-in, for an operator
+  debugging on their own machine.
+
+Throw `CliError` for anything an operator is meant to read. Never interpolate a raw error, a
+connection string, or a credential into one.
+
+### `HYPERCRAWL_REST_TOKEN` is not an API key
+
+It is the shared secret for the legacy plain-HTTP `POST /crawl` shim (the cliqk apply driver's
+route), and it is unrelated to `/v1/*`. Presenting it to a `/v1/` route correctly returns
+`401 invalid API key`; that is the two credentials being different, not a stale token. `/v1/*` takes
+an `hc_…` key from `apikey create`, and `/crawl` takes this bearer.
 
 ### Node 22 or newer
 
@@ -1309,3 +1408,15 @@ Missing configuration, removed users, timeouts, and callback failures deny acces
 This also applies to REST authentication, so an offboarded user cannot reuse the key
 through another transport. Revocation does not depend on that callback succeeding.
 Deploy the NEBOS callback before enabling this broker in the setup screen.
+
+## Local agent scaffold is not tracked
+
+`.gitignore` excludes `.claude-harness/` and `.claude/settings.local.json`. The
+claude-harness plugin creates that tree per repo and ignores only `sessions/` and two
+`memory/` subdirectories, treating the rest as shared state. Here it never became
+that: every knowledge file was committed empty and stayed empty, and `session.json`
+records one machine's pid and working directory.
+
+Narrow the rule to the plugin's three paths if the tree is ever populated with
+something worth sharing. `.claude/settings.local.json` stays ignored regardless,
+since it carries hooks that execute local paths.
