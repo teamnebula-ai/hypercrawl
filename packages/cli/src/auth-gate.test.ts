@@ -78,7 +78,7 @@ describe("withFirebaseAuth", () => {
   it("returns 401 and does not call handler when the header is missing", async () => {
     const verify = vi.fn<TokenVerifier>();
     const handler = vi.fn(async () => {});
-    const gated = withFirebaseAuth({ verify }, handler);
+    const gated = withFirebaseAuth({ verify, resolveUserTenant: async () => "test-tenant" }, handler);
 
     const req = makeReq();
     const res = makeRes();
@@ -94,7 +94,7 @@ describe("withFirebaseAuth", () => {
   it("returns 401 when the header is malformed (not Bearer)", async () => {
     const verify = vi.fn<TokenVerifier>();
     const handler = vi.fn(async () => {});
-    const gated = withFirebaseAuth({ verify }, handler);
+    const gated = withFirebaseAuth({ verify, resolveUserTenant: async () => "test-tenant" }, handler);
 
     const req = makeReq("Basic abc123");
     const res = makeRes();
@@ -111,7 +111,7 @@ describe("withFirebaseAuth", () => {
       throw new Error("expired token");
     });
     const handler = vi.fn(async () => {});
-    const gated = withFirebaseAuth({ verify }, handler);
+    const gated = withFirebaseAuth({ verify, resolveUserTenant: async () => "test-tenant" }, handler);
 
     const req = makeReq("Bearer badtoken");
     const res = makeRes();
@@ -126,7 +126,7 @@ describe("withFirebaseAuth", () => {
   it("calls the handler once when the token is valid", async () => {
     const verify = vi.fn(async () => ({ uid: "user-123" }));
     const handler = vi.fn(async () => {});
-    const gated = withFirebaseAuth({ verify }, handler);
+    const gated = withFirebaseAuth({ verify, resolveUserTenant: async () => "test-tenant" }, handler);
 
     const req = makeReq("Bearer goodtoken");
     const res = makeRes();
@@ -293,7 +293,7 @@ describe("withFirebaseAuth: shared service token", () => {
       return { uid: "firebase-" + t };
     };
     let seenUid;
-    const gated = withFirebaseAuth({ verify, sharedToken: "" }, async (_q, _s, _b, uid) => {
+    const gated = withFirebaseAuth({ verify, sharedToken: "", resolveUserTenant: async () => "test-tenant" }, async (_q, _s, _b, uid) => {
       seenUid = uid;
     });
 
