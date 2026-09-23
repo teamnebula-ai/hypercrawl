@@ -20,7 +20,8 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
 import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
-import { formatCliFailure } from "./errors.js";
+import { CliError, formatCliFailure } from "./errors.js";
+import { describeApiKeyCreateFailure } from "./apikey-errors.js";
 import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 
 const VERSION = "0.2.0";
@@ -330,7 +331,7 @@ async function main(): Promise<void> {
     case "apikey": {
       // Mint / list / revoke API keys for the REST façade. Needs a database.
       if (!process.env.DATABASE_URL) {
-        throw new Error("apikey requires DATABASE_URL (the api_keys table lives in Postgres).");
+        throw new CliError("apikey requires DATABASE_URL (the api_keys table lives in Postgres).");
       }
       const store = new ApiKeyStore();
       if (arg === "create") {
@@ -338,15 +339,24 @@ async function main(): Promise<void> {
         const user = values.user;
         const name = values.name;
         if (!tenant || !user || !name) {
-          throw new Error("usage: hypercrawl apikey create --tenant <id> --user <id> --name <label>");
+          throw new CliError(
+            "usage: hypercrawl apikey create --tenant <id> --user <id> --name <label>",
+          );
         }
-        const { apiKey, id } = await store.create(tenant, { userId: user, name });
+        // --tenant and --user are foreign keys; describeApiKeyCreateFailure turns
+        // the driver's constraint violation into which of the two is missing.
+        const created = await store
+          .create(tenant, { userId: user, name })
+          .catch((err: unknown) => {
+            throw describeApiKeyCreateFailure(err, { tenantId: tenant, userId: user });
+          });
+        const { apiKey, id } = created;
         console.log(`API key created (id ${id}) for tenant '${tenant}'.`);
         console.log("Store it now — it is shown ONCE and only its hash is kept:");
         console.log(`  ${apiKey}`);
       } else if (arg === "list") {
         const tenant = values.tenant;
-        if (!tenant) throw new Error("usage: hypercrawl apikey list --tenant <id>");
+        if (!tenant) throw new CliError("usage: hypercrawl apikey list --tenant <id>");
         const keys = await store.list(tenant);
         if (keys.length === 0) {
           console.log(`No API keys for tenant '${tenant}'.`);
@@ -362,11 +372,11 @@ async function main(): Promise<void> {
         }
       } else if (arg === "revoke") {
         const tenant = values.tenant;
-        if (!tenant || !arg2) throw new Error("usage: hypercrawl apikey revoke <id> --tenant <id>");
+        if (!tenant || !arg2) throw new CliError("usage: hypercrawl apikey revoke <id> --tenant <id>");
         await store.revoke(tenant, arg2);
         console.log(`Revoked API key ${arg2} for tenant '${tenant}'.`);
       } else {
-        throw new Error("usage: hypercrawl apikey <create|list|revoke> ...");
+        throw new CliError("usage: hypercrawl apikey <create|list|revoke> ...");
       }
       return;
     }
