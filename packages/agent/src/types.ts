@@ -20,6 +20,7 @@
 import type { ToolType } from "./tools.js";
 import type {
   SelectParams,
+  UploadParams,
   DownloadParams,
   CloseTabParams,
   TabInfo,
@@ -207,6 +208,13 @@ export interface TypeParams {
   y?: number;
 }
 
+export interface EvaluateParams {
+  /** A JavaScript expression, or an `(arg) => …` function body, run in the page. */
+  script: string;
+  /** Serialisable argument passed to a function-form script. */
+  arg?: unknown;
+}
+
 export interface ScrollParams {
   /** Scroll direction. */
   direction: "up" | "down";
@@ -303,8 +311,16 @@ export interface PageDriver {
   switchTab(params: SwitchTabParams): Promise<DriverResult>;
   /** Choose an option in a <select>. Backend-agnostic (runs via evaluate). */
   select(params: SelectParams): Promise<DriverResult>;
+  /** Run JavaScript in the page and return its JSON-serialised result. */
+  evaluate(params: EvaluateParams): Promise<DriverResult>;
   /** Fetch a URL in-page (session cookies apply) and return its byte count. */
   download(params: DownloadParams): Promise<DriverResult>;
+  /**
+   * Attach local files to a file input. Paths are checked against the upload root
+   * before the page is touched, so this cannot be used to read arbitrary files off
+   * the host.
+   */
+  upload(params: UploadParams): Promise<DriverResult>;
   /** Every open tab, in open order, with the active one flagged. */
   listTabs(): Promise<TabInfo[]>;
   /** Close a tab by index. Refuses to close the last remaining tab. */
@@ -459,6 +475,16 @@ export interface AgentResult {
   steps: number;
   /** Total USD spent. */
   usdSpent: number;
+  /**
+   * Why the run failed, when `stoppedReason` is "error".
+   *
+   * Without this a total failure reported `stoppedReason: "error"`, `steps: 0`
+   * and nothing else — the model call had thrown and the message was
+   * discarded, so an expired API key, an unreachable endpoint and a malformed
+   * request were indistinguishable from each other and from a bug in the
+   * agent. Absent for every other stopped reason.
+   */
+  error?: string;
 }
 
 /** Collaborators injected into runAgent (DI seam — no globals). */

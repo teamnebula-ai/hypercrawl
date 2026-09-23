@@ -54,6 +54,8 @@ import {
   runAgent as runAgentReal,
   runSomRungReal,
   createClaudeCliComputerUseTransport,
+  createHermesComputerUseTransport,
+  createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   type AgentRunConfig,
   type AgentResult,
@@ -77,13 +79,70 @@ import type { Page as PlaywrightPage } from "playwright";
  * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
  * maxUsd never trips under it — maxSteps is the effective guard.
  */
-function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  if (process.env.HYPERCRAWL_VISION_PROVIDER !== "claude-cli") return {};
+/**
+ * Which backend the two VISION rungs (the computer-use loop and the SoM rung)
+ * talk to. Returns `{}` for the Anthropic default, so the call sites spread it
+ * and nothing changes when no override is configured.
+ *
+ * HYPERCRAWL_VISION_PROVIDER pins it explicitly ("claude-cli" | "hermes").
+ * When it is UNSET the vision rungs INHERIT the DOM tier's provider — if
+ * HYPERCRAWL_LLM_PROVIDER is hermes/auto and HERMES_LLM_URL is set, vision goes
+ * to the same shim.
+ *
+ * That inheritance is the fix, not a convenience. Before it, a deployment could
+ * be fully configured for Hermes, run every cheap rung on it, and still fail
+ * acquire() at the vision rung with "Could not resolve authentication method"
+ * because that one tier read ANTHROPIC_API_KEY directly. A host with a
+ * CLAUDE_CODE_OAUTH_TOKEN and no raw API key has no way to satisfy it, so the
+ * deepest rung was permanently dead on exactly the hosts the shim exists for.
+ * Requiring a second env var to say the same thing twice would have left that
+ * trap armed for the next operator.
+ *
+ * A pinned provider whose backing config is missing (hermes without
+ * HERMES_LLM_URL) falls back to `{}` rather than constructing a transport that
+ * would fail on every call.
+ */
+function resolveVisionProvider(env: NodeJS.ProcessEnv): "anthropic" | "claude-cli" | "hermes" {
+  const pinned = env.HYPERCRAWL_VISION_PROVIDER;
+  if (pinned === "claude-cli") return "claude-cli";
+  if (pinned === "hermes") return env.HERMES_LLM_URL ? "hermes" : "anthropic";
+  if (pinned) return "anthropic";
+  const dom = env.HYPERCRAWL_LLM_PROVIDER;
+  if ((dom === "hermes" || dom === "auto") && env.HERMES_LLM_URL) return "hermes";
+  return "anthropic";
+}
+
+function hermesVisionOpts(env: NodeJS.ProcessEnv) {
   return {
-    transport: createClaudeCliComputerUseTransport({
-      model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
-    }),
+    baseUrl: env.HERMES_LLM_URL!,
+    ...(env.HERMES_LLM_TOKEN ? { token: env.HERMES_LLM_TOKEN } : {}),
+    ...(env.HERMES_LLM_MODEL ? { model: env.HERMES_LLM_MODEL } : {}),
   };
+}
+
+function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
+  const provider = resolveVisionProvider(process.env);
+  if (provider === "claude-cli") {
+    return {
+      transport: createClaudeCliComputerUseTransport({
+        model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+      }),
+    };
+  }
+  if (provider === "hermes") {
+    return { transport: createHermesComputerUseTransport(hermesVisionOpts(process.env)) };
+  }
+  return {};
+}
+
+/**
+ * The SoM rung's transport. Only Hermes is wired: the local Claude CLI path
+ * predates this and speaks the computer-use shape alone, so pinning
+ * "claude-cli" leaves SoM on Anthropic exactly as before.
+ */
+function somTransportFromEnv(): { transport?: ReturnType<typeof createHermesSomTransport> } {
+  if (resolveVisionProvider(process.env) !== "hermes") return {};
+  return { transport: createHermesSomTransport(hermesVisionOpts(process.env)) };
 }
 
 import type { Page as PuppeteerPage } from "puppeteer";
@@ -109,6 +168,13 @@ export interface FetchOpts {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /**
+   * Navigation budget for this capture, in ms (core's FetchOptions.timeoutMs;
+   * default 30000 there). Threaded so a caller that is itself on a clock -- the
+   * search ladder, which has up to four engines to get through -- can shorten a
+   * single page load instead of racing it and leaving the browser running.
+   */
+  timeoutMs?: number;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -133,6 +199,11 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /**
+   * Process-owned browser sessions. HTTP transport injects one shared store so
+   * its request-scoped MCP servers can drive the same live pages.
+   */
+  browserSessions?: BrowserSessionStore;
   /**
    * Path-B capture seams: HyperCrawl's own hardened browser through a
    * residential proxy. Built by the dep builders and previously kept local to
@@ -586,6 +657,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
+        ...somTransportFromEnv(),
       });
       return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
@@ -708,6 +780,39 @@ function registerForShutdown(store: BrowserSessionStore): void {
   });
 }
 
+/**
+ * Build one process-owned browser session store, including idle sweeping and
+ * shutdown cleanup. HTTP callers create this once and inject it into each
+ * request-scoped MCP server; stdio callers let createServer build its store.
+ */
+export function createBrowserSessionStore(
+  env: NodeJS.ProcessEnv = process.env,
+): BrowserSessionStore {
+  const store = new BrowserSessionStore({
+    open: openBrowserSession,
+    maxSessions: Number(env.HYPERCRAWL_MAX_SESSIONS ?? 4),
+  });
+  const sweepTimer = setInterval(() => {
+    void store.sweep();
+  }, 60_000);
+  sweepTimer.unref();
+  registerForShutdown(store);
+  return store;
+}
+
+/**
+ * The store createServer uses when the caller injects none, built on first use
+ * and then shared. The HTTP transport builds a server per request, so a store
+ * per createServer call added a sweep timer on every request, kept every store
+ * alive in `shutdownStores`, and dropped each session when its request ended.
+ */
+let processBrowserSessions: BrowserSessionStore | undefined;
+
+function processBrowserSessionStore(): BrowserSessionStore {
+  processBrowserSessions ??= createBrowserSessionStore(process.env);
+  return processBrowserSessions;
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
@@ -726,10 +831,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
-  const browserSessions = new BrowserSessionStore({
-    open: openBrowserSession,
-    maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
-  });
+  const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions);
 
   const AUTH_UNWIRED =
@@ -876,12 +978,6 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   });
 
-  const sweepTimer = setInterval(() => {
-    void browserSessions.sweep();
-  }, 60_000);
-  // unref so the sweep timer never keeps the process alive on its own.
-  sweepTimer.unref();
-  registerForShutdown(browserSessions);
   // Retain acquisition records so metrics/events/speed can report on them. The
   // ring is fed by tapping the metric emission the acquire runner already does,
   // so there is exactly one place records are produced.
@@ -1466,5 +1562,5 @@ export function createServer(deps: ServerDeps): McpServer {
 }
 
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
-export { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";

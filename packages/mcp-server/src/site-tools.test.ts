@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerSiteTools } from "./site-tools.js";
+import { UnsafePublicUrl } from "./public-fetch.js";
 
 const SITE: Record<string, string> = {
   "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
@@ -69,6 +70,74 @@ async function connectTracked(snapshots?: ReturnType<typeof fakeSnapshots>["seam
 }
 
 describe("site tools", () => {
+  it.each([undefined, "public-http-first"])("keeps the browser default and fails closed on unsafe public fetches: %s", async (fetchMode) => {
+    const server = new McpServer({ name: "mode-test", version: "0" });
+    const calls: string[] = [];
+    registerSiteTools(server, {
+      fetchHtml: async (url) => { calls.push(url); return "<h1>Authenticated company page</h1>"; },
+      publicHttpFetch: async () => { throw new UnsafePublicUrl("public destination refused"); },
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      const out = parse(await c.callTool({ name: "hypercrawl_crawl_site", arguments: {
+        url: "https://x.test/", maxPages: 1, ...(fetchMode ? { fetchMode } : {}),
+      } }));
+      if (fetchMode) {
+        expect(out.pages[0]).toMatchObject({ ok: false, error: "public destination refused" });
+        expect(calls).toEqual([]);
+      } else {
+        expect(out.pages[0].markdown).toContain("Authenticated company page");
+      }
+    } finally { await c.close(); await server.close(); }
+  });
+
+  it("public HTTP-first crawl uses raw metadata and content before the browser", async () => {
+    const server = new McpServer({ name: "public-test", version: "0" });
+    const browserCalls: string[] = [];
+    registerSiteTools(server, {
+      fetchHtml: async (url) => { browserCalls.push(url); throw new Error("browser timed out"); },
+      publicHttpFetch: async (url: string) => ({
+        "https://x.test/robots.txt": "User-agent: *\nDisallow: /private",
+        "https://x.test/sitemap.xml": "",
+        "https://x.test/": "<main><h1>Industrial Group</h1><p>Our team has 1,200 employees supporting manufacturing operations worldwide.</p><a href='/private'>private</a></main>",
+      })[url] ?? "",
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      const out = parse(await c.callTool({ name: "hypercrawl_crawl_site", arguments: {
+        url: "https://x.test/", fetchMode: "public-http-first", respectRobots: true, maxPages: 2,
+      } }));
+      expect(out.pages).toHaveLength(1);
+      expect(out.pages[0]).toMatchObject({ ok: true, url: "https://x.test/" });
+      expect(out.pages[0].markdown).toContain("1,200 employees");
+      expect(browserCalls).toEqual([]);
+    } finally { await c.close(); await server.close(); }
+  });
+
+  it.each(["<div id='root'></div>", "<h1>Access denied</h1>"])("public HTTP-first falls back for unusable HTML: %s", async (raw) => {
+    const server = new McpServer({ name: "fallback-test", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async () => "<main><h1>Company</h1>Browser-rendered company information: 1,200 employees.</main>",
+      publicHttpFetch: async (url: string) => url.endsWith("sitemap.xml") ? "" : raw,
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      const out = parse(await c.callTool({ name: "hypercrawl_crawl_site", arguments: {
+        url: "https://x.test/", fetchMode: "public-http-first", maxPages: 1,
+      } }));
+      expect(out.pages[0].markdown).toContain("Browser-rendered");
+    } finally { await c.close(); await server.close(); }
+  });
+
   let client: Awaited<ReturnType<typeof connect>>;
   beforeEach(async () => {
     client = await connect();
@@ -675,6 +744,43 @@ describe("hypercrawl_search block handling", () => {
       else process.env.HYPERCRAWL_PROXIES = prev;
     }
   });
+
+  it.each(["fetchPage", "fetchHtml"] as const)(
+    "returns a structured blocked result when %s exhausts the proxy pool during retry",
+    async (fetchMethod) => {
+      const prev = process.env.HYPERCRAWL_PROXIES;
+      process.env.HYPERCRAWL_PROXIES = "http://x:1,http://y:2,http://z:3";
+      try {
+        let calls = 0;
+        const statuses: string[] = [];
+        const fetchHtml = async () => {
+          calls += 1;
+          if (calls === 2) {
+            throw new Error("No healthy proxy available; configured proxy pool is cooling down");
+          }
+          return CHALLENGE;
+        };
+        const c = await connect({
+          fetchHtml,
+          ...(fetchMethod === "fetchPage"
+            ? { fetchPage: async () => ({ html: await fetchHtml(), blocked: true }) }
+            : {}),
+          registry: { recordRequest: async (_t, _h, status) => { statuses.push(status); } },
+          tenantId: "t",
+        });
+        const response = await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } });
+        expect(response.isError).not.toBe(true);
+        const out = parse(response);
+        expect(out).toMatchObject({ results: [], count: 0, blocked: true, attempts: 2 });
+        expect(out.error).toContain("proxy pool is cooling down");
+        expect(calls).toBe(2);
+        expect(statuses).toEqual(["blocked"]);
+      } finally {
+        if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+        else process.env.HYPERCRAWL_PROXIES = prev;
+      }
+    },
+  );
 
   it("does not retry when no rotation pool is configured (same IP, futile)", async () => {
     const prev = process.env.HYPERCRAWL_PROXIES;
