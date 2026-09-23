@@ -57,6 +57,8 @@ import {
   createHermesComputerUseTransport,
   createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
+  runHermesVisionLoop as runHermesVisionLoopReal,
+  useHermesVision,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -1435,11 +1437,23 @@ export function createServer(deps: ServerDeps): McpServer {
           apiKey: process.env.ANTHROPIC_API_KEY,
           ...visionTransportFromEnv(),
         };
-        // Injected runVisionLoop (tests) takes only config; the real path opens its own
-        // headful page and calls Anthropic with the computer-use beta.
+        // Injected runVisionLoop (tests) takes only config; the real path opens
+        // its own headful page. Which model drives it depends on the provider:
+        // Computer Use where Anthropic is configured, and the Hermes vision
+        // shim where it is not, since Computer Use is not available to an
+        // install with no Anthropic key.
         const visionResult = deps.runVisionLoop
           ? await deps.runVisionLoop(visionConfig)
-          : await runVisionLoopReal(visionConfig);
+          : useHermesVision(process.env)
+            ? await runHermesVisionLoopReal({
+                ...visionConfig,
+                hermesUrl: process.env.HERMES_LLM_URL!,
+                ...(process.env.HERMES_LLM_TOKEN
+                  ? { hermesToken: process.env.HERMES_LLM_TOKEN }
+                  : {}),
+                ...(process.env.HERMES_LLM_MODEL ? { model: process.env.HERMES_LLM_MODEL } : {}),
+              })
+            : await runVisionLoopReal(visionConfig);
         return { content: [{ type: "text" as const, text: JSON.stringify(visionResult, null, 2) }] };
       }
 

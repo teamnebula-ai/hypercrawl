@@ -424,7 +424,7 @@ function resolveTransport(config: VisionLoopConfig): ComputerUseTransport {
  * drivable opener returns a Playwright-typed page on both backends — see
  * `withDrivablePage`'s contract).
  */
-async function openVisionPage(
+export async function openVisionPage(
   config: VisionLoopConfig,
   display: { width: number; height: number },
 ): Promise<{
