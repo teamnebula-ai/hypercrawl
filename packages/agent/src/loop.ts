@@ -307,6 +307,7 @@ export async function runAgent(
     try {
       turn = await deps.model.step(messages, BROWSER_TOOL_SPECS);
     } catch (err) {
+      console.error(`[hypercrawl:agent] model step failed: ${(err as Error).message ?? err}`);
       // Carry the reason out. This used to be a bare `finalize(undefined,
       // "error")`, so a run that died on its very first model call reported
       // `steps: 0` and no cause at all: an expired ANTHROPIC_API_KEY, a

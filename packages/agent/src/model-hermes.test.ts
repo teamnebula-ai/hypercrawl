@@ -12,7 +12,7 @@
  *   (e) buildHermesPrompt surfaces the tool names + the one-JSON-object rule
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import {
   createHermesAgentModel,
   buildHermesPrompt,
@@ -271,5 +271,90 @@ describe("buildHermesPrompt", () => {
     expect(prompt).toContain("RESULT[hc-1]: navigated");
     // image data must not leak into the DOM-only prompt
     expect(prompt).not.toContain("AAAA");
+  });
+});
+
+describe("default HTTP transport shapes", () => {
+  const origFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  /** Capture the request the transport makes, and reply with `body`. */
+  function stubFetch(status: number, body: unknown) {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      seen.push({ url: String(url), init });
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+        text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return seen;
+  }
+
+  const oneStep = (m: ReturnType<typeof createHermesAgentModel>) =>
+    m.step(
+      [{ role: "user", content: [{ type: "text", text: "go" }] }] as never,
+      [{ name: "read_page", description: "read", input_schema: { type: "object", properties: {} } }] as never,
+    );
+
+  it("posts /llm/generate and reads .text on the native shape", async () => {
+    const seen = stubFetch(200, { text: '{"tool":"read_page","input":{}}' });
+    const m = createHermesAgentModel({ baseUrl: "http://h.local", model: "m" });
+    const turn = await oneStep(m);
+    expect(seen[0]!.url).toBe("http://h.local/llm/generate");
+    expect(turn.toolCalls[0]!.name).toBe("read_page");
+  });
+
+  it("posts /v1/chat/completions and reads choices[0].message.content on the openai shape", async () => {
+    // R2H OS's Hermes serves this API only; /llm/generate there is a 404.
+    const seen = stubFetch(200, {
+      choices: [{ message: { content: '{"tool":"read_page","input":{}}' } }],
+    });
+    const m = createHermesAgentModel({ baseUrl: "http://h.local", model: "m", apiShape: "openai" });
+    const turn = await oneStep(m);
+    expect(seen[0]!.url).toBe("http://h.local/v1/chat/completions");
+    const sent = JSON.parse(String(seen[0]!.init.body));
+    expect(sent.messages.at(-1).role).toBe("user");
+    expect(sent.model).toBe("m");
+    expect(turn.toolCalls[0]!.name).toBe("read_page");
+  });
+
+  it("strips a trailing slash from the base URL", async () => {
+    const seen = stubFetch(200, { text: '{"tool":"read_page","input":{}}' });
+    const m = createHermesAgentModel({ baseUrl: "http://h.local/", model: "m" });
+    await oneStep(m);
+    expect(seen[0]!.url).toBe("http://h.local/llm/generate");
+  });
+
+  it("strips a run of trailing slashes and keeps inner ones", async () => {
+    const seen = stubFetch(200, { text: '{"tool":"read_page","input":{}}' });
+    const m = createHermesAgentModel({ baseUrl: "http://h.local/hermes///", model: "m" });
+    await oneStep(m);
+    expect(seen[0]!.url).toBe("http://h.local/hermes/llm/generate");
+  });
+
+  it("throws on a non-2xx instead of returning an empty completion", async () => {
+    // The silent version made a 404 from the wrong path, a 401 from a stale
+    // token and an empty completion the same event: "" and a run that stopped
+    // with no reason.
+    stubFetch(404, "404: Not Found");
+    const m = createHermesAgentModel({ baseUrl: "http://h.local", model: "m" });
+    await expect(oneStep(m)).rejects.toThrow(/hermes 404/);
+  });
+
+  it("points at the openai shape when a native call 404s", async () => {
+    stubFetch(404, "nope");
+    const m = createHermesAgentModel({ baseUrl: "http://h.local", model: "m" });
+    await expect(oneStep(m)).rejects.toThrow(/HERMES_LLM_API=openai/);
+  });
+
+  it("does not suggest the openai shape when already using it", async () => {
+    stubFetch(404, "nope");
+    const m = createHermesAgentModel({ baseUrl: "http://h.local", model: "m", apiShape: "openai" });
+    await expect(oneStep(m)).rejects.not.toThrow(/HERMES_LLM_API=openai/);
   });
 });

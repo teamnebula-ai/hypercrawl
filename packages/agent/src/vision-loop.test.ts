@@ -443,3 +443,25 @@ describe("vision-loop — a malformed tool input becomes a recoverable is_error 
     expect(byId.get("ok_1")?.is_error).toBeUndefined();
   });
 });
+
+describe("runVisionLoop — missing Anthropic credential", () => {
+  it("throws a message naming the driver and the alternative, before opening a browser", async () => {
+    // The vision loop is the one path that still needs Anthropic, so a
+    // Hermes-configured install hits this legitimately. Failing here beats
+    // launching Chromium and throwing an SDK error at the first call.
+    await expect(
+      runVisionLoop({ url: "https://example.com", goal: "look" } as never),
+    ).rejects.toThrow(/ANTHROPIC_API_KEY is required[\s\S]*driver: "dom"/);
+  });
+
+  it("does not throw when a transport is injected", async () => {
+    // Tests inject a transport and never need a key.
+    const r = runVisionLoop({
+      url: "https://example.com",
+      goal: "look",
+      transport: async () => ({ content: [], stop_reason: "end_turn" }),
+      page: {} as never,
+    } as never);
+    await expect(r).rejects.not.toThrow(/ANTHROPIC_API_KEY is required/);
+  });
+});
