@@ -68,11 +68,9 @@ HERMES_PY = os.environ.get("NEB_LLM_HERMES_PY", "")
 HERMES_MODEL = os.environ.get("NEB_LLM_HERMES_MODEL", "")
 CLAUDE_BIN = os.environ.get("NEB_LLM_CLAUDE_BIN", shutil.which("claude") or "")
 CLAUDE_MODEL = os.environ.get("NEB_LLM_CLAUDE_MODEL", "claude-sonnet-5")
-# Two Claude legs, two DIFFERENT accounts (Shawn, 2026-08-27). Primary is
-# admin@teamnebula.ai (org 88ee55d4-...); backup is Shawn's account
-# (org b9bdcfae-...). Identified via the anthropic-organization-id response
-# header, because setup-token credentials carry no user:profile scope and so
-# never populate oauthAccount -- there is no way to read the email off the box.
+# Two Claude legs, two DIFFERENT Anthropic orgs (2026-08-27). Identified via
+# the anthropic-organization-id response header; setup-token credentials carry
+# no user:profile scope, so oauthAccount is never populated.
 CLAUDE_TOKEN_PRIMARY = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 CLAUDE_TOKEN_BACKUP = os.environ.get("NEB_LLM_CLAUDE_TOKEN_BACKUP", "")
 
