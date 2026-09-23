@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createCipheriv, pbkdf2Sync } from "node:crypto";
 import {
@@ -6,6 +7,7 @@ import {
   decryptValue,
   domainMatches,
   encryptionKey,
+  linuxKeyringPresent,
   findBrowser,
   rowToCookie,
   stripDomainHash,
@@ -65,6 +67,19 @@ describe("decryptValue", () => {
 
   it("returns empty for an empty blob rather than throwing", () => {
     expect(decryptValue(Buffer.alloc(0), KEY)).toBe("");
+  });
+
+  it("refuses unreadable output from the wrong encryption key", () => {
+    const wrongKey = pbkdf2Sync("wrong-password", "saltysalt", 1003, 16, "sha1");
+    expect(() => decryptValue(seal("AQEDATxx-session-token"), wrongKey)).toThrow(/unreadable|encryption key/i);
+  });
+});
+
+describe("Node 20 compatibility", () => {
+  it("loads node:sqlite only when a browser profile is read", () => {
+    const source = readFileSync(new URL("./browser-cookies.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/^import\s+\{[^}]*DatabaseSync[^}]*\}\s+from\s+["']node:sqlite["'];?$/m);
+    expect(source).toContain('await import("node:sqlite")');
   });
 });
 
@@ -141,11 +156,6 @@ describe("encryptionKey", () => {
       }),
     ).toThrow(/keychain.*Allow/s);
   });
-
-  it("uses Chromium's constant password on Linux", () => {
-    const key = encryptionKey(CHROME, "linux");
-    expect(key.equals(pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1"))).toBe(true);
-  });
 });
 
 describe("findBrowser", () => {
@@ -160,5 +170,62 @@ describe("findBrowser", () => {
   it("covers the Chromium forks in common use", () => {
     const ids = BROWSERS.map((b) => b.id);
     for (const id of ["chrome", "comet", "brave", "edge", "arc", "vivaldi"]) expect(ids).toContain(id);
+  });
+});
+/**
+ * The failure this guards against is the quiet one: a key derived with the
+ * wrong scheme still decrypts to *bytes*, and `httpOnly` is read from the
+ * database rather than from the plaintext, so the existing guard still passes.
+ * The captured session then looks valid and is logged out.
+ */
+describe("unsupported platforms are refused, not guessed at", () => {
+  const spec = findBrowser("chrome");
+
+  it("refuses Windows instead of deriving a Linux key", () => {
+    expect(() => encryptionKey(spec, "win32")).toThrow(/not supported on win32/);
+    expect(() => encryptionKey(spec, "win32")).toThrow(/DPAPI/);
+  });
+
+  it("refuses other platforms too", () => {
+    for (const plat of ["freebsd", "aix", "sunos"] as const) {
+      expect(() => encryptionKey(spec, plat)).toThrow(/not supported on/);
+    }
+  });
+
+  it("still derives the no-keyring Linux key, which is the headless case", () => {
+    const prev = process.env.DBUS_SESSION_BUS_ADDRESS;
+    delete process.env.DBUS_SESSION_BUS_ADDRESS;
+    try {
+      const key = encryptionKey(spec, "linux");
+      expect(key).toEqual(pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1"));
+    } finally {
+      if (prev === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS;
+      else process.env.DBUS_SESSION_BUS_ADDRESS = prev;
+    }
+  });
+});
+
+describe("linuxKeyringPresent errs toward refusing", () => {
+  it("is false with no session bus — the headless server case", () => {
+    expect(linuxKeyringPresent({})).toBe(false);
+  });
+
+  it("is true for a desktop session, where the key lives in the keyring", () => {
+    expect(
+      linuxKeyringPresent({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus", XDG_CURRENT_DESKTOP: "GNOME" }),
+    ).toBe(true);
+    expect(
+      linuxKeyringPresent({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus", KDE_FULL_SESSION: "true" }),
+    ).toBe(true);
+  });
+
+  it("can be overridden explicitly, because a false positive should cost only a flag", () => {
+    expect(
+      linuxKeyringPresent({
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus",
+        XDG_CURRENT_DESKTOP: "GNOME",
+        HYPERCRAWL_ASSUME_NO_KEYRING: "1",
+      }),
+    ).toBe(false);
   });
 });
