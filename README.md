@@ -1328,3 +1328,15 @@ Missing configuration, removed users, timeouts, and callback failures deny acces
 This also applies to REST authentication, so an offboarded user cannot reuse the key
 through another transport. Revocation does not depend on that callback succeeding.
 Deploy the NEBOS callback before enabling this broker in the setup screen.
+
+## Local agent scaffold is not tracked
+
+`.gitignore` excludes `.claude-harness/` and `.claude/settings.local.json`. The
+claude-harness plugin creates that tree per repo and ignores only `sessions/` and two
+`memory/` subdirectories, treating the rest as shared state. Here it never became
+that: every knowledge file was committed empty and stayed empty, and `session.json`
+records one machine's pid and working directory.
+
+Narrow the rule to the plugin's three paths if the tree is ever populated with
+something worth sharing. `.claude/settings.local.json` stays ignored regardless,
+since it carries hooks that execute local paths.
