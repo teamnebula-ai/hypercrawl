@@ -7,6 +7,90 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+## The health probe can fail, and how to verify a deploy
+
+`GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
+held a listening socket. Nothing else.
+
+On 2026-09-10 that probe stayed green through a total outage. The IPRoyal proxy
+account had started answering every CONNECT with `407 Proxy Authentication
+Required`, and since every browser fetch routes through that pool, each
+navigation hung until Playwright's 30s timeout fired. Measured on hypercrawl-vm
+that day: `https://example.com` took 30.5s and returned nothing, DuckDuckGo 22.8s,
+Brave 30.6s, Bing 30.7s, one `acquire` of `example.com` 383s ending `blocked:
+true`. `/v1/search`, `/v1/crawl` and `/v1/acquire` were all dead. `/v1/health`
+answered `{"ok":true}` in 18ms throughout, so a research fan-out spent its whole
+budget before anyone looked closer.
+
+Liveness and readiness are now separate endpoints, because they answer different
+questions:
+
+```
+GET /v1/healthz   -> { ok: true, status: "alive" }        # is the process up
+GET /v1/health    -> per-subsystem report, 200 or 503     # can it serve requests
+GET /health       -> same report as /v1/health            # the plain shim
+```
+
+A healthy box looks like this:
+
+```json
+{ "ok": true, "status": "ok", "version": "0.2.0",
+  "checks": {
+    "egress":  { "status": "ok", "detail": "egress proxy 81.22.139.34:12323 tunnels", "latencyMs": 210 },
+    "searxng": { "status": "ok", "latencyMs": 740 },
+    "search":  { "status": "ok", "detail": "4 recent search request(s) succeeded" },
+    "crawl":   { "status": "ok", "detail": "2 recent crawl request(s) succeeded" },
+    "acquire": { "status": "unknown", "detail": "no acquire traffic in the last 10m" } } }
+```
+
+The 2026-09-10 outage looks like this, and returns **503**:
+
+```json
+{ "ok": false, "status": "down",
+  "checks": {
+    "egress": { "status": "down",
+                "detail": "egress proxy 81.22.139.34:12323 rejected our credentials (407); rotate the proxy account password" },
+    "crawl":  { "status": "down", "detail": "last 3 crawl request(s) failed: page.goto: Timeout 30000ms exceeded." } } }
+```
+
+Two kinds of check feed it, split by what they cost to run:
+
+- **Active probes** run on the request. `egress` opens one CONNECT tunnel through
+  the first entry of the proxy pool and reads the status line, which caught the
+  407 above in 215ms. `searxng` asks the configured node for one JSON query. Both
+  are cheap enough to poll, and the whole report caches for 10s so a monitor
+  hitting it every second cannot turn into a CONNECT storm against a metered
+  proxy.
+- **Passive observation** covers `search`, `crawl` and `acquire`. Driving a real
+  browser costs seconds and paid bandwidth, so synthesizing one on every poll
+  would be worse than the outage. Instead each handler records how its real
+  traffic went, and health reports the last 10 minutes of it. Every request
+  failing reads `down`; a mix reads `degraded`; no traffic reads `unknown`.
+
+`unknown` is deliberate. An idle path has shown you nothing, and calling that
+`ok` is the exact bug this section exists to describe. `unconfigured` is likewise
+distinct: if you set no proxy, nothing about your proxy is broken.
+
+`egress`, `search`, `crawl` and `acquire` are the critical checks. Any of them
+`down` clears `ok` and returns 503. A `down` `searxng` reports `degraded` and
+keeps `ok` true, since the public engines still exist.
+
+**Verify a deploy with `/v1/health` and read `ok`, not the HTTP status alone.**
+The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
+
+```bash
+curl -sS -f http://127.0.0.1:9967/v1/health | jq .
+# non-zero exit = a critical subsystem is down; `checks` names which one
+```
+
+Then exercise the path you care about, because readiness on a freshly restarted
+box reports `unknown` for every data path until real traffic arrives:
+
+```bash
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
+```
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -96,10 +180,62 @@ to report as "no matches", each of which it used to:
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
   empty result is only returned once EVERY engine agrees, and if all of them
   were blocked the call throws instead.
+- **A metasearch node whose own engines all failed.** SearXNG answers 200 with
+  `{"results": [], "unresponsive_engines": [["brave","Suspended: too many
+  requests"], ["duckduckgo","CAPTCHA"], ["startpage","Suspended: CAPTCHA"]]}`,
+  which reads as an honest zero if you parse the results and stop. That exact
+  body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
+  the field, and a JSON zero that names failed upstreams counts as blocked.
+
+### Search answers inside a budget
+
+The ladder now carries a clock. It walks up to four engines and each public one
+is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
+single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned
+nothing for ~85s. Every caller's read timeout fired first, so the failure reached
+them as a bare `ReadTimeout`. The server knew which engines it had tried and why
+each one failed, and never got to say so.
+
+`HYPERCRAWL_SEARCH_BUDGET_MS` (default 45000) bounds the whole escalation and
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` (default 20000) bounds any single engine.
+The per-engine value does two jobs, because one engine is not one page load:
+`deps.fetchHtml` is `fetchWithEscalation`, which climbs direct, then captcha,
+then residential proxy, then managed unblocker. It goes to the browser as a
+navigation timeout, which cancels a doomed page load, and the ladder also stops
+waiting after the same interval so four tiers cannot spend four times the cap.
+Run out of clock and you get an error naming what happened:
+
+```
+search exhausted its 45000ms budget before the engines agreed
+(blocked or unreachable: brave, duckduckgo; out of time before: bing)
+```
+
+Running out of time never returns `[]`. One engine reporting zero plus three
+engines never tried is not agreement, and reporting it as an empty result would
+be the same silent failure wearing a different hat.
+
+The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
+so a node that accepted the connection and then hung would have hung the whole
+request with no ceiling at all.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
+
+### Continuous integration
+
+CodeQL (`.github/workflows/codeql.yml`) runs the `security-extended` query suite on every PR and push
+to `main`. This repo is **private** and does not have GitHub Advanced Security enabled, so uploading
+results to the code-scanning API is not available — the upload step used to fail at the very end of
+every run and leave every open PR red on a check that could not pass. The workflow now runs the full
+analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
+(`codeql-sarif`) instead, so the scan keeps running and the check is green. To surface findings in the
+GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
+`upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
+
+Repository automation must preserve `AGENTS.md`, `CLAUDE.md`, and
+`.claude/settings.json`. These files connect contributors to Team Nebula context
+and select the repository's LangSmith project.
 
 ## Roadmap: native platform providers
 
@@ -220,13 +356,23 @@ did not implement. It now wraps both in `model-failover.ts`, which:
 The latch is per-model-instance and models are resolved per run, so a recovered
 primary is picked up on the next run rather than being written off.
 
+The shim's Claude image leg scopes the CLI's Read tool with a path rule
+(`Read(<tmpdir>/**)`) rather than a bare `Read` allow — bare `Read` is not
+restricted by cwd, and a screenshot is attacker-influenced input, so an
+on-screen injection could otherwise read any host file and leak it in the
+reply.
+
 ### The chain lives in the shim, not in every client
 
 The remote ladder is built ONCE, inside neb-llm-shim (`deploy/neb-llm-shim/`),
-not per consumer. Each shim tries Codex, then its own local Claude CLI, and —
-when `NEB_LLM_NEXT_URL` is set — FORWARDS the request verbatim (`imageB64`
-included) to the next shim in the chain, returning `via: "next:<downstream
-leg>"` so a served-by-forward is never silent. A forwarded request carries
+not per consumer. Each shim tries its local Claude CLI on the primary account,
+then the same CLI on a backup account, and — when `NEB_LLM_NEXT_URL` is set —
+FORWARDS the request verbatim (`imageB64` included) to the next shim in the
+chain, returning `via: "next:<downstream leg>"` so a served-by-forward is never
+silent. The prompt reaches `claude -p` on stdin, not argv: Linux caps one argv
+element at 128 KiB and a long page (or a two-hour meeting transcript, the
+meeting-recap service shares this shim) crossed it with `Argument list too
+long` on 2026-09-03. See `deploy/neb-llm-shim/README.md`, "Prompt transport". A forwarded request carries
 `x-neb-llm-forwarded: 1` and is never forwarded again: one hop max, so a
 misconfigured NEXT cannot cycle.
 
@@ -509,21 +655,6 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
-### Typing into a rich-text editor
-
-`hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
-you want for ordinary inputs and for most editors. Pass `clear: false` to send real
-keystrokes instead, appending rather than replacing: some editors respond to typing but
-ignore a value replacement, and sometimes you mean to add to a field rather than reset it.
-
-The driver has always supported both paths; the MCP schema did not expose the flag, so
-keystroke mode was unreachable from an MCP client.
-
-One thing to know when checking your work: `hypercrawl_browser_read_page` renders the page
-as markdown, and **not every editable surface appears in it**. LinkedIn's article title is
-one that does not, so a field can be set correctly while the markdown shows nothing.
-Take a screenshot before concluding that typing failed.
-
 ### Capturing a session without the Collector extension
 
 `auth save` normally pulls cookies from the Collector extension over the WS bridge. With no
@@ -550,6 +681,80 @@ plainly has some.
 A saved session still meets the target's bot detection on use. That is what the stealth and
 proxy layers are for; this only gets a real session in.
 
+### Persistent browser profiles
+
+By default every drivable page runs in a fresh throwaway context with cookies injected —
+which sites that bind sessions to a device (LinkedIn above all) treat as a stolen cookie
+and invalidate server-side. `withDrivablePage` therefore also accepts `userDataDir` (reuse
+a persistent Chromium profile on disk, so the same accumulated identity returns every run)
+and `executablePath` (drive the Chromium fork that wrote that profile). Seed a fresh
+profile once via `storageState` and let it accumulate; never point two concurrent runs at
+one profile directory (single-writer), and never copy a profile from another browser (its
+cookies are encrypted under that browser's OS keychain). See the doc comments on
+`DrivablePageOptions` in `packages/core/src/browser.ts`.
+
+### Typing into a rich-text editor
+
+`hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
+you want for ordinary inputs and for most editors. Pass `clear: false` to send real
+keystrokes instead, appending rather than replacing: some editors respond to typing but
+ignore a value replacement, and sometimes you mean to add to a field rather than reset it.
+
+The driver has always supported both paths; the MCP schema did not expose the flag, so
+keystroke mode was unreachable from an MCP client.
+
+One thing to know when checking your work: `hypercrawl_browser_read_page` renders the page
+as markdown, and **not every editable surface appears in it**. LinkedIn's article title is
+one that does not, so a field can be set correctly while the markdown shows nothing.
+Take a screenshot before concluding that typing failed.
+
+### Saved-session lookup and agent errors
+
+**A saved session serves the host it was captured for and every host under it.**
+`getSession` tries the exact host first, then each parent, stopping before a bare TLD, so a
+login captured for `linkedin.com` now serves `www.linkedin.com`. It used to match the
+domain string exactly: the lookup returned null, the context opened unauthenticated, and
+the run ended on an authwall with nothing logged. That reads as an expired login, which
+sends you to re-capture the session — the one action that cannot fix it. Exact-first is the
+guarantee that matters when both are stored: a session deliberately saved for
+`m.facebook.com` still beats the apex one. `sessionDomainCandidates` is pure and unit-tested.
+
+That walk also widens where a credential goes. A session saved for an apex domain is
+offered to every host under it, including subdomains that serve other people's content, such
+as user pages or support portals on a vendor's domain. Save a session under the most specific
+host that needs it when the apex hosts content you do not trust with that login.
+
+**An agent that dies on its first model call now says why.** `AgentResult.error` carries the
+message out when `stoppedReason` is `"error"`. The loop used to swallow it, so an expired
+`ANTHROPIC_API_KEY`, a blocked endpoint and a malformed request all produced the same
+`{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
+itself.
+
+## Testing
+
+`npm test` runs everything. Two kinds of suite need more than Node:
+
+- **Postgres-backed suites** (registry, sessions, the DB-touching CLI commands) start an
+  ephemeral `postgres:16` via testcontainers. They need a reachable Docker daemon — the
+  harness probes `DOCKER_HOST` and the usual sockets, Colima included — and
+  `describe.skipIf` skips them cleanly where there is none, so a machine without Docker
+  gets a green but *smaller* run. Check the skipped count before reading a pass as coverage.
+- **Real-browser suites** drive the Playwright Chromium the crawler itself uses.
+
+`packages/cli/src/authed-run.test.ts` is the end-to-end one: it runs `auth save` through
+encrypted Postgres, resolves the session through the parent-domain walk, opens a real
+Chromium context, and asserts against a local HTTP origin that decides what to serve by
+reading the `Cookie` header it actually received. Its unauthenticated control asserts the
+sign-in page rather than a thrown error, because a missed session never errors — that
+silence is what made the bug expensive.
+
+It also holds one opt-in case that talks to the real Anthropic API with a deliberately
+invalid key, to prove a dead credential surfaces as a named `401 … authentication_error`
+rather than a bare `"error"`. It is off by default since it needs outbound network:
+
+```bash
+HYPERCRAWL_E2E_LIVE=1 npm test
+```
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
@@ -717,7 +922,8 @@ POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
                   { referenceUrl, searchTerms?, limit? }
                                           -> { profile, candidates }
-GET  /v1/health                           -> { ok: true }
+GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
+GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
@@ -727,7 +933,14 @@ the generic ladder would hand it a markdown blob. It drives the Instagram provid
 short-circuits to HyperCrawl's own browser through a residential proxy because Instagram authwalls
 the cheap fetch tiers.
 
-Two details worth knowing before consuming it. The profile carries **both spellings** of its counts
+Three details worth knowing before consuming it. The profile carries the provider record's stable,
+decimal Instagram identity as `id`; username fallbacks and malformed IDs stay out of the response.
+The provider normalizes safe integer `id` values (or `pk` when `id` is absent) to strings,
+preserves decimal strings without rounding, and rejects unsafe numeric values. Records without
+an identity use a `username:` prefix internally, so an all-digit username cannot become an
+account ID. The REST adapter also discards any `fields.id` before applying the provider ID.
+EngageMate persists that value as `ig_user_id` and refuses to import a profile when it is absent.
+The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as
@@ -756,6 +969,42 @@ hypercrawl apikey revoke <id> --tenant acme
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
 ```
+
+**`--tenant` and `--user` must already exist.** Both are foreign keys (`api_keys.tenant_id` →
+`tenants.id`, `api_keys.user_id` → `users.id`), so minting a key for an id that has no row fails on
+the insert. The CLI now names which of the two is missing. Passing a person's name to `--user` when
+`users` holds only service ids is the usual way to hit this:
+
+```
+$ hypercrawl apikey create --tenant local --user shawn --name smoke
+hypercrawl: no user 'shawn' exists, so the api_keys.user_id foreign key rejected the insert.
+```
+
+### CLI errors say what failed
+
+`formatCliFailure` redacts thrown values on purpose (CodeQL baseline, #122): an arbitrary error can
+carry a DSN or a bearer token, and the CLI must not print one. Redacting every error also swallowed
+the messages this repo writes deliberately, so usage text and validation errors reached the operator
+as a bare `hypercrawl: Error: command failed`. A foreign-key violation on `apikey create` then read
+as a connection fault, and the only other line on screen — node-postgres's `sslmode` deprecation
+warning — looked like the cause. It was not; that warning is cosmetic, and the DSN was fine.
+
+The split is by provenance rather than by content:
+
+- **`CliError`** carries a message this codebase authored. It renders verbatim.
+- **Everything else** stays redacted, and now points at the switch below instead of dead-ending.
+- **`HYPERCRAWL_DEBUG_ERRORS=1`** prints the underlying error and stack, opt-in, for an operator
+  debugging on their own machine.
+
+Throw `CliError` for anything an operator is meant to read. Never interpolate a raw error, a
+connection string, or a credential into one.
+
+### `HYPERCRAWL_REST_TOKEN` is not an API key
+
+It is the shared secret for the legacy plain-HTTP `POST /crawl` shim (the cliqk apply driver's
+route), and it is unrelated to `/v1/*`. Presenting it to a `/v1/` route correctly returns
+`401 invalid API key`; that is the two credentials being different, not a stale token. `/v1/*` takes
+an `hc_…` key from `apikey create`, and `/crawl` takes this bearer.
 
 ### Node 22 or newer
 
@@ -829,7 +1078,7 @@ The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID t
 interactive email/password sign-in — the wrong shape for a service caller like NebOS. Set
 `HYPERCRAWL_MCP_TOKEN` and that value is accepted on `Authorization: Bearer` as a shared service
 credential, compared with `timingSafeEqual`, attributed to uid `svc:shared-token`. Firebase remains the
-fallback, so `hypercrawl auth token` and human callers are unaffected. Unset or empty disables the
+fallback, with the verified UID resolved through `users.active_tenant_id` before tools run. Unset or empty disables the
 branch — it can never turn an absent bearer into a valid credential.
 
 **Why a second header is not needed.** On Cloud Run the two gates would otherwise both want
@@ -866,7 +1115,7 @@ served **every** caller unguarded, and it is set on the `hypercrawl` Cloud Run s
 service account stood between the internet and an unauthenticated browser API holding `DATABASE_URL`
 and `SESSION_ENC_KEY`. If you deploy with this flag set, the loopback rule is now the backstop — but the
 flag still has no business being set outside local dev. Runs/datasets endpoints are additive once the run-primitives work
-lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+lands. The MCP HTTP transport also resolves per-user API keys and Firebase user tenant assignments; only the shared service credential and loopback development bypass use the deployment tenant.
 
 The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
 (413) before the auth check** (so no key is needed to exhaust memory), API keys carry **per-route
@@ -874,6 +1123,25 @@ permission scopes** (an empty permission list = full access; a scoped key is lim
 routes, `403` otherwise), an authed route with **no key store configured returns `503`** (not a
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
+
+## Public-company research
+
+Use `fetchMode: "public-http-first"` with `hypercrawl_crawl_site` or `hypercrawl_map`
+for anonymous company research. The crawler fetches raw HTML, robots.txt, and sitemaps
+before using the existing browser/proxy recovery path. Empty application shells and
+challenge pages do not count as usable content. The default remains `browser`, so
+authenticated workflows keep their existing behavior.
+
+The crawler normalizes `text/markdown` responses to HTML so company facts and
+discovery links survive the existing extraction pipeline.
+
+The HTTP path sends no cookies or credentials. It checks the address used by the
+socket, rejects private and special-use destinations, permits only default HTTP(S)
+ports, and follows at most four same-company redirects without HTTPS downgrades.
+Each HTTP operation has an eight-second deadline and a two-MiB response limit.
+HTTP 404/410 metadata responses skip missing sitemaps or robots files without
+opening a browser for the error page. Callers still own business eligibility and
+first-party evidence checks; an HTTP 200 alone is not proof of enterprise scale.
 
 ## Crawl politeness
 
@@ -894,6 +1162,130 @@ HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (
 The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
 injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
 ignores that field.
+
+## Job boards: per-ATS adapters
+
+A company's careers page is almost never its job board, and reading the page instead of the
+board does not fail loudly — it returns a confident wrong answer. Three shapes, all measured
+on 2026-09-14:
+
+| Shape | What the page shows | What the board has |
+|---|---|---|
+| Listings inside a web component | a "Job Board" heading and **zero** roles | 11 roles behind an ADP `<recruitment-current-openings>` element |
+| Marketing subset | 4 job links | 152 on the Greenhouse board |
+| Token absent entirely | `?gh_jid=...` links proxied through the company's own domain | Greenhouse, board token nowhere in the HTML |
+
+`packages/core/src/ats.ts` turns a careers page into the one URL that lists every role:
+
+```ts
+import { detectAts, jobsEndpoint, parseJobs, matchesHiringFingerprint } from "@hypercrawl/core";
+
+const det = detectAts(html, pageUrl);       // { vendor, token?, params?, signals }
+const url = jobsEndpoint(det);              // complete listing URL, or null
+const jobs = parseJobs(det.vendor, body);   // normalized AtsJob[]
+matchesHiringFingerprint(jobs);             // { matches, aiRoles, supportingRoles }
+```
+
+Recognized: Greenhouse, Lever, Ashby, Workday, iCIMS, Workable, SmartRecruiters, Teamtailor,
+ApplicantPro, ADP Workforce Now, BambooHR, Recruitee, JazzHR.
+
+Three rules the module is built around, each from a failure that actually happened:
+
+- **Detection is domain-anchored.** Matching a bare vendor word reported a company as a Lever
+  shop because its About text said "We leverage technology". Every rule matches a vendor
+  *domain*, and there is a regression test on that exact sentence.
+- **A vendor without a token is a real answer.** `gh_jid` proves Greenhouse even when the board
+  name is absent, so `detectAts` returns `{ vendor: "greenhouse" }` with no token and
+  `jobsEndpoint` returns `null` rather than fabricating a board name. Guessing tokens from
+  company names was tried against 40+ boards and resolved none — a 22-token batch was rerun
+  on 2026-09-15 and returned `404` on all 22, twice — and each `404` is indistinguishable
+  from "this firm has no openings".
+- **Keep the host you found; never rebuild it from the token.** An iCIMS tenant is not
+  derivable from the company domain: arcfield.com runs `careers-arcfield1`, peratonlabs.com
+  sits on the parent `careers-peraton`, and metrostar.com's Greenhouse board is
+  `metrostarsystems`. Detection puts the portal hostname in `params.host` and `jobsEndpoint`
+  uses it verbatim. This matters because `*.icims.com` is **wildcard DNS** — a guessed
+  `careers-arcfield` resolves, looks right, and only fails when something fetches it, so DNS
+  cannot be used to confirm a tenant.
+- **iCIMS is read with plain HTTP, never a browser, and it is paginated.** The classic
+  listing at `/jobs/search?ss=1&pr=0&in_iframe=1` is server-rendered HTML, twenty cards a
+  page — but it carries a frame-buster, so *rendering* that URL redirects to a branded
+  wrapper whose listing sits in an `<iframe>` the renderer never returns. Rendered, six live
+  boards came back as "no roles"; fetched plain, they held 1,964 (Peraton alone was 31
+  pages). The sweep pages `pr=` until a page adds nothing, dedupes on req id, and reports
+  `pages` on the result. Tenants on iCIMS Career Site 2.0 (arcfield, tistatech, mcdean) answer the classic
+  URL with a 159-byte `window.top.location.href` stub naming their vanity portal; the adapter
+  reads that URL and then **renders the portal page by page** (`?page=N`, ten roles a page,
+  titles from `a.job-title-link`, the paginator label as the stop signal), so those boards are
+  read too. The cost is real: one browser render per page, so arcfield's 170 roles are 17
+  renders. Rendered reads cap at 50 pages and plain reads at 100; a capped result carries
+  `truncated: true` and its `jobCount` is a floor. A portal that does not render as a job
+  list stays `needs_render` — an honest gap beats a confident zero.
+  `isMachineEndpoint` lives in core beside `jobsEndpoint` so a vendor cannot be promoted to
+  plain-fetch in one place and left routed through the renderer in another. Each plain fetch is
+  bounded at 30 s: with up to a hundred sequential page fetches per board, one host that
+  accepts the connection and never answers would otherwise park the whole sweep.
+- **Go-to-market and test/QA titles never satisfy the AI leg of the hiring fingerprint.** An
+  "AI Sales Executive" beside one data engineer reported the RS21 shape at a firm with no AI
+  builder open (cvpcorp.com, 2026-09-15), and an "Integration & Test Automation Engineer (AI
+  Platform)" did the same at arcfield.com — a verification seat on something already built.
+  Sales, marketing, business development, evangelist, partnerships, customer success,
+  recruiting, test, QA and SDET titles are excluded from the AI leg only; support roles are
+  not filtered. That hire may be a signal of another kind — it is not the
+  platform requisition `matchesHiringFingerprint` exists to find.
+- **Use the API, not the rendered board.** The Greenhouse JSON API answered in 1.1s against
+  22.7s to render the same board in a browser, and it is complete where the page is truncated.
+
+### Sweeping many companies: `hypercrawl jobs`
+
+```bash
+hypercrawl jobs darkwolfsolutions.com metrostar.com e-source.com [--json] [--concurrency N]
+```
+
+A page that names a vendor but not its board is **held, not returned**. The sweep keeps
+trying the remaining candidate URLs and only falls back to that weak hit when nothing
+stronger turns up — because the apex careers page often carries just a vendor marketing
+link while the careers subdomain carries the portal. arcfield.com's `/careers` says only
+`www.icims.com`; `careers.arcfield.com/jobs` says `careers-arcfield1`. Returning on the
+first hit reported `vendor_without_token` for a board one URL away. The cost is that a
+weak-hit domain now spends every candidate URL before answering.
+
+For each domain it finds the careers page, identifies the ATS, reads the real board, and
+reports whether the hiring fingerprint fired:
+
+```
+matched               darkwolfsolutions.com  greenhouse/darkwolfsolutions · 126 roles · AI: AI Software Engineer, …
+vendor_without_token  metrostar.com          greenhouse · board identifier is not on the page (signal: gh_jid=7994192003)
+needs_render          rs21.io                adp · serves an HTML board; render <url> to read it
+```
+
+**The status vocabulary is the point.** A sweep that prints zeros gets read as "these
+companies aren't hiring", and on 2026-09-14 that exact misreading was produced four times
+in one session by four *different* bugs — wrong board tokens, a shell-quoting error, a
+throttled proxy, and a careers page rendering its listings inside a web component. So
+exactly one status means "no":
+
+| Status | Meaning |
+|---|---|
+| `matched` | Board read, fingerprint fired |
+| `no_signal` | **Board read, fingerprint did not fire — the only "no"** |
+| `unreachable` | No careers page answered |
+| `no_ats` | Careers page read, no ATS behind it |
+| `vendor_without_token` | ATS known, board identifier absent from the page |
+| `needs_render` | Board located but served as HTML — render it |
+| `empty_board` | Board read and understood — no open roles at all |
+| `blocked` | A page answered, but it was a bot challenge, not the careers page |
+| `unreadable` | Board answered but the payload could not be parsed |
+
+Three of those distinctions are load-bearing. `empty_board` is a finding ("we read it, they
+have nothing open"); `unreadable` is not ("our parser broke") and carries no `jobCount`,
+because claiming zero would be a number we cannot support. And `blocked` is the opposite
+conclusion from `no_ats` — we were turned away, not told the firm has no board.
+
+**Sequential by default.** Each capture launches a browser (~6 processes, ~460 MB); a dozen
+in flight exhausts a 2 vCPU / 4 GB host, and the residential proxy throttles concurrent
+tunnels on top of that. `--concurrency` exists, but raising it is a decision, not a
+convenience.
 
 ## CAPTCHA as an escalation rung
 
@@ -993,3 +1385,78 @@ Update both the plugin source and its installed cache, then reconnect the MCP cl
 or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
+
+### HTTP MCP account credentials
+
+A per-user `hc_` API key works on the HTTP MCP endpoint with
+`Authorization: Bearer <key>`. The server requires `DATABASE_URL`, resolves the key
+on each request, and runs tools in that key's tenant context. Revoked, expired,
+unknown, malformed, and deleted-tenant keys fail closed. An unscoped key retains full access;
+a scoped key must include `mcp` to access the MCP tool surface. REST-only scopes
+such as `crawl` do not grant MCP access. Session and platform-account adapters
+use the authenticated request tenant too.
+
+Firebase callers must have a server-owned `users.active_tenant_id` assignment
+pointing to an existing, non-deleted tenant. A valid Firebase token alone no longer
+grants access to the process tenant. Provision these assignments before deploying
+this change for existing Firebase callers. The shared `HYPERCRAWL_MCP_TOKEN`
+continues to identify a deployment-level service caller. The `hc_` prefix is
+reserved for database API keys; a shared service token must use another prefix.
+Replace any shared service token using `hc_` before adopting this authentication path.
+
+Key provisioning remains an operator command:
+`hypercrawl apikey create --tenant <id> --user <id> --name <label>`.
+This command requires existing tenant and user rows. This repository does not yet
+provide account signup or automatic key creation when a user adds an MCP client.
+The SSH-backed stdio plugin uses the service environment and does not exercise
+HTTP account authentication.
+
+Focused validation:
+
+```bash
+npm test -- packages/cli/src/auth-gate.test.ts packages/cli/src/mcp-account-auth.test.ts packages/registry/src/api-keys.test.ts
+npm run typecheck
+```
+
+The HTTP test uses the real MCP SDK transport for initialize, tool discovery,
+overlapping tenant calls, scoped keys, revoked keys, and Firebase mapping.
+The registry suite checks key storage and tenant mapping in ephemeral Postgres.
+These local checks do not prove the deployed service has this version.
+
+### Personal MCP setup through NEBOS
+
+The credential broker at `POST /internal/mcp-credentials` supports NEBOS's signed-in
+setup screen. Configure a dedicated `HYPERCRAWL_PROVISIONING_TOKEN` on both services;
+the existing MCP service token and personal API keys cannot administer this broker.
+Set `HYPERCRAWL_AUTH_DISABLED=0`; the server refuses to start with personal
+provisioning and the development auth bypass enabled together. Keep the
+HyperCrawl Cloud Run service behind IAM. NEBOS forwards personal MCP requests
+through `/api/hypercrawl/mcp` using its service identity for Cloud Run invocation.
+
+Create accepts `{tenantId, actorId, name, requestId}`. A UUID v4 request ID makes
+retries idempotent: repeated requests return HTTP 409 and the record ID, never the
+raw key again. List, revoke, and revoke-all use POST to the corresponding subpaths;
+list and revoke require the same owner pair, and revoke also takes `id`.
+Keys expire after 30 days, carry only the `mcp` permission, and belong to reserved
+`nebos:<tenantId>` tenants and `nebos:<tenantId>:<actorId>` users. Standalone accounts
+are never reassigned or linked by email. The database stores only key hashes.
+
+Set `HYPERCRAWL_NEBOS_AUTHORIZATION_URL` to NEBOS's
+`/api/internal/hypercrawl/authorize` endpoint. Every use of a broker key checks the
+original user's current workspace membership there with the dedicated broker token.
+Missing configuration, removed users, timeouts, and callback failures deny access.
+This also applies to REST authentication, so an offboarded user cannot reuse the key
+through another transport. Revocation does not depend on that callback succeeding.
+Deploy the NEBOS callback before enabling this broker in the setup screen.
+
+## Local agent scaffold is not tracked
+
+`.gitignore` excludes `.claude-harness/` and `.claude/settings.local.json`. The
+claude-harness plugin creates that tree per repo and ignores only `sessions/` and two
+`memory/` subdirectories, treating the rest as shared state. Here it never became
+that: every knowledge file was committed empty and stayed empty, and `session.json`
+records one machine's pid and working directory.
+
+Narrow the rule to the plugin's three paths if the tree is ever populated with
+something worth sharing. `.claude/settings.local.json` stays ignored regardless,
+since it carries hooks that execute local paths.

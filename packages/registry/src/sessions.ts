@@ -17,6 +17,7 @@
  * enforced in code by filtering tenant_id explicitly.
  */
 
+import { normalizeHost, sessionDomainCandidates } from "./session-domains.js";
 import { and, eq } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
 import { encryptJson, decryptJson } from "./crypto.js";
@@ -47,14 +48,22 @@ export class SessionStore {
 
   /** Read + decrypt the session for (tenant, domain); null when none stored. */
   async getSession(tenantId: string, domain: string): Promise<StorageState | null> {
-    const rows = await this.db
-      .select({ blob: sessions.storageStateEncrypted })
-      .from(sessions)
-      .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, domain)))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return null;
-    return decryptJson<StorageState>(row.blob);
+    // Exact host first, then each parent. An exact-only match meant a session
+    // captured for `linkedin.com` did not serve `www.linkedin.com`: the lookup
+    // returned null, the context opened unauthenticated, and the run ended on
+    // an authwall with nothing logged — indistinguishable from an expired
+    // login, so the obvious fix (re-capture) did not help.
+    for (const candidate of sessionDomainCandidates(domain)) {
+      const rows = await this.db
+        .select({ blob: sessions.storageStateEncrypted })
+        .from(sessions)
+        .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, candidate)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) continue;
+      return decryptJson<StorageState>(row.blob);
+    }
+    return null;
   }
 
   /**
@@ -78,11 +87,14 @@ export class SessionStore {
     createdBy?: string,
   ): Promise<void> {
     const blob = encryptJson(state);
+    // Store under the normalized host so the lookup candidate walk (which
+    // normalizes first) can always find what was saved — "WWW.X.com" or a
+    // host:port must not create an unreachable row.
     await this.db
       .insert(sessions)
       .values({
         tenantId,
-        domain,
+        domain: normalizeHost(domain),
         storageStateEncrypted: blob,
         ...(createdBy ? { createdBy } : {}),
       })

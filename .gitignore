@@ -30,3 +30,10 @@ playwright-profiles/
 # twice. Ignore it so it cannot happen again.
 pnpm-lock.yaml
 .claude/.evidence-reads
+
+# Claude Harness - per-repo scaffold, never shared
+# The plugin ignores only sessions/ and two memory subdirs, on the assumption that
+# the rest of the tree is shared state. It is not: every knowledge file here is
+# still empty, so the blanket rule keeps them out of the history. Narrow it if
+# someone populates the tree.
+.claude-harness/
