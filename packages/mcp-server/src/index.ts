@@ -35,6 +35,11 @@ import {
   PROVIDERS,
 } from "@hypercrawl/platforms";
 import {
+  buildBrowserCapture,
+  buildBrowserCaptureAll,
+  buildBrowserRenderHtml,
+} from "./browser-capture.js";
+import {
   ALL_TOOL_TYPES,
   createGuard,
   createDriver,
@@ -48,6 +53,9 @@ import {
   resolveAgentModel,
   runAgent as runAgentReal,
   runSomRungReal,
+  createClaudeCliComputerUseTransport,
+  createHermesComputerUseTransport,
+  createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   runHermesVisionLoop as runHermesVisionLoopReal,
   useHermesVision,
@@ -63,12 +71,89 @@ import {
   type VisionLoopResult,
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
+
+/**
+ * Vision-model transport selection. `HYPERCRAWL_VISION_PROVIDER=claude-cli`
+ * backs the Computer-Use loop with the local Claude Code CLI instead of the
+ * raw Messages API — the same auth-shape reasoning as the DOM tier's
+ * model-claude-cli.ts: this host's CLAUDE_CODE_OAUTH_TOKEN works only through
+ * the CLI, and its ANTHROPIC_API_KEY has been invalid for months. Default is
+ * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
+ * maxUsd never trips under it — maxSteps is the effective guard.
+ */
+/**
+ * Which backend the two VISION rungs (the computer-use loop and the SoM rung)
+ * talk to. Returns `{}` for the Anthropic default, so the call sites spread it
+ * and nothing changes when no override is configured.
+ *
+ * HYPERCRAWL_VISION_PROVIDER pins it explicitly ("claude-cli" | "hermes").
+ * When it is UNSET the vision rungs INHERIT the DOM tier's provider — if
+ * HYPERCRAWL_LLM_PROVIDER is hermes/auto and HERMES_LLM_URL is set, vision goes
+ * to the same shim.
+ *
+ * That inheritance is the fix, not a convenience. Before it, a deployment could
+ * be fully configured for Hermes, run every cheap rung on it, and still fail
+ * acquire() at the vision rung with "Could not resolve authentication method"
+ * because that one tier read ANTHROPIC_API_KEY directly. A host with a
+ * CLAUDE_CODE_OAUTH_TOKEN and no raw API key has no way to satisfy it, so the
+ * deepest rung was permanently dead on exactly the hosts the shim exists for.
+ * Requiring a second env var to say the same thing twice would have left that
+ * trap armed for the next operator.
+ *
+ * A pinned provider whose backing config is missing (hermes without
+ * HERMES_LLM_URL) falls back to `{}` rather than constructing a transport that
+ * would fail on every call.
+ */
+function resolveVisionProvider(env: NodeJS.ProcessEnv): "anthropic" | "claude-cli" | "hermes" {
+  const pinned = env.HYPERCRAWL_VISION_PROVIDER;
+  if (pinned === "claude-cli") return "claude-cli";
+  if (pinned === "hermes") return env.HERMES_LLM_URL ? "hermes" : "anthropic";
+  if (pinned) return "anthropic";
+  const dom = env.HYPERCRAWL_LLM_PROVIDER;
+  if ((dom === "hermes" || dom === "auto") && env.HERMES_LLM_URL) return "hermes";
+  return "anthropic";
+}
+
+function hermesVisionOpts(env: NodeJS.ProcessEnv) {
+  return {
+    baseUrl: env.HERMES_LLM_URL!,
+    ...(env.HERMES_LLM_TOKEN ? { token: env.HERMES_LLM_TOKEN } : {}),
+    ...(env.HERMES_LLM_MODEL ? { model: env.HERMES_LLM_MODEL } : {}),
+  };
+}
+
+function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
+  const provider = resolveVisionProvider(process.env);
+  if (provider === "claude-cli") {
+    return {
+      transport: createClaudeCliComputerUseTransport({
+        model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
+      }),
+    };
+  }
+  if (provider === "hermes") {
+    return { transport: createHermesComputerUseTransport(hermesVisionOpts(process.env)) };
+  }
+  return {};
+}
+
+/**
+ * The SoM rung's transport. Only Hermes is wired: the local Claude CLI path
+ * predates this and speaks the computer-use shape alone, so pinning
+ * "claude-cli" leaves SoM on Anthropic exactly as before.
+ */
+function somTransportFromEnv(): { transport?: ReturnType<typeof createHermesSomTransport> } {
+  if (resolveVisionProvider(process.env) !== "hermes") return {};
+  return { transport: createHermesSomTransport(hermesVisionOpts(process.env)) };
+}
+
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { EventRing, registerOpsTools } from "./ops-tools.js";
-import { CapabilityMemory, SnapshotStore, type Registry } from "@hypercrawl/registry";
+import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
+import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
@@ -85,6 +170,13 @@ export interface FetchOpts {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /**
+   * Navigation budget for this capture, in ms (core's FetchOptions.timeoutMs;
+   * default 30000 there). Threaded so a caller that is itself on a clock -- the
+   * search ladder, which has up to four engines to get through -- can shorten a
+   * single page load instead of racing it and leaving the browser running.
+   */
+  timeoutMs?: number;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -110,6 +202,23 @@ function pathOfApi(url: string): string {
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   /**
+   * Process-owned browser sessions. HTTP transport injects one shared store so
+   * its request-scoped MCP servers can drive the same live pages.
+   */
+  browserSessions?: BrowserSessionStore;
+  /**
+   * Path-B capture seams: HyperCrawl's own hardened browser through a
+   * residential proxy. Built by the dep builders and previously kept local to
+   * them, which meant only the acquire ladder could reach a walled platform.
+   * The REST façade needs the same seams to serve a platform route, so they
+   * are exposed here rather than each surface standing up its own browser.
+   * Optional: absent when no proxy is configured, and a provider that needs
+   * one then returns null rather than firing a request the platform blocks.
+   */
+  browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
+  browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
+  browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /**
    * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
    * body: whether the final result still looks blocked, and which tier produced it.
    *
@@ -124,10 +233,12 @@ export interface ServerDeps {
   ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: Registry;
   /**
-   * Tenant the server operates on. P0: a single tenant for the whole process,
-   * defaulted at the boundary (HYPERCRAWL_TENANT_ID || 'local').
-   * TODO P1 — derive tenant per-request from the authed api-key / Firebase
-   * context instead of a process-wide constant.
+   * Tenant the server operates on. P1: resolved PER REQUEST — buildServerDeps
+   * exposes this as a live getter that returns the current request's tenant (set
+   * by the REST façade after it resolves the API key, via runWithTenant) and
+   * falls back to the process default (HYPERCRAWL_TENANT_ID || 'local') outside a
+   * request. Read it at request time; do not snapshot it into a spread (see
+   * createServer's Object.create for the acquire runner).
    */
   tenantId: string;
   version: string;
@@ -142,6 +253,34 @@ export interface ServerDeps {
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /**
+   * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
+   * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
+   * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
+   * account tools say so.
+   */
+  accountSave?: (input: {
+    platform: string;
+    label: string;
+    proxyUrl?: string;
+    domain?: string;
+  }) => Promise<{ platform: string; label: string; cookieCount: number }>;
+  accountList?: () => Promise<
+    Array<{
+      platform: string;
+      label: string;
+      health: string;
+      banCount: number;
+      proxyUrl?: string;
+      lastOkAt?: number;
+      cooldownUntil?: number;
+    }>
+  >;
+  /** Live-verify a pooled account (probe capture) and write its health back. */
+  accountVerify?: (input: {
+    platform: string;
+    label: string;
+  }) => Promise<{ platform: string; label: string; found: boolean; ok: boolean }>;
   /**
    * Capability report backing hypercrawl_setup. Injected for the same reason as
    * the auth pair: the report is built in @hypercrawl/cli, which depends on this
@@ -236,6 +375,16 @@ function defaultSinglePassLearn(
 }
 
 export { buildServerDeps, type BuildServerDepsOptions } from "./deps.js";
+export {
+  buildBrowserCapture,
+  buildBrowserCaptureAll,
+  buildBrowserRenderHtml,
+  withSession,
+  type BrowserCapture,
+  type BrowserCaptureAll,
+  type BrowserRenderHtml,
+} from "./browser-capture.js";
+export { probeAccount } from "./account-probe.js";
 export * from "./rung-runners.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
@@ -420,6 +569,20 @@ export interface AcquireRunnerOpts {
  * Returns the AcquireOutcome (the tool wraps it in MCP content; the crawl aggregates it).
  */
 export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: AcquireRunnerOpts) => Promise<AcquireOutcome> {
+  // Path-B native capture (puppeteer-stealth + residential proxy); undefined
+  // without a proxy, so native providers fall back rather than launching one.
+  const anonCapture = buildBrowserCapture(process.env);
+  const anonCaptureAll = buildBrowserCaptureAll(process.env);
+  const anonRenderHtml = buildBrowserRenderHtml(process.env);
+  const accountCaptures = process.env.DATABASE_URL
+    ? buildAccountCaptures(
+        { env: process.env, store: new AccountStore(), tenantId: () => deps.tenantId },
+        { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
+      )
+    : undefined;
+  const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
+  const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
+  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
     const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
     const captureOpts: FetchOpts = {
@@ -481,6 +644,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: process.env.ANTHROPIC_API_KEY,
+        ...visionTransportFromEnv(),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -495,6 +659,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
+        ...somTransportFromEnv(),
       });
       return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
@@ -520,7 +685,9 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           }),
         runSpecialist: (u) =>
           platformFetchDefault(u, {
-            apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
+            ...(browserCapture ? { browserCapture } : {}),
+            ...(browserCaptureAll ? { browserCaptureAll } : {}),
+            ...(browserRenderHtml ? { browserRenderHtml } : {}),
           }),
         runExtract,
         runAgent: runAgentRung,
@@ -615,15 +782,58 @@ function registerForShutdown(store: BrowserSessionStore): void {
   });
 }
 
+/**
+ * Build one process-owned browser session store, including idle sweeping and
+ * shutdown cleanup. HTTP callers create this once and inject it into each
+ * request-scoped MCP server; stdio callers let createServer build its store.
+ */
+export function createBrowserSessionStore(
+  env: NodeJS.ProcessEnv = process.env,
+): BrowserSessionStore {
+  const store = new BrowserSessionStore({
+    open: openBrowserSession,
+    maxSessions: Number(env.HYPERCRAWL_MAX_SESSIONS ?? 4),
+  });
+  const sweepTimer = setInterval(() => {
+    void store.sweep();
+  }, 60_000);
+  sweepTimer.unref();
+  registerForShutdown(store);
+  return store;
+}
+
+/**
+ * The store createServer uses when the caller injects none, built on first use
+ * and then shared. The HTTP transport builds a server per request, so a store
+ * per createServer call added a sweep timer on every request, kept every store
+ * alive in `shutdownStores`, and dropped each session when its request ended.
+ */
+let processBrowserSessions: BrowserSessionStore | undefined;
+
+function processBrowserSessionStore(): BrowserSessionStore {
+  processBrowserSessions ??= createBrowserSessionStore(process.env);
+  return processBrowserSessions;
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
+  // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
+  const anonCapture = buildBrowserCapture(process.env);
+  const anonCaptureAll = buildBrowserCaptureAll(process.env);
+  const anonRenderHtml = buildBrowserRenderHtml(process.env);
+  const accountCaptures = process.env.DATABASE_URL
+    ? buildAccountCaptures(
+        { env: process.env, store: new AccountStore(), tenantId: () => deps.tenantId },
+        { capture: anonCapture, captureAll: anonCaptureAll, renderHtml: anonRenderHtml },
+      )
+    : undefined;
+  const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
+  const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
+  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
-  const browserSessions = new BrowserSessionStore({
-    open: openBrowserSession,
-    maxSessions: Number(process.env.HYPERCRAWL_MAX_SESSIONS ?? 4),
-  });
+  const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions);
 
   const AUTH_UNWIRED =
@@ -674,6 +884,92 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   );
 
+  server.registerTool(
+    "hypercrawl_account_save",
+    {
+      description:
+        "Enroll a logged-in session into the per-platform account pool that the native " +
+        "social providers (instagram, x, facebook, linkedin) draw from — pin it to a sticky " +
+        "residential proxy so the account always egresses from one IP. Requires the Chrome " +
+        "Collector extension connected. Distinct from hypercrawl_auth_save, which stores a " +
+        "session per domain for the generic authenticated crawl path.",
+      inputSchema: {
+        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok | linkedin"),
+        label: z.string().describe("Label distinguishing accounts of the same platform, e.g. burner-1"),
+        proxy: z.string().optional().describe("Sticky residential exit URL to pin this account to"),
+        domain: z.string().optional().describe("Override the capture domain (defaults to the platform's)"),
+      },
+    },
+    async ({ platform, label, proxy, domain }) => {
+      if (!deps.accountSave) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const result = await deps.accountSave({
+          platform,
+          label,
+          ...(proxy ? { proxyUrl: proxy } : {}),
+          ...(domain ? { domain } : {}),
+        });
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            { type: "text" as const, text: `hypercrawl_account_save failed: ${(err as Error).message}` },
+          ],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_list",
+    {
+      description:
+        "List the pooled accounts (per platform), with each account's health, ban count, " +
+        "cooldown, and pinned proxy.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!deps.accountList) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      const accounts = await deps.accountList();
+      return { content: [{ type: "text" as const, text: JSON.stringify(accounts, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_verify",
+    {
+      description:
+        "Live-verify a pooled account: drive its saved session to a canonical profile, check the " +
+        "native engine actually extracts data, and write the health back (healthy on success, " +
+        "cooling otherwise). Catches an expired/blocked login before it reaches real traffic.",
+      inputSchema: {
+        platform: z.string().describe("Platform id, e.g. instagram"),
+        label: z.string().describe("The account label to verify"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.accountVerify) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const result = await deps.accountVerify({ platform, label });
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            { type: "text" as const, text: `hypercrawl_account_verify failed: ${(err as Error).message}` },
+          ],
+        };
+      }
+    },
+  );
+
   registerAnalyzeTools(server, {
     fetchHtml: (u) => deps.fetchHtml(u),
     // Registry exposes findByDomain (not the plan's listByDomain), returning
@@ -684,12 +980,6 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   });
 
-  const sweepTimer = setInterval(() => {
-    void browserSessions.sweep();
-  }, 60_000);
-  // unref so the sweep timer never keeps the process alive on its own.
-  sweepTimer.unref();
-  registerForShutdown(browserSessions);
   // Retain acquisition records so metrics/events/speed can report on them. The
   // ring is fed by tapping the metric emission the acquire runner already does,
   // so there is exactly one place records are produced.
@@ -697,13 +987,17 @@ export function createServer(deps: ServerDeps): McpServer {
   const baseEmit =
     deps.emitAcquireMetric ??
     ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
-  const acquireRunner = buildAcquireRunner({
-    ...deps,
-    emitAcquireMetric: (r: AcquireRecord) => {
-      eventRing.push(r);
-      baseEmit(r);
-    },
-  });
+  // Object.create (not a spread) so the live `tenantId` getter on `deps` is
+  // INHERITED rather than evaluated once: spreading `{ ...deps }` would read the
+  // getter now and freeze the process-default tenant into the acquire runner,
+  // defeating per-request tenancy. The prototype chain keeps the read live, and
+  // emitAcquireMetric is set as an own property over it.
+  const acquireDeps: ServerDeps = Object.create(deps);
+  acquireDeps.emitAcquireMetric = (r: AcquireRecord) => {
+    eventRing.push(r);
+    baseEmit(r);
+  };
+  const acquireRunner = buildAcquireRunner(acquireDeps);
   registerOpsTools(server, {
     ring: eventRing,
     version: deps.version,
@@ -799,9 +1093,11 @@ export function createServer(deps: ServerDeps): McpServer {
       const result = await platformFetch(
         { capability, url, input: { ...input, platform }, limit },
         {
-          apifyToken: process.env.HYPERCRAWL_APIFY_TOKEN ?? process.env.APIFY_TOKEN,
           cookies: platformCookies,
           cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
+          ...(browserCapture ? { browserCapture } : {}),
+          ...(browserCaptureAll ? { browserCaptureAll } : {}),
+          ...(browserRenderHtml ? { browserRenderHtml } : {}),
         },
       );
       if (!result) {
@@ -1139,6 +1435,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
           apiKey: process.env.ANTHROPIC_API_KEY,
+          ...visionTransportFromEnv(),
         };
         // Injected runVisionLoop (tests) takes only config; the real path opens
         // its own headful page. Which model drives it depends on the provider:
@@ -1278,3 +1575,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
   return server;
 }
+
+export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
+export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+export { runWithTenant, currentTenant } from "./tenant-context.js";

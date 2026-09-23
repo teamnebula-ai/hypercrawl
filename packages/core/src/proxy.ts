@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+
 export interface ProxyPoolOptions {
   failureThreshold?: number;
   resetMs?: number;
@@ -83,11 +86,62 @@ export interface PlaywrightProxy {
 }
 
 /**
+ * Pin a residential gateway session using its provider's credential syntax.
+ *
+ * Residential pools rotate the exit per request, which is what you want for
+ * spreading a crawl and actively harmful for anything stateful. A login is the
+ * clear case: the password POST and the 2FA callback leave from two different
+ * cities, the site reads that as credential stuffing, and the attempt is
+ * rejected outright. Observed exactly that on LinkedIn — one attempt reached a
+ * normal 2FA prompt, the next was refused at the login form, with nothing
+ * changed but the exit IP. Pinning fixed it.
+ *
+ * IPRoyal's geo gateway uses password parameters and an eight-character ID.
+ * Dedicated IP endpoints retain their supplied credentials; a session suffix
+ * would break authentication. Other gateways retain the legacy Apify-style
+ * username suffix. Explicit sessions are preserved.
+ */
+export function withProxySession(
+  proxy: PlaywrightProxy | undefined,
+  sessionId: string | undefined,
+): PlaywrightProxy | undefined {
+  if (!proxy || !sessionId) return proxy;
+  const username = proxy.username;
+  // Nothing to attach a parameter to. Providers that authenticate by IP
+  // allowlist have no username, and inventing one would break the auth.
+  if (!username) return proxy;
+  let host = "";
+  try { host = new URL(proxy.server).hostname.replace(/^\[|\]$/g, ""); } catch { /* legacy server shape */ }
+  if (isIP(host)) return proxy;
+  if (host === "geo.iproyal.com") {
+    const password = proxy.password;
+    if (!password || /_session-/.test(password)) return proxy;
+    const id = /^[A-Za-z0-9]{8}$/.test(sessionId)
+      ? sessionId
+      : createHash("sha256").update(sessionId).digest("hex").slice(0, 8);
+    const lifetime = /_lifetime-/.test(password) ? "" : "_lifetime-10m";
+    return { ...proxy, password: `${password}_session-${id}${lifetime}` };
+  }
+  if (/(^|,)session-/.test(username)) return proxy;
+  // Keep the id to characters every provider accepts.
+  const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  if (!safe) return proxy;
+  return { ...proxy, username: `${username},session-${safe}` };
+}
+
+/**
  * Parse a proxy URL (`http`/`https`/`socks5`, optional `user:pass@`) into Playwright's
  * proxy shape. Residential-proxy credentials frequently contain reserved characters,
  * so userinfo is URL-decoded. Returns undefined for empty/unparseable input.
+ *
+ * `sessionId` (or HYPERCRAWL_PROXY_SESSION) pins the exit IP — see
+ * {@link withProxySession} for why that matters.
  */
-export function parseProxyUrl(url: string | undefined): PlaywrightProxy | undefined {
+export function parseProxyUrl(
+  url: string | undefined,
+  sessionId?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PlaywrightProxy | undefined {
   if (!url) return undefined;
   let u: URL;
   try {
@@ -99,7 +153,7 @@ export function parseProxyUrl(url: string | undefined): PlaywrightProxy | undefi
   const proxy: PlaywrightProxy = { server: `${u.protocol}//${u.host}` };
   if (u.username) proxy.username = decodeURIComponent(u.username);
   if (u.password) proxy.password = decodeURIComponent(u.password);
-  return proxy;
+  return withProxySession(proxy, sessionId ?? env.HYPERCRAWL_PROXY_SESSION);
 }
 
 // Module-level rotation pool for HYPERCRAWL_PROXIES, rebuilt when the list changes so
@@ -162,7 +216,8 @@ export function envProxyPoolUrls(env: NodeJS.ProcessEnv = process.env): string[]
  * Pick the next proxy URL from the environment: a single `HYPERCRAWL_PROXY`, or the
  * next entry of the rotation pool (a comma-separated `HYPERCRAWL_PROXIES` list, or a
  * `HYPERCRAWL_PROXY_TEMPLATE` expansion) — round-robin with the same circuit-breaking
- * as {@link ProxyPool}. Returns undefined when none is set.
+ * as {@link ProxyPool}. Returns undefined when none is set. Throws when all
+ * configured exits are cooling down, so callers cannot silently go direct.
  */
 export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const single = env.HYPERCRAWL_PROXY?.trim();
@@ -177,7 +232,9 @@ export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | und
     envPool = new ProxyPool(members);
     envPoolKey = list;
   }
-  return envPool?.next();
+  const next = envPool?.next();
+  if (!next) throw new Error("No healthy proxy available; configured proxy pool is cooling down");
+  return next;
 }
 
 /**

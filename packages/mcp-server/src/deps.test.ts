@@ -1,8 +1,32 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Registry } from "@hypercrawl/registry";
 import { buildServerDeps } from "./deps.js";
+import { runWithTenant } from "./tenant-context.js";
 
 describe("buildServerDeps", () => {
+  it("keeps a session-aware renderer inside the recovery pipeline", async () => {
+    const renderHtml = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error("navigation timeout"), { name: "TimeoutError" }))
+      .mockResolvedValueOnce("<html><h1>Company</h1></html>");
+    const deps = buildServerDeps({ HYPERCRAWL_RESIDENTIAL_PROXY: "http://proxy.example:8080" }, {
+      version: "1", renderHtml,
+    });
+    const result = await deps.fetchPage!("https://example.com", { backend: "puppeteer", headless: true });
+    expect(result).toEqual({ html: "<html><h1>Company</h1></html>", blocked: false, via: "residential" });
+    expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", { backend: "puppeteer", headless: true });
+    expect(renderHtml).toHaveBeenNthCalledWith(2, "https://example.com", {
+      backend: "puppeteer", headless: true, proxy: "http://proxy.example:8080",
+    });
+  });
+  it("resolves the request tenant from the ALS context, else the process default", async () => {
+    const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "default-t" }, { version: "1" });
+    expect(deps.tenantId).toBe("default-t"); // no request context
+    await runWithTenant("req-tenant", async () => {
+      expect(deps.tenantId).toBe("req-tenant"); // per-request override
+    });
+    expect(deps.tenantId).toBe("default-t"); // cleared after the request
+  });
+
   it("builds the default deps: registry + fetchHtml + version + tenant, generate gated on the API key", () => {
     // No DATABASE_URL needed — the default Registry() binds the db lazily.
     const deps = buildServerDeps({}, { version: "1.2.3" });

@@ -53,6 +53,78 @@ describe("fetchWithEscalation", () => {
     expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://x.com", "http://resi:1");
   });
 
+  it("retries through the residential proxy when the direct navigation times out", async () => {
+    const timeout = new Error("page.goto: Timeout 30000ms exceeded.");
+    timeout.name = "TimeoutError";
+    const fetchHtml = vi
+      .fn<(u: string, p?: string) => Promise<string>>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce("<html><body><h1>real content</h1></body></html>");
+
+    const r = await fetchWithEscalation("https://slow.test", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(r).toEqual({
+      html: "<html><body><h1>real content</h1></body></html>",
+      escalated: true,
+      blocked: false,
+      via: "residential",
+    });
+    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://slow.test", undefined);
+    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://slow.test", "http://resi:1");
+  });
+
+  it("propagates a direct navigation failure when no transport fallback is configured", async () => {
+    const timeout = new Error("page.goto: Timeout 30000ms exceeded.");
+    timeout.name = "TimeoutError";
+    const fetchHtml = vi.fn(async () => { throw timeout; });
+
+    await expect(fetchWithEscalation("https://slow.test", { fetchHtml })).rejects.toBe(timeout);
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues to the unblocker when direct and residential navigation both fail", async () => {
+    const fetchHtml = vi.fn(async () => { throw new Error("navigation failed"); });
+    const unblockerFetch = vi.fn(async () => "<html><body><h1>unblocked content</h1></body></html>");
+
+    const r = await fetchWithEscalation("https://slow.test", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+      unblockerFetch,
+    });
+
+    expect(r).toEqual({
+      html: "<html><body><h1>unblocked content</h1></body></html>",
+      escalated: true,
+      blocked: false,
+      via: "unblocker",
+    });
+    expect(fetchHtml).toHaveBeenCalledTimes(2);
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the direct blocked result when the residential navigation fails", async () => {
+    const blocked = "<html>Access Denied</html>";
+    const fetchHtml = vi
+      .fn<(u: string, p?: string) => Promise<string>>()
+      .mockResolvedValueOnce(blocked)
+      .mockRejectedValueOnce(new Error("proxy navigation failed"));
+
+    const r = await fetchWithEscalation("https://blocked.test", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(r).toEqual({
+      html: blocked,
+      escalated: true,
+      blocked: true,
+      via: "direct",
+    });
+  });
+
   it("does not escalate when blocked but no residential proxy is configured", async () => {
     const fetchHtml = vi.fn(async () => "<html>Access Denied</html>");
     const r = await fetchWithEscalation("https://x.com", { fetchHtml });
@@ -149,5 +221,57 @@ describe("fetchWithEscalation", () => {
     expect(r.html).toContain("fuller"); // NOT the residential "DataDome" stub
     expect(fetchHtml).toHaveBeenCalledTimes(2); // direct + residential
     expect(unblockerFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("fetchWithEscalation — captcha rung", () => {
+  const CAPTCHA = `<html><body>captcha <div class="h-captcha" data-sitekey="abc"></div></body></html>`;
+  const CLEAN = "<html><h1>real</h1></html>";
+  const JS_CHALLENGE = "<html><title>Just a moment...</title>checking your browser</html>";
+
+  it("solves a detected captcha on the current IP before rotating residential", async () => {
+    const fetchHtml = vi.fn(async (_u: string, _p?: string) => CAPTCHA); // direct blocked, captcha present
+    const captchaFetch = vi.fn(async (_u: string) => CLEAN); // solve succeeds
+    const r = await fetchWithEscalation("https://x.com", {
+      fetchHtml,
+      captchaFetch,
+      residentialProxy: "http://resi",
+    });
+    expect(r).toEqual({ html: CLEAN, escalated: true, blocked: false, via: "captcha" });
+    expect(captchaFetch).toHaveBeenCalledTimes(1);
+    // Residential never tried — the captcha solve resolved it (only the direct fetch ran).
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT invoke the paid solver for a block with no captcha widget", async () => {
+    const fetchHtml = vi.fn(async (_u: string, p?: string) => (p ? CLEAN : JS_CHALLENGE));
+    const captchaFetch = vi.fn(async () => CLEAN);
+    const r = await fetchWithEscalation("https://x.com", {
+      fetchHtml,
+      captchaFetch,
+      residentialProxy: "http://resi",
+    });
+    expect(captchaFetch).not.toHaveBeenCalled();
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
+
+  it("falls through to residential when the captcha solve stays blocked", async () => {
+    const fetchHtml = vi.fn(async (_u: string, p?: string) => (p ? CLEAN : CAPTCHA));
+    const captchaFetch = vi.fn(async () => CAPTCHA); // solve failed — still a captcha page
+    const r = await fetchWithEscalation("https://x.com", {
+      fetchHtml,
+      captchaFetch,
+      residentialProxy: "http://resi",
+    });
+    expect(captchaFetch).toHaveBeenCalledTimes(1);
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
+
+  it("is unchanged when no captchaFetch is wired", async () => {
+    const fetchHtml = vi.fn(async (_u: string, p?: string) => (p ? CLEAN : CAPTCHA));
+    const r = await fetchWithEscalation("https://x.com", { fetchHtml, residentialProxy: "http://resi" });
+    expect(r.via).toBe("residential");
   });
 });

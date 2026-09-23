@@ -2,10 +2,10 @@
  * Block-triggered residential escalation.
  *
  * Most front ends load fine from a direct (datacenter) IP, so routing everything
- * through pay-per-GB residential is wasteful. Instead: fetch direct first, detect a
- * block, and ONLY THEN retry once through a residential proxy. This keeps residential
- * bandwidth spent on the hard tail (IP-reputation blocks) while the common case stays
- * free and fast.
+ * through pay-per-GB residential is wasteful. Instead: fetch direct first, then retry
+ * once through a residential proxy when the response is blocked or the direct browser
+ * navigation fails. This keeps residential bandwidth spent on the hard tail while the
+ * common case stays free and fast.
  *
  * The residential proxy is just an HTTP-proxy URL (vendor-agnostic) — e.g. Apify
  * residential `http://groups-RESIDENTIAL,country-US:<pw>@proxy.apify.com:8000`, set via
@@ -13,6 +13,8 @@
  * residential IP defeats IP-reputation blocks, but NOT deep anti-bot (TLS/behavioral/
  * JS-challenge) sites like IMDb — those need a managed unblocker, a separate concern.
  */
+
+import { detectCaptcha } from "./captcha.js";
 
 /** Anti-bot challenge phrases/markers seen in block/interstitial pages (lowercased). */
 const BLOCK_MARKERS = [
@@ -73,6 +75,16 @@ export interface EscalateDeps {
   /** Environment lookup (injectable for tests). */
   env?: NodeJS.ProcessEnv;
   /**
+   * Re-fetch with visible-CAPTCHA solving enabled (drives a browser page,
+   * detects the widget, and injects a solved token). Returns HTML, or null when
+   * unavailable (no solver key configured, or the solve failed). Invoked ONLY
+   * when the direct result is blocked AND carries a solvable captcha widget — so
+   * the paid solver never fires on a plain IP-reputation or JS-challenge block.
+   * Tried on the current IP before residential, since rotating the exit does not
+   * remove a captcha widget. Omit to disable the rung.
+   */
+  captchaFetch?: (url: string) => Promise<string | null>;
+  /**
    * Tier-2 general managed unblocker. Returns HTML, or null when unavailable (no
    * provider/key configured, or the request failed). Tried after the residential
    * retry, before giving up. Omit to disable the tier.
@@ -88,7 +100,7 @@ export interface EscalateDeps {
 }
 
 /** Which tier produced the returned html. */
-export type EscalateVia = "direct" | "residential" | "unblocker" | "specialist";
+export type EscalateVia = "direct" | "captcha" | "residential" | "unblocker" | "specialist";
 
 export interface EscalateResult {
   html: string;
@@ -106,8 +118,8 @@ export interface EscalateResult {
  *   Tier 3 (specialist) — if a per-domain specialist handles this URL, use it
  *     directly and skip the browser (those domains wall every self-hosted crawl).
  *   Tier 1 (direct)      — datacenter-IP fetch; the common, free, fast case.
- *   Tier 1.5 (residential) — on a block, retry ONCE through a residential proxy
- *     (defeats IP-reputation blocks).
+ *   Tier 1.5 (residential) — on a block or direct navigation failure, retry ONCE
+ *     through a residential proxy (defeats IP-reputation blocks and bad routes).
  *   Tier 2 (unblocker)   — still blocked: try the general managed unblocker
  *     (defeats TLS/behavioral/JS-challenge fortresses).
  *
@@ -123,23 +135,56 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     }
   }
 
-  // Tier 1: direct.
-  const direct = await deps.fetchHtml(url, undefined);
-  if (!looksBlocked(direct)) return { html: direct, escalated: false, blocked: false, via: "direct" };
+  // Tier 1: direct. A browser navigation failure is itself a reason to try the next
+  // configured transport. Previously this exception escaped before residential or the
+  // unblocker could run, so an intermittent page.goto timeout failed the whole crawl.
+  let direct: string | undefined;
+  let lastError: unknown;
+  try {
+    direct = await deps.fetchHtml(url, undefined);
+  } catch (err) {
+    lastError = err;
+  }
+  if (direct !== undefined && !looksBlocked(direct)) {
+    return { html: direct, escalated: false, blocked: false, via: "direct" };
+  }
+
+  let best = direct ?? "";
+  let hasResult = direct !== undefined;
+  let escalated = false;
+  let via: EscalateVia = "direct";
+
+  // Tier 1.2: captcha rung. A rotated exit does not clear a visible captcha widget,
+  // so when the block IS a solvable captcha, try solving it on the current IP before
+  // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
+  // fires on a plain IP-reputation or JS-challenge block.
+  if (direct !== undefined && deps.captchaFetch && detectCaptcha(direct)) {
+    const viaCaptcha = await deps.captchaFetch(url).catch(() => null);
+    if (viaCaptcha) {
+      escalated = true;
+      via = "captcha";
+      if (!looksBlocked(viaCaptcha)) {
+        return { html: viaCaptcha, escalated: true, blocked: false, via: "captcha" };
+      }
+      best = viaCaptcha;
+    }
+  }
 
   // Tier 1.5: residential proxy retry.
   const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
-  let best = direct;
-  let escalated = false;
-  let via: EscalateVia = "direct";
   if (proxy) {
     escalated = true;
-    via = "residential";
-    const viaResidential = await deps.fetchHtml(url, proxy);
-    if (!looksBlocked(viaResidential)) {
-      return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
+    try {
+      const viaResidential = await deps.fetchHtml(url, proxy);
+      hasResult = true;
+      via = "residential";
+      if (!looksBlocked(viaResidential)) {
+        return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
+      }
+      best = viaResidential;
+    } catch (err) {
+      lastError = err;
     }
-    best = viaResidential;
   }
 
   // Tier 2: general managed unblocker — the most capable tier (defeats TLS/behavioral/
@@ -154,11 +199,19 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     if (viaUnblocker) {
       escalated = true;
       via = "unblocker";
+      hasResult = true;
       if (!looksBlocked(viaUnblocker)) {
         return { html: viaUnblocker, escalated: true, blocked: false, via: "unblocker" };
       }
       best = viaUnblocker;
     }
+  }
+
+  // Preserve the old failure contract when every configured transport failed to
+  // return HTML. Callers still receive the underlying navigation/network exception.
+  if (!hasResult) {
+    if (lastError !== undefined) throw lastError;
+    throw new Error("all configured fetch tiers failed");
   }
 
   // Exhausted every configured tier — return the best (still-blocked) attempt.

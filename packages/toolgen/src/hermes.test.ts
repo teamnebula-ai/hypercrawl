@@ -111,6 +111,19 @@ describe("createHermesClient — API shapes", () => {
     expect(seen).toBe("http://h.local/llm/generate");
   });
 
+  it("strips a run of trailing slashes from the base URL and keeps inner ones", async () => {
+    let seen = "";
+    const c = createHermesClient({
+      baseUrl: "http://h.local/hermes///",
+      fetchImpl: (async (u: string) => {
+        seen = String(u);
+        return { ok: true, status: 200, json: async () => ({ text: "out" }), text: async () => "" } as unknown as Response;
+      }) as unknown as typeof fetch,
+    });
+    expect(await c.complete("p")).toBe("out");
+    expect(seen).toBe("http://h.local/hermes/llm/generate");
+  });
+
   it("posts /v1/chat/completions and reads the choice on the openai shape", async () => {
     let seen = "";
     let body = "";
