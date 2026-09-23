@@ -256,11 +256,16 @@ export const REST_OPENAPI_SPEC = {
  * so nothing qualifies and the reason given is "fewer_than_500_followers".
  * Emit both spellings so neither side has to be right.
  */
-export function toDiscoveryProfile(fields: Record<string, unknown>): Record<string, unknown> {
+export function toDiscoveryProfile(
+  fields: Record<string, unknown>,
+  recordId?: unknown,
+): Record<string, unknown> {
   const followers = fields.followerCount;
   const posts = fields.postCount;
+  const { id: _fieldId, ...publicFields } = fields;
   return {
-    ...fields,
+    ...publicFields,
+    ...(typeof recordId === "string" && /^\d+$/.test(recordId) ? { id: recordId } : {}),
     ...(typeof followers === "number" ? { followersCount: followers, followers } : {}),
     ...(typeof posts === "number" ? { postsCount: posts, posts } : {}),
   };
@@ -492,7 +497,7 @@ export function buildRestFacadeDeps(
       // lets the caller proceed: an empty candidate list is handled, a wrong
       // one is not.
       return {
-        profile: toDiscoveryProfile((record.fields ?? {}) as Record<string, unknown>),
+        profile: toDiscoveryProfile((record.fields ?? {}) as Record<string, unknown>, record.id),
         candidates: [],
       };
     },
