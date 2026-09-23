@@ -184,6 +184,11 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
 
   const guard: Guard = opts.buildGuard?.(guardConfig) ?? createGuard(guardConfig);
 
+  // Route through the provider seam rather than hardcoding Anthropic. This
+  // bypassed resolveAgentModel entirely, so HYPERCRAWL_LLM_PROVIDER=hermes was
+  // honoured by the MCP server and silently ignored by `hypercrawl agent` — the
+  // CLI went to Anthropic whatever the config said, and with no key that is an
+  // error on the first step.
   const model: AgentModel =
     typeof opts.model === "object"
       ? opts.model
@@ -246,9 +251,16 @@ export interface GenerateOpts {
 
 export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}): Promise<string> {
   const cfg = loadConfig(env);
+  // Same seam the agent uses. This hardcoded Anthropic, so a project configured
+  // for Hermes was told to set ANTHROPIC_API_KEY — advice that was wrong for
+  // its own configuration, and the reason the message below now names both.
   const llm = opts.llm ?? resolveToolgenClient(env) ?? null;
   if (!llm) {
-    return "Cannot generate tools: no LLM backend is configured. Set HERMES_LLM_URL (Hermes/shim path) or ANTHROPIC_API_KEY and retry.";
+    return (
+      "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, or " +
+      "set HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL (and " +
+      "HERMES_LLM_API=openai for an OpenAI-shaped Hermes), then retry."
+    );
   }
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const html = await fetchHtml(url);

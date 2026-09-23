@@ -693,6 +693,107 @@ one profile directory (single-writer), and never copy a profile from another bro
 cookies are encrypted under that browser's OS keychain). See the doc comments on
 `DrivablePageOptions` in `packages/core/src/browser.ts`.
 
+## Which model drives the agent
+
+`HYPERCRAWL_LLM_PROVIDER` picks it: `anthropic` (default), or `hermes`/`auto` when
+`HERMES_LLM_URL` is set. Hermes has no native tool-calling, so the multi-turn loop is emulated
+with a ReAct-over-text shim (see `model-hermes.ts`).
+
+**Two Hermes HTTP shapes exist, and the wrong one fails silently.** `HERMES_LLM_API=openai`
+targets `POST /v1/chat/completions`; anything else keeps Hermes's native `POST /llm/generate`.
+R2H OS serves its Hermes through the OpenAI-compatible API *only* — `/llm/generate` there is a
+404. The transport used to read the body whatever the status and return `""` when it found no
+text, so that 404, a 401 from a stale token, and a genuinely empty completion were the same
+event: an empty string, an unparseable action, and a run that stopped with no reason. A non-2xx
+now throws with the status and a slice of the body, and a 404 on the native shape says to try
+`HERMES_LLM_API=openai`.
+
+**The CLI used to ignore all of this.** `agentCmd` constructed an Anthropic model directly
+instead of calling `resolveAgentModel`, so `HYPERCRAWL_LLM_PROVIDER=hermes` was honoured by the
+MCP server and silently dropped by `hypercrawl agent` — the CLI went to Anthropic whatever the
+config said, and with no key that is an error on the first step. Both paths go through the seam
+now, and `--model` overrides the provider's default on either.
+
+`HERMES_LLM_URL` may end in any number of slashes; the agent and toolgen transports both strip
+them before appending the path. The strip is a loop, not `replace(/\/+$/, "")`: CodeQL flags that
+regex as polynomial-time on a config value, since a long run of slashes that is not at the end
+makes it backtrack quadratically.
+
+Toolgen (`hypercrawl generate`) goes through the same seam and the same `HERMES_LLM_API`
+switch. `generateCmd` had the identical bypass the agent did — it built an Anthropic client
+directly, so a Hermes-configured project was told to set `ANTHROPIC_API_KEY`, advice that was
+wrong for its own configuration.
+
+**The vision driver runs on Hermes too.** Anthropic's Computer Use beta is a proprietary tool
+protocol — tool type `computer_20250124`, a beta header, and only the Claude models that support
+it — so it could not simply be repointed. `vision-loop-hermes.ts` is a second loop instead:
+screenshot in, one JSON action out, dispatched through the *same* `VisionDriver` and the same
+`openVisionPage` viewport pin the Anthropic loop uses. Only the prompt, the parser and the loop
+are new.
+
+`HYPERCRAWL_LLM_PROVIDER=hermes` with `HERMES_LLM_URL` routes `driver: "vision"` to it. Anyone
+with an Anthropic key keeps Computer Use, unchanged.
+
+The action vocabulary is seven verbs — click, double_click, type, key, scroll, wait, done —
+against Computer Use's dozen. A small model asked for the wider surface picks wrong verbs, and
+nothing omitted is needed to fill in a form and submit it. `done` is the only terminator, for the
+same reason the DOM shim needs `finish`: without one the loop spins to `max_steps` and returns
+nothing.
+
+**Measured before it was written**, against r2h-hermes at 1280x900 on a real page: asked for the
+centre of elements named by their visible text, 5 of 6 landed inside the target's bounding box,
+median error 6px, stable to ±1–2px across repeats. The one miss was a visually-hidden skip-link at
+`x=-9909`, which was not on screen to point at. Asked for a next *action* given a goal, it chose
+the right verb and a usable coordinate on all four goals tried, including `done` when told there
+was nothing left to do.
+
+**Measured after**, end to end with no Anthropic credential present: given "navigate to the
+Contact page", it clicked the nav link, re-screenshotted, recognised it had arrived and stopped —
+2 steps, `finalUrl` the contact page. Given "click the Your name field and type Priya Sharma", it
+clicked the field, typed, and stopped; reading the DOM back afterwards showed
+`{"name":"name","value":"Priya Sharma"}`. That last check matters more than the transcript: a
+vision driver that types into nothing looks successful in a transcript and did nothing.
+
+**Quality suite, scored against the live DOM rather than the transcript** (two runs each):
+
+| tier | result |
+|---|---|
+| simple static pages | 5/6 |
+| dense public pages (Wikipedia) | 4/4 |
+| Facebook, authenticated | 2/2 |
+| LinkedIn, authenticated | 0/4 |
+
+The one simple-tier miss is goal ambiguity rather than a defect: "open any blog article" sometimes
+loops instead of picking one. Name the target and it passes.
+
+`actionSettleMs` (default 700ms) is the other half of the same problem: without it the model
+photographs the page mid-response and concludes its action did nothing. On LinkedIn that produced
+five consecutive clicks on "Start a post", every one on target, because each screenshot was taken
+before the composer could animate in — and the repeated clicks then toggled the dialog open and
+shut. The loop also tells the model outright when it has repeated an action twice with no visible
+change, because a model that cannot tell it is looping will keep looping.
+
+Facebook needs `settleMs: 40000`. Its headless splash runs about thirty-five seconds while the DOM
+already holds a feed and a composer, so with the 2s default the model reads the splash, answers
+`wait`, and spends its whole budget watching a logo.
+
+The LinkedIn column is not a vision failure, and finding that out took three rounds. First the
+cookie jar was corrupt (see `browser-cookies.ts`), which made LinkedIn serve an empty document
+that read as bot detection. Then the driver's 30s navigation default timed out on a heavy
+authenticated SPA. With both fixed, LinkedIn authenticated once and then began refusing a
+well-formed, unexpired `li_at` — first redirecting to `/login/`, then serving its "Welcome back"
+re-authentication wall, which names the account and asks for the password again. Re-capturing from
+the browser returns a byte-identical cookie, so the invalidation is server-side and a fresh capture
+cannot lift it: somebody has to log in again in a real browser first. The model's own reports were accurate throughout:
+"page is blank and likely still loading" when the DOM had 3 nodes, and "Start a post is not
+available on the LinkedIn login page" when it had been logged out. **Treat LinkedIn as unavailable
+to this driver, for reasons above the driver.**
+
+This is not a claim of parity with Computer Use. Those pages are simple and static; a virtualised,
+overlay-heavy application UI is a harder visual problem, and the Anthropic loop remains the
+stronger driver where a key exists. `usdSpent` is always 0 on the Hermes path, so `maxUsd` cannot
+end a run — `maxSteps` and the wall clock are what bound it.
+
 ### Typing into a rich-text editor
 
 `hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
@@ -761,6 +862,46 @@ To run the full engine (including authed cookie-pull scraping) on a dedicated GC
 auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts and operator
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
+
+### Only macOS and no-keyring Linux are supported, and that is enforced
+
+Chromium's cookie encryption differs per platform, and getting it wrong fails
+*quietly*: a key derived with the wrong scheme still decrypts to bytes, and
+`httpOnly` is read from the database rather than from the plaintext, so the
+existing guard still passes. The result is a captured session that looks valid
+and is logged out — the exact failure this command exists to prevent.
+
+So unsupported platforms are refused rather than guessed at:
+
+- **Windows** throws. Chromium there wraps the key with DPAPI and encrypts
+  values as AES-256-GCM under a key in `Local State`, which shares nothing with
+  the PBKDF2 path used here.
+- **Desktop Linux** throws when a session bus and a desktop session are both
+  present, because the key then lives in GNOME Keyring or KWallet rather than
+  being the constant `peanuts`. Override with `HYPERCRAWL_ASSUME_NO_KEYRING=1`
+  if you know the profile was written without one.
+- **Headless Linux** — no session bus — is the supported case and uses the
+  constant, as Chromium does.
+
+The detection errs toward refusing: a false positive costs a clear error and an
+override flag, a false negative costs a silently logged-out session.
+
+Detection reads the process environment, so the test for the headless key clears
+`DBUS_SESSION_BUS_ADDRESS` before it runs. `browser-cookies.test.ts` passes on a
+GNOME or KDE desktop as well as in a bare container.
+
+The CLI loads `node:sqlite` only after a caller selects `--from-browser`, so
+Node 20 can still run every command that does not inspect a Chromium profile.
+Profile capture needs a Node release that provides `node:sqlite` (22.5 or
+newer). After decryption, HyperCrawl rejects non-printable cookie values;
+this catches a stale or mismatched key before the encrypted session store can
+accept a logged-out session that appears valid.
+
+The temporary copy of the cookie database is made inside a `mkdtemp` directory
+created 0700, with the copy itself 0600, and the whole directory is removed in a
+`finally`. The previous path was predictable and carried default permissions, so
+on a shared machine another local user could read a decryptable copy of the
+cookie database for as long as the call ran.
 
 ## Fingerprint rotation
 
