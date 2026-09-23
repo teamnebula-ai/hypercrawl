@@ -655,6 +655,32 @@ auth pair and `hypercrawl_setup` — because their implementations live in the C
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
 
+### Capturing a session without the Collector extension
+
+`auth save` normally pulls cookies from the Collector extension over the WS bridge. With no
+extension loaded it waits 30 seconds and dies, which also rules out any browser the
+extension does not load into. `--from-browser` reads the profile's own cookie database
+instead, decrypting with the key the browser keeps in the OS keychain:
+
+```bash
+hypercrawl auth save linkedin.com --from-browser comet
+hypercrawl auth save linkedin.com --from-browser chrome --profile "Profile 1"
+```
+
+Supported: `chrome`, `chromium`, `comet`, `brave`, `edge`, `arc`, `vivaldi`. macOS prompts
+for keychain access the first time — click Allow. Everything after the pull is the ordinary
+path, so the session is encrypted per-tenant exactly as the bridge route stores it.
+
+**This reads httpOnly cookies, and that is the entire point.** Session cookies are httpOnly:
+LinkedIn's `li_at` is, while `JSESSIONID`, `liap` and `bcookie` beside it are not. An
+importer that skips them copies 30 cookies, reports success, and produces a browser that is
+silently signed out — every visible signal says it worked. `readBrowserCookies` therefore
+refuses to return a session holding none of the domain's httpOnly cookies when the profile
+plainly has some.
+
+A saved session still meets the target's bot detection on use. That is what the stealth and
+proxy layers are for; this only gets a real session in.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —
@@ -729,7 +755,6 @@ rather than a bare `"error"`. It is off by default since it needs outbound netwo
 ```bash
 HYPERCRAWL_E2E_LIVE=1 npm test
 ```
-
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
