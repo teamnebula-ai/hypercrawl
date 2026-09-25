@@ -1572,3 +1572,15 @@ This part carries the following files from the original change. Review and merge
 - ".gitignore"
 - "docs/USAGE.md"
 - "docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md"
+
+### PR #151, review part 2
+
+This part carries the following files from the original change. Review and merge the stack in order; later parts depend on the earlier cumulative tree.
+
+- "docs/superpowers/plans/2026-08-22-medium-hard-natives.md"
+- "packages/core/src/apify.test.ts"
+- "packages/core/src/apify.ts"
+- "scripts/account-capture-smoke.ts"
+- "scripts/instagram-capture-smoke.ts"
+- "scripts/tiktok-capture-smoke.ts"
+- "scripts/x-capture-smoke.ts"
