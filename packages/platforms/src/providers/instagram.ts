@@ -239,6 +239,13 @@ function countOf(edge: unknown, flat: unknown): number | undefined {
   return typeof flat === "number" ? flat : undefined;
 }
 
+/** Keep decimal strings lossless; numbers must still have exact precision. */
+function profileIdentity(value: unknown): string | undefined {
+  if (typeof value === "string" && /^[0-9]+$/.test(value)) return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+  return undefined;
+}
+
 /** Map an IG `user` object to a single profile record. Never throws. */
 export function mapProfile(user: unknown): PlatformRecord[] {
   if (!user || typeof user !== "object") return [];
@@ -263,7 +270,9 @@ export function mapProfile(user: unknown): PlatformRecord[] {
     followingCount: typeof following === "number" ? following : undefined,
     postCount: typeof posts === "number" ? posts : undefined,
   };
-  return [{ id: (u.id as string) ?? username, url: `${WEB}/${username}/`, fields }];
+  // Namespace the fallback so a numeric username cannot masquerade as an ID.
+  const id = profileIdentity(u.id ?? u.pk) ?? `username:${username}`;
+  return [{ id, url: `${WEB}/${username}/`, fields }];
 }
 
 /* ---------------------------------------------------------------------- *

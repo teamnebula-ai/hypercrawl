@@ -59,6 +59,9 @@ function handleFor(page: Page, el: ElementHandle<any>): DriverHandle {
     // Append keystrokes without clearing (parity with Playwright locator.type).
     type: (text: string) => el.type(text),
     pressEnter: () => el.press("Enter"),
+    // Puppeteer's equivalent of setInputFiles. Same contract: the element must be
+    // an <input type="file">, and it may be hidden.
+    setInputFiles: (paths: string[]) => el.uploadFile(...paths),
   };
 }
 

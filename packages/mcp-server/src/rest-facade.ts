@@ -14,6 +14,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { HealthReport } from "@hypercrawl/core";
 import { runWithTenant } from "./tenant-context.js";
 
 export interface RestFacadeDeps {
@@ -49,6 +50,11 @@ export interface RestFacadeDeps {
     referenceUrl: string,
     opts: { searchTerms: string[]; limit: number },
   ) => Promise<{ profile: Record<string, unknown>; candidates: Record<string, unknown>[] }>;
+  /**
+   * Readiness: per-subsystem status for /v1/health. Optional so an embedder that
+   * wires nothing still gets a truthful "unknown" rather than a fabricated green.
+   */
+  health?: () => Promise<HealthReport>;
   /** The OpenAPI document served at /v1/openapi.json. */
   openApiSpec: unknown;
   /**
@@ -102,7 +108,21 @@ function permitted(permissions: string[] | undefined, scope: string): boolean {
   return !permissions || permissions.length === 0 || permissions.includes(scope);
 }
 
+/**
+ * The caller's HyperCrawl API key.
+ *
+ * `x-api-key` is checked FIRST because `authorization` may not be ours. Behind
+ * an authenticating proxy — Cloud Run with IAM, an API gateway — that header
+ * already carries the platform's own token, and the two cannot share it. A
+ * deployment that requires both auth layers sends the platform token in
+ * `authorization` and the HyperCrawl key in `x-api-key`.
+ *
+ * `authorization: Bearer` still works and stays the default for direct callers.
+ */
 function bearer(headers: Record<string, string | undefined>): string | null {
+  const apiKeyHeader = headers["x-api-key"] ?? headers["X-Api-Key"];
+  if (apiKeyHeader && apiKeyHeader.length > 0) return apiKeyHeader;
+
   const h = headers.authorization ?? headers.Authorization;
   if (!h) return null;
   const m = /^Bearer (.+)$/.exec(h);
@@ -119,7 +139,30 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   const { method, path } = req;
 
   // Open routes — no auth, no tenant.
-  if (method === "GET" && (path === "/v1/health" || path === "/v1/healthz")) return ok({ ok: true });
+  //
+  // TWO PROBES, TWO QUESTIONS. `/v1/healthz` is LIVENESS: is this process up?
+  // It answers a constant, which is the correct answer to that question and the
+  // only thing the old shared handler could ever say.
+  //
+  // `/v1/health` is READINESS: can HyperCrawl actually do its job? It used to
+  // answer the same constant, so it stayed green through a total outage --
+  // 2026-09-10, egress proxy 407ing, every browser navigation hanging to its
+  // 30s timeout, search/crawl/acquire all dead, probe green throughout. A
+  // readiness endpoint that cannot fail is not a check, it is a decoration.
+  // It now reports per-subsystem status and answers 503 when a critical one is
+  // down, so an unhealthy server is unhealthy to anything that looks.
+  if (method === "GET" && path === "/v1/healthz") return ok({ ok: true, status: "alive" });
+
+  if (method === "GET" && path === "/v1/health") {
+    if (!deps.health) {
+      // Nothing wired a reporter. Say so rather than inventing a green light:
+      // "I was not asked to check" and "I checked and all is well" are different
+      // claims and only one of them is true here.
+      return ok({ ok: true, status: "unknown", checks: {}, detail: "no readiness checks wired" });
+    }
+    const report = await deps.health();
+    return { status: report.ok ? 200 : 503, json: report };
+  }
 
   if (method === "GET" && path === "/v1/openapi.json") return ok(deps.openApiSpec);
 

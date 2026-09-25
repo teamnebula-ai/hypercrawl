@@ -109,6 +109,15 @@ describe.skipIf(!RUN)("SessionStore (encrypted, per-tenant)", () => {
     expect(fromOther).toBeNull();
   });
 
+  it("a session saved under a www/mixed-case host is found by its own crawl", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    // Saved the way a user types it; looked up the way the crawl sees it.
+    await store.putSession("local", "WWW.Portal-Login.com", state("portal"));
+    const viaWww = await store.getSession("local", "www.portal-login.com");
+    expect(viaWww).not.toBeNull();
+    expect((viaWww!.cookies[0] as { value: string }).value).toBe("tok-portal");
+  });
+
   it("listSessions returns metadata for the tenant only", async () => {
     process.env.SESSION_ENC_KEY = KEY_A;
     await store.putSession("other", "other-only.com", state("o"));
@@ -116,5 +125,65 @@ describe.skipIf(!RUN)("SessionStore (encrypted, per-tenant)", () => {
     expect(localList.find((s) => s.domain === "other-only.com")).toBeUndefined();
     const otherList = await store.listSessions("other");
     expect(otherList.find((s) => s.domain === "other-only.com")).toBeDefined();
+  });
+});
+
+/**
+ * The parent-domain walk, against real rows.
+ *
+ * sessionDomainCandidates is unit-tested on its own, but the ordering it
+ * promises only means anything once getSession is issuing one query per
+ * candidate and stopping at the first hit. These exercise that loop against
+ * Postgres, which is where the original bug lived: a session saved for
+ * `linkedin.com` produced a null lookup for `www.linkedin.com`, the context
+ * opened unauthenticated, and the crawl came back with an authwall and no
+ * error — so it read as an expired login.
+ */
+describe.skipIf(!RUN)("SessionStore domain fallback", () => {
+  it("serves a parent-domain session to a subdomain host", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "linkedin.com", state("li"));
+    // www is the reported case; m. is the one no caller's www-stripping rescues.
+    for (const host of ["www.linkedin.com", "m.linkedin.com", "careers.eu.linkedin.com"]) {
+      const got = await store.getSession("local", host);
+      expect(got, host).not.toBeNull();
+      expect((got!.cookies[0] as { value: string }).value, host).toBe("tok-li");
+    }
+  });
+
+  it("prefers the exact host over its parent when both are stored", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "facebook.com", state("apex"));
+    await store.putSession("local", "m.facebook.com", state("mobile"));
+    const exact = await store.getSession("local", "m.facebook.com");
+    expect((exact!.cookies[0] as { value: string }).value).toBe("tok-mobile");
+    // A sibling subdomain with no session of its own still falls back to the apex.
+    const sibling = await store.getSession("local", "www.facebook.com");
+    expect((sibling!.cookies[0] as { value: string }).value).toBe("tok-apex");
+  });
+
+  it("stops before a bare TLD: a session stored under `com` never matches", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "com", state("tld"));
+    expect(await store.getSession("local", "unclaimed-example.com")).toBeNull();
+  });
+
+  it("normalizes the looked-up host (case and port)", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "normalize.com", state("norm"));
+    const got = await store.getSession("local", "WWW.Normalize.com:443");
+    expect((got!.cookies[0] as { value: string }).value).toBe("tok-norm");
+  });
+
+  it("returns null when neither the host nor any parent has a session", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    expect(await store.getSession("local", "a.b.no-session-anywhere.test")).toBeNull();
+  });
+
+  it("keeps tenant isolation across the parent walk", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "tenant-walk.com", state("mine"));
+    // The parent row exists — but for the other tenant, so the walk must still miss.
+    expect(await store.getSession("other", "www.tenant-walk.com")).toBeNull();
   });
 });
