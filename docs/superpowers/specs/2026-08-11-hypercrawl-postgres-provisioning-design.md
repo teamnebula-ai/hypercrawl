@@ -15,14 +15,18 @@ today's `crawl_snapshots`.
 
 ## Current state
 
-Every database-backed capability is env-gated on `DATABASE_URL` and degrades quietly to "not
-configured" without it:
+The following production paths use the service connection, directly or through a store. Optional
+paths are wired only when `DATABASE_URL` is present; required CLI operations fail explicitly and
+authenticated `/v1/*` routes are unavailable without it:
 
 | Capability | Gate |
 |---|---|
 | Learned API templates / registry | `Registry`, lazy `getDb()` |
-| Capability memory (ladder tier stats) | `mcp-server/src/index.ts:405` |
-| Stateful change tracking (`track=true`) | `mcp-server/src/index.ts:656` |
+| Capability memory (ladder tier stats) | `CapabilityMemory` |
+| Stateful change tracking (`track=true`) | `SnapshotStore` |
+| Encrypted saved login sessions | `SessionStore` |
+| Native platform-account pool | `AccountStore` |
+| REST API-key authentication and API-key CLI | `ApiKeyStore` |
 
 `deploy/gcp/vm-startup.sh` writes a systemd unit with exactly three `Environment=` lines
 (`HYPERCRAWL_GCP_PROJECT`, `HYPERCRAWL_HTTP_HOST`, `HYPERCRAWL_HTTP_PORT`). There is no
@@ -122,11 +126,12 @@ documented escape hatch for ad-hoc access and is not installed by default.
 One LOGIN user owns the schema, runs migrations, and is what the service connects as. Owner-bypass
 covers RLS per the reasoning above.
 
-Only `DATABASE_URL` is wired. `APP_DATABASE_URL` stays unset: the MCP server never calls
-`withTenantContext`, it takes a single `deps.tenantId` from `HYPERCRAWL_TENANT_ID || 'local'` and
-passes it explicitly to every registry call against the service connection. Production is
-single-tenant in practice. Wiring an app-role connection nothing calls would be dead configuration
-that implies an isolation guarantee the data path does not use.
+Only `DATABASE_URL` is wired. `APP_DATABASE_URL` stays unset: no production package calls
+`withTenantContext`. MCP requests use the configured tenant default, while authenticated REST
+requests derive a tenant from the API key and carry it in request context; either way, repositories
+pass the tenant ID explicitly and use the service connection. Wiring an app-role connection nothing
+calls would be dead configuration that implies an RLS isolation guarantee the data path does not
+currently use.
 
 ### Environment delivery
 
@@ -141,10 +146,12 @@ so the seeded tenant and the running service cannot drift apart.
 
 ### Seed
 
-`registry_entries`, `capability_memory`, and `crawl_snapshots` all carry a foreign key to
-`tenants`. Without a row whose `id` matches `HYPERCRAWL_TENANT_ID`, every write fails on that
-constraint — the failure mode is a fully provisioned database that rejects all traffic. The seed is
-idempotent and runs after the bootstrap/migrate sequence.
+The tenant-owned tables, including `registry_entries`, `capability_memory`, `crawl_snapshots`,
+`sessions`, `api_keys`, and `platform_accounts`, carry a foreign key to `tenants`. Without a row
+whose `id` matches the configured or API-key-derived tenant, writes fail on that constraint — the
+failure mode is a fully provisioned database that rejects stateful traffic. The initial tenant seed
+is idempotent and runs after the bootstrap/migrate sequence; provisioning additional REST tenants
+must likewise create their tenant (and user) rows before minting an API key.
 
 ### TLS
 

@@ -348,10 +348,12 @@ with `provider: brave` or a self-hosted SearXNG rather than Google.
 
 ### Which capabilities need a database
 
-Three capabilities are gated on `DATABASE_URL` and degrade to "not configured" without it: the
-learned-template registry, capability memory (the `acquire()` ladder's per-domain tier stats), and
-stateful change tracking (`track=true`). Everything else — one-shot acquisition, discovery, search,
-stateless `previousHashes` tracking, and the browser session tools — runs with no database at all.
+`DATABASE_URL` enables the learned-template registry, capability memory (the `acquire()` ladder's
+per-domain tier stats), stateful change tracking (`track=true`), encrypted saved login sessions,
+the native platform-account pool, and API-key authentication for the `/v1/*` REST façade. The API-key
+CLI also requires it. Live browser sessions, one-shot acquisition, discovery, search, and stateless
+`previousHashes` tracking run without a database; database-enhanced paths either fall back, report
+that they are unavailable, or fail explicitly, depending on the command or endpoint.
 
 Provisioning that database for the GCP deploy is specified in
 [`docs/superpowers/specs/2026-08-11-hypercrawl-postgres-provisioning-design.md`](docs/superpowers/specs/2026-08-11-hypercrawl-postgres-provisioning-design.md).
@@ -645,7 +647,7 @@ Order matters, as before:
 
 ```bash
 export DATABASE_URL='postgresql://.../host_db'
-npm run db:migrate        # creates the schema and the tables inside it
-npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
+npm run db:rls-bootstrap  # first pass creates roles needed by migration policies
+npm run db:migrate        # creates the schema, tables, and policies
+npm run db:rls-bootstrap  # second pass applies grants and column revokes
 ```
-
