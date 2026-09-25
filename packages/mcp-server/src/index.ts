@@ -57,6 +57,8 @@ import {
   createHermesComputerUseTransport,
   createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
+  runHermesVisionLoop as runHermesVisionLoopReal,
+  useHermesVision,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -168,6 +170,13 @@ export interface FetchOpts {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /**
+   * Navigation budget for this capture, in ms (core's FetchOptions.timeoutMs;
+   * default 30000 there). Threaded so a caller that is itself on a clock -- the
+   * search ladder, which has up to four engines to get through -- can shorten a
+   * single page load instead of racing it and leaving the browser running.
+   */
+  timeoutMs?: number;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -1323,7 +1332,8 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [
             {
               type: "text" as const,
-              text: "Tool generation is not configured (set ANTHROPIC_API_KEY and pass a `generate` dep).",
+              text: "Tool generation is not configured: set ANTHROPIC_API_KEY, or "
+                + "HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, and pass a `generate` dep.",
             },
           ],
         };
@@ -1432,11 +1442,23 @@ export function createServer(deps: ServerDeps): McpServer {
           apiKey: process.env.ANTHROPIC_API_KEY,
           ...visionTransportFromEnv(),
         };
-        // Injected runVisionLoop (tests) takes only config; the real path opens its own
-        // headful page and calls Anthropic with the computer-use beta.
+        // Injected runVisionLoop (tests) takes only config; the real path opens
+        // its own headful page. Which model drives it depends on the provider:
+        // Computer Use where Anthropic is configured, and the Hermes vision
+        // shim where it is not, since Computer Use is not available to an
+        // install with no Anthropic key.
         const visionResult = deps.runVisionLoop
           ? await deps.runVisionLoop(visionConfig)
-          : await runVisionLoopReal(visionConfig);
+          : useHermesVision(process.env)
+            ? await runHermesVisionLoopReal({
+                ...visionConfig,
+                hermesUrl: process.env.HERMES_LLM_URL!,
+                ...(process.env.HERMES_LLM_TOKEN
+                  ? { hermesToken: process.env.HERMES_LLM_TOKEN }
+                  : {}),
+                ...(process.env.HERMES_LLM_MODEL ? { model: process.env.HERMES_LLM_MODEL } : {}),
+              })
+            : await runVisionLoopReal(visionConfig);
         return { content: [{ type: "text" as const, text: JSON.stringify(visionResult, null, 2) }] };
       }
 
@@ -1560,5 +1582,5 @@ export function createServer(deps: ServerDeps): McpServer {
 }
 
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
-export { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";

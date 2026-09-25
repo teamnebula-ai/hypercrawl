@@ -73,6 +73,7 @@ there is no element target and no horizontal axis.
 | `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime |
 | `HYPERCRAWL_CACHE_MAX_ENTRIES` | 200 | Response-cache entry cap; oldest evicted first |
 | `HYPERCRAWL_BLOCK_RESOURCES` | *(empty)* | Comma-separated resource types to abort (`image,font,media,stylesheet`). Playwright only. Do not block `stylesheet` when you need a screenshot |
+| `HYPERCRAWL_BROWSER_CDP` | *(unset)* | CDP endpoint (e.g. `http://localhost:9222`) of an already-running Chromium to attach to and drive, instead of launching one. Incompatible with a saved session/storageState — attach uses the running browser's own signed-in context |
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |
 | `HYPERCRAWL_CB_RESET_MS` | 60000 | How long a tripped proxy stays skipped |
 
