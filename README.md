@@ -2,10 +2,11 @@
 
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
-auth cookies on-demand from a real logged-in browser. Internal NEB tool — today it delegates
-LinkedIn to Apify actors and otherwise runs on its own engine.
+auth cookies on-demand from a real logged-in browser. Internal NEB tool — every platform now runs on
+its own native engine (LinkedIn included, via a logged-in AccountPool browser). No third-party
+scraping service is used or needed — the Apify dependency has been fully removed.
 
-Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
+Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, and ProxyPool. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
 ## The health probe can fail, and how to verify a deploy
 
@@ -290,12 +291,60 @@ record: `packages/core/src/stealth.ts` and `fingerprint.ts` for identity isolati
 forced `rung-runners.ts` to set `data: html`, flattening structured records into prose. Providers now
 return `records[]` (the product) plus an optional `html` rendering (the markdown path).
 
-| Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
-| ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `linkedin` | Apify (`harvestapi~*`) until milestone 7                                                       | profile, company, posts                   | **yes** — the authwall defeats normal crawling |
-| `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
-| `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
-| `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
+| Provider | Engine | Capabilities | Short-circuits the ladder |
+|---|---|---|---|
+| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
+| `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
+| `reddit` | **native** — public `.json` on any listing; user `about.json` for profiles | **profile (new)**, posts, search, comments | no |
+| `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
+| `tiktok` | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it | profile, posts | **yes** |
+| `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts | **yes** |
+| `x` | **native (Path B, new 2026-08)** — intercept the `UserTweets` / `UserByScreenName` GraphQL XHR; mappers tree-walk the nested timeline | profile, posts | **yes** |
+| `facebook` | **native (Path B, new 2026-08)** — capture the `/api/graphql/` feed pages (authed, AccountPool); mappers tree-walk story nodes | profile, posts | **yes** |
+
+**Native social (Path B, no-KYC).** Bright Data KYC-gates social platforms, so TikTok, Instagram, and
+X are served by HyperCrawl's OWN puppeteer-extra-stealth browser through a commodity **sticky
+residential proxy** (`HYPERCRAWL_NATIVE_PROXY`): the platform's own JS establishes the session and
+signs its requests, so no signer is reverse-engineered — we capture what the page fetches or embeds.
+Two seams carry this: `ctx.browserCapture(url, marker)` returns the JSON body of the first matching
+XHR (TikTok `item_list`, IG `web_profile_info`, X `UserTweets`), and `ctx.browserRenderHtml(url)`
+returns the fully-rendered document so a provider can parse data EMBEDDED in a
+`<script type="application/json">` blob — Instagram's robust primary path, since IG ships the profile
++ first page of media inline even when the graphql XHR is IP-gated.
+
+**Pagination** rides a third seam, `ctx.browserCaptureAll(url, marker, maxPages)`, which keeps scrolling
+and returns every matching XHR body rather than the first. TikTok and X use it to collect several
+`item_list` / `UserTweets` pages, map each, dedupe by record id, and honor the caller's limit; a
+single-page capture is the fallback. IG pagination is pending live confirmation of its graphql
+connection shape (its first page via embedded HTML already works). Live smoke scripts for IG and X
+(`scripts/instagram-capture-smoke.ts`, `scripts/x-capture-smoke.ts`) mirror the TikTok one and close
+the live-verification gate once run against a residential proxy.
+
+**Authenticated accounts (AccountPool).** Live verification against a residential proxy settled which
+platforms need a login: TikTok extracts fine anonymously (16 real posts), but **Instagram and X
+login-wall an anonymous browser** — IG redirects to `accounts/login` with no profile JSON on the page,
+and X renders the profile shell but never fires the `UserTweets` XHR. So those platforms route through
+the **AccountPool** when a database is configured: an account-aware capture layer selects the
+least-recently-used healthy pooled account for the URL's platform, opens the stealth browser seeded
+with that account's encrypted `storageState` and pinned to its sticky residential exit, runs the
+capture, then writes the health transition back (ok → healthy; empty → cooling; challenge → banned).
+With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session *per domain* for the generic authenticated crawl; the pool is *per platform* with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>`. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
+drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
+`SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
+
+**No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
+the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
+native provider returns its records or `null` — there is no third-party fallback. For the login-walled
+platforms (IG/X/FB/LinkedIn) that means a pooled account is *required*: enroll one with `account add`
+(see below) and native authenticates; without one, those four return nothing rather than falling back to
+a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
+pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
+it no longer gates an Apify cutover — there is nothing left to cut.
+
+The pure mappers (URL classify,
+shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
+(needs a residential IP). IG normalizes both of its observed node shapes (classic `edge_*` and the
+newer `xdt` REST-in-graphql); X's mappers walk the tree structurally to survive timeline-shape churn.
 
 The new `contact` capability returns ONLY explicitly published contact data (host/organizer emails,
 public partner emails, official registration emails) found on event pages. This is categorically
@@ -576,6 +625,102 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+## REST façade + per-request tenancy
+
+Non-MCP callers (NEBOS, Trigger.dev, scripts) can drive HyperCrawl over plain HTTP at `/v1/*`,
+served alongside the MCP endpoint by `hypercrawl serve --transport http`:
+
+```
+POST /v1/crawl    { url, format? }        -> { url, markdown | html }
+POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, blocked }
+POST /v1/search   { query, provider? }    -> { results }
+GET  /v1/health                           -> { ok: true }
+GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
+```
+
+**Auth is per-request, by API key.** The bearer key resolves to a tenant, and the operation runs
+under *that* tenant — so the same handlers serve many tenants from one process. This closes the old
+`TODO P1`: tenant was a process-wide constant; it is now a live per-request value carried in an
+`AsyncLocalStorage` and read through `deps.tenantId`. Resolution **fails closed** — an absent or
+unknown key on an authed route is `401`, never a fallback tenant. Only the API key's sha256 hash is
+stored; the raw key is shown once at creation.
+
+```bash
+# mint a key (needs DATABASE_URL — the api_keys table lives in Postgres)
+hypercrawl apikey create --tenant acme --user user-acme --name nebos
+hypercrawl apikey list   --tenant acme
+hypercrawl apikey revoke <id> --tenant acme
+
+# call the façade
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"url":"https://example.com/"}' https://<host>/v1/crawl
+```
+
+`HYPERCRAWL_AUTH_DISABLED=1` skips auth for local dev — and it is **enforced to loopback peers**: a
+request from a non-loopback address still requires a key even when the flag is set, so flipping it on a
+public bind cannot open the surface. Runs/datasets endpoints are additive once the run-primitives work
+lands; the MCP HTTP transport keeps its Firebase gate and its process-default tenant unchanged.
+
+The edge is hardened against unauthenticated abuse: request bodies are **capped at 1 MiB and rejected
+(413) before the auth check** (so no key is needed to exhaust memory), API keys carry **per-route
+permission scopes** (an empty permission list = full access; a scoped key is limited to its listed
+routes, `403` otherwise), an authed route with **no key store configured returns `503`** (not a
+misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
+returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
+
+## Crawl politeness
+
+A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
+concurrency cap and a page budget — no delay between requests to the same host. A per-host
+throttle now spaces same-host requests, so a crawl never hammers one target regardless of wave
+concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
+the cadence from looking mechanical.
+
+Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
+would slow every caller, including the async run executor). Turn it on in the deployment:
+
+```bash
+HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (0/unset = off)
+HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (so 250–500ms)
+```
+
+The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
+injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
+ignores that field.
+
+## CAPTCHA as an escalation rung
+
+The block-triggered escalation waterfall is `direct → residential → unblocker → specialist`. It now
+has a **captcha rung** in front of residential: when the direct fetch is blocked **and** the page
+carries a solvable captcha widget (reCAPTCHA v2/v3, hCaptcha, Turnstile — detected by
+`detectCaptcha`), the page is re-fetched with solving enabled on the *current* IP before any
+residential bandwidth is spent. Rotating the exit does not clear a captcha widget, so solving first
+is both cheaper and more likely to work.
+
+The rung is gated on a solver being configured — set `HYPERCRAWL_CAPTCHA_API_KEY` (CapSolver). With
+no key the rung stays absent and the waterfall is unchanged, so the paid solver never fires by
+accident, and never on a plain IP-reputation or JS-challenge block (only on a real captcha widget).
+Previously the CapSolver adapter was reachable only from the autonomous agent; it is now an
+automatic step in the fetch path.
+
+### Tier 2: the managed unblocker
+
+The `unblocker` rung is a provider-agnostic managed web unblocker (`core/src/unblocker.ts`),
+configured by env and inert without a key:
+
+```bash
+HYPERCRAWL_UNBLOCKER_PROVIDER=brightdata   # scrapingbee (default) | brightdata | oxylabs | generic
+HYPERCRAWL_UNBLOCKER_API_KEY=<token>
+HYPERCRAWL_UNBLOCKER_ZONE=hypercrawl_unlocker   # REQUIRED for brightdata (its /request API is zone-scoped)
+# HYPERCRAWL_UNBLOCKER_ENDPOINT=...             # optional override; required for the generic template
+```
+
+Bright Data's Web Unlocker is `POST /request { zone, url, format:"raw" }` with a Bearer token; the
+`zone` is mandatory, so the tier stays inert until it is set (no unscoped request is ever fired).
+Verified live against a Cloudflare-protected fortress (g2.com returned full content, no challenge).
+LinkedIn is intentionally NOT served here — Bright Data gates it. It runs on its own native Voyager
+capture through a logged-in AccountPool account instead (see the platform-providers section).
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
@@ -654,6 +799,15 @@ Two capabilities are wired only when the server is started via `hypercrawl serve
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
+
+The served crawl now **seeds authed contexts from the same store `hypercrawl_auth_save`
+writes.** Session resolution is DB-first: the encrypted per-`(tenant, domain)` store (used
+whenever `DATABASE_URL` is set), then the legacy GCP Secret Manager `session__<domain>`
+source as a fallback, then an unauthed fetch. Previously the served path read *only* Secret
+Manager, so a session captured through `auth_save` (which writes the DB) was never used by
+the crawl. The tenant follows per-request tenancy, so the lookup matches the tenant every
+other handler runs under. A missing session degrades to the next source; a real Secret
+Manager misconfiguration (permission/transport, not a plain not-found) still fails loud.
 
 ### Capturing a session without the Collector extension
 
@@ -1566,3 +1720,12 @@ records one machine's pid and working directory.
 Narrow the rule to the plugin's three paths if the tree is ever populated with
 something worth sharing. `.claude/settings.local.json` stays ignored regardless,
 since it carries hooks that execute local paths.
+
+### PR #151, review part 1
+
+This part carries the following files from the original change. Review and merge the stack in order; later parts depend on the earlier cumulative tree.
+
+- "README.md"
+- ".gitignore"
+- "docs/USAGE.md"
+- "docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md"
