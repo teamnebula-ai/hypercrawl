@@ -1,8 +1,8 @@
 # Medium + Hard Native Platforms — Implementation Plan
 
-**Goal:** Ship HyperCrawl-native engines for TikTok, X, Instagram, LinkedIn, and Facebook behind the existing `PlatformProvider` contract, replacing the third-party (Apify / Bright Data) path per platform. Each native engine is retained *alongside* its bridge until a parity run matches; only then is the bridge removed (strangler-fig). This makes HyperCrawl a native Apify replacement for the social platforms.
+**Goal:** Ship HyperCrawl-native engines for TikTok, X, Instagram, LinkedIn, and Facebook behind the existing `PlatformProvider` contract, with no paid Apify/Bright Data actor path or runtime fallback. This makes HyperCrawl a self-sufficient social-platform scraper.
 
-**Architecture:** Every engine is the spec’s five steps, four of which already exist generically: authenticated session (`sessions` / [account pool](2026-08-22-identity-isolation-account-pool.md)) → record the private API (`core/src/network.ts` `recordApiTraffic`) → distill a replayable template (`core/src/waterfall.ts` `learnApiFromCaptured`, persisted in `registry_entries`) → replay browserless at scale (`core/src/api-replay.ts` `replayApi` + `ProxyPool` + escalation) → **the one new per-platform piece: map the platform JSON to `PlatformRecord[]`** (~200 LOC each). A small per-platform **signer** is the other new piece where a platform demands request signing (TikTok `X-Bogus`/`msToken`, Facebook rotating `doc_id`). A `source` resolver selects `native` first and `bridge` on native failure/inapplicability, tagging `PlatformResult.engine` so every result is attributable.
+**Architecture:** Every engine is the spec’s five steps, four of which already exist generically: authenticated session (`sessions` / [account pool](2026-08-22-identity-isolation-account-pool.md)) → record the private API (`core/src/network.ts` `recordApiTraffic`) → distill a replayable template (`core/src/waterfall.ts` `learnApiFromCaptured`, persisted in `registry_entries`) → replay browserless at scale (`core/src/api-replay.ts` `replayApi` + `ProxyPool` + escalation) → **the one new per-platform piece: map the platform JSON to `PlatformRecord[]`** (~200 LOC each). A small per-platform **signer** is the other new piece where a platform demands request signing (TikTok `X-Bogus`/`msToken`, Facebook rotating `doc_id`). Providers use the native engine directly and tag `PlatformResult.engine` so native and degraded-unblocker results remain attributable.
 
 **Tech Stack:** TypeScript 5.7 (`strict`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`), Node ≥ 20, npm workspaces, vitest 4, zod 3, cheerio 1.
 
@@ -15,13 +15,12 @@ Implements milestones **6 (medium natives)** and **7 (hard natives)** of
 - **Structured records are the product** — a provider returning only HTML fails the conformance suite. `html` is an optional rendering.
 - **Transient errors surface, never swallowed** — a `null` return means INAPPLICABLE only; a network/5xx must throw so `classifyOutcome` marks it a flake and capability memory is not poisoned.
 - **Stale template fails loud** — when `replayApi` returns a non-2xx or a shape the mapper rejects, re-learn once (browser + `recordApiTraffic`); if that also fails, throw `template_stale`. A silent empty array is the dangerous failure for a monitoring product.
-- **Bridge stays until parity.** Do not delete a platform’s Apify/Bright Data path until its parity gate passes. Removal is the last task of each platform, not the first.
+- **Native-only platform engines.** Do not add or retain an Apify/Bright Data actor dependency or paid runtime fallback. If native extraction fails after its documented retry/escalation path, surface the failure.
 - **Branch.** `feat/be-native-migration`.
 
-## The strangler seam (shared, build first)
+## Shared native engine (build first)
 
-- [ ] **S1. `source` resolver.** In `packages/platforms/src/`, a `withBridgeFallback(native, bridge, { platform })` helper: run `native`; on `null`/`template_stale`/transient-after-retry, run `bridge`; set `engine` to `"native"` or `"apify:<actor>"` / `"unblocker"` accordingly. Env `HYPERCRAWL_PLATFORM_SOURCE_<id>` ∈ `native|bridge|auto` (default `auto`) forces a lane for testing/rollback.
-- [ ] **S2. Native engine harness.** A `nativeEngine({ learnKey, mapper, signer? })` factory wrapping the record→learn→replay loop, so each provider supplies only its `learnKey` (host + url-pattern), its `mapper` (JSON → `PlatformRecord[]`), and an optional `signer`. Golden-fixture tested with a captured payload in, records out.
+- [ ] **S1. Native engine harness.** A `nativeEngine({ learnKey, mapper, signer? })` factory wrapping the record→learn→replay loop, so each provider supplies only its `learnKey` (host + url-pattern), its `mapper` (JSON → `PlatformRecord[]`), and an optional `signer`. Golden-fixture tested with a captured payload in, records out.
 
 ## Per-platform tasks (difficulty order)
 
@@ -36,19 +35,19 @@ Implements milestones **6 (medium natives)** and **7 (hard natives)** of
 - [ ] **LinkedIn (native)** — engine over Voyager `/voyager/api/` with session + CSRF from a pooled account, replacing the `harvestapi` actors in `packages/platforms/src/providers/linkedin.ts`. **Migration constraint:** the native provider must emit records the existing `profileToHtml`/`companyToHtml`/`postsToHtml` renderers consume unchanged, so the markdown path is byte-comparable.
 - [ ] **Facebook** — engine over GraphQL with a pooled session; handle the rotating `doc_id` per query; cover both page/profile and group.
 
-## Parity gates + bridge removal (last task per platform)
+## Native validation gates
 
-- [ ] **LinkedIn parity gate.** A script runs native vs Apify over a fixed URL set and asserts the rendered markdown matches, plus structured-field equivalence on `followerCount`/`experience`/`education`. Only on a pass: remove the `harvestapi` actor calls and drop `ctx.apifyToken` from `PlatformContext` (the "milestone 7" TODO in `linkedin.ts`).
-- [ ] **Per-platform bridge removal.** For each other platform, once native has served in `auto` mode with an acceptable native-hit-rate over a verification window, flip default to `native` and delete the bridge lane.
+- [ ] **LinkedIn compatibility gate.** Run the native provider over a fixed URL/fixture set and assert its rendered markdown matches the saved legacy output, plus structured-field equivalence on `followerCount`/`experience`/`education`. Do not reintroduce `harvestapi` actor calls or `ctx.apifyToken` to perform this check.
+- [ ] **Per-platform smoke gate.** Run each native provider over its documented fixed URL set and confirm structured output, attribution, and loud failure behavior before release.
 
 ## Testing
 
 - **Conformance** — every provider passes the shared suite (capability↔behavior, `null` for inapplicable, structured records not prose, `costUsd` populated).
 - **Mappers** — golden-fixture regression: captured platform JSON in, expected `PlatformRecord[]` out. This is the net that catches an API-shape change.
 - **Signers** — TikTok signer unit-tested against a known-good `(input, timestamp) → signature` vector; a scheme bump updates the vector.
-- **LinkedIn parity** — the migration gate above; blocks bridge removal.
+- **LinkedIn compatibility** — the fixture-based migration gate above; no live paid actor is required.
 - **Live extraction** — not in CI (accounts, IPs, non-determinism). Each platform gets a `scripts/` smoke + a documented verification run, mirroring `learn-puppeteer.smoke.test.ts`.
 
 ## Exit gate
 
-All five platforms serve via their native engine in production; the Apify path is removed from `linkedin.ts` and no provider depends on `ctx.apifyToken`; every result carries an accurate `engine` tag.
+All five platforms serve via their native engine in production; no provider depends on an Apify/Bright Data actor or `ctx.apifyToken`; every result carries an accurate `engine` tag.
