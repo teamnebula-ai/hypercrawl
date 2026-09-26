@@ -79,7 +79,7 @@ keeps `ok` true, since the public engines still exist.
 
 HyperCrawl's process-level health endpoints are necessary but not sufficient. `/v1/healthz` proves liveness, while `/v1/health` reports readiness and recent subsystem outcomes. Neither endpoint alone proves that a fresh crawl uses the configured proxy pool.
 
-For an operational contract check, run `deploy/gcp/hypercrawl-contract-probe.sh` with `HYPERCRAWL_URL` and `HYPERCRAWL_REST_TOKEN`. It checks both health endpoints, performs a real crawl of `api.ipify.org`, compares the crawl egress IP with direct VM egress, and exits non-zero if the crawl bypasses the proxy. Use it from the three-hour Hermes self-healer or a systemd timer. The script prints only stable status fields, never credentials or IP addresses.
+For an operational contract check, run `deploy/gcp/hypercrawl-contract-probe.sh` with `HYPERCRAWL_URL` and `HYPERCRAWL_REST_TOKEN`. It checks both health endpoints, performs a real crawl of `api.ipify.org`, compares the crawl egress IP with direct VM egress, and exits non-zero if the crawl bypasses the proxy. The extractor accepts both structured `{"ip":"..."}` crawl data and the current markdown-wrapped JSON response from the REST crawl shim. Use it from the three-hour Hermes self-healer or a systemd timer. The script prints only stable status fields, never credentials or IP addresses.
 
 The probe deliberately does not mark a crawl successful merely because the HTTP service answered 200. A proxy 407, a dead upstream, a crawl timeout, or direct-IP egress is a failure.
 The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
