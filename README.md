@@ -8,6 +8,12 @@ removal lands with the remaining code changes.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, and ProxyPool. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+The GCE deployment probes guest networking every minute. Two failed NIC/metadata
+checks restart `systemd-networkd`, with a ten-minute cooldown. The crawler's
+memory ceiling is 2300 MiB on the 3.9 GiB VM, leaving room for the operating
+system after a September 26 global OOM. Team Nebula's external product monitor
+reports a remaining public outage in Slack `#tmn-ops`.
+
 ## The health probe can fail, and how to verify a deploy
 
 `GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
