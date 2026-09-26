@@ -2,9 +2,9 @@
 
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
-auth cookies on-demand from a real logged-in browser. Internal NEB tool — every platform now runs on
-its own native engine (LinkedIn included, via a logged-in AccountPool browser). No third-party
-scraping service is used or needed — the Apify dependency has been fully removed.
+auth cookies on-demand from a real logged-in browser. Internal NEB tool — platforms run on
+native engines, with the existing Apify adapter retained temporarily as a fallback until its
+removal lands with the remaining code changes.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, and ProxyPool. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
@@ -293,7 +293,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider | Engine | Capabilities | Short-circuits the ladder |
 |---|---|---|---|
-| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
+| `linkedin` | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers) | profile, company, posts | **yes** — the authwall defeats *anonymous* crawling |
 | `beehiiv` | **native** — public RSS at `<origin>/feed` | posts | no |
 | `reddit` | **native** — public `.json` on any listing; user `about.json` for profiles | **profile (new)**, posts, search, comments | no |
 | `luma` | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no |
@@ -332,14 +332,13 @@ With no account (or no DB) it falls through to the anonymous capture, so nothing
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
-**No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
-the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
-native provider returns its records or `null` — there is no third-party fallback. For the login-walled
-platforms (IG/X/FB/LinkedIn) that means a pooled account is *required*: enroll one with `account add`
-(see below) and native authenticates; without one, those four return nothing rather than falling back to
-a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
+**Native providers.** Every platform has its own native engine. The existing Apify adapter and actor
+call remain available as a temporary fallback until their removal lands with the follow-up code
+changes. For the login-walled
+platforms (IG/X/FB/LinkedIn), the native path requires a pooled account: enroll one with `account add`
+(see below) and native authenticates. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
-it no longer gates an Apify cutover — there is nothing left to cut.
+it no longer gates the native-provider cutover.
 
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
@@ -1081,7 +1080,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
-| `linkedin`  | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify                      | profile, company, posts                    | **yes** — the authwall defeats _anonymous_ crawling |
+| `linkedin`  | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers)                                | profile, company, posts                    | **yes** — the authwall defeats _anonymous_ crawling |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
@@ -1138,14 +1137,13 @@ With no account (or no DB) it falls through to the anonymous capture, so nothing
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
-**No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
-the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
-native provider returns its records or `null` — there is no third-party fallback. For the login-walled
-platforms (IG/X/FB/LinkedIn) that means a pooled account is _required_: enroll one with `account add`
-(see below) and native authenticates; without one, those four return nothing rather than falling back to
-a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
+**Native providers.** Every platform has its own native engine. The existing Apify adapter and actor
+call remain available as a temporary fallback until their removal lands with the follow-up code
+changes. For the login-walled
+platforms (IG/X/FB/LinkedIn), the native path requires a pooled account: enroll one with `account add`
+(see below) and native authenticates. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
-it no longer gates an Apify cutover — there is nothing left to cut.
+it no longer gates the native-provider cutover.
 
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
