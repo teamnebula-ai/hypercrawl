@@ -1,7 +1,5 @@
 # Medium + Hard Native Platforms — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Ship HyperCrawl-native engines for TikTok, X, Instagram, LinkedIn, and Facebook behind the existing `PlatformProvider` contract, replacing the third-party (Apify / Bright Data) path per platform. Each native engine is retained *alongside* its bridge until a parity run matches; only then is the bridge removed (strangler-fig). This makes HyperCrawl a native Apify replacement for the social platforms.
 
 **Architecture:** Every engine is the spec’s five steps, four of which already exist generically: authenticated session (`sessions` / [account pool](2026-08-22-identity-isolation-account-pool.md)) → record the private API (`core/src/network.ts` `recordApiTraffic`) → distill a replayable template (`core/src/waterfall.ts` `learnApiFromCaptured`, persisted in `registry_entries`) → replay browserless at scale (`core/src/api-replay.ts` `replayApi` + `ProxyPool` + escalation) → **the one new per-platform piece: map the platform JSON to `PlatformRecord[]`** (~200 LOC each). A small per-platform **signer** is the other new piece where a platform demands request signing (TikTok `X-Bogus`/`msToken`, Facebook rotating `doc_id`). A `source` resolver selects `native` first and `bridge` on native failure/inapplicability, tagging `PlatformResult.engine` so every result is attributable.
