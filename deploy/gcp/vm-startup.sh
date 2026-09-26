@@ -177,6 +177,7 @@ systemctl daemon-reload
 systemctl enable --now hypercrawl.service
 # Repair a guest NIC that has lost DHCP/metadata reachability. A local HTTP
 # probe cannot see this failure while the service process still answers.
+install -d -m 0755 /usr/local/libexec
 install -m 0755 "${REPO_DIR}/deploy/gcp/network-watchdog.sh" \
   /usr/local/libexec/hypercrawl-network-watchdog
 install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-network-watchdog.service" \
