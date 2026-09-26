@@ -175,6 +175,16 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now hypercrawl.service
+# Repair a guest NIC that has lost DHCP/metadata reachability. A local HTTP
+# probe cannot see this failure while the service process still answers.
+install -m 0755 "${REPO_DIR}/deploy/gcp/network-watchdog.sh" \
+  /usr/local/libexec/hypercrawl-network-watchdog
+install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-network-watchdog.service" \
+  /etc/systemd/system/hypercrawl-network-watchdog.service
+install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-network-watchdog.timer" \
+  /etc/systemd/system/hypercrawl-network-watchdog.timer
+systemctl daemon-reload
+systemctl enable --now hypercrawl-network-watchdog.timer
 systemctl status --no-pager hypercrawl.service | head -10 || true
 
 echo "==> vm-startup complete."
