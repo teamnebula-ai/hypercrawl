@@ -11,6 +11,13 @@ and `journalctl -u hypercrawl-network-watchdog.service` on the VM. If networking
 does not return, the independent product uptime monitor on `neb-ops-gcp`
 alerts Slack `#tmn-ops`; a GCE VM reset remains the manual recovery path.
 
+The same VM hit a global OOM on September 26 while `hypercrawl.service` still
+had a 3 GiB memory ceiling on a 3.9 GiB host. The `90-memory-safety.conf`
+drop-in lowers that ceiling to 2300 MiB and sets a 1800 MiB high watermark,
+so the crawler is contained before the whole VM loses memory. After
+installation, check `systemctl show hypercrawl.service -p MemoryHigh -p MemoryMax`
+and the public `/v1/health` response.
+
 Deploy the full HyperCrawl engine (including authed cookie-pull scraping) to a single GCE VM in a
 dedicated GCP+Firebase project, fronted by Caddy auto-TLS and gated by Firebase Auth ID tokens.
 

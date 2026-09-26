@@ -173,6 +173,9 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
+install -d -m 0755 /etc/systemd/system/hypercrawl.service.d
+install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-memory-safety.conf" \
+  /etc/systemd/system/hypercrawl.service.d/90-memory-safety.conf
 systemctl daemon-reload
 systemctl enable --now hypercrawl.service
 # Repair a guest NIC that has lost DHCP/metadata reachability. A local HTTP
