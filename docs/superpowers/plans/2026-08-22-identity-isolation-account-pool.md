@@ -1,7 +1,5 @@
 # Identity Isolation + Account Pool — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Give HyperCrawl a pool of authenticated per-platform accounts, each pinned to a sticky residential exit and wearing a coherent, isolated browser identity, so native extraction from the ban-heavy platforms (Instagram, LinkedIn, Facebook, X) survives individual account bans without correlating the pool as a unit. This is the enabling foundation for the hard natives in [Plan 4](2026-08-22-medium-hard-natives.md) — it does not itself add a platform.
 
 **Architecture:** A new `platform_accounts` table (many-per-platform, independent health) sits alongside the existing single-per-`(tenant,domain)` `sessions` table. A pure `AccountPool` selector (LRU among healthy, honoring cooldown) hands a provider an account handle: its encrypted `storageState`, its sticky `proxy_url`, and a named browser profile. Ban and rate-limit signals feed back into per-account health. When no healthy account exists, the provider degrades to `unblockerFetch` and tags `engine: "native:degraded-unblocker"` — loud and non-fatal, never a silent empty result. Identity isolation (WebRTC + WebGL spoofing coupled to the sampled fingerprint, sticky-per-account proxy, named profiles) is a hard prerequisite: pooling accounts *without* it actively causes correlated bans.

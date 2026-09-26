@@ -37,7 +37,7 @@ Tools exposed:
 - `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`, tunable `concurrency` (default 3)
 - `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) or `intent=data` (acquire() ladder per page, aggregate budget). Auth/scope-aware; opt-in `respectRobots`, tunable `concurrency`. Change tracking, both intents: stateless — every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged + top-level `removed`. Stateful — pass `track=true` (optional `trackAs` stream name) and the server stores the baseline per stream in Postgres and returns a `tracking` summary ({stream, firstRun, changes, removed, saved}); needs `DATABASE_URL`, degrades loud without it
 - `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
-- `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. All-native providers (no third-party service): `tiktok` / `instagram` / `x` / `facebook` / `linkedin` (profile + posts, Path-B capture through the account pool), `reddit` (profile/posts/search/comments, public JSON), `beehiiv` (posts, native RSS), `luma` (events/guests/contact). Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose. See **Native platforms & the account pool** below.
+- `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. Native providers: `tiktok` / `instagram` / `x` / `facebook` / `linkedin` (profile + posts, Path-B capture through the account pool), `reddit` (profile/posts/search/comments, public JSON), `beehiiv` (posts, native RSS), `luma` (events/guests/contact). The existing Apify adapter remains temporarily available as a fallback until its removal lands with the follow-up code changes. Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose. See **Native platforms & the account pool** below.
 - `hypercrawl_tools`
 - `hypercrawl_extract`
 - `hypercrawl_generate`
@@ -51,10 +51,10 @@ Tools exposed:
 
 ## Native platforms & the account pool
 
-Every platform runs on HyperCrawl's own native engine. There is **no third-party scraping service** — the Apify dependency has been removed; a native provider returns its records or nothing. `engine` on every `hypercrawl_platform` result is `native` (or `native:degraded-unblocker`).
+Every platform has a HyperCrawl native engine. The existing Apify dependency and actor call remain temporarily available as a fallback until their removal lands with the follow-up code changes. Native results use `engine: "native"` (or `"native:degraded-unblocker"`).
 
 - **TikTok** works anonymously (own stealth browser + a residential exit). Set `HYPERCRAWL_NATIVE_PROXY` to a sticky residential endpoint (a `{session}` placeholder is rotated per capture).
-- **Instagram / X / Facebook / LinkedIn** login-wall an anonymous browser, so they draw from the **account pool**: a logged-in session, pinned to a sticky exit, is injected into the capture. A pooled account is *required* — without one these four return nothing (there is no third-party fallback).
+- **Instagram / X / Facebook / LinkedIn** login-wall an anonymous browser, so their native path draws from the **account pool**: a logged-in session, pinned to a sticky exit, is injected into the capture. A pooled account is required for native capture.
 - **Reddit / beehiiv / luma** are public — no proxy, no account needed.
 
 Stocking the pool (needs `DATABASE_URL` + `SESSION_ENC_KEY`, and the Collector extension for capture):
