@@ -11,6 +11,7 @@ set -euo pipefail
 : "${HYPERCRAWL_URL:?HYPERCRAWL_URL is required}"
 : "${HYPERCRAWL_REST_TOKEN:?HYPERCRAWL_REST_TOKEN is required}"
 PROBE_URL="${HYPERCRAWL_PROBE_URL:-https://api.ipify.org?format=json}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 health="$(curl --fail-with-body --silent --show-error --max-time 20 \
   -H "Authorization: Bearer ${HYPERCRAWL_REST_TOKEN}" \
@@ -24,7 +25,7 @@ crawl="$(curl --fail-with-body --silent --show-error --max-time 120 \
   -d "$(PROBE_URL="$PROBE_URL" python3 -c 'import json,os; print(json.dumps({"url":os.environ["PROBE_URL"]}))')" \
   "${HYPERCRAWL_URL%/}/crawl")"
 
-proxy_ip="$(python3 deploy/gcp/extract-egress-ip.py "$crawl")"
+proxy_ip="$(python3 "${SCRIPT_DIR}/extract-egress-ip.py" "$crawl")"
 direct_ip="$(python3 - <<'PY'
 import json
 import urllib.request

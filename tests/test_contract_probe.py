@@ -36,3 +36,23 @@ class ContractProbeEgressIpTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not contain an egress IP", result.stderr)
+
+    def test_rejects_unrelated_nested_ip(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                json.dumps({"metadata": {"ip": "192.0.2.1"}, "markdown": "blocked"}),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_rejects_nested_ip_in_markdown_payload(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), json.dumps({"markdown": '{"metadata":{"ip":"192.0.2.1"}}'})],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)

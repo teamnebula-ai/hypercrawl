@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the ipify address from any supported crawl response shape."""
+"""Extract the ipify address from a supported crawl response shape."""
 
 from __future__ import annotations
 
@@ -18,31 +18,30 @@ def _valid_ip(value: Any) -> str | None:
         return None
 
 
-def _find_ip(value: Any) -> str | None:
-    if isinstance(value, dict):
-        candidate = _valid_ip(value.get("ip"))
+def _extract_ip(crawl: Any) -> str | None:
+    if not isinstance(crawl, dict):
+        return None
+
+    data = crawl.get("data")
+    if isinstance(data, dict):
+        candidate = _valid_ip(data.get("ip"))
         if candidate:
             return candidate
-        for child in value.values():
-            found = _find_ip(child)
-            if found:
-                return found
-    elif isinstance(value, list):
-        for child in value:
-            found = _find_ip(child)
-            if found:
-                return found
-    elif isinstance(value, str):
+
+    markdown = crawl.get("markdown")
+    if isinstance(markdown, str):
         try:
-            return _find_ip(json.loads(value))
-        except (TypeError, json.JSONDecodeError):
+            payload = json.loads(markdown)
+        except json.JSONDecodeError:
             return None
+        if isinstance(payload, dict):
+            return _valid_ip(payload.get("ip"))
     return None
 
 
 def main() -> None:
     crawl = json.loads(sys.argv[1])
-    ip = _find_ip(crawl)
+    ip = _extract_ip(crawl)
     if not ip:
         raise SystemExit("crawl response did not contain an egress IP")
     print(ip)
