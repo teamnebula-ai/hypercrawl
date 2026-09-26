@@ -36,7 +36,7 @@ PY
 )"
 
 if [[ "${direct_ip}" == "${proxy_ip}" ]]; then
-  echo "proxy_bypass: direct=${direct_ip} crawl=${proxy_ip}" >&2
+  echo 'proxy_bypass=yes' >&2
   exit 1
 fi
 
