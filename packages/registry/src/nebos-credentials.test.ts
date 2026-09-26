@@ -46,6 +46,31 @@ describe.skipIf(!RUN)("NEBOS credential broker", () => {
     await env.admin.query("UPDATE tenants SET deleted_at=now() WHERE id=$1",["nebos:workspace-a"]);
     await expect(store.create(owner,"Test",randomUUID())).rejects.toThrow("inactive_workspace");
   });
+  it("renews a personal key after authorized use, but not after denied use or expiry", async () => {
+    vi.stubEnv("HYPERCRAWL_PROVISIONING_TOKEN", "test-only-broker");
+    vi.stubEnv("HYPERCRAWL_NEBOS_AUTHORIZATION_URL", "https://nebos.test/api/internal/hypercrawl/authorize");
+    const authorize = vi.fn(async () => Response.json({ active: true }));
+    vi.stubGlobal("fetch", authorize);
+    const created = await store.create({ tenantId: "renewal-space", actorId: "renewal-actor" }, "Agent", randomUUID());
+    if (created.duplicate) throw new Error("Unexpected duplicate");
+    const resolver = new ApiKeyStore(env.db);
+    const initialExpiry = created.expiresAt!.getTime();
+    const early = new Date(initialExpiry - 20 * 86400_000);
+    expect(await resolver.resolveTenant(created.key, early)).not.toBeNull();
+    expect((await store.list({ tenantId: "renewal-space", actorId: "renewal-actor" }))[0]?.expiresAt?.getTime()).toBe(initialExpiry);
+
+    authorize.mockImplementation(async () => Response.json({ active: false }));
+    const renewalTime = new Date(initialExpiry - 10 * 86400_000);
+    expect(await resolver.resolveTenant(created.key, renewalTime)).toBeNull();
+    expect((await store.list({ tenantId: "renewal-space", actorId: "renewal-actor" }))[0]?.expiresAt?.getTime()).toBe(initialExpiry);
+
+    authorize.mockImplementation(async () => Response.json({ active: true }));
+    expect(await resolver.resolveTenant(created.key, renewalTime)).not.toBeNull();
+    const renewedExpiry = (await store.list({ tenantId: "renewal-space", actorId: "renewal-actor" }))[0]?.expiresAt;
+    expect(renewedExpiry?.getTime()).toBe(renewalTime.getTime() + 30 * 86400_000);
+    expect(await resolver.resolveTenant(created.key, new Date(renewedExpiry!.getTime() + 1))).toBeNull();
+    expect((await store.list({ tenantId: "renewal-space", actorId: "renewal-actor" }))[0]?.expiresAt?.getTime()).toBe(renewedExpiry?.getTime());
+  });
 });
 describe("NEBOS live authorization", () => {
   it("fails closed on missing config, network error, non-200, and redirects", async () => {

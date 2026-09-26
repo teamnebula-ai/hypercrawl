@@ -7,6 +7,12 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+The GCE deployment probes guest networking every minute. Two failed NIC/metadata
+checks restart `systemd-networkd`, with a ten-minute cooldown. The crawler's
+memory ceiling is 2300 MiB on the 3.9 GiB VM, leaving room for the operating
+system after a September 26 global OOM. Team Nebula's external product monitor
+reports a remaining public outage in Slack `#tmn-ops`.
+
 ## The health probe can fail, and how to verify a deploy
 
 `GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
@@ -1544,7 +1550,12 @@ Create accepts `{tenantId, actorId, name, requestId}`. A UUID v4 request ID make
 retries idempotent: repeated requests return HTTP 409 and the record ID, never the
 raw key again. List, revoke, and revoke-all use POST to the corresponding subpaths;
 list and revoke require the same owner pair, and revoke also takes `id`.
-Keys expire after 30 days, carry only the `mcp` permission, and belong to reserved
+Keys start with a 30-day expiry. A successful MCP or REST request renews a
+personal key for another 30 days when fewer than 14 days remain. A key left idle
+for 30 days expires; the broker does not revive expired or revoked keys. Long-lived
+agents should make a harmless authenticated status call at least weekly and check
+the expiry shown in NEBOS Settings. Renewal still checks the original user's live
+workspace membership. Keys carry only the `mcp` permission and belong to reserved
 `nebos:<tenantId>` tenants and `nebos:<tenantId>:<actorId>` users. Standalone accounts
 are never reassigned or linked by email. The database stores only key hashes.
 

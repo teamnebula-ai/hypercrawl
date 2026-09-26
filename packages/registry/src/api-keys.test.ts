@@ -80,6 +80,8 @@ describe.skipIf(!RUN)("ApiKeyStore (tenant resolution boundary)", () => {
     });
     const resolved = await store.resolveTenant(apiKey);
     expect(resolved!.tenantId).toBe("other");
+    const [listed] = await store.list("other");
+    expect(listed?.expiresAt?.getTime()).toBe(future.getTime());
   });
 
   it("mints distinct keys", async () => {

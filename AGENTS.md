@@ -2,20 +2,10 @@
 
 Defer to this repo's own README / config for build, test, and run commands.
 
-<!-- team-context-pointer:start -->
-## Team Context (shared memory)
-
-Cross-project context + memory live in **team-context** (`$CLAUDE_CONFIG_DIR`, normally
-`~/TeamNebula/team-context` — private repo `teamnebula-ai/team-context`). This repo resolves to
-project code **`tmn`**.
-
-**On start, load:** `boundary/RULES.md` (guardrails) → `projects-context/tmn/CONTEXT.md` →
-`memory/tmn/records.jsonl` (frontmatter index; pull full notes on demand via
-`shared/scripts/memory-recall.sh`). Persist new decisions/notes to `memory/tmn/` and back them
-up with **`/tmn-sync`**.
-
-**Expected layout:** this repo lives at `~/TeamNebula/<tenant>/repos/<name>`; shared context at
-`~/TeamNebula/team-context`. If team-context is missing (fresh machine / new teammate), run
-**`/tmn-context`** to clone + wire it before working — never work without shared memory. Full
-workspace setup: **`team-context/README.md`**.
-<!-- team-context-pointer:end -->
+<!-- team-context-routing -->
+## Team Context routing
+`project: tmn`  ·  `org: teamnebula`  — team-context taxonomy (team-context is `$CLAUDE_CONFIG_DIR` itself, or symlinked into it).
+- Context (stable): team-context/projects-context/tmn/CONTEXT.md
+- Personal memory:  team-context/memory/tmn/  (records.jsonl index · notes · decisions · sessions · meetings)
+- Team history:     ./team-memory/MEMORY.md  (PII-stripped, via /team-memory)
+- Guardrails: team-context/boundary/RULES.md (binding — incl. merge/deploy authority §4) · Full contract: team-context/AGENTS.md
