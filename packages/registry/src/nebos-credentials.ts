@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull } from "drizzle-orm";
 import { getDb, apiKeys, users, tenants, type Db } from "@hypercrawl/db";
 import { generateApiKey, hashApiKey } from "./api-keys.js";
 
@@ -32,13 +32,13 @@ export async function authorizeNebosOwner(owner: NebosOwner): Promise<boolean> {
 export class NebosCredentialStore {
   constructor(private readonly injectedDb?: Db) {}
   private get db() { return this.injectedDb ?? getDb(); }
-  async create(owner: NebosOwner, name: string, requestId: string) {
+  async create(owner: NebosOwner, name: string, requestId: string, neverExpires = false) {
     const identity = brokerOwner(owner);
-    if (typeof name !== "string" || !name.trim() || name.trim().length > 80 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) throw new Error("invalid_input");
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 80 || typeof neverExpires !== "boolean" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) throw new Error("invalid_input");
     const hash = createHash("sha256").update(JSON.stringify([identity.userId, requestId])).digest("hex");
     const id = `${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-a${hash.slice(17,20)}-${hash.slice(20,32)}`;
     const key = generateApiKey();
-    const expiresAt = new Date(Date.now() + 30 * 86400_000);
+    const expiresAt = neverExpires ? null : new Date(Date.now() + 30 * 86400_000);
     return this.db.transaction(async (tx) => {
       await tx.insert(tenants).values({ id: identity.tenantId, name: "NEBOS workspace", slug: identity.tenantId }).onConflictDoNothing();
       const [tenant] = await tx.select({ id: tenants.id }).from(tenants).where(and(eq(tenants.id, identity.tenantId), isNull(tenants.deletedAt)));
@@ -58,5 +58,13 @@ export class NebosCredentialStore {
     const identity = brokerOwner(owner);
     const rows = await this.db.update(apiKeys).set({ isActive: false }).where(and(eq(apiKeys.tenantId, identity.tenantId), eq(apiKeys.userId, identity.userId), id ? eq(apiKeys.id,id) : undefined)).returning({ id: apiKeys.id });
     return !id || rows.length > 0;
+  }
+  async makePermanent(owner: NebosOwner, id: string) {
+    const identity = brokerOwner(owner);
+    const rows = await this.db.update(apiKeys).set({ expiresAt: null }).where(and(
+      eq(apiKeys.id, id), eq(apiKeys.tenantId, identity.tenantId), eq(apiKeys.userId, identity.userId),
+      eq(apiKeys.isActive, true), isNotNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, new Date()),
+    )).returning({ id: apiKeys.id });
+    return rows.length > 0;
   }
 }
