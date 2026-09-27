@@ -5,6 +5,8 @@ interface Rule {
 interface Group {
   agents: string[];
   rules: Rule[];
+  /** Every valid `Crawl-delay` value in the group, in seconds. */
+  crawlDelays: number[];
 }
 
 /** Convert a robots path pattern (only `*` and a trailing `$` are special) to a RegExp. */
@@ -20,17 +22,13 @@ function robotsPatternToRe(pattern: string): RegExp {
 }
 
 /**
- * Parse a robots.txt document into an `isAllowed(path)` predicate for the given
- * user-agent. Pure — no network. Honors User-agent groups (the longest group token that
- * prefixes the UA wins, else the `*` group), `Allow`/`Disallow` with longest-match
- * precedence (Allow wins ties), an empty `Disallow` as allow-all, and `*`/`$` wildcards.
- * A robots.txt with no applicable group allows everything.
- *
- * The predicate matches against the URL path INCLUDING its query string (per the robots
- * spec), so callers must pass `pathname + search` — a `$`-anchored rule (`/*.pdf$`) then
- * correctly does NOT match `/x.pdf?v=1`, and a query-targeting rule (`/*?`) does.
+ * Split a robots.txt document into User-agent groups. Consecutive `User-agent` lines
+ * build one group; an `Allow` or `Disallow` line ends the agent list. Rules before any
+ * `User-agent` line form an implicit `*` group. A `Crawl-delay` line joins the current
+ * group and never starts or ends one, so it cannot change how `Allow`/`Disallow` rules
+ * are grouped.
  */
-export function parseRobots(txt: string, userAgent = "*"): (path: string) => boolean {
+function parseGroups(txt: string): Group[] {
   const groups: Group[] = [];
   let current: Group | null = null;
   let expectingAgent = false; // true while consecutive User-agent lines build one group
@@ -44,22 +42,29 @@ export function parseRobots(txt: string, userAgent = "*"): (path: string) => boo
     const value = line.slice(idx + 1).trim();
     if (field === "user-agent") {
       if (!current || !expectingAgent) {
-        current = { agents: [], rules: [] };
+        current = { agents: [], rules: [], crawlDelays: [] };
         groups.push(current);
         expectingAgent = true;
       }
       current.agents.push(value.toLowerCase());
     } else if (field === "allow" || field === "disallow") {
       if (!current) {
-        current = { agents: ["*"], rules: [] };
+        current = { agents: ["*"], rules: [], crawlDelays: [] };
         groups.push(current);
       }
       expectingAgent = false;
       current.rules.push({ allow: field === "allow", pattern: value });
+    } else if (field === "crawl-delay" && current) {
+      const seconds = Number(value);
+      if (value !== "" && Number.isFinite(seconds) && seconds >= 0) current.crawlDelays.push(seconds);
     }
-    // other fields (sitemap, crawl-delay, host) are ignored
+    // other fields (sitemap, host) are ignored
   }
+  return groups;
+}
 
+/** The group for `userAgent`: the longest agent token that prefixes it, else the first `*` group. */
+function selectGroup(groups: Group[], userAgent: string): Group | undefined {
   const ua = userAgent.toLowerCase();
   let best: Group | undefined;
   let bestLen = -1;
@@ -74,7 +79,35 @@ export function parseRobots(txt: string, userAgent = "*"): (path: string) => boo
       }
     }
   }
-  const chosen = best ?? star;
+  return best ?? star;
+}
+
+/**
+ * The `Crawl-delay` in seconds that robots.txt asks of `userAgent`, or undefined when it
+ * sets none. Pure — no network. The value comes from the same group `parseRobots` uses:
+ * an agent-specific group replaces the `*` group entirely, so a `*` delay does not apply
+ * to an agent that has its own group without one. Values that are not non-negative
+ * numbers are ignored; when a group repeats the field, the largest value wins.
+ */
+export function robotsCrawlDelaySeconds(txt: string, userAgent = "*"): number | undefined {
+  const chosen = selectGroup(parseGroups(txt), userAgent);
+  if (!chosen || chosen.crawlDelays.length === 0) return undefined;
+  return Math.max(...chosen.crawlDelays);
+}
+
+/**
+ * Parse a robots.txt document into an `isAllowed(path)` predicate for the given
+ * user-agent. Pure — no network. Honors User-agent groups (the longest group token that
+ * prefixes the UA wins, else the `*` group), `Allow`/`Disallow` with longest-match
+ * precedence (Allow wins ties), an empty `Disallow` as allow-all, and `*`/`$` wildcards.
+ * A robots.txt with no applicable group allows everything.
+ *
+ * The predicate matches against the URL path INCLUDING its query string (per the robots
+ * spec), so callers must pass `pathname + search` — a `$`-anchored rule (`/*.pdf$`) then
+ * correctly does NOT match `/x.pdf?v=1`, and a query-targeting rule (`/*?`) does.
+ */
+export function parseRobots(txt: string, userAgent = "*"): (path: string) => boolean {
+  const chosen = selectGroup(parseGroups(txt), userAgent);
   if (!chosen) return () => true;
 
   const compiled = chosen.rules
