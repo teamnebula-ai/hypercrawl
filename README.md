@@ -621,6 +621,17 @@ Two related behaviours follow from the same list:
 - The residential retry rung in `escalate.ts` is **skipped** for bypassed hosts. Retrying
   a host the vendor refuses costs ~20-30s and reports a failure against the exit, which
   takes the proxy down for the sites that genuinely need it.
+- A refused tunnel **stops the acquire ladder immediately** with
+  `blocked: true, reason: "proxy_tunnel_blocked: …"`, but only when no later rung could
+  draw a different exit: the host is on the bypass list, or at most one exit is configured
+  (a single `HYPERCRAWL_PROXY`, a one-member pool, or an explicit per-call proxy). There,
+  climbing only re-collects the same error at rising cost, which is exactly how one
+  `sbir.gov` acquire burned a whole slot budget before timing out. With a pool of two or
+  more exits the ladder records the error and **keeps climbing**: each rung resolves its
+  own proxy and round-robins the pool, so one dead or blacklisted exit is the failure the
+  next draw and the circuit breaker route around. `classifyTunnelFailure(url)` in
+  `proxy.ts` makes that call.
+
 There is one caveat the bypass cannot fix: `api.www.sbir.gov` currently answers
 `{"message":"Forbidden"}` (`x-amzn-errortype: ForbiddenException`) to **every** caller,
 including SBIR's own documented examples and a plain residential connection. That is an
