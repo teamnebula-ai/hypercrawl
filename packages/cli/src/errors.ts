@@ -32,6 +32,13 @@ export class CliError extends Error {
   }
 }
 
+/**
+ * The name #231 introduced for the same idea. Kept as an alias so its callers (args.ts)
+ * share one mechanism with main's CliError instead of a second, differently-rendered class.
+ */
+export const OperatorError = CliError;
+export type OperatorError = CliError;
+
 function isCliError(error: unknown): error is CliError {
   return (
     error instanceof CliError ||
