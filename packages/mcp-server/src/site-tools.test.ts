@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerSiteTools } from "./site-tools.js";
+import { buildServerDeps } from "./deps.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 
 const SITE: Record<string, string> = {
@@ -147,6 +148,57 @@ describe("site tools", () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/" } }));
     expect(out.urls.sort()).toEqual(["https://x.test/", "https://x.test/a", "https://x.test/b", "https://x.test/c"]);
     expect(out.count).toBe(4);
+  });
+
+  it("sends robots, root sitemap, child sitemaps, and traversed pages through the server throttle once each", async () => {
+    const events: string[] = [];
+    const docs: Record<string, string> = {
+      "https://paced.test/robots.txt": "User-agent: *\nAllow: /",
+      "https://paced.test/sitemap.xml":
+        "<sitemapindex><sitemap><loc>https://paced.test/child.xml</loc></sitemap></sitemapindex>",
+      "https://paced.test/child.xml":
+        "<urlset><url><loc>https://paced.test/page</loc></url></urlset>",
+      "https://paced.test/": "<h1>Home</h1>",
+      "https://paced.test/page": "<h1>Page</h1>",
+    };
+    // The server's fetch pipeline paces every request; the site tools do not wait
+    // again. A second wait per fetch would halve the crawl rate for nothing.
+    const deps = buildServerDeps(
+      {},
+      {
+        version: "t",
+        robotsFetch: async () => null,
+        fetchHtml: async (url) => {
+          events.push(`fetch:${url}`);
+          return docs[url] ?? "";
+        },
+      },
+    );
+    vi.spyOn(deps.crawlThrottle!, "wait").mockImplementation(async (url) => {
+      events.push(`wait:${url}`);
+    });
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: deps.fetchHtml,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+
+    await c.callTool({
+      name: "hypercrawl_map",
+      arguments: { url: "https://paced.test/", respectRobots: true, maxPages: 2 },
+    });
+
+    const fetched = events.filter((event) => event.startsWith("fetch:"));
+    const waited = events.filter((event) => event.startsWith("wait:"));
+    for (const event of fetched) {
+      expect(waited).toContain(event.replace("fetch:", "wait:"));
+    }
+    expect(waited).toHaveLength(fetched.length);
+    expect(events).toContain("wait:https://paced.test/child.xml");
   });
 
   it("hypercrawl_crawl_site returns markdown per discovered page", async () => {
