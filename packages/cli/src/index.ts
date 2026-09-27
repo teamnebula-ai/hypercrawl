@@ -1,6 +1,5 @@
 #!/usr/bin/env tsx
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
-import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
@@ -21,46 +20,22 @@ import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
 import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
 import { CliError, formatCliFailure } from "./errors.js";
+import { parseCliArgs, usageText } from "./args.js";
 import { describeApiKeyCreateFailure } from "./apikey-errors.js";
 import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 
 const VERSION = "0.2.0";
 
 async function main(): Promise<void> {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      format: { type: "string", default: "markdown" },
-      domain: { type: "string" },
-      tool: { type: "string" },
-      transport: { type: "string" },
-      "http-port": { type: "string" },
-      "http-host": { type: "string" },
-      "wait-until": { type: "string" },
-      actions: { type: "string" },
-      "paginate-next": { type: "string" },
-      "max-pages": { type: "string" },
-      "page-wait": { type: "string" },
-      goal: { type: "string" },
-      "from-browser": { type: "string" },
-      profile: { type: "string" },
-      schema: { type: "string" },
-      "allow-domains": { type: "string" },
-      "allow-actions": { type: "string" },
-      "max-steps": { type: "string" },
-      "max-usd": { type: "string" },
-      model: { type: "string" },
-      tenant: { type: "string" },
-      user: { type: "string" },
-      name: { type: "string" },
-      platform: { type: "string" },
-      label: { type: "string" },
-      proxy: { type: "string" },
-      concurrency: { type: "string" },
-      json: { type: "boolean", default: false },
-    },
-  });
+  const { values, positionals } = parseCliArgs(process.argv.slice(2));
   const [cmd, arg, arg2] = positionals;
+
+  // --help/-h and a bare `help` both print usage and exit 0. A request for help
+  // that is answered with a non-zero exit and no text is what this used to do.
+  if (values.help || cmd === "help") {
+    console.log(usageText());
+    return;
+  }
 
   switch (cmd) {
     case "doctor":
@@ -693,36 +668,7 @@ async function main(): Promise<void> {
       return;
     }
     default:
-      console.log(
-        [
-          "hypercrawl <command>",
-          "  doctor                                  env/health check",
-          "  crawl <url> [--format ..]               fetch + markdown (or html)",
-          "         [--wait-until networkidle]        wait for network idle before capture (SPAs)",
-          "         [--actions '<json>']              run steps before capture: [{\"type\":\"click\",\"selector\":..}]",
-          "         [--paginate-next <selector>]      walk pages by clicking this 'next' control",
-          "         [--max-pages N] [--page-wait ms]  pagination cap + settle delay",
-          "  tools [--domain d]                      list registry tools",
-          "  import <registry.db>                    import a legacy registry",
-          "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
-          "  extract <url> --domain <d> --tool <t>   run a generated tool",
-          "  agent <start-url> --goal '<goal>'        autonomous browse-AND-act agent",
-          "         [--schema '<json>']               JSON Schema the final data must satisfy",
-          "         [--allow-domains a.com,b.com]      navigable hosts (default: start-url host)",
-          "         [--allow-actions navigate,click..] permitted tools (default: all)",
-          "         [--max-steps N] [--max-usd N] [--model <id>]",
-          "  cookies sync <domain>                   pull cookies from the Collector extension",
-          "  auth save <domain>                      capture a logged-in session (storageState) locally",
-          "  auth list                               list saved sessions (domain, cookies, mtime)",
-          "  auth push <domain>                      upload a saved session to Secret Manager",
-          "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
-          "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",
-          "         [--http-port N] [--http-host H]",
-          "  apikey create --tenant <id> --user <id> --name <label>   mint a REST API key (shown once)",
-          "  apikey list --tenant <id>               list a tenant's API keys",
-          "  apikey revoke <id> --tenant <id>        revoke an API key",
-        ].join("\n"),
-      );
+      console.log(usageText());
   }
 }
 
