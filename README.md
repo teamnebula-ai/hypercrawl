@@ -1641,3 +1641,15 @@ This part carries the following files from the original change. Later parts depe
 - "docs/crawler-policy.md"
 - "packages/core/src/escalate.test.ts"
 - "packages/core/src/escalate.ts"
+
+### PR #149, review part 2
+
+This part carries the following files from the original change. Later parts depend on this cumulative tree through their base references.
+
+- "packages/core/src/robots.test.ts"
+- "packages/core/src/robots.ts"
+- "packages/mcp-server/src/deps.test.ts"
+- "packages/mcp-server/src/deps.ts"
+- "packages/mcp-server/src/index.ts"
+- "packages/mcp-server/src/site-tools.test.ts"
+- "packages/mcp-server/src/site-tools.ts"
