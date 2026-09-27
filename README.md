@@ -1171,6 +1171,14 @@ The split is by provenance rather than by content:
 Throw `CliError` for anything an operator is meant to read. Never interpolate a raw error, a
 connection string, or a credential into one.
 
+`hypercrawl --help` used to print `hypercrawl: TypeError: command failed` and exit non-zero:
+`help` was not a declared option and `node:util`'s `parseArgs` is strict, so any unrecognised
+flag threw before a command ran. Parsing now lives in `packages/cli/src/args.ts`, so it is
+unit-testable without executing a command, and `--help`, `-h` and a bare `help` print usage.
+Its usage errors are `CliError`s (`OperatorError` is the same class under the name the
+search-path fix used). An unknown option is reported by NAME only: `hypercrawl --token=sk-live-...`
+is a plausible typo, and node's own message quotes the whole token.
+
 ### `HYPERCRAWL_REST_TOKEN` is not an API key
 
 It is the shared secret for the legacy plain-HTTP `POST /crawl` shim (the cliqk apply driver's
