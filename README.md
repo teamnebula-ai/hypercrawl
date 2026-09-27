@@ -797,6 +797,17 @@ HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
 HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
 ```
 
+Over the cap, callers **queue** rather than launch, and fail after
+`queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
+becomes a slow, attributable error instead of an outage. Browsers are reused between
+captures and retired after `HYPERCRAWL_BROWSER_MAX_USES`, on any failed capture, or when
+one disconnects; each capture still gets its **own context**, so reuse never shares
+cookies, storage or proxy state between jobs.
+
+The cap counts leases, not live browsers — gating on the total would deadlock as soon as
+the idle set filled it — and a slot is claimed in the same synchronous turn as the
+decision to admit, so a burst of simultaneous callers cannot slip past it.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16

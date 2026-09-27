@@ -150,7 +150,15 @@ export class PuppeteerBackend implements BrowserBackend {
     // scheme+host+port only); credentials go through page.authenticate, not the arg. We
     // reuse parseProxyUrl so the host:port + userinfo split matches the Playwright path.
     const parsedProxy = parseProxyUrl(spec.proxyUrl);
-    const proxyArgs = parsedProxy ? [`--proxy-server=${parsedProxy.server}`] : [];
+    // Chromium takes the bypass list as its own launch arg. Playwright sets it from
+    // `proxy.bypass`; on this path we pass it explicitly so a Puppeteer job reaches
+    // .gov/.mil direct too, instead of the vendor's 403 on CONNECT.
+    const proxyArgs = parsedProxy
+      ? [
+          `--proxy-server=${parsedProxy.server}`,
+          ...(parsedProxy.bypass ? [`--proxy-bypass-list=${parsedProxy.bypass}`] : []),
+        ]
+      : [];
 
     // serverBrowserArgs appends --no-sandbox/--disable-dev-shm-usage on the headless
     // server (HYPERCRAWL_BROWSER_NOSANDBOX), merged with caller launchArgs + the proxy arg.

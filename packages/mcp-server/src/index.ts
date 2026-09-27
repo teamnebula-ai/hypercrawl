@@ -23,6 +23,7 @@ import {
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
+  closeBrowserPools,
 } from "@hypercrawl/core";
 // platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
 // (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
@@ -793,6 +794,10 @@ function registerForShutdown(store: BrowserSessionStore): void {
     for (const s of shutdownStores) void disposeBrowserSessionStore(s).catch(() => {
       console.error("HyperCrawl browser shutdown failed");
     });
+    // Pooled browsers are reused across captures, so unlike the old launch-per-capture
+    // path they outlive the request that opened them. Without this a clean shutdown
+    // leaves idle Chromium processes behind for the next run to compete with.
+    void closeBrowserPools();
   });
 }
 
