@@ -1,3 +1,4 @@
+import { DEFAULT_PROXY_BYPASS } from "./proxy.js";
 import { describe, it, expect, afterAll, vi } from "vitest";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -87,7 +88,13 @@ describe("fetchRenderedHtml", () => {
     expect(html).toBe("<html>via-proxy</html>");
     expect((browser.newContext as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
       expect.objectContaining({
-        proxy: { server: "http://gw.residential.io:8080", username: "resi", password: "p@ss" },
+        proxy: {
+          server: "http://gw.residential.io:8080",
+          username: "resi",
+          password: "p@ss",
+          // .gov/.mil route direct: the vendor answers CONNECT for them with 403.
+          bypass: DEFAULT_PROXY_BYPASS,
+        },
       }),
     );
   });
