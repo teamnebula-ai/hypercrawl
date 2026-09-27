@@ -588,6 +588,51 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+### Hosts the proxy refuses: the bypass list
+
+Residential vendors keep their own blocklists, and a refused host is **not** a failing
+exit — every exit refuses it identically, so rotation cannot help and the circuit breaker
+walks the whole pool trying.
+
+Measured against the deployed IPRoyal pool on 2026-09-14, all four exits:
+
+```
+> CONNECT www.sbir.gov:443 HTTP/1.1
+< HTTP/1.1 403 Forbidden
+* CONNECT tunnel failed, response 403
+```
+
+Chromium reports that as the opaque `net::ERR_TUNNEL_CONNECTION_FAILED`, which reads like
+a network fault and sent a real investigation looking for a broken proxy. Meanwhile the
+VM's own egress reached the same hosts perfectly well (`www.sbir.gov` 200,
+`api.usaspending.gov` 200) — the proxy was the only thing in the way.
+
+So government hosts are routed **direct**, and are never offered to the proxy at all:
+
+```bash
+HYPERCRAWL_PROXY_BYPASS=".gov,.mil"   # the default
+HYPERCRAWL_PROXY_BYPASS=""            # disable: proxy everything, including .gov
+HYPERCRAWL_PROXY_BYPASS=".gov,.mil,.example.internal"
+```
+
+Syntax is Chromium's proxy-bypass list: a leading dot is a domain-suffix match, so `.gov`
+covers `sbir.gov` and `api.www.sbir.gov` alike. It is attached to the parsed proxy
+(`proxy.bypass`, and `--proxy-bypass-list` on the Puppeteer backend), so **every** capture
+path inherits it — including the drivable agent page, which opens a browser before it
+knows which URL it will visit. A proxy is still resolved and passed, so guards that
+require one are unaffected; Chromium simply does not tunnel these hosts.
+
+Two related behaviours follow from the same list:
+
+- The residential retry rung in `escalate.ts` is **skipped** for bypassed hosts. Retrying
+  a host the vendor refuses costs ~20-30s and reports a failure against the exit, which
+  takes the proxy down for the sites that genuinely need it.
+There is one caveat the bypass cannot fix: `api.www.sbir.gov` currently answers
+`{"message":"Forbidden"}` (`x-amzn-errortype: ForbiddenException`) to **every** caller,
+including SBIR's own documented examples and a plain residential connection. That is an
+upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
+API both serve normally.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
