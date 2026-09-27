@@ -724,3 +724,38 @@ describe("probeSearxng", () => {
     expect(out.status).toBe("down");
   });
 });
+
+describe("buildRestFacadeDeps sessions", () => {
+  it("serves /v1/sessions from the injected session store, and documents the route", async () => {
+    const saved: Array<[string, number]> = [];
+    const rest = buildRestFacadeDeps(
+      {
+        ...fakeDeps(""),
+        authImport: async (domain, cookies) => {
+          saved.push([domain, cookies.length]);
+          return { domain, cookieCount: cookies.length, droppedOversized: [] };
+        },
+        authList: async () => [],
+        authDelete: async () => 1,
+      },
+      { authDisabled: true },
+    );
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/sessions",
+        headers: {},
+        remoteAddress: "127.0.0.1",
+        body: { domain: "linkedin.com", cookies: [{ name: "li_at", value: "t", domain: ".linkedin.com", path: "/" }] },
+      },
+      rest,
+    );
+    expect(res.status).toBe(200);
+    expect(saved).toEqual([["linkedin.com", 1]]);
+    expect(Object.keys((REST_OPENAPI_SPEC as { paths: object }).paths)).toContain("/v1/sessions");
+  });
+
+  it("leaves sessions unwired when the server has no session store", () => {
+    expect(buildRestFacadeDeps(fakeDeps(""), {}).sessions).toBeUndefined();
+  });
+});

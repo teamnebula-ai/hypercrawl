@@ -10,7 +10,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authList, authSave, MAX_COOKIE_BYTES } from "./session.js";
+import { authDelete, authList, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
@@ -436,6 +436,9 @@ async function main(): Promise<void> {
         // depends on mcp-server, so the import would be a cycle).
         authSave: (domain: string) => authSave(requestTenantEnv(process.env), domain),
         authList: () => authList(requestTenantEnv(process.env)),
+        authImport: (domain: string, cookies: Cookie[]) =>
+          storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
+        authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>

@@ -582,6 +582,32 @@ Measured on `site:instagram.com "<name>"` against a live engine: **0 results dir
 vendors commonly block `google.com` at CONNECT (Webshare returns 405), so pair the pool
 with `provider: brave` or a self-hosted SearXNG rather than Google.
 
+## Signed-in crawls: push a session to POST /v1/sessions
+
+`POST /v1/sessions` stores a signed-in browser's cookies for one domain:
+
+    {"domain": "linkedin.com", "cookies": [{"name": "li_at", "value": "...", "domain": ".linkedin.com", "path": "/"}]}
+
+The server encrypts them under the API key's tenant, and every later crawl, acquire or
+`hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
+follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
+
+Until this route existed, the Collector could only answer the local WebSocket bridge
+on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
+HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
+extension that could never connect. It now fails with a message pointing here.
+
+Use a key for the tenant your crawls run under. The MCP server reached over SSH runs
+as tenant `local`, so a key for any other tenant saves sessions it never reads:
+
+    hypercrawl apikey create --tenant local --user <existing user id> --name collector
+
+The server refuses a push with no cookies, more than 500, or any cookie that belongs
+to another site (`.google.com` in a `linkedin.com` push). It answers with counts only
+and never returns cookie values. A key with a `permissions` list needs the `sessions`
+scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
+`{"domain": "linkedin.com"}` removes one.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
