@@ -595,6 +595,16 @@ Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 
 agent can read a page, click into it, fill a form, and submit — each step landing on the
 same tab. `hypercrawl_browser_open` returns a `sessionId` every other tool takes.
 
+When `hypercrawl serve` has a saved authenticated session for the URL's domain,
+`hypercrawl_browser_open` loads that session's cookies and storage into its new
+browser context before the first navigation. The lookup uses the request tenant and
+the same DB-first, Secret Manager fallback as rendered fetches. Pass the destination
+URL to `browser_open` to seed it; opening a blank browser does not select a saved
+session. Browser session IDs are scoped to their tenant, including list and close.
+Saved cookies can establish a login, but a site may still block the new browser or
+network exit. Check the page returned by `hypercrawl_browser_read_page` before
+treating the session as authenticated.
+
 **`hypercrawl_browser_upload` attaches local files to a file input, and it is off by
 default.** Point `selector` at the `<input type="file">` itself, never at the button
 styled over it: the picker a button opens is a native OS dialog no automation can reach,

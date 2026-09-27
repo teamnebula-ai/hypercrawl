@@ -4,6 +4,7 @@ import type { PageDriver } from "@hypercrawl/agent";
 
 /** A live session: the owned page handle plus the driver bound to it. */
 export interface SessionEntry {
+  tenantId: string;
   drivable: DrivablePage;
   driver: PageDriver;
   openedAt: number;
@@ -52,7 +53,7 @@ export class BrowserSessionStore {
   }
 
   /** Open a session. Throws `max_sessions` when the cap is already met. */
-  async open(opts: DrivablePageOptions): Promise<string> {
+  async open(opts: DrivablePageOptions, tenantId = "local"): Promise<string> {
     if (this.sessions.size >= this.maxSessions) {
       throw new Error(
         `max_sessions: ${this.sessions.size}/${this.maxSessions} browser sessions are open. ` +
@@ -62,14 +63,14 @@ export class BrowserSessionStore {
     const { drivable, driver } = await this.opener(opts);
     const id = randomUUID();
     const t = this.now();
-    this.sessions.set(id, { drivable, driver, openedAt: t, lastUsedAt: t });
+    this.sessions.set(id, { tenantId, drivable, driver, openedAt: t, lastUsedAt: t });
     return id;
   }
 
   /** Fetch a session and mark it active (resets its idle clock). */
-  get(id: string): SessionEntry | null {
+  get(id: string, tenantId = "local"): SessionEntry | null {
     const s = this.sessions.get(id);
-    if (!s) return null;
+    if (!s || s.tenantId !== tenantId) return null;
     s.lastUsedAt = this.now();
     return s;
   }
@@ -79,9 +80,9 @@ export class BrowserSessionStore {
    * (page already gone) still drops the entry — otherwise a dead handle would
    * occupy a slot forever.
    */
-  async close(id: string): Promise<boolean> {
+  async close(id: string, tenantId = "local"): Promise<boolean> {
     const s = this.sessions.get(id);
-    if (!s) return false;
+    if (!s || s.tenantId !== tenantId) return false;
     this.sessions.delete(id);
     try {
       await s.drivable.close();
@@ -91,9 +92,9 @@ export class BrowserSessionStore {
     return true;
   }
 
-  list(): SessionInfo[] {
+  list(tenantId = "local"): SessionInfo[] {
     const t = this.now();
-    return [...this.sessions.entries()].map(([id, s]) => ({
+    return [...this.sessions.entries()].filter(([, s]) => s.tenantId === tenantId).map(([id, s]) => ({
       id,
       url: s.driver.currentUrl(),
       openedAt: s.openedAt,
@@ -105,13 +106,12 @@ export class BrowserSessionStore {
   async sweep(): Promise<number> {
     const t = this.now();
     const stale = [...this.sessions.entries()]
-      .filter(([, s]) => t - s.lastUsedAt > this.ttlMs)
-      .map(([id]) => id);
-    for (const id of stale) await this.close(id);
+      .filter(([, s]) => t - s.lastUsedAt > this.ttlMs);
+    for (const [id, s] of stale) await this.close(id, s.tenantId);
     return stale.length;
   }
 
   async closeAll(): Promise<void> {
-    for (const id of [...this.sessions.keys()]) await this.close(id);
+    for (const [id, s] of [...this.sessions.entries()]) await this.close(id, s.tenantId);
   }
 }

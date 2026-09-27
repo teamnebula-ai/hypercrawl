@@ -154,6 +154,60 @@ describe("registerBrowserTools", () => {
     expect(JSON.parse(textOf(res as never)).sessionId).toBeTypeOf("string");
   });
 
+  it("loads saved cookies before opening and navigating the browser", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    const open = vi.spyOn(store, "open");
+    const storageState = {
+      cookies: [{ name: "sid", value: "saved", domain: ".example.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" as const }],
+      origins: [],
+    };
+    const resolve = vi.fn(async () => storageState);
+    registerBrowserTools(s as never, store, resolve);
+
+    await s.call("hypercrawl_browser_open", { url: "https://example.com/profile" });
+
+    expect(resolve).toHaveBeenCalledWith("https://example.com/profile");
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ storageState }), "local");
+    expect(driver.navigate).toHaveBeenCalledWith({ url: "https://example.com/profile" });
+    expect(resolve.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
+    expect(open.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(driver.navigate).mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("closes a seeded session when its first navigation throws", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    vi.mocked(driver.navigate).mockRejectedValueOnce(new Error("navigation failed"));
+    registerBrowserTools(s as never, store, async () => ({ cookies: [], origins: [] }));
+
+    const res = await s.call("hypercrawl_browser_open", { url: "https://example.com/" });
+
+    expect(textOf(res as never)).toContain("navigation failed");
+    expect(store.list()).toHaveLength(0);
+  });
+
+  it("keeps browser sessions inside their request tenant", async () => {
+    const s = fakeServer();
+    const { store } = storeWithFakeDriver();
+    let tenant = "a";
+    registerBrowserTools(s as never, store, undefined, () => tenant);
+    const { sessionId } = JSON.parse(textOf((await s.call("hypercrawl_browser_open", {})) as never));
+
+    tenant = "b";
+    expect(JSON.parse(textOf((await s.call("hypercrawl_browser_list", {})) as never))).toEqual([]);
+    expect(textOf((await s.call("hypercrawl_browser_click", { sessionId, selector: "#go" })) as never))
+      .toContain("no open browser session");
+    expect(textOf((await s.call("hypercrawl_browser_close", { sessionId })) as never))
+      .toContain("no open browser session");
+
+    tenant = "a";
+    expect(JSON.parse(textOf((await s.call("hypercrawl_browser_list", {})) as never))).toHaveLength(1);
+    expect(textOf((await s.call("hypercrawl_browser_close", { sessionId })) as never))
+      .toContain("closed");
+  });
+
   it("a primitive on an unknown session fails loudly, not silently", async () => {
     const s = fakeServer();
     registerBrowserTools(s as never, storeWithFakeDriver().store);

@@ -43,6 +43,7 @@ export interface BuildServerDepsOptions {
   fetchHtml?: ServerDeps["fetchHtml"];
   /** Session-aware browser fetch used inside the normal recovery pipeline. */
   renderHtml?: typeof fetchRenderedHtml;
+  resolveStorageState?: ServerDeps["resolveStorageState"];
   /** Override how robots.txt is fetched for Crawl-delay (tests). Defaults to a plain HTTP GET. */
   robotsFetch?: RobotsTextFetch;
   /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
@@ -235,6 +236,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
     ...(opts.authSave ? { authSave: opts.authSave } : {}),
+    ...(opts.resolveStorageState ? { resolveStorageState: opts.resolveStorageState } : {}),
     ...(opts.authList ? { authList: opts.authList } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
