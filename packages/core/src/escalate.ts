@@ -43,6 +43,8 @@ const BLOCK_MARKERS = [
  * challenge marker, or the body is a tiny contentless stub (no heading and no embedded
  * structured data — the shape of a challenge page like IMDb's ~2KB stub).
  */
+import { shouldBypassProxy } from "./proxy.js";
+
 export function looksBlocked(html: string, status?: number): boolean {
   if (status === 403 || status === 429 || status === 503) return true;
 
@@ -200,7 +202,17 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   }
 
   // Tier 1.5: residential proxy retry.
-  const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
+  //
+  // Skipped for hosts on the proxy bypass list. The residential vendor answers CONNECT
+  // for .gov/.mil with 403, so this tier cannot reach them however many times it tries —
+  // and trying is not free: it spends ~20-30s per attempt and reports a failure against
+  // the exit, which walks the circuit-breaker through the whole pool and takes the
+  // proxy down for the unrelated sites that do need it. Those hosts are reachable
+  // directly, which the earlier direct tier already attempted.
+  const env = deps.env ?? process.env;
+  const proxy = shouldBypassProxy(url, env)
+    ? undefined
+    : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   if (proxy) {
     escalated = true;
     // Through `rung` like the others, so the retry is paced and a proxy timeout or
