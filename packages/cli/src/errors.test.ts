@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CliError, DEBUG_ERRORS_ENV, formatCliFailure } from "./errors.js";
+import { CliError, DEBUG_ERRORS_ENV, formatCliFailure, OperatorError } from "./errors.js";
 
 describe("formatCliFailure", () => {
   it.each([
@@ -62,5 +62,32 @@ describe("formatCliFailure", () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
     expect(() => formatCliFailure(circular, { [DEBUG_ERRORS_ENV]: "1" })).not.toThrow();
+  });
+});
+
+describe("formatCliFailure — operator-facing messages", () => {
+  it("renders an OperatorError verbatim: messages WE author are safe to show", () => {
+    // The redaction above exists so an arbitrary throw cannot print a payload.
+    // Applied to our own usage text it turned every CLI failure into
+    // "command failed", which is why `hypercrawl --help` looked like a crash.
+    expect(formatCliFailure(new OperatorError("unknown option '--bogus'"), {})).toBe(
+      "hypercrawl: unknown option '--bogus'",
+    );
+  });
+
+
+  it("HYPERCRAWL_DEBUG_ERRORS=1 prints the underlying error, as documented", () => {
+    const out = formatCliFailure(new TypeError("boom in the widget"), {
+      HYPERCRAWL_DEBUG_ERRORS: "1",
+    });
+    expect(out).toContain("TypeError");
+    expect(out).toContain("boom in the widget");
+  });
+
+
+  it("an OperatorError cannot smuggle a payload through a forged name", () => {
+    const e = new OperatorError("safe text");
+    e.name = "TokenError: sk-live-sensitive";
+    expect(formatCliFailure(e, {})).toBe("hypercrawl: safe text");
   });
 });
