@@ -3,7 +3,9 @@ import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import type { NebosCredentialStore } from "@hypercrawl/registry";
 const list=vi.fn(async()=>[]);
-const store={list, create:vi.fn(), revoke:vi.fn(async()=>false)} as unknown as NebosCredentialStore;
+const create=vi.fn(async()=>({ duplicate:false, id:"11111111-1111-4111-a111-111111111111", key:"hc_" + "a".repeat(48), name:"Agent", createdAt:new Date(), expiresAt:null }));
+const makePermanent=vi.fn(async()=>true);
+const store={list, create, revoke:vi.fn(async()=>false), makePermanent} as unknown as NebosCredentialStore;
 const server=createServer(createNebosCredentialHandler(store));
 let base:string;
 beforeAll(async()=>{ await new Promise<void>(r=>server.listen(0,"127.0.0.1",r)); const address=server.address(); if (!address || typeof address === "string") throw new Error(); base=`http://127.0.0.1:${address.port}`; });
@@ -26,6 +28,21 @@ describe("NEBOS broker HTTP gate",()=>{
    expect(list).toHaveBeenCalledWith({tenantId:"tenant",actorId:"actor"});
    expect((await request("/list","Bearer broker-test",{tenantId:"tenant",actorId:"nebos:spoof"})).status).toBe(400);
    expect((await request("/revoke","Bearer broker-test",{tenantId:"tenant",actorId:"actor",id:"bad"})).status).toBe(400);
+ });
+ it("forwards the permanent choice and validates it before issuing a key",async()=>{
+   vi.stubEnv("HYPERCRAWL_PROVISIONING_TOKEN","broker-test");
+   const body={tenantId:"tenant",actorId:"actor",name:"Agent",requestId:"11111111-1111-4111-a111-111111111111",neverExpires:true};
+   expect((await request("","Bearer broker-test",body)).status).toBe(201);
+   expect(create).toHaveBeenCalledWith({tenantId:"tenant",actorId:"actor"},"Agent",body.requestId,true);
+   expect((await request("","Bearer broker-test",{...body,neverExpires:"true"})).status).toBe(400);
+   expect(create).toHaveBeenCalledTimes(1);
+ });
+ it("makes only an owner-selected credential permanent",async()=>{
+   vi.stubEnv("HYPERCRAWL_PROVISIONING_TOKEN","broker-test");
+   const id="11111111-1111-4111-a111-111111111111";
+   expect((await request("/make-permanent","Bearer broker-test",{tenantId:"tenant",actorId:"actor",id})).status).toBe(200);
+   expect(makePermanent).toHaveBeenCalledWith({tenantId:"tenant",actorId:"actor"},id);
+   expect((await request("/make-permanent","Bearer broker-test",{tenantId:"tenant",actorId:"actor",id:"bad"})).status).toBe(400);
  });
 });
 
