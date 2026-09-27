@@ -71,6 +71,26 @@ describe.skipIf(!RUN)("NEBOS credential broker", () => {
     expect(await resolver.resolveTenant(created.key, new Date(renewedExpiry!.getTime() + 1))).toBeNull();
     expect((await store.list({ tenantId: "renewal-space", actorId: "renewal-actor" }))[0]?.expiresAt?.getTime()).toBe(renewedExpiry?.getTime());
   });
+  it("creates permanent keys and converts only active unexpired keys owned by the caller", async () => {
+    const scopedOwner = { tenantId: "permanent-space", actorId: "owner" };
+    const permanent = await store.create(scopedOwner, "Permanent", randomUUID(), true);
+    if (permanent.duplicate) throw new Error("Unexpected duplicate");
+    expect(permanent.expiresAt).toBeNull();
+    expect(await store.makePermanent(scopedOwner, permanent.id)).toBe(false);
+    const expiring = await store.create(scopedOwner, "Expiring", randomUUID());
+    if (expiring.duplicate) throw new Error("Unexpected duplicate");
+    expect(await store.makePermanent({ ...scopedOwner, actorId: "other" }, expiring.id)).toBe(false);
+    expect(await store.makePermanent(scopedOwner, expiring.id)).toBe(true);
+    expect((await store.list(scopedOwner)).find(key => key.id === expiring.id)?.expiresAt).toBeNull();
+    const revoked = await store.create(scopedOwner, "Revoked", randomUUID());
+    if (revoked.duplicate) throw new Error("Unexpected duplicate");
+    await store.revoke(scopedOwner, revoked.id);
+    expect(await store.makePermanent(scopedOwner, revoked.id)).toBe(false);
+    const expired = await store.create(scopedOwner, "Expired", randomUUID());
+    if (expired.duplicate) throw new Error("Unexpected duplicate");
+    await env.admin.query("UPDATE hypercrawl.api_keys SET expires_at = now() - interval '1 day' WHERE id = $1", [expired.id]);
+    expect(await store.makePermanent(scopedOwner, expired.id)).toBe(false);
+  });
 });
 describe("NEBOS live authorization", () => {
   it("fails closed on missing config, network error, non-200, and redirects", async () => {

@@ -34,7 +34,8 @@ export function createNebosCredentialHandler(store = new NebosCredentialStore())
       brokerOwner(owner);
       switch (req.url) {
         case "/internal/mcp-credentials": {
-          const result = await store.create(owner, input.name, input.requestId);
+          if (input.neverExpires !== undefined && typeof input.neverExpires !== "boolean") return reply(400, { error: "invalid_input" });
+          const result = await store.create(owner, input.name, input.requestId, input.neverExpires ?? false);
           if (result.duplicate) return reply(409, { error: "credential_already_created", id: result.id });
           const { duplicate: _, ...credential } = result;
           return reply(201, credential);
@@ -43,6 +44,9 @@ export function createNebosCredentialHandler(store = new NebosCredentialStore())
         case "/internal/mcp-credentials/revoke":
           if (typeof input.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.id)) return reply(400, { error: "invalid_id" });
           return await store.revoke(owner, input.id) ? reply(200, { revoked: true }) : reply(404, { error: "not_found" });
+        case "/internal/mcp-credentials/make-permanent":
+          if (typeof input.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.id)) return reply(400, { error: "invalid_id" });
+          return await store.makePermanent(owner, input.id) ? reply(200, { permanent: true }) : reply(404, { error: "not_found" });
         case "/internal/mcp-credentials/revoke-all": return reply(200, { revoked: await store.revoke(owner) });
         default: return reply(404, { error: "not_found" });
       }
