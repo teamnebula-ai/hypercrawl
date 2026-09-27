@@ -152,7 +152,23 @@ export async function waitForChallengeResolved(
   page: ChallengePage,
   opts: ChallengeOptions = {},
 ): Promise<ChallengeResult> {
-  let html = await page.content();
+  // A challenge can redirect immediately after DOMContentLoaded. Playwright's
+  // content() rejects during that brief navigation; wait for the new document
+  // rather than treating a normal redirect as a failed browser open.
+  const readContent = async (): Promise<string> => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        return await page.content();
+      } catch (err) {
+        if (!/page is navigating and changing the content/i.test((err as Error).message) || attempt === 49) {
+          throw err;
+        }
+        await page.waitForTimeout(100);
+      }
+    }
+    throw new Error("page content remained unavailable after navigation");
+  };
+  let html = await readContent();
   if (opts.enabled === false) return { solved: !looksBlocked(html), html };
   if (!looksBlocked(html)) return { solved: true, html };
 
@@ -162,7 +178,7 @@ export async function waitForChallengeResolved(
   const start = now();
   while (now() - start < timeoutMs) {
     await page.waitForTimeout(intervalMs);
-    html = await page.content();
+    html = await readContent();
     if (!looksBlocked(html)) return { solved: true, html };
   }
   return { solved: false, html };

@@ -646,6 +646,8 @@ browser context before the first navigation. The lookup uses the request tenant 
 the same DB-first, Secret Manager fallback as rendered fetches. Pass the destination
 URL to `browser_open` to seed it; opening a blank browser does not select a saved
 session. Browser session IDs are scoped to their tenant, including list and close.
+During a login or challenge redirect, the browser waits briefly for the new
+document before reading page content, so that redirect does not fail the open.
 Saved cookies can establish a login, but a site may still block the new browser or
 network exit. Check the page returned by `hypercrawl_browser_read_page` before
 treating the session as authenticated.
