@@ -1525,13 +1525,19 @@ provisioning and the development auth bypass enabled together. Keep the
 HyperCrawl Cloud Run service behind IAM. NEBOS forwards personal MCP requests
 through `/api/hypercrawl/mcp` using its service identity for Cloud Run invocation.
 
-Create accepts `{tenantId, actorId, name, requestId}`. A UUID v4 request ID makes
+Create accepts `{tenantId, actorId, name, requestId, neverExpires?}`. The optional
+boolean keeps the 30-day default when omitted and stores no expiry when true.
+A UUID v4 request ID makes
 retries idempotent: repeated requests return HTTP 409 and the record ID, never the
 raw key again. List, revoke, and revoke-all use POST to the corresponding subpaths;
 list and revoke require the same owner pair, and revoke also takes `id`.
+`POST /internal/mcp-credentials/make-permanent` takes the owner pair and `id`; it
+clears expiry only for that owner's active, unexpired key. Expired or revoked keys
+must be replaced.
 Keys start with a 30-day expiry. A successful MCP or REST request renews a
 personal key for another 30 days when fewer than 14 days remain. A key left idle
-for 30 days expires; the broker does not revive expired or revoked keys. Long-lived
+for 30 days expires; the broker does not revive expired or revoked keys. Permanent
+keys stay valid until revoked, subject to the same live membership check. Long-lived
 agents should make a harmless authenticated status call at least weekly and check
 the expiry shown in NEBOS Settings. Renewal still checks the original user's live
 workspace membership. Keys carry only the `mcp` permission and belong to reserved
