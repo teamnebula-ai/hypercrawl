@@ -1653,3 +1653,13 @@ This part carries the following files from the original change. Later parts depe
 - "packages/mcp-server/src/index.ts"
 - "packages/mcp-server/src/site-tools.test.ts"
 - "packages/mcp-server/src/site-tools.ts"
+
+### PR #149, review part 3
+
+This part carries the following files from the original change. Later parts depend on this cumulative tree through their base references.
+
+- "packages/core/src/robots-delay.test.ts"
+- "packages/core/src/robots-delay.ts"
+- "packages/core/src/throttle.test.ts"
+- "packages/core/src/throttle.ts"
+- "packages/core/src/index.ts"
