@@ -5,6 +5,7 @@ import {
   resolveProxyUrl,
   reportEnvProxyResult,
   __resetEnvProxyPool,
+  DEFAULT_PROXY_BYPASS,
 } from "./proxy.js";
 
 describe("parseProxyUrl", () => {
@@ -13,16 +14,27 @@ describe("parseProxyUrl", () => {
       server: "http://gw.proxy.io:8080",
       username: "bob",
       password: "s3cret",
+      // Every parsed proxy now carries the direct-route list (.gov/.mil) — the vendor
+      // answers CONNECT for those hosts with 403, so they must not be proxied.
+      bypass: DEFAULT_PROXY_BYPASS,
     });
   });
 
   it("handles an auth-less socks5 proxy", () => {
-    expect(parseProxyUrl("socks5://10.0.0.1:1080")).toEqual({ server: "socks5://10.0.0.1:1080" });
+    expect(parseProxyUrl("socks5://10.0.0.1:1080")).toEqual({
+      server: "socks5://10.0.0.1:1080",
+      bypass: DEFAULT_PROXY_BYPASS,
+    });
   });
 
   it("URL-decodes credentials (residential creds often contain reserved chars)", () => {
     const p = parseProxyUrl("http://user%40acme:p%3Ass@host:3128");
-    expect(p).toEqual({ server: "http://host:3128", username: "user@acme", password: "p:ss" });
+    expect(p).toEqual({
+      server: "http://host:3128",
+      username: "user@acme",
+      password: "p:ss",
+      bypass: DEFAULT_PROXY_BYPASS,
+    });
   });
 
   it("returns undefined for empty/invalid input", () => {

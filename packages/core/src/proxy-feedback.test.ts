@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Browser } from "playwright";
 import { fetchRenderedHtml } from "./browser.js";
-import { __resetEnvProxyPool } from "./proxy.js";
+import { __resetEnvProxyPool, DEFAULT_PROXY_BYPASS } from "./proxy.js";
 
 // A fake Browser whose every fetch returns `html`. newContext records the proxy it was
 // seeded with (per call) so we can assert how the rotation pool evolves across fetches.
@@ -45,9 +45,9 @@ describe("withContextPage proxy feedback loop", () => {
       await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
     }
     expect(proxies.slice(0, 3)).toEqual([
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
     ]);
 
     // Exhaustion must stop before a browser context can expose the host IP.
@@ -64,11 +64,11 @@ describe("withContextPage proxy feedback loop", () => {
     }
     // Success never trips the breaker — the proxy is seeded on every fetch.
     expect(proxies).toEqual([
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
     ]);
   });
 
