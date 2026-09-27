@@ -202,6 +202,11 @@ function pathOfApi(url: string): string {
 export interface ServerDeps {
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   /**
+   * The server's per-host throttle. `fetchHtml` and `fetchPage` already wait on it for
+   * every request they send, so callers must not wait on it again.
+   */
+  crawlThrottle?: { wait: (url: string) => Promise<void> };
+  /**
    * Process-owned browser sessions. HTTP transport injects one shared store so
    * its request-scoped MCP servers can drive the same live pages.
    */

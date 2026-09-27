@@ -869,6 +869,61 @@ auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
 
+### Politeness covers every request the fetch pipeline sends
+
+HyperCrawl paces requests per host. The server builds one `HostThrottle`, and every
+request its fetch pipeline sends waits on it: the direct fetch and each escalation
+rung (specialist, captcha, residential, unblocker). That covers every tool that
+fetches through `deps.fetchHtml` or `deps.fetchPage`: the site crawl with its
+robots.txt and sitemap requests, single-page crawl and extract, analyze, the page
+fetches inside acquire, search with an HTML engine, and the REST routes. The browser
+session tools and the agent drive a page directly and do not wait. The site tools do
+not wait again before calling in, so each request takes one slot.
+The escalation ladder matters most: it only runs past the direct fetch because a
+host just signalled it is unhappy.
+
+**Each host is spaced by the longer of two delays.** One is HyperCrawl's own delay.
+The other is the site's robots.txt `Crawl-delay` for the `hypercrawl` user agent, or
+for `*` when no group names `hypercrawl`. `RobotsDelayCache`
+(`packages/core/src/robots-delay.ts`) fetches `/robots.txt` with a plain HTTP GET once
+per origin and reuses the answer for an hour. The GET uses the same exit as a page
+fetch (`HYPERCRAWL_PROXY` or the next pool member) and goes direct only when no proxy
+is configured. A missing, unreachable, non-2xx, or
+malformed robots.txt means no site delay. A `Crawl-delay` above 60 seconds is paced
+at 60 seconds, and the server logs that the cap applied. The specialist rung runs,
+and takes a slot, only for a domain a platform provider handles.
+
+**The server paces by default.** `buildServerDeps` passes
+`DEFAULT_CRAWL_DELAY_MS` (250ms), so a deployment that sets nothing is still
+polite. `HYPERCRAWL_CRAWL_DELAY_MS=0` turns off HyperCrawl's own delay. The site's
+`Crawl-delay` still applies.
+
+The **library** is unchanged: `crawlThrottleFromEnv` defaults to no delay and no
+site lookup, so constructing one by hand never injects surprise latency and the
+async executor is unaffected.
+
+`HYPERCRAWL_CRAWL_JITTER_MS` defaults to a **quarter** of HyperCrawl's delay, so
+spacing lands in `[delay, 1.25*delay)`: 2000 averages 2250. Set it to `0` for exact
+spacing.
+
+Two smaller guarantees:
+
+- The per-host map evicts entries whose slot has passed, swept at most once per
+  interval. It previously held every distinct host for the life of the process,
+  which leaks in a long-lived server.
+- A rung that throws is reported through `onRungError` rather than swallowed. A
+  wrong solver key otherwise makes every blocked page try, fail, and fall through
+  with nothing to say the rung is dead. The residential retry follows the same
+  rule: a proxy timeout or auth failure is paced like any other rung and reported
+  before the ladder moves on to the unblocker. When no tier returns HTML, the
+  ladder still throws the most recent transport error.
+
+### Crawler policy
+
+[`docs/crawler-policy.md`](docs/crawler-policy.md) states what HyperCrawl does about
+pacing, robots.txt, CAPTCHA solving, and fingerprint rotation, and lists the open
+questions. It describes the code as it runs, including where robots.txt is not
+honored.
 ### Only macOS and no-keyring Linux are supported, and that is enforced
 
 Chromium's cookie encryption differs per platform, and getting it wrong fails
@@ -1252,23 +1307,21 @@ first-party evidence checks; an HTTP 200 alone is not proof of enterprise scale.
 
 ## Crawl politeness
 
-A site crawl (`hypercrawl_crawl_site`, `hypercrawl_map`) used to pace itself only by a
-concurrency cap and a page budget — no delay between requests to the same host. A per-host
-throttle now spaces same-host requests, so a crawl never hammers one target regardless of wave
-concurrency: concurrent wave members for a host queue into separate time slots, and jitter keeps
-the cadence from looking mechanical.
-
-Politeness is **opt-in** — the crawl library never injects per-request latency by default (that
-would slow every caller, including the async run executor). Turn it on in the deployment:
+A per-host throttle spaces same-host requests, so a crawl never hammers one target
+regardless of wave concurrency: concurrent requests for a host queue into separate
+time slots, and jitter keeps the cadence from looking mechanical. Each host is spaced
+by the longer of HyperCrawl's delay and the site's robots.txt `Crawl-delay`, capped at
+60 seconds.
 
 ```bash
-HYPERCRAWL_CRAWL_DELAY_MS=250    # min ms between requests to a host (0/unset = off)
-HYPERCRAWL_CRAWL_JITTER_MS=250   # extra random spacing; defaults to the delay (so 250–500ms)
+HYPERCRAWL_CRAWL_DELAY_MS=250    # HyperCrawl's min ms between requests to a host (server default 250; 0 = off)
+HYPERCRAWL_CRAWL_JITTER_MS=63    # extra random spacing; defaults to a quarter of the delay
 ```
 
-The primitive is `HostThrottle` in `packages/core/src/throttle.ts` (per-host, concurrency-safe,
-injectable clock). Honoring a robots `Crawl-delay` directive is a follow-up — `parseRobots` still
-ignores that field.
+The primitives are `HostThrottle` in `packages/core/src/throttle.ts` (per-host,
+concurrency-safe, injectable clock) and `RobotsDelayCache` in
+`packages/core/src/robots-delay.ts`. See "Politeness covers every request the fetch
+pipeline sends" and [`docs/crawler-policy.md`](docs/crawler-policy.md).
 
 ## Job boards: per-ATS adapters
 
@@ -1578,3 +1631,35 @@ records one machine's pid and working directory.
 Narrow the rule to the plugin's three paths if the tree is ever populated with
 something worth sharing. `.claude/settings.local.json` stays ignored regardless,
 since it carries hooks that execute local paths.
+
+### PR #149, review part 1
+
+This part carries the following files from the original change. Later parts depend on this cumulative tree through their base references.
+
+- "README.md"
+- ".env.example"
+- "docs/crawler-policy.md"
+- "packages/core/src/escalate.test.ts"
+- "packages/core/src/escalate.ts"
+
+### PR #149, review part 2
+
+This part carries the following files from the original change. Later parts depend on this cumulative tree through their base references.
+
+- "packages/core/src/robots.test.ts"
+- "packages/core/src/robots.ts"
+- "packages/mcp-server/src/deps.test.ts"
+- "packages/mcp-server/src/deps.ts"
+- "packages/mcp-server/src/index.ts"
+- "packages/mcp-server/src/site-tools.test.ts"
+- "packages/mcp-server/src/site-tools.ts"
+
+### PR #149, review part 3
+
+This part carries the following files from the original change. Later parts depend on this cumulative tree through their base references.
+
+- "packages/core/src/robots-delay.test.ts"
+- "packages/core/src/robots-delay.ts"
+- "packages/core/src/throttle.test.ts"
+- "packages/core/src/throttle.ts"
+- "packages/core/src/index.ts"
