@@ -387,18 +387,12 @@ async function main(): Promise<void> {
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
-      const fetchHtml = async (
-        u: string,
-        // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
-        // backend/headless selectors) so the GCP serve path threads per-job backend +
-        // headful straight into fetchRenderedHtml instead of silently dropping them.
-        fopts?: FetchOptions,
-      ): Promise<string> => {
+      const resolveStorageState = async (u: string) => {
         let domain: string;
         try {
           domain = new URL(u).hostname;
         } catch {
-          return fetchRenderedHtml(u, fopts);
+          return undefined;
         }
         // Unified authed-session resolution: DB-first (the encrypted per-tenant store
         // that hypercrawl_auth_save writes), then the legacy GCP Secret Manager source,
@@ -415,6 +409,15 @@ async function main(): Promise<void> {
           hasDb: Boolean(process.env.DATABASE_URL),
           gcpProject,
         });
+        return storageState;
+      };
+      const fetchHtml = async (
+        u: string,
+        // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
+        // backend/headless selectors) into the rendered fetch.
+        fopts?: FetchOptions,
+      ): Promise<string> => {
+        const storageState = await resolveStorageState(u);
         return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
       // Shared base wiring (registry + generate gated on the key) comes from
@@ -423,6 +426,7 @@ async function main(): Promise<void> {
       const serveDeps = buildServerDeps(process.env, {
         version: VERSION,
         renderHtml: fetchHtml,
+        resolveStorageState,
         getCookies: async (domain: string): Promise<Cookie[]> => {
           const raw = await bridge.callExtension({ type: "cookies.pull", domain });
           return CookieSchema.array().parse(raw);
