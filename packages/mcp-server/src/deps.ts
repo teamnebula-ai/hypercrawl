@@ -14,10 +14,6 @@ import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   crawlThrottleFromEnv,
-  DEFAULT_CRAWL_DELAY_MS,
-  RobotsDelayCache,
-  robotsTextFetchFromEnv,
-  type RobotsTextFetch,
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
@@ -43,8 +39,6 @@ export interface BuildServerDepsOptions {
   fetchHtml?: ServerDeps["fetchHtml"];
   /** Session-aware browser fetch used inside the normal recovery pipeline. */
   renderHtml?: typeof fetchRenderedHtml;
-  /** Override how robots.txt is fetched for Crawl-delay (tests). Defaults to a plain HTTP GET. */
-  robotsFetch?: RobotsTextFetch;
   /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
   registry?: Registry;
   /**
@@ -125,20 +119,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // injected fetch below. Callers such as the site crawl do not wait again. The rungs
   // must share per-host state, or four rungs each "wait" against an empty map and none
   // of them actually waits.
-  // Polite by default. Shipping this off unless a deployment remembers an env var
-  // would leave the crawler able to hammer one host. HYPERCRAWL_CRAWL_DELAY_MS=0
-  // turns HyperCrawl's own delay off.
-  // Each host is spaced by the longer of that delay and the site's robots.txt
-  // Crawl-delay, looked up once per origin per hour and capped at 60 seconds.
-  const robotsDelays = new RobotsDelayCache({
-    fetchText: opts.robotsFetch ?? robotsTextFetchFromEnv(env),
-  });
-  const escalationThrottle = crawlThrottleFromEnv(
-    env,
-    undefined,
-    DEFAULT_CRAWL_DELAY_MS,
-    (u) => robotsDelays.delayMs(u),
-  );
+  const escalationThrottle = crawlThrottleFromEnv(env);
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),

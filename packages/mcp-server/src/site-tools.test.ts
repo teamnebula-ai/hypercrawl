@@ -164,10 +164,9 @@ describe("site tools", () => {
     // The server's fetch pipeline paces every request; the site tools do not wait
     // again. A second wait per fetch would halve the crawl rate for nothing.
     const deps = buildServerDeps(
-      {},
+      { HYPERCRAWL_CRAWL_DELAY_MS: "100", HYPERCRAWL_CRAWL_JITTER_MS: "0" },
       {
         version: "t",
-        robotsFetch: async () => null,
         fetchHtml: async (url) => {
           events.push(`fetch:${url}`);
           return docs[url] ?? "";
