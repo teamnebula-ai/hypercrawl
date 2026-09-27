@@ -211,6 +211,8 @@ export interface ServerDeps {
    * its request-scoped MCP servers can drive the same live pages.
    */
   browserSessions?: BrowserSessionStore;
+  /** Load a caller-scoped session before browser_open navigates to its URL. */
+  resolveStorageState?: (url: string) => Promise<import("@hypercrawl/core").StorageState | undefined>;
   /**
    * Path-B capture seams: HyperCrawl's own hardened browser through a
    * residential proxy. Built by the dep builders and previously kept local to
@@ -839,7 +841,7 @@ export function createServer(deps: ServerDeps): McpServer {
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
-  registerBrowserTools(server, browserSessions);
+  registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId);
 
   const AUTH_UNWIRED =
     "auth is not wired on this server. The session store lives in the CLI, so this tool " +
