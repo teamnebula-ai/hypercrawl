@@ -754,6 +754,17 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(out.retryable).toBe(true);
   });
 
+  it.each([
+    ["challenge", "<html><body>Please complete the captcha to continue</body></html>", "CHALLENGE", true],
+    ["empty body", "<html><body></body></html>", "EMPTY", false],
+  ])("hypercrawl_map classifies an HTTP-200 %s", async (_name, html, code, retryable) => {
+    const client = await connectWithFetch(async () => html);
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://blocked.test/" } }));
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe(code);
+    expect(out.retryable).toBe(retryable);
+  });
+
   it("hypercrawl_map returns a TIMEOUT envelope on a fetch timeout", async () => {
     const client = await connectWithFetch(async () => { throw new Error("Timeout 30000ms exceeded"); });
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://slow.test/" } }));
@@ -791,6 +802,16 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(out.pages[0].ok).toBe(false);
     expect(out.pages[0].code).toBe("TIMEOUT");
     expect(out.pages[0].retryable).toBe(true);
+  });
+
+  it.each([
+    ["challenge", "<html><body>Please complete the captcha to continue</body></html>", "CHALLENGE", true],
+    ["empty body", "<html><body></body></html>", "EMPTY", false],
+  ])("hypercrawl_crawl_site classifies an HTTP-200 %s per page", async (_name, html, code, retryable) => {
+    const client = await connectWithFetch(async () => html);
+    const out = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://blocked.test/", maxPages: 1 } }));
+    expect(out.pages[0]).toMatchObject({ url: "https://blocked.test/", ok: false, code, retryable });
+    expect(out.pages[0].markdown).toBeUndefined();
   });
 
   it("hypercrawl_crawl_site returns pages for accessible URLs (AC 3)", async () => {
