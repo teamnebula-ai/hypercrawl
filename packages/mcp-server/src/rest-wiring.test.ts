@@ -649,7 +649,12 @@ describe("the data paths report their real outcomes to health", () => {
     expect(report.ok).toBe(false);
   });
 
-  it("records a failed crawl and still rethrows for the caller", async () => {
+  it("records a failed crawl and returns the structured envelope (TMN-1813)", async () => {
+    // Before TMN-1813 this rethrew, so callers saw a 500 with a stringy body
+    // and could not tell a timeout apart from a challenge or a DNS failure.
+    // Now the handler classifies the failure into docs/error-codes.md codes
+    // and returns {url, blocked, code, retryable, error} on a 200 — the health
+    // surface still records the failure so /v1/health shows it as `down`.
     const deps = {
       fetchHtml: async () => {
         throw new Error("page.goto: Timeout 30000ms exceeded.");
@@ -658,7 +663,11 @@ describe("the data paths report their real outcomes to health", () => {
       tenantId: "local",
       version: "test",
     } as ServerDeps;
-    await expect(buildRestFacadeDeps(deps, {}).crawl("https://x.test/", {})).rejects.toThrow(/Timeout/);
+    const out = await buildRestFacadeDeps(deps, {}).crawl("https://x.test/", {}) as { blocked?: boolean; code?: string; retryable?: boolean; error?: string };
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe("TIMEOUT");
+    expect(out.retryable).toBe(true);
+    expect(out.error).toMatch(/Timeout/);
     const report = await reporter()();
     expect(report.checks.crawl!.status).toBe("down");
     expect(report.checks.crawl!.detail).toContain("Timeout");
