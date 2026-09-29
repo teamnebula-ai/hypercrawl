@@ -417,7 +417,12 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       // traverse turns the audit's actual failure mode into the envelope.
       try {
         const robots = await buildRobots(deps, a);
-        const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
+        const htmlByUrl = new Map<string, string>();
+        const tdeps: TraverseDeps = {
+          ...traverseDeps(deps, a, robots),
+          onVisit: (url, html) => htmlByUrl.set(url, html),
+        };
+        const r = await traverse(a.url, tdeps, traverseOpts(a));
         // `urls` is the admitted frontier (not fetched-successfully URLs), so an
         // all-fail run still lists the seed there. `visited.some(v => v.ok)` is
         // the honest "did anything come back" signal.
@@ -426,6 +431,16 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         if (!anyOk && seedVisit && !seedVisit.ok) {
           const envelope = classifyCrawlError(new Error(seedVisit.error ?? "seed URL fetch failed"));
           return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+        }
+        if (seedVisit?.ok) {
+          const envelope = classifyCrawlBody(htmlByUrl.get(a.url) ?? "");
+          // A challenge at the requested URL is always a failed map. An empty
+          // seed can still be a useful sitemap-only site when traversal found
+          // usable content at another admitted URL.
+          const hasUsableBody = [...htmlByUrl.values()].some((html) => !classifyCrawlBody(html));
+          if (envelope && (envelope.code !== "EMPTY" || !hasUsableBody)) {
+            return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+          }
         }
         await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
         return {
@@ -496,13 +511,16 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
             const env = classifyCrawlError(new Error(v.error ?? "fetch failed"));
             return { url: v.url, ok: false, error: v.error, code: env.code, retryable: env.retryable };
           }
-          const markdown = htmlToMarkdown(htmlByUrl.get(v.url) ?? "");
+          const html = htmlByUrl.get(v.url) ?? "";
+          const env = classifyCrawlBody(html);
+          if (env) return { url: v.url, ok: false, ...env };
+          const markdown = htmlToMarkdown(html);
           const hash = contentHash(markdown);
           const change = classifyChange(v.url, hash, baseline);
           return { url: v.url, markdown, ok: true, contentHash: hash, ...(change ? { change } : {}) };
         },
       );
-      const seen = r.visited.filter((v) => v.ok).map((v) => v.url);
+      const seen = pages.filter((p) => p.ok).map((p) => p.url);
       if (tracking) {
         const thisHashes = Object.fromEntries(
           pages.filter((p) => p.ok && p.contentHash).map((p) => [p.url, p.contentHash!]),

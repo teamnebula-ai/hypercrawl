@@ -1365,6 +1365,9 @@ for anonymous company research. The crawler fetches raw HTML, robots.txt, and si
 before using the existing browser/proxy recovery path. Empty application shells and
 challenge pages do not count as usable content. The default remains `browser`, so
 authenticated workflows keep their existing behavior.
+For map and crawl-site results, an HTTP 200 challenge or empty page returns a structured
+`CHALLENGE` or `EMPTY` failure. A map may still succeed when an empty seed leads to usable
+sitemap pages; failed crawl pages do not enter change tracking.
 
 The crawler normalizes `text/markdown` responses to HTML so company facts and
 discovery links survive the existing extraction pipeline.
