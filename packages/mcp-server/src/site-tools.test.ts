@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { registerSiteTools } from "./site-tools.js";
+import { registerSiteTools, classifyCrawlBody, classifyCrawlError } from "./site-tools.js";
 import { buildServerDeps } from "./deps.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 
@@ -730,6 +730,10 @@ describe("site tools", () => {
 // Each case here matches one row of docs/error-codes.md — a callable regression
 // that would have caught the 2026-09-29 audit's silent failures.
 describe("crawl envelope (TMN-1813)", () => {
+  it("does not classify pages that discuss Cloudflare or CAPTCHA as challenges", () => {
+    expect(classifyCrawlBody("<h1>Cloudflare setup</h1><p>We use a CAPTCHA on our login form.</p>")).toBeUndefined();
+    expect(classifyCrawlError(new Error("browser process exited")).code).toBe("UNKNOWN");
+  });
   async function connectWithFetch(fetchHtml: (url: string) => Promise<string>) {
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, { fetchHtml, registry: { recordRequest: async () => undefined }, tenantId: "t" });

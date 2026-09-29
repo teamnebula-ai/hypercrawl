@@ -131,7 +131,7 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; head
  *  ({blocked, attempts, error}). Adds `code` and `retryable` so a caller can filter
  *  without grepping the human message. Exported so rest-wiring uses the same table. */
 export interface CrawlEnvelope {
-  code: "CHALLENGE" | "TIMEOUT" | "BLOCKED_403" | "BLOCKED_429" | "UNREACHABLE" | "EMPTY";
+  code: "CHALLENGE" | "TIMEOUT" | "BLOCKED_403" | "BLOCKED_429" | "UNREACHABLE" | "EMPTY" | "UNKNOWN";
   retryable: boolean;
   error: string;
 }
@@ -139,9 +139,8 @@ export interface CrawlEnvelope {
 /** Classify a fetch failure into one of the crawl envelope codes.
  *  Runs on `deps.fetchHtml`'s thrown error string. Signals come from Playwright
  *  ("Timeout 30000ms exceeded"), node's undici (ENOTFOUND, ECONNREFUSED), or the
- *  raw HTTP status when the browser rung surfaces it. Anything we can't classify
- *  falls through to BLOCKED_403 as the least-surprising "cannot serve" code —
- *  callers still get a string, they just cannot filter on retryable. */
+ *  raw HTTP status when the browser rung surfaces it. Unknown failures retain
+ *  their own code so callers do not mistake them for an upstream refusal. */
 export function classifyCrawlError(err: unknown): CrawlEnvelope {
   const message = err instanceof Error ? err.message : String(err);
   if (/timeout|ETIMEDOUT/i.test(message)) {
@@ -161,7 +160,7 @@ export function classifyCrawlError(err: unknown): CrawlEnvelope {
   if (/blocked or empty|challenge|interstitial/i.test(message)) {
     return { code: "CHALLENGE", retryable: true, error: message };
   }
-  return { code: "BLOCKED_403", retryable: false, error: message };
+  return { code: "UNKNOWN", retryable: false, error: message };
 }
 
 /** Explicit interstitial/challenge markers. looksBlocked() also fires on
@@ -169,12 +168,10 @@ export function classifyCrawlError(err: unknown): CrawlEnvelope {
  *  with "the page is a CAPTCHA" — the distinction the audit could not make.
  *  These markers pick out challenges specifically so EMPTY stays distinct. */
 const CHALLENGE_MARKERS = [
-  "captcha",
-  "cloudflare",
   "cf-chl",
   "checking your browser",
-  "please verify",
-  "recaptcha",
+  "please complete the captcha",
+  "verify you are human",
   "distil_r_captcha",
   "anomaly detected",
   "unusual traffic",

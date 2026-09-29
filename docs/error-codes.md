@@ -37,13 +37,14 @@ envelope shape defined here extends that shape.
 | `UNREACHABLE`  | crawl               | true        | DNS failed, TCP refused, or the host has no route. Transient in some networks, terminal in others. |
 | `NO_PROVIDERS` | search only         | false       | Every configured provider was blocked, unreachable, or unavailable inside the budget. `attempts` names the ones walked. |
 | `EMPTY`        | crawl               | false       | The upstream answered 200 but the body had no usable content (empty page, no text, no evidence). Retrying will get the same nothing. |
+| `UNKNOWN`      | crawl               | false       | The fetch failed without a signal that identifies a known category. Inspect `error` before choosing a recovery path. |
 
 ## When each fires
 
-`CHALLENGE` covers Cloudflare interstitials, DuckDuckGo's anomaly page, Bing's
-"prove you're human" wall, and any HTML page that trips `looksBlocked()` /
-`serpLooksBlocked()`. The signal is the page shape, not the HTTP status — an
-interstitial is usually served with 200.
+`CHALLENGE` covers explicit interstitial markers, including Cloudflare's
+`cf-chl` marker, DuckDuckGo's anomaly page, and Bing's "prove you're human"
+wall. A page that merely discusses Cloudflare or CAPTCHA remains content.
+The signal is the page body, not the HTTP status; an interstitial often has 200.
 
 `TIMEOUT` fires when the fetch or the search budget expires. `retryable: true`
 because a second attempt on a healthier route often succeeds; the caller

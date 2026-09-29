@@ -85,7 +85,7 @@ keeps `ok` true, since the public engines still exist.
 endpoints now return a machine-readable `code` alongside the human `error`
 when they cannot serve a request, so a caller can filter without grepping the
 message. See `docs/error-codes.md` for the full table (CHALLENGE, TIMEOUT,
-BLOCKED_403, BLOCKED_429, UNREACHABLE, EMPTY, NO_PROVIDERS). The success shape
+BLOCKED_403, BLOCKED_429, UNREACHABLE, EMPTY, UNKNOWN, NO_PROVIDERS). The success shape
 (`{url, markdown}` etc.) is unchanged.
 
 **Verify a deploy with `/v1/health` and read `ok`, not the HTTP status alone.**
