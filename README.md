@@ -81,6 +81,13 @@ distinct: if you set no proxy, nothing about your proxy is broken.
 `down` clears `ok` and returns 503. A `down` `searxng` reports `degraded` and
 keeps `ok` true, since the public engines still exist.
 
+**Distinguishable failure modes on `/v1/crawl` and `/v1/acquire`.** Both
+endpoints now return a machine-readable `code` alongside the human `error`
+when they cannot serve a request, so a caller can filter without grepping the
+message. See `docs/error-codes.md` for the full table (CHALLENGE, TIMEOUT,
+BLOCKED_403, BLOCKED_429, UNREACHABLE, EMPTY, NO_PROVIDERS). The success shape
+(`{url, markdown}` etc.) is unchanged.
+
 **Verify a deploy with `/v1/health` and read `ok`, not the HTTP status alone.**
 The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
 

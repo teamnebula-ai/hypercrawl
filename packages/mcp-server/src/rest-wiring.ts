@@ -29,6 +29,7 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 
 export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
@@ -444,12 +445,26 @@ export function buildRestFacadeDeps(
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawl: async (url, { format }) => {
+      // TMN-1813: distinguishable failure modes. A raw throw here used to give
+      // the caller a 500 with a stringy body, so a challenge page and a DNS
+      // failure looked the same downstream and the audit could not tell them
+      // apart. Now the handler classifies the failure into one of the codes in
+      // docs/error-codes.md and returns a structured envelope alongside the
+      // usual 200. The success shape ({url, markdown} / {url, html}) is
+      // unchanged. Also runs classifyCrawlBody on a successful fetch so an
+      // interstitial served with 200 is not returned as if it were content.
       let html: string;
       try {
         html = await deps.fetchHtml(url);
       } catch (err) {
-        recordDataPathResult("crawl", false, err instanceof Error ? err.message : String(err));
-        throw err;
+        const envelope = classifyCrawlError(err);
+        recordDataPathResult("crawl", false, envelope.error);
+        return { url, blocked: true, ...envelope };
+      }
+      const bodyProblem = classifyCrawlBody(html);
+      if (bodyProblem) {
+        recordDataPathResult("crawl", false, bodyProblem.error);
+        return { url, blocked: true, ...bodyProblem };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
@@ -460,6 +475,12 @@ export function buildRestFacadeDeps(
       // `blocked` is acquire's own verdict that no rung satisfied the intent, so
       // it is the honest success/failure signal -- not whether the call threw.
       recordDataPathResult("acquire", !o.blocked, o.reason);
+      // TMN-1813 AC 4: add a machine-readable code alongside the existing
+      // string `reason`. `reason` stays for backward compat; code lets a caller
+      // filter without regexing a human message. When acquire has no better
+      // signal (its rungs each fail their own way), map the reason string
+      // through classifyCrawlError to reuse the shared table.
+      const envelope = o.blocked ? classifyCrawlError(o.reason ?? "blocked") : undefined;
       return {
         url,
         ...(o.data !== undefined ? { data: o.data } : {}),
@@ -468,6 +489,7 @@ export function buildRestFacadeDeps(
         costUsd: o.costUsd,
         blocked: o.blocked,
         ...(o.reason ? { reason: o.reason } : {}),
+        ...(envelope ? { code: envelope.code, retryable: envelope.retryable } : {}),
       };
     },
     instagramDiscover: async (referenceUrl, { searchTerms: _searchTerms, limit: _limit }) => {
