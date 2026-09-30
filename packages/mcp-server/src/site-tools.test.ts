@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { registerSiteTools } from "./site-tools.js";
+import { registerSiteTools, classifyCrawlBody, classifyCrawlError } from "./site-tools.js";
 import { buildServerDeps } from "./deps.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 
@@ -723,6 +723,104 @@ describe("site tools", () => {
       expect(fake.savedCalls[0]!.hashes["https://x.test/b"]).toBeUndefined();
       expect(fake.savedCalls[0]!.hashes["https://x.test/a"]).toMatch(/^[0-9a-f]{64}$/);
     });
+  });
+});
+
+// TMN-1813 AC 4/5: distinguishable failure envelopes on the MCP crawl surface.
+// Each case here matches one row of docs/error-codes.md — a callable regression
+// that would have caught the 2026-09-29 audit's silent failures.
+describe("crawl envelope (TMN-1813)", () => {
+  it("does not classify pages that discuss Cloudflare or CAPTCHA as challenges", () => {
+    expect(classifyCrawlBody("<h1>Cloudflare setup</h1><p>We use a CAPTCHA on our login form.</p>")).toBeUndefined();
+    expect(classifyCrawlError(new Error("browser process exited")).code).toBe("UNKNOWN");
+  });
+  async function connectWithFetch(fetchHtml: (url: string) => Promise<string>) {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, { fetchHtml, registry: { recordRequest: async () => undefined }, tenantId: "t" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    return client;
+  }
+
+  it("hypercrawl_map returns a CHALLENGE envelope when the seed URL serves an interstitial", async () => {
+    // A Playwright rung that survived the challenge would still return the
+    // challenge body. traverse throws when it cannot parse anything at all;
+    // classifyCrawlError maps that to CHALLENGE so a caller can retry.
+    const client = await connectWithFetch(async () => { throw new Error("challenge/interstitial detected"); });
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://ddg.test/" } }));
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe("CHALLENGE");
+    expect(out.retryable).toBe(true);
+  });
+
+  it.each([
+    ["challenge", "<html><body>Please complete the captcha to continue</body></html>", "CHALLENGE", true],
+    ["empty body", "<html><body></body></html>", "EMPTY", false],
+  ])("hypercrawl_map classifies an HTTP-200 %s", async (_name, html, code, retryable) => {
+    const client = await connectWithFetch(async () => html);
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://blocked.test/" } }));
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe(code);
+    expect(out.retryable).toBe(retryable);
+  });
+
+  it("hypercrawl_map returns a TIMEOUT envelope on a fetch timeout", async () => {
+    const client = await connectWithFetch(async () => { throw new Error("Timeout 30000ms exceeded"); });
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://slow.test/" } }));
+    expect(out.code).toBe("TIMEOUT");
+    expect(out.retryable).toBe(true);
+  });
+
+  it("hypercrawl_map returns UNREACHABLE on DNS failure", async () => {
+    const client = await connectWithFetch(async () => { throw new Error("getaddrinfo ENOTFOUND nowhere.test"); });
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://nowhere.test/" } }));
+    expect(out.code).toBe("UNREACHABLE");
+    expect(out.retryable).toBe(true);
+  });
+
+  it("hypercrawl_map returns BLOCKED_403 on a hard refusal", async () => {
+    const client = await connectWithFetch(async () => { throw new Error("Request failed with status code 403"); });
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://forbidden.test/" } }));
+    expect(out.code).toBe("BLOCKED_403");
+    expect(out.retryable).toBe(false);
+  });
+
+  it("hypercrawl_map returns BLOCKED_429 on rate limit", async () => {
+    const client = await connectWithFetch(async () => { throw new Error("HTTP 429 rate limited"); });
+    const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://ratelimited.test/" } }));
+    expect(out.code).toBe("BLOCKED_429");
+    expect(out.retryable).toBe(true);
+  });
+
+  it("hypercrawl_crawl_site tags per-page failures with a code (AC 4)", async () => {
+    // Kept as per-page pages[] shape for backward compat — the envelope goes
+    // on each failing entry so a caller can filter by code without a top-level
+    // shape change.
+    const client = await connectWithFetch(async () => { throw new Error("Timeout 30000ms exceeded"); });
+    const out = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://slow.test/", maxPages: 1 } }));
+    expect(out.pages[0].ok).toBe(false);
+    expect(out.pages[0].code).toBe("TIMEOUT");
+    expect(out.pages[0].retryable).toBe(true);
+  });
+
+  it.each([
+    ["challenge", "<html><body>Please complete the captcha to continue</body></html>", "CHALLENGE", true],
+    ["empty body", "<html><body></body></html>", "EMPTY", false],
+  ])("hypercrawl_crawl_site classifies an HTTP-200 %s per page", async (_name, html, code, retryable) => {
+    const client = await connectWithFetch(async () => html);
+    const out = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://blocked.test/", maxPages: 1 } }));
+    expect(out.pages[0]).toMatchObject({ url: "https://blocked.test/", ok: false, code, retryable });
+    expect(out.pages[0].markdown).toBeUndefined();
+  });
+
+  it("hypercrawl_crawl_site returns pages for accessible URLs (AC 3)", async () => {
+    // AC 3: "Official-site crawling returns usable evidence URLs and content
+    // for accessible sites." A failing peer must not tank a healthy seed.
+    const client = await connectWithFetch(async (url) => url === "https://good.test/" ? "<h1>Signal</h1><p>hiring engineers</p>" : "");
+    const out = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://good.test/", maxPages: 1 } }));
+    expect(out.pages[0].ok).toBe(true);
+    expect(out.pages[0].markdown).toContain("Signal");
   });
 });
 
