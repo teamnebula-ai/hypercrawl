@@ -164,6 +164,8 @@ Environment=HYPERCRAWL_GCP_PROJECT=${HYPERCRAWL_GCP_PROJECT}
 # Bind loopback only — Caddy terminates TLS and proxies to us.
 Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
+# The production MCP exposes page evaluation to authenticated callers.
+Environment=HYPERCRAWL_EVALUATE=1
 # xvfb-run gives headful Chromium a virtual display on a headless VM.
 ExecStart=/usr/bin/xvfb-run -a /usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
 Restart=on-failure

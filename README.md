@@ -685,10 +685,11 @@ result. It exists because the fixed primitives cannot express everything: readin
 `read_page` does not serialise, or applying a formatting command to one block of a
 rich-text editor rather than the whole body.
 
-It is registered only when `HYPERCRAWL_EVALUATE=1`. Fail-closed is deliberate and the
-same call the upload root makes — script in an authenticated session reads anything the
-page can read and acts as the signed-in user, and a version bump should not arm that on
-deployments that never asked for it.
+It is registered only when `HYPERCRAWL_EVALUATE=1`. The production GCP service sets
+that flag with Shawn's authorization. Other installations remain opt-in: script
+in an authenticated session reads anything the page can read and acts as the
+signed-in user. See `deploy/gcp/README.md` for the existing-VM rollout and live
+verification steps.
 
 The capability itself is not new. `select` and `download` are both built on
 `page.evaluate`; what was missing was a way for a caller to reach it.
