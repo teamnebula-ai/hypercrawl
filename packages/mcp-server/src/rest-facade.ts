@@ -14,7 +14,10 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Cookie } from "@hypercrawl/bridge";
 import type { HealthReport } from "@hypercrawl/core";
+import { normalizeHost } from "@hypercrawl/registry";
+import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
 
 export interface RestFacadeDeps {
@@ -35,6 +38,19 @@ export interface RestFacadeDeps {
   }) => Promise<void>;
   /** Remove an account from the pool. Returns rows deleted (0 = not found). */
   deleteAccount?: (platform: string, label: string) => Promise<number>;
+  /**
+   * Per-domain authenticated sessions, written by the Collector extension's
+   * "Send to HyperCrawl" button. Crawls of that domain load them. Absent -> 503.
+   */
+  sessions?: {
+    save: (
+      domain: string,
+      cookies: Cookie[],
+    ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
+    list: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+    /** Rows deleted (0 = not found). */
+    remove: (domain: string) => Promise<number>;
+  };
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
@@ -95,6 +111,9 @@ const ROUTE_SCOPE: Record<string, string> = {
   // authenticate as anyone" -- useful to a caller, and not something a
   // crawl-only key should enumerate.
   "/v1/accounts": "accounts",
+  // Writing a session lets later crawls act as that login, so a crawl-only key
+  // must not be able to plant or read one.
+  "/v1/sessions": "sessions",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -255,6 +274,23 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     );
     if (removed === 0) return fail(404, "no such account");
     return ok({ deleted: { platform: body.platform, label: body.label } });
+  }
+
+  if (path === "/v1/sessions" && ["GET", "POST", "DELETE"].includes(method)) {
+    if (!deps.sessions) return fail(503, "session store unavailable");
+    const sessions = deps.sessions;
+    if (method === "GET") return ok({ sessions: await run(() => sessions.list()) });
+    if (method === "POST") {
+      const parsed = parseSessionImport(req.body);
+      if (!parsed.ok) return fail(400, parsed.error);
+      // Report counts only. The cookies are the login; they never leave again.
+      return ok({ saved: await run(() => sessions.save(parsed.domain, parsed.cookies)) });
+    }
+    const domain = (req.body as { domain?: unknown } | undefined)?.domain;
+    if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");
+    const removed = await run(() => sessions.remove(normalizeHost(domain)));
+    if (removed === 0) return fail(404, "no session for that domain");
+    return ok({ deleted: { domain: normalizeHost(domain) } });
   }
 
   if (method === "POST" && path === "/v1/crawl") {

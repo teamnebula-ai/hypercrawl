@@ -260,6 +260,13 @@ export interface ServerDeps {
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /** Store cookies the Collector extension pushed over REST (already validated). */
+  authImport?: (
+    domain: string,
+    cookies: Cookie[],
+  ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
+  /** Delete the tenant's session for exactly this domain; rows deleted. */
+  authDelete?: (domain: string) => Promise<number>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
    * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
