@@ -184,6 +184,20 @@ Skipping `npm install` leaves the running service on stale dependencies; skippin
 `npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
 so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime.
 
+## Enable browser evaluation on the existing VM
+
+Shawn authorized `hypercrawl_browser_evaluate` for the production MCP. The startup
+unit enables it on newly provisioned VMs. On the existing VM, install the
+reviewed `deploy/gcp/browser-evaluate.conf` as
+`/etc/systemd/system/hypercrawl.service.d/95-browser-evaluate.conf`, run
+`systemctl daemon-reload`, and restart `hypercrawl.service`. This drop-in
+changes only the feature flag; it leaves the credential environment file alone.
+
+After restart, check `/healthz` and `/health`, then request the authenticated
+MCP `tools/list` and confirm `hypercrawl_browser_evaluate` appears. Open a
+browser session on a harmless page, evaluate a read-only expression, and close
+the session. A successful health check alone does not prove tool discovery.
+
 `/health` is the readiness report and it can fail. It checks egress (one CONNECT
 through the proxy pool), the configured SearXNG node, and the recent real
 outcomes of search/crawl/acquire. A 503 with `checks.egress.status: "down"` and a
