@@ -126,6 +126,82 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; head
   };
 }
 
+/** TMN-1813 AC 4: distinguishable states for the crawl side. See docs/error-codes.md.
+ *  Kept flat and stringy on purpose — matches the search envelope shape #276 landed
+ *  ({blocked, attempts, error}). Adds `code` and `retryable` so a caller can filter
+ *  without grepping the human message. Exported so rest-wiring uses the same table. */
+export interface CrawlEnvelope {
+  code: "CHALLENGE" | "TIMEOUT" | "BLOCKED_403" | "BLOCKED_429" | "UNREACHABLE" | "EMPTY" | "UNKNOWN";
+  retryable: boolean;
+  error: string;
+}
+
+/** Classify a fetch failure into one of the crawl envelope codes.
+ *  Runs on `deps.fetchHtml`'s thrown error string. Signals come from Playwright
+ *  ("Timeout 30000ms exceeded"), node's undici (ENOTFOUND, ECONNREFUSED), or the
+ *  raw HTTP status when the browser rung surfaces it. Unknown failures retain
+ *  their own code so callers do not mistake them for an upstream refusal. */
+export function classifyCrawlError(err: unknown): CrawlEnvelope {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/timeout|ETIMEDOUT/i.test(message)) {
+    return { code: "TIMEOUT", retryable: true, error: message };
+  }
+  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|getaddrinfo/i.test(message)) {
+    return { code: "UNREACHABLE", retryable: true, error: message };
+  }
+  if (/\b429\b|rate.?limit/i.test(message)) {
+    return { code: "BLOCKED_429", retryable: true, error: message };
+  }
+  if (/\b403\b|forbidden|access.?denied/i.test(message)) {
+    return { code: "BLOCKED_403", retryable: false, error: message };
+  }
+  // "blocked or empty" is what fetchSiteHtml throws for the public-first path;
+  // treat it as a challenge because the caller can retry with a different fetch mode.
+  if (/blocked or empty|challenge|interstitial/i.test(message)) {
+    return { code: "CHALLENGE", retryable: true, error: message };
+  }
+  return { code: "UNKNOWN", retryable: false, error: message };
+}
+
+/** Explicit interstitial/challenge markers. looksBlocked() also fires on
+ *  short empty pages via its size floor, which conflates "the page is empty"
+ *  with "the page is a CAPTCHA" — the distinction the audit could not make.
+ *  These markers pick out challenges specifically so EMPTY stays distinct. */
+const CHALLENGE_MARKERS = [
+  "cf-chl",
+  "checking your browser",
+  "please complete the captcha",
+  "verify you are human",
+  "distil_r_captcha",
+  "anomaly detected",
+  "unusual traffic",
+  "prove you are human",
+  "prove you're human",
+];
+
+/** Classify a page whose fetch SUCCEEDED but whose body cannot serve the caller.
+ *  A challenge marker in the body ⇒ CHALLENGE (retryable from another exit).
+ *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
+ *  Returns undefined when the body carries usable content. */
+export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
+  const lower = html.toLowerCase();
+  if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) {
+    return {
+      code: "CHALLENGE",
+      retryable: true,
+      error: "upstream served an interstitial or challenge page instead of content",
+    };
+  }
+  if (!htmlToMarkdown(html).trim()) {
+    return {
+      code: "EMPTY",
+      retryable: false,
+      error: "upstream answered 200 but the body had no usable content",
+    };
+  }
+  return undefined;
+}
+
 async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {
   if (a.fetchMode === "public-http-first") {
     try {
@@ -333,14 +409,49 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: scopeShape,
     },
     async (a: ScopeArgs) => {
-      const robots = await buildRobots(deps, a);
-      const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
-      await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
-      return {
-        content: [
-          { type: "text" as const, text: JSON.stringify({ urls: r.urls, count: r.urls.length, stoppedReason: r.stoppedReason }, null, 2) },
-        ],
-      };
+      // TMN-1813 AC 2/4: a caller cannot tell "the seed serves a challenge"
+      // apart from "the site is empty" from traverse's raw output — both come
+      // back as {urls: []}. traverse itself catches fetchPage failures and
+      // records them as visited entries with ok:false, so the top-level try
+      // below only catches URL/config throws; the seed-failure check after
+      // traverse turns the audit's actual failure mode into the envelope.
+      try {
+        const robots = await buildRobots(deps, a);
+        const htmlByUrl = new Map<string, string>();
+        const tdeps: TraverseDeps = {
+          ...traverseDeps(deps, a, robots),
+          onVisit: (url, html) => htmlByUrl.set(url, html),
+        };
+        const r = await traverse(a.url, tdeps, traverseOpts(a));
+        // `urls` is the admitted frontier (not fetched-successfully URLs), so an
+        // all-fail run still lists the seed there. `visited.some(v => v.ok)` is
+        // the honest "did anything come back" signal.
+        const seedVisit = r.visited.find((v) => v.url === a.url);
+        const anyOk = r.visited.some((v) => v.ok);
+        if (!anyOk && seedVisit && !seedVisit.ok) {
+          const envelope = classifyCrawlError(new Error(seedVisit.error ?? "seed URL fetch failed"));
+          return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+        }
+        if (seedVisit?.ok) {
+          const envelope = classifyCrawlBody(htmlByUrl.get(a.url) ?? "");
+          // A challenge at the requested URL is always a failed map. An empty
+          // seed can still be a useful sitemap-only site when traversal found
+          // usable content at another admitted URL.
+          const hasUsableBody = [...htmlByUrl.values()].some((html) => !classifyCrawlBody(html));
+          if (envelope && (envelope.code !== "EMPTY" || !hasUsableBody)) {
+            return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+          }
+        }
+        await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify({ urls: r.urls, count: r.urls.length, stoppedReason: r.stoppedReason }, null, 2) },
+          ],
+        };
+      } catch (err) {
+        const envelope = classifyCrawlError(err);
+        return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+      }
     },
   );
 
@@ -370,6 +481,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: crawlShape,
     },
     async (a: CrawlArgs) => {
+      // TMN-1813 AC 2/4: same top-level envelope as hypercrawl_map above. The
+      // per-page ok/error fields already isolate individual failures; this
+      // catches the seed-URL and orchestration failures that used to arrive as
+      // untyped MCP errors.
+      try {
       const host = new URL(a.url).hostname;
       const robots = await buildRobots(deps, a);
       if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
@@ -386,16 +502,25 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const htmlByUrl = new Map<string, string>();
       const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
-      const pages: { url: string; markdown?: string; ok: boolean; error?: string; contentHash?: string; change?: string }[] = r.visited.map(
+      // TMN-1813 AC 4: per-page errors carry the machine-readable envelope
+      // alongside the existing `error` string. Backward-compatible — existing
+      // callers reading only {ok, error} still work.
+      const pages: { url: string; markdown?: string; ok: boolean; error?: string; code?: string; retryable?: boolean; contentHash?: string; change?: string }[] = r.visited.map(
         (v) => {
-          if (!v.ok) return { url: v.url, ok: false, error: v.error };
-          const markdown = htmlToMarkdown(htmlByUrl.get(v.url) ?? "");
+          if (!v.ok) {
+            const env = classifyCrawlError(new Error(v.error ?? "fetch failed"));
+            return { url: v.url, ok: false, error: v.error, code: env.code, retryable: env.retryable };
+          }
+          const html = htmlByUrl.get(v.url) ?? "";
+          const env = classifyCrawlBody(html);
+          if (env) return { url: v.url, ok: false, ...env };
+          const markdown = htmlToMarkdown(html);
           const hash = contentHash(markdown);
           const change = classifyChange(v.url, hash, baseline);
           return { url: v.url, markdown, ok: true, contentHash: hash, ...(change ? { change } : {}) };
         },
       );
-      const seen = r.visited.filter((v) => v.ok).map((v) => v.url);
+      const seen = pages.filter((p) => p.ok).map((p) => p.url);
       if (tracking) {
         const thisHashes = Object.fromEntries(
           pages.filter((p) => p.ok && p.contentHash).map((p) => [p.url, p.contentHash!]),
@@ -422,6 +547,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           },
         ],
       };
+      } catch (err) {
+        const envelope = classifyCrawlError(err);
+        return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+      }
     },
   );
 
