@@ -827,6 +827,14 @@ export function createRequestScopedServer(deps: ServerDeps): McpServer {
   return createServer({ ...deps, tenantId: deps.tenantId });
 }
 
+/** HTTP builds a protocol server per request but shares one browser store. */
+export function createHttpRequestServerFactory(
+  deps: ServerDeps,
+  browserSessions: BrowserSessionStore = createBrowserSessionStore(process.env),
+): () => McpServer {
+  return () => createRequestScopedServer({ ...deps, browserSessions });
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
