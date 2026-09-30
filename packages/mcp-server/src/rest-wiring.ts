@@ -154,6 +154,53 @@ export const REST_OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/sessions": {
+      post: {
+        summary: "Store a signed-in browser's cookies for a domain",
+        description:
+          "What the Collector extension's \"Send this site's login\" button calls. Later crawls " +
+          "of the domain and its subdomains load these cookies. Every cookie must belong to " +
+          "the domain; an empty list is refused. Encrypted at rest and never returned.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["domain", "cookies"],
+                properties: {
+                  domain: { type: "string", description: "bare host, e.g. linkedin.com" },
+                  cookies: { type: "array", description: "chrome.cookies shape: name, value, domain, path, ..." },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "saved (domain and counts only)" },
+          "400": { description: "empty, malformed, or foreign cookies" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the sessions scope" },
+          "503": { description: "no session store is configured" },
+        },
+      },
+      get: {
+        summary: "List stored sessions (domain, cookie count, saved time; never the cookies)",
+        responses: { "200": { description: "the sessions" }, "401": { description: "bad API key" } },
+      },
+      delete: {
+        summary: "Delete the stored session for one domain",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { type: "object", required: ["domain"], properties: { domain: { type: "string" } } },
+            },
+          },
+        },
+        responses: { "200": { description: "deleted" }, "404": { description: "no session for that domain" } },
+      },
+    },
     "/v1/crawl": {
       post: {
         summary: "Fetch one URL as markdown (or html)",
@@ -439,6 +486,11 @@ export function buildRestFacadeDeps(
     ...(opts.authDisabled ? { authDisabled: true } : {}),
     health: opts.health ?? buildHealthReporter({ ...(deps.version ? { version: deps.version } : {}) }),
     openApiSpec: REST_OPENAPI_SPEC,
+    // The Collector extension's push target. All three or none: a store that
+    // can write but not list or delete would leave a login nobody can revoke.
+    ...(deps.authImport && deps.authList && deps.authDelete
+      ? { sessions: { save: deps.authImport, list: deps.authList, remove: deps.authDelete } }
+      : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so

@@ -187,3 +187,20 @@ describe.skipIf(!RUN)("SessionStore domain fallback", () => {
     expect(await store.getSession("other", "www.tenant-walk.com")).toBeNull();
   });
 });
+
+describe.skipIf(!RUN)("SessionStore.deleteSession", () => {
+  it("deletes only the named domain for the named tenant", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "delete-me.com", state("mine"));
+    await store.putSession("other", "delete-me.com", state("theirs"));
+
+    // Tenant B cannot remove tenant A's session, even for the same domain.
+    expect(await store.deleteSession("other", "delete-me.com")).toBe(1);
+    expect(await store.getSession("local", "delete-me.com")).not.toBeNull();
+
+    // The domain is normalized the same way putSession normalizes it.
+    expect(await store.deleteSession("local", "DELETE-ME.com:443")).toBe(1);
+    expect(await store.getSession("local", "delete-me.com")).toBeNull();
+    expect(await store.deleteSession("local", "delete-me.com")).toBe(0);
+  });
+});
