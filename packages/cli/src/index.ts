@@ -3,7 +3,7 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, createRequestScopedServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
@@ -421,7 +421,6 @@ async function main(): Promise<void> {
         // doctor() returns one blob; ops-tools wants lines.
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
-      const server = createServer(serveDeps);
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
         httpHost: values["http-host"],
@@ -449,8 +448,8 @@ async function main(): Promise<void> {
         const mcpHandler = createStatelessHttpMcpHandler(
           // MCP tool callbacks may run after the auth gate's async context has
           // unwound. Capture the verified tenant while constructing this request
-          // server so browser sessions remain visible on later HTTP calls.
-          () => createRequestScopedServer(serveDeps),
+          // server. The factory also shares one browser store across requests.
+          createHttpRequestServerFactory(serveDeps),
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
         );
         const gated = withFirebaseAuth(
@@ -664,7 +663,7 @@ async function main(): Promise<void> {
         });
         return;
       }
-      await server.connect(new StdioServerTransport());
+      await createServer(serveDeps).connect(new StdioServerTransport());
       return;
     }
     default:

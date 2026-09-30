@@ -16,7 +16,7 @@ vi.mock("./browser-sessions.js", async (importOriginal) => {
   return { ...actual, BrowserSessionStore: CountingBrowserSessionStore };
 });
 
-const { createServer, createRequestScopedServer } = await import("./index.js");
+const { createServer, createHttpRequestServerFactory } = await import("./index.js");
 const { BrowserSessionStore } = await import("./browser-sessions.js");
 
 const SWEEP_MS = 60_000;
@@ -71,7 +71,7 @@ describe("browser session store lifetime", () => {
     expect(constructed.count).toBe(1);
   });
 
-  it("keeps an HTTP caller's browser session visible after its tenant context unwinds", async () => {
+  it("keeps an HTTP caller's browser session across request servers and auth contexts", async () => {
     vi.stubEnv("HYPERCRAWL_EVALUATE", "1");
     const store = new BrowserSessionStore({
       open: async () => ({
@@ -83,20 +83,28 @@ describe("browser session store lifetime", () => {
       ...serverDeps({ browserSessions: store }),
       get tenantId() { return currentTenant() ?? "local"; },
     };
-    const server = runWithTenant("tenant-a", () => createRequestScopedServer(deps));
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "tenant-test", version: "1.0.0" });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const requestServer = createHttpRequestServerFactory(deps, store);
+    const openServer = runWithTenant("tenant-a", requestServer);
+    const evalServer = runWithTenant("tenant-a", requestServer);
+    const [openClientTransport, openServerTransport] = InMemoryTransport.createLinkedPair();
+    const [evalClientTransport, evalServerTransport] = InMemoryTransport.createLinkedPair();
+    const openClient = new Client({ name: "open-request", version: "1.0.0" });
+    const evalClient = new Client({ name: "eval-request", version: "1.0.0" });
+    await Promise.all([
+      openServer.connect(openServerTransport), openClient.connect(openClientTransport),
+      evalServer.connect(evalServerTransport), evalClient.connect(evalClientTransport),
+    ]);
     try {
-      const opened = await client.callTool({ name: "hypercrawl_browser_open", arguments: {} });
+      const opened = await openClient.callTool({ name: "hypercrawl_browser_open", arguments: {} });
       const id = JSON.parse((opened.content as Array<{ text: string }>)[0]!.text).sessionId as string;
       expect(store.list("tenant-a").map((entry) => entry.id)).toContain(id);
       expect(store.list("local")).toEqual([]);
-      const evaluated = await client.callTool({ name: "hypercrawl_browser_evaluate", arguments: { sessionId: id, script: "1 + 1" } });
+      const listed = await evalClient.callTool({ name: "hypercrawl_browser_list", arguments: {} });
+      expect((listed.content as Array<{ text: string }>)[0]!.text).toContain(id);
+      const evaluated = await evalClient.callTool({ name: "hypercrawl_browser_evaluate", arguments: { sessionId: id, script: "1 + 1" } });
       expect((evaluated.content as Array<{ text: string }>)[0]!.text).toBe("2");
     } finally {
-      await client.close();
-      await server.close();
+      await Promise.all([openClient.close(), evalClient.close(), openServer.close(), evalServer.close()]);
       await store.closeAll();
     }
   });
