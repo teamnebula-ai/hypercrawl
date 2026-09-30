@@ -822,6 +822,11 @@ function processBrowserSessionStore(): BrowserSessionStore {
   return processBrowserSessions;
 }
 
+/** Bind the verified HTTP tenant before MCP callbacks cross async boundaries. */
+export function createRequestScopedServer(deps: ServerDeps): McpServer {
+  return createServer({ ...deps, tenantId: deps.tenantId });
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).

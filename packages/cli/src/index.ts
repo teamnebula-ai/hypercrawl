@@ -3,7 +3,7 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, createRequestScopedServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
@@ -447,7 +447,10 @@ async function main(): Promise<void> {
           );
         }
         const mcpHandler = createStatelessHttpMcpHandler(
-          () => createServer(serveDeps),
+          // MCP tool callbacks may run after the auth gate's async context has
+          // unwound. Capture the verified tenant while constructing this request
+          // server so browser sessions remain visible on later HTTP calls.
+          () => createRequestScopedServer(serveDeps),
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
         );
         const gated = withFirebaseAuth(

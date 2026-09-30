@@ -678,6 +678,10 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+For HTTP MCP callers, the server binds the verified tenant when it accepts each request.
+That keeps `browser_open`, `browser_list`, and later calls on the same tenant's session
+even when an MCP callback runs after the request's async auth context has ended.
+
 ### Script in the page, off by default
 
 `hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
