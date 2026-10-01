@@ -883,6 +883,13 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+Puppeteer agent tabs inherit proxy authentication, user-agent, viewport, headers,
+and initialization scripts before navigation. Child tabs share the context's
+current cookies rather than overwriting them with the original saved session.
+If tab setup fails, HyperCrawl closes that tab and returns the error. Puppeteer
+also passes the configured proxy bypass list to Chromium, matching the
+Playwright backend's direct-route configuration.
+
 For HTTP MCP callers, the server binds the verified tenant when it accepts each request
 and shares one bounded browser-session store across request servers. That lets
 `browser_open`, `browser_list`, and later calls use the same tenant's session after

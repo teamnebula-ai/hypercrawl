@@ -17,7 +17,7 @@
  *  - `DriverHandle` over a Puppeteer `ElementHandle`: `fill` = focus + select-all +
  *    `el.type` (no native fill); `type` = `el.type`; `pressEnter` = `el.press('Enter')`;
  *    `click` = `el.click`.
- *  - mouse/keyboard via `page.mouse`/`page.keyboard`; `newTab` via `browser.newPage()`;
+ *  - mouse/keyboard via `page.mouse`/`page.keyboard`; `newTab` inherits backend setup;
  *    `screenshotPng` via `page.screenshot({type:'png',encoding:'binary'})`.
  *
  * The adapter is a pure translation layer over one page; the loop owns refs/tab state.
@@ -26,6 +26,7 @@
 import type { ElementHandle, KeyInput, Page } from "puppeteer";
 import type { DriverHandle, DriverPage, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
+import { newPuppeteerTab } from "@hypercrawl/core";
 
 /**
  * Select-all chord keys per platform: a clear-before-type needs Meta+A on macOS and
@@ -287,10 +288,8 @@ export function createPuppeteerDriverPage(page: Page): DriverPage {
       for (const m of [...mods].reverse()) await page.keyboard.up(m);
     },
     async newTab(): Promise<DriverPage> {
-      // Tabs open on the same browser (Puppeteer's default context). browserContext()
-      // gives the page's context; newPage() there keeps the realistic context/session.
-      const ctx = page.browserContext();
-      const newPage = await ctx.newPage();
+      // Keep the context's cookies and prepare proxy auth/fingerprint before navigation.
+      const newPage = await newPuppeteerTab(page);
       return createPuppeteerDriverPage(newPage);
     },
     bringToFront(): Promise<void> {
