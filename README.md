@@ -724,6 +724,13 @@ scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` wi
 
 ## Browser sessions
 
+The GCP SSH stdio bridge admits two client engines at a time and one browser
+session per client. Its file leases survive the Node exec and release on exit.
+An idle client exits after five minutes; EOF gives browser cleanup five seconds.
+This bounds clients outside the main service's memory cgroup. A full bridge
+returns a capacity error; the hosted HTTP MCP remains available for shared use.
+Verify the admission guard with `python3 -m unittest discover -s tests -p 'test_stdio_admission.py'`.
+
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the
