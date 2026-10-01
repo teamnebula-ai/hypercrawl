@@ -10,6 +10,8 @@ dist-tsc/
 *.db-shm
 *.db-wal
 .DS_Store
+__pycache__/
+*.pyc
 .vercel/
 playwright-profiles/
 # Claude Harness - Ephemeral/Per-Session State
