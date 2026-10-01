@@ -2,14 +2,38 @@
 Description=HyperCrawl — self-hosted web-automation MCP + WS bridge
 After=network-online.target
 Wants=network-online.target
+# A crash loop should give up loudly rather than restart forever at 5s intervals.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
 WorkingDirectory=%h/hypercrawl
 EnvironmentFile=%h/.config/hypercrawl/env
 ExecStart=/usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
-Restart=on-failure
+# `always`, not `on-failure`: the observed outage ended with the process GONE — Chromium
+# exhausted the box, the OOM killer took the node process, and `on-failure` does not
+# cover every way that ends (a SIGKILL'd or cleanly-exiting process stays down). The
+# service must come back whatever killed it.
+Restart=always
 RestartSec=5
+
+# Memory ceiling, as the backstop behind the in-process browser cap.
+#
+# Each Chromium costs ~460MB and the host has 3.9GB total, shared with SearXNG. The
+# cap in browser-pool.ts is the primary control; this is what holds when something
+# bypasses it. MemoryHigh throttles and reclaims first (a slow request beats a dead
+# box); MemoryMax is the hard stop, and confining the kill to THIS cgroup is the point
+# — an unbounded run used to take the whole VM, SearXNG and sshd included, with it.
+MemoryHigh=2500M
+MemoryMax=3G
+# Restart the unit rather than leaving a half-killed process tree behind.
+OOMPolicy=stop
+
+# Chromium leaves orphans when a browser is killed mid-launch; kill the whole cgroup
+# on stop so a restart does not inherit the last run's zombies.
+KillMode=control-group
+TimeoutStopSec=30
 
 [Install]
 WantedBy=default.target

@@ -167,6 +167,7 @@ sudo systemctl restart hypercrawl.service
 ```bash
 # on the VM, as the hypercrawl user:
 cd ~/hypercrawl
+git fetch && git log --oneline origin/main..HEAD   # must print nothing; see below
 git fetch && git reset --hard origin/main   # robust vs a diverged working tree
 npm install                                  # REQUIRED when deps/lockfile changed
 npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
@@ -179,6 +180,12 @@ curl -sS -f http://127.0.0.1:9967/health | jq .   # readiness; non-zero exit = a
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
+
+Check that `git log origin/main..HEAD` is empty before the reset. On 2026-09-27 the VM was
+running a local `deployed` branch carrying three commits that were not on `main` (search
+provider pinning, off-topic SERP rejection, `.gov` direct routing, the browser pool), and
+`reset --hard origin/main` would have removed them from production. Land such commits on
+`main` first.
 
 Skipping `npm install` leaves the running service on stale dependencies; skipping
 `npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
