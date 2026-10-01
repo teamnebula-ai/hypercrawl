@@ -668,6 +668,12 @@ scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` wi
 
 ## Browser sessions
 
+On the GCP VM, install the memory safety drop-in as `zz-memory-safety.conf` so
+it takes precedence over the legacy `hardening.conf`. Confirm the effective
+1800 MiB high watermark and 2300 MiB ceiling with `systemctl show`, as described
+in [the operator runbook](deploy/gcp/README.md). Checking the file contents alone
+can miss a later drop-in that restores the old 3 GiB ceiling.
+
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the

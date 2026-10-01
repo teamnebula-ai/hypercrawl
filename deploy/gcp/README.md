@@ -18,6 +18,19 @@ so the crawler is contained before the whole VM loses memory. After
 installation, check `systemctl show hypercrawl.service -p MemoryHigh -p MemoryMax`
 and the public `/v1/health` response.
 
+Install this drop-in as `zz-memory-safety.conf`. Systemd reads drop-ins in filename
+order; the existing `hardening.conf` overrides `90-memory-safety.conf` with a
+larger memory limit. The final effective values must be `MemoryHigh=1887436800`
+and `MemoryMax=2411724800` bytes. Apply the reviewed drop-in with:
+
+```bash
+sudo install -m 0644 deploy/gcp/hypercrawl-memory-safety.conf \
+  /etc/systemd/system/hypercrawl.service.d/zz-memory-safety.conf
+sudo systemctl daemon-reload
+sudo systemctl restart hypercrawl.service
+systemctl show hypercrawl.service -p MemoryHigh -p MemoryMax
+```
+
 Deploy the full HyperCrawl engine (including authed cookie-pull scraping) to a single GCE VM in a
 dedicated GCP+Firebase project, fronted by Caddy auto-TLS and gated by Firebase Auth ID tokens.
 
