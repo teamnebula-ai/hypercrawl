@@ -54,7 +54,8 @@ bootstrap = "data:text/javascript," + (
     "const stop=()=>{if(closing)return;closing=true;clearTimeout(idle);"
     "process.emit('beforeExit',0);setTimeout(()=>process.exit(0),5000)};"
     "const arm=()=>{clearTimeout(idle);idle=setTimeout(stop,300000);idle.unref()};"
-    "process.stdin.on('data',arm);process.stdin.on('end',stop);arm()"
+    "process.stdin.once('resume',()=>process.stdin.on('data',arm));"
+    "process.stdin.on('end',stop);arm()"
 )
 sock.close()
 os.execve("/usr/bin/node", ["node", "--import", "tsx", "--import", bootstrap, "packages/cli/src/index.ts", "serve"], env)
