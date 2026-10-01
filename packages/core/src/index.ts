@@ -28,6 +28,7 @@ export * from "./captcha.js";
 export * from "./backend/types.js";
 export * from "./backend/driver-types.js";
 export * from "./backend/registry.js";
+export * from "./browser-pool.js";
 export * from "./backend/playwright.js";
 export * from "./backend/puppeteer.js";
 export * from "./cache.js";
