@@ -642,6 +642,25 @@ API both serve normally.
 
 ## Signed-in crawls: push a session to POST /v1/sessions
 
+### Sign in through HyperCrawl's hosted browser
+
+Open `/connect` on the HyperCrawl HTTP host from a phone or desktop. Enter an
+existing tenant API key with the `mcp` permission, open the site's HTTPS URL,
+and sign in through the displayed browser. Use the field picker for text entry
+and tap the image to click. Complete verification challenges yourself, then
+choose **Save login and close**. No extension is needed on the user's device:
+HyperCrawl captures its own browser's cookies and stores only the chosen domain
+in the existing encrypted tenant store. The API key stays in page memory.
+
+Hermes and other MCP clients can also call `hypercrawl_auth_save` with `domain`
+and the `sessionId` from `hypercrawl_browser_open`. The caller must own that
+tenant's browser session and finish login on that HTTPS domain. The tool returns
+domain and cookie count, never cookies. Future browser opens and crawls use the
+saved tenant session; verify a real authenticated read because cookie presence
+does not prove access. The browser uses the server's configured IPRoyal pool.
+Close it when finished; idle sessions expire after five minutes and the login
+page closes its browser after twenty minutes.
+
 `POST /v1/sessions` stores a signed-in browser's cookies for one domain:
 
     {"domain": "linkedin.com", "cookies": [{"name": "li_at", "value": "...", "domain": ".linkedin.com", "path": "/"}]}

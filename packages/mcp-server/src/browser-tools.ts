@@ -60,7 +60,7 @@ export function registerBrowserTools(
       try {
         const storageState = url ? await resolveStorageState?.(url) : undefined;
         id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
-        if (url) await store.get(id, owner)?.driver.navigate({ url });
+        if (url) await store.get(id, owner)?.driver.navigate({ url, waitUntil: "domcontentloaded" });
         return text(JSON.stringify({ sessionId: id, url: url ?? null }, null, 2));
       } catch (err) {
         if (id) await store.close(id, owner);
@@ -114,6 +114,8 @@ export function registerBrowserTools(
         selector: z.string().optional(),
         role: z.string().optional(),
         text: z.string().optional(),
+        x: z.number().nonnegative().optional(),
+        y: z.number().nonnegative().optional(),
       },
     },
     async ({ sessionId: id, ...params }) =>
