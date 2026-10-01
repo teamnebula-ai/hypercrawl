@@ -205,6 +205,17 @@ to report as "no matches", each of which it used to:
   which reads as an honest zero if you parse the results and stop. That exact
   body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
   the field, and a JSON zero that names failed upstreams counts as blocked.
+- **A result set that answers a different question.** The worst shape available,
+  because it wears the costume of a real answer: on 2026-09-14 an
+  "ATARC AI working group federal agency events" query returned ten well-formed
+  organic rows about a *distance calculator*, and another returned
+  Chinese-language pizza pages. Every row parsed cleanly, so `results.length > 0`
+  read as success. `serpResultsOffTopic` rejects a set that shares no vocabulary
+  with the query and the engine is treated as blocked. It is deliberately the
+  weakest test that still catches this -- junk only when NOT ONE result carries
+  ANY query term, across title, snippet and URL, and only for queries with three
+  or more scoreable terms -- because a false positive here silently breaks
+  working search, which is worse than the junk it prevents.
 
 ### Search answers inside a budget
 

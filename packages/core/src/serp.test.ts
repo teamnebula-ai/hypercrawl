@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv, unresponsiveEngines, searchBudgetFromEnv } from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv, unresponsiveEngines, searchBudgetFromEnv, serpResultsOffTopic } from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
@@ -347,5 +347,76 @@ describe("searchBudgetFromEnv", () => {
     // typing nonsense" is not a feature.
     expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "0" }).totalMs).toBe(45_000);
     expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(45_000);
+  });
+});
+
+describe("serpResultsOffTopic (a result set that does not answer the query is not an answer)", () => {
+  const res = (title: string, url = "https://ex.test/p", snippet = "") => ({ url, title, snippet });
+
+  it("flags a result set sharing no term with the query", () => {
+    // Observed on hypercrawl-vm 2026-09-14: this query returned ten rows about
+    // a distance calculator. Every row parsed cleanly as an organic result.
+    const results = [
+      res("Distance Calculator - Find distance between cities"),
+      res("How far is it? Driving distance between two points"),
+      res("Mileage calculator for road trips"),
+    ];
+    expect(serpResultsOffTopic("ATARC AI working group federal agency events", results)).toBe(true);
+  });
+
+  it("flags a foreign-language result set for an English query", () => {
+    const results = [res("披萨食谱大全"), res("最好吃的比萨饼店"), res("意大利披萨做法")];
+    expect(serpResultsOffTopic("ATARC AI working group federal agency events", results)).toBe(true);
+  });
+
+  it("keeps a set where even ONE result carries a query term", () => {
+    // Deliberately permissive: SERPs legitimately return tangential rows, and a
+    // false positive here silently breaks working search. Only a set with zero
+    // overlap is junk.
+    const results = [
+      res("Distance Calculator"),
+      res("ATARC announces its next working group meeting"),
+      res("Unrelated page"),
+    ];
+    expect(serpResultsOffTopic("ATARC AI working group federal agency events", results)).toBe(false);
+  });
+
+  it("matches on the snippet and on the URL, not just the title", () => {
+    expect(serpResultsOffTopic("federal agency events", [res("Untitled", "https://ex.test/p", "a federal roundup")])).toBe(false);
+    expect(serpResultsOffTopic("federal agency events", [res("Untitled", "https://federal.test/x", "")])).toBe(false);
+  });
+
+  it("tolerates plural/singular drift rather than calling a good set junk", () => {
+    expect(serpResultsOffTopic("upcoming federal events", [res("The event calendar")])).toBe(false);
+    expect(serpResultsOffTopic("federal event calendar", [res("Upcoming events")])).toBe(false);
+  });
+
+  it("never flags an empty result set — that is serpLooksBlocked's call, not this one", () => {
+    expect(serpResultsOffTopic("anything at all", [])).toBe(false);
+  });
+
+  it("never judges a short query, where a miss is not evidence", () => {
+    // A one- or two-token query gets few chances to match, and legitimate sets
+    // routinely answer it without repeating the tokens (a brand page, a synonym,
+    // a SERP with no snippets). Both observed junk sets carried six terms, so
+    // three is the floor at which "not one row matched anything" means anything.
+    expect(serpResultsOffTopic("coffee", [res("Roaster", "https://instagram.com/roaster", "beans")])).toBe(false);
+    expect(serpResultsOffTopic("coffee site:instagram.com", [res("Roaster", "https://instagram.com/roaster")])).toBe(false);
+    expect(serpResultsOffTopic("foo bar", [res("Hit One", "https://hit.test/1")])).toBe(false);
+  });
+
+  it("never flags when the query carries no scoreable term (stopwords, operators, short tokens)", () => {
+    // No term survives normalization, so there is nothing to judge against and
+    // guessing would discard a real answer.
+    expect(serpResultsOffTopic("to be or not to be", [res("Distance Calculator")])).toBe(false);
+    expect(serpResultsOffTopic("site:instagram.com", [res("Distance Calculator")])).toBe(false);
+  });
+
+  it("ignores the site: operator's own host when scoring", () => {
+    // The operator is a filter, not a topic: enforceSiteOperator already checked
+    // the host, and counting "instagram" as a query term would let any
+    // instagram.com row pass as on-topic however unrelated it is.
+    const rows = [res("Distance Calculator", "https://instagram.com/someone")];
+    expect(serpResultsOffTopic("specialty coffee roaster site:instagram.com", rows)).toBe(true);
   });
 });
