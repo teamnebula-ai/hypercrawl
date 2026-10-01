@@ -3,6 +3,7 @@ import fcntl
 import importlib.util
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,25 @@ class StdioAdmissionTests(unittest.TestCase):
             # relying on Python's subprocess descriptor defaults.
             source = "import os,sys,fcntl,pathlib\n" + ast.unparse(definition) + "\nfd=reserve_client_slot(sys.argv[1],1)\nos.execv(sys.executable,[sys.executable,'-c',\"import os,sys;os.fstat(int(sys.argv[1]));print('ready',flush=True);sys.stdin.read()\",str(fd)])"
             child = subprocess.Popen([sys.executable, "-c", source, root], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "ready")
+                with self.assertRaises(SystemExit):
+                    reserve(root, 1)
+                child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 0)
+                fd = reserve(root, 1)
+                os.close(fd)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.communicate()
+
+    @unittest.skipUnless(shutil.which("node"), "Node is not installed")
+    def test_node_keeps_the_lease_across_exec(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = "require('fs').fstatSync(Number(process.argv[1]));process.stdout.write('ready\\n');process.stdin.resume()"
+            source = "import os,sys,fcntl,pathlib\n" + ast.unparse(definition) + "\nfd=reserve_client_slot(sys.argv[1],1)\nos.execv(sys.argv[2],[sys.argv[2],'-e',sys.argv[3],str(fd)])"
+            child = subprocess.Popen([sys.executable, "-c", source, root, shutil.which("node"), script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(child.stdout.readline().strip(), "ready")
                 with self.assertRaises(SystemExit):
