@@ -43,14 +43,14 @@ async function rpc(name,args){
 function resultText(r){return r.content?.find(c=>c.type==='text')?.text||''}
 async function view(){
  if(!sessionId)return;
- const snapshot=JSON.parse(resultText(await rpc('hypercrawl_browser_read_page',{sessionId})));
+ let snapshot,shot;for(let attempt=0;attempt<4;attempt++){try{snapshot=JSON.parse(resultText(await rpc('hypercrawl_browser_read_page',{sessionId})));shot=await rpc('hypercrawl_browser_screenshot',{sessionId});break}catch(error){if(attempt===3)throw error;await new Promise(resolve=>setTimeout(resolve,250))}}
  el('field').replaceChildren();
  for(const item of snapshot.elements||[]){if(!/textbox|combobox/.test(item.role))continue;const option=document.createElement('option');option.value=item.ref;option.textContent=item.name||item.role;el('field').append(option)}
- const shot=await rpc('hypercrawl_browser_screenshot',{sessionId});const png=shot.content?.find(c=>c.type==='image');
+ const png=shot.content?.find(c=>c.type==='image');
  if(!png)throw Error('The browser image is unavailable.');el('screen').src='data:image/png;base64,'+png.data;
  status('Browser: '+snapshot.url);
 }
-async function action(fn){if(busy)return;busy=true;try{await fn()}catch(error){status(error.message)}finally{busy=false}}
+async function action(fn){if(busy)return;busy=true;document.body.setAttribute('aria-busy','true');for(const field of document.querySelectorAll('button,input,select'))field.disabled=true;try{await fn()}catch(error){status(error.message)}finally{busy=false;document.body.removeAttribute('aria-busy');for(const field of document.querySelectorAll('button,input,select'))field.disabled=field.id==='close'&&!sessionId}}
 async function close(){if(!sessionId)return;const id=sessionId;await rpc('hypercrawl_browser_close',{sessionId:id});sessionId=null;el('controls').hidden=true;el('close').disabled=true;status('Browser closed.');}
 el('start').onclick=()=>action(async()=>{
  if(sessionId)await close();const url=new URL(el('url').value);if(url.protocol!=='https:')throw Error('Use an HTTPS site URL.');
