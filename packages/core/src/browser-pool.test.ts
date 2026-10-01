@@ -110,6 +110,94 @@ describe("BrowserPool — the cap", () => {
   });
 });
 
+describe("BrowserPool — recycling", () => {
+  it("reuses a browser across sequential leases", async () => {
+    const { launch, made } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 2, maxUses: 10 });
+    for (let i = 0; i < 5; i++) {
+      const l = await pool.acquire();
+      await l.release(true);
+    }
+    expect(made).toHaveLength(1);
+    expect(made[0]!.closed).toBe(false);
+  });
+
+  it("retires a browser after maxUses", async () => {
+    const { launch, made } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 2, maxUses: 3 });
+    for (let i = 0; i < 7; i++) {
+      const l = await pool.acquire();
+      await l.release(true);
+    }
+    // 3 uses each -> browsers 1 and 2 retired, a third in service.
+    expect(made).toHaveLength(3);
+    expect(made[0]!.closed).toBe(true);
+    expect(made[1]!.closed).toBe(true);
+    expect(made[2]!.closed).toBe(false);
+  });
+
+  it("retires a browser whose capture failed rather than passing the damage on", async () => {
+    const { launch, made } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 2, maxUses: 10 });
+    const bad = await pool.acquire();
+    await bad.release(false);
+    expect(made[0]!.closed).toBe(true);
+
+    const next = await pool.acquire();
+    expect(next.browser).not.toBe(made[0]);
+    await next.release(true);
+  });
+
+  it("never hands out a browser that died while idle", async () => {
+    const { launch, made } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 2, maxUses: 10 });
+    const first = await pool.acquire();
+    await first.release(true);
+    made[0]!.connected = false; // OOM-killed while idle
+
+    const second = await pool.acquire();
+    expect(second.browser).not.toBe(made[0]);
+    expect(made[0]!.closed).toBe(true);
+    await second.release(true);
+  });
+
+  it("treats a double release as one, so it cannot free two slots", async () => {
+    const { launch } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 1, queueTimeoutMs: 50 });
+    const l = await pool.acquire();
+    await l.release(true);
+    await l.release(true);
+    expect(pool.inFlight).toBe(0);
+
+    const a = await pool.acquire();
+    // If the double release had freed two slots, this second acquire would proceed.
+    await expect(pool.acquire()).rejects.toThrow(/waiting for a browser slot/);
+    await a.release(true);
+  });
+
+  it("launches per lease when reuse is off, but still respects the cap", async () => {
+    const { launch, made } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 2, reuse: false });
+    for (let i = 0; i < 3; i++) {
+      const l = await pool.acquire();
+      await l.release(true);
+    }
+    expect(made).toHaveLength(3);
+    expect(made.every((b) => b.closed)).toBe(true);
+  });
+
+  it("closes idle browsers and rejects queued callers on close()", async () => {
+    const { launch, made } = launcher();
+    const pool = new BrowserPool(launch, { maxConcurrency: 1, queueTimeoutMs: 1000 });
+    const l = await pool.acquire();
+    const queued = pool.acquire();
+    await pool.close();
+    await expect(queued).rejects.toThrow(/closed/);
+    await l.release(true);
+    expect(made[0]!.closed).toBe(true);
+  });
+});
+
 describe("BrowserPool — configuration", () => {
   it("clamps the default cap to [2, 6] and honours the env override", () => {
     expect(defaultMaxConcurrency({ HYPERCRAWL_BROWSER_MAX_CONCURRENCY: "3" })).toBe(3);
