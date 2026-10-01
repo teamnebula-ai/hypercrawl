@@ -724,6 +724,13 @@ scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` wi
 
 ## Browser sessions
 
+The Puppeteer capture backend adapts the shared crawl actions to Puppeteer 24:
+`waitForTimeout` uses a host timer, `fill` replaces input or textarea contents,
+and `networkidle` maps to Puppeteer's `networkidle0`. This keeps challenge polling
+and paginated captures from failing on missing Playwright methods. The real
+browser regression in `packages/core/src/backend/puppeteer.smoke.test.ts` covers
+navigation, replacement and clearing, waiting, clicking, and content capture.
+
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the

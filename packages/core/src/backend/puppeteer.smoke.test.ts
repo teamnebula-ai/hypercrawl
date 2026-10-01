@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 // puppeteer -> browser is a cycle; loading browser.js first lets puppeteer.ts finish its class
 // declaration before registry.ts instantiates the singletons, the same order index.ts and every
 // other test use). Importing ./puppeteer.js before ../browser.js trips the cycle's TDZ.
-import { DEFAULT_USER_AGENT, gotoWithFallback } from "../browser.js";
+import { DEFAULT_USER_AGENT, gotoWithFallback, runActions, waitForChallengeResolved } from "../browser.js";
 import { PuppeteerBackend } from "./puppeteer.js";
 
 /**
@@ -55,10 +55,13 @@ const HEADFUL_OK = process.platform !== "linux" || !!process.env.DISPLAY;
 // A self-describing fixture that prints navigator.webdriver, the UA, and document.cookie into the
 // DOM so a single page.content() read after load lets us assert all four guarantees at once.
 const FIXTURE_HTML = `<!doctype html><html><body>
+  <h1>Browser capture fixture</h1>
   <div id="marker">FIXTURE_OK</div>
   <div id="wd"></div>
   <div id="ua"></div>
   <div id="cookie"></div>
+  <input id="query" value="old value"><button id="apply" onclick="document.getElementById('result').textContent=document.getElementById('query').value">Apply</button>
+  <div id="result"></div>
   <script>
     document.getElementById('wd').textContent = 'wd=' + String(navigator.webdriver);
     document.getElementById('ua').textContent = 'ua=' + navigator.userAgent;
@@ -85,6 +88,26 @@ afterAll(async () => {
 });
 
 describe.skipIf(!INSTALLED)("PuppeteerBackend real smoke (headless + headful)", () => {
+  it("runs the shared navigation, action, and challenge pipeline on modern Puppeteer", async () => {
+    const { page, close } = await new PuppeteerBackend().open({ headless: true });
+    try {
+      await gotoWithFallback(page, origin, { waitUntil: "networkidle", timeout: 10000 });
+      await runActions(page, [
+        { type: "fill", selector: "#query", value: "new value" },
+        { type: "waitForTimeout", ms: 1 },
+        { type: "click", selector: "#apply" },
+      ]);
+      const result = await waitForChallengeResolved(page);
+      expect(result.solved).toBe(true);
+      expect(result.html).toContain('<div id="result">new value</div>');
+      await runActions(page, [
+        { type: "fill", selector: "#query", value: "" },
+        { type: "click", selector: "#apply" },
+      ]);
+      expect(await page.content()).toContain('<div id="result"></div>');
+    } finally { await close(); }
+  }, 30000);
+
   for (const headless of [true, false] as const) {
     // Headful needs a display server; skip that single case (not the whole suite) when none exists.
     const runner = headless ? it : it.skipIf(!HEADFUL_OK);
