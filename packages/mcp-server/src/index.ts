@@ -260,6 +260,13 @@ export interface ServerDeps {
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
   authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  /** Store cookies the Collector extension pushed over REST (already validated). */
+  authImport?: (
+    domain: string,
+    cookies: Cookie[],
+  ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
+  /** Delete the tenant's session for exactly this domain; rows deleted. */
+  authDelete?: (domain: string) => Promise<number>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
    * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
@@ -820,6 +827,19 @@ let processBrowserSessions: BrowserSessionStore | undefined;
 function processBrowserSessionStore(): BrowserSessionStore {
   processBrowserSessions ??= createBrowserSessionStore(process.env);
   return processBrowserSessions;
+}
+
+/** Bind the verified HTTP tenant before MCP callbacks cross async boundaries. */
+export function createRequestScopedServer(deps: ServerDeps): McpServer {
+  return createServer({ ...deps, tenantId: deps.tenantId });
+}
+
+/** HTTP builds a protocol server per request but shares one browser store. */
+export function createHttpRequestServerFactory(
+  deps: ServerDeps,
+  browserSessions: BrowserSessionStore = createBrowserSessionStore(process.env),
+): () => McpServer {
+  return () => createRequestScopedServer({ ...deps, browserSessions });
 }
 
 export function createServer(deps: ServerDeps): McpServer {

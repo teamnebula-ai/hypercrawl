@@ -89,6 +89,12 @@ BLOCKED_403, BLOCKED_429, UNREACHABLE, EMPTY, UNKNOWN, NO_PROVIDERS). The succes
 (`{url, markdown}` etc.) is unchanged.
 
 **Verify a deploy with `/v1/health` and read `ok`, not the HTTP status alone.**
+
+HyperCrawl's process-level health endpoints are necessary but not sufficient. `/v1/healthz` proves liveness, while `/v1/health` reports readiness and recent subsystem outcomes. Neither endpoint alone proves that a fresh crawl uses the configured proxy pool.
+
+For an operational contract check, run `deploy/gcp/hypercrawl-contract-probe.sh` with `HYPERCRAWL_URL` and `HYPERCRAWL_REST_TOKEN`. It checks both health endpoints, performs a real crawl of `api.ipify.org`, compares the crawl egress IP with direct VM egress, and exits non-zero if the crawl bypasses the proxy. The extractor accepts both structured `{"ip":"..."}` crawl data and the current markdown-wrapped JSON response from the REST crawl shim. Use it from the three-hour Hermes self-healer or a systemd timer. The script prints only stable status fields, never credentials or IP addresses.
+
+The probe deliberately does not mark a crawl successful merely because the HTTP service answered 200. A proxy 407, a dead upstream, a crawl timeout, or direct-IP egress is a failure.
 The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
 
 ```bash
@@ -634,6 +640,32 @@ including SBIR's own documented examples and a plain residential connection. Tha
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Signed-in crawls: push a session to POST /v1/sessions
+
+`POST /v1/sessions` stores a signed-in browser's cookies for one domain:
+
+    {"domain": "linkedin.com", "cookies": [{"name": "li_at", "value": "...", "domain": ".linkedin.com", "path": "/"}]}
+
+The server encrypts them under the API key's tenant, and every later crawl, acquire or
+`hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
+follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
+
+Until this route existed, the Collector could only answer the local WebSocket bridge
+on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
+HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
+extension that could never connect. It now fails with a message pointing here.
+
+Use a key for the tenant your crawls run under. The MCP server reached over SSH runs
+as tenant `local`, so a key for any other tenant saves sessions it never reads:
+
+    hypercrawl apikey create --tenant local --user <existing user id> --name collector
+
+The server refuses a push with no cookies, more than 500, or any cookie that belongs
+to another site (`.google.com` in a `linkedin.com` push). It answers with counts only
+and never returns cookie values. A key with a `permissions` list needs the `sessions`
+scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
+`{"domain": "linkedin.com"}` removes one.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
@@ -678,6 +710,11 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+For HTTP MCP callers, the server binds the verified tenant when it accepts each request
+and shares one bounded browser-session store across request servers. That lets
+`browser_open`, `browser_list`, and later calls use the same tenant's session after
+the first HTTP response ends.
+
 ### Script in the page, off by default
 
 `hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
@@ -685,10 +722,11 @@ result. It exists because the fixed primitives cannot express everything: readin
 `read_page` does not serialise, or applying a formatting command to one block of a
 rich-text editor rather than the whole body.
 
-It is registered only when `HYPERCRAWL_EVALUATE=1`. Fail-closed is deliberate and the
-same call the upload root makes — script in an authenticated session reads anything the
-page can read and acts as the signed-in user, and a version bump should not arm that on
-deployments that never asked for it.
+It is registered only when `HYPERCRAWL_EVALUATE=1`. The production GCP service sets
+that flag with Shawn's authorization. Other installations remain opt-in: script
+in an authenticated session reads anything the page can read and acts as the
+signed-in user. See `deploy/gcp/README.md` for the existing-VM rollout and live
+verification steps.
 
 The capability itself is not new. `select` and `download` are both built on
 `page.evaluate`; what was missing was a way for a caller to reach it.
@@ -1365,6 +1403,9 @@ for anonymous company research. The crawler fetches raw HTML, robots.txt, and si
 before using the existing browser/proxy recovery path. Empty application shells and
 challenge pages do not count as usable content. The default remains `browser`, so
 authenticated workflows keep their existing behavior.
+For map and crawl-site results, an HTTP 200 challenge or empty page returns a structured
+`CHALLENGE` or `EMPTY` failure. A map may still succeed when an empty seed leads to usable
+sitemap pages; failed crawl pages do not enter change tracking.
 
 The crawler normalizes `text/markdown` responses to HTML so company facts and
 discovery links survive the existing extraction pipeline.

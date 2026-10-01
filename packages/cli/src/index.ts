@@ -3,13 +3,13 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authList, authSave, MAX_COOKIE_BYTES } from "./session.js";
+import { authDelete, authList, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
@@ -411,6 +411,9 @@ async function main(): Promise<void> {
         // depends on mcp-server, so the import would be a cycle).
         authSave: (domain: string) => authSave(requestTenantEnv(process.env), domain),
         authList: () => authList(requestTenantEnv(process.env)),
+        authImport: (domain: string, cookies: Cookie[]) =>
+          storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
+        authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>
@@ -421,7 +424,6 @@ async function main(): Promise<void> {
         // doctor() returns one blob; ops-tools wants lines.
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
-      const server = createServer(serveDeps);
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
         httpHost: values["http-host"],
@@ -447,7 +449,10 @@ async function main(): Promise<void> {
           );
         }
         const mcpHandler = createStatelessHttpMcpHandler(
-          () => createServer(serveDeps),
+          // MCP tool callbacks may run after the auth gate's async context has
+          // unwound. Capture the verified tenant while constructing this request
+          // server. The factory also shares one browser store across requests.
+          createHttpRequestServerFactory(serveDeps),
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
         );
         const gated = withFirebaseAuth(
@@ -661,7 +666,7 @@ async function main(): Promise<void> {
         });
         return;
       }
-      await server.connect(new StdioServerTransport());
+      await createServer(serveDeps).connect(new StdioServerTransport());
       return;
     }
     default:
