@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "HyperCrawl Collector",
-  "version": "0.3.0",
-  "description": "Pulls cookies from your logged-in browser on demand for HyperCrawl.",
+  "version": "0.4.0",
+  "description": "Sends the login from your signed-in browser to HyperCrawl, so its crawls run signed in.",
   "permissions": ["cookies", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js", "type": "module" },

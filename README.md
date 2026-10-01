@@ -655,6 +655,14 @@ on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
 HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
 extension that could never connect. It now fails with a message pointing here.
 
+The Collector extension (`packages/extension`, 0.4.0) sends the push for you. Sign in
+to the site in Chrome, open the Collector popup and press **Send this site's login**.
+Set it up once: load `packages/extension` unpacked from `chrome://extensions` with
+Developer mode on, then enter the server URL and API key in the popup and press
+**Save settings**. The URL must use https, except `http://localhost`. The popup sends
+the cookies set for the site's domain and subdomains, plus the parent-domain cookies
+Chrome sends to the page you are on.
+
 Use a key for the tenant your crawls run under. The MCP server reached over SSH runs
 as tenant `local`, so a key for any other tenant saves sessions it never reads:
 

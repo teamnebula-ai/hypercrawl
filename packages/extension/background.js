@@ -1,5 +1,6 @@
 // HyperCrawl Collector — connects to ws://localhost:9867 and answers cookies.pull
 // from chrome.cookies.getAll. Symmetric protocol with @hypercrawl/bridge.
+import { mapCookie } from "./src/capture.js";
 
 const BRIDGE_URL = "ws://localhost:9867";
 let ws = null;
@@ -7,13 +8,6 @@ let reconnectMs = 1000;
 
 function setStatus(connected) {
   chrome.storage.local.set({ connected, lastChange: Date.now() });
-}
-
-function mapSameSite(s) {
-  if (s === "lax") return "Lax";
-  if (s === "strict") return "Strict";
-  if (s === "no_restriction") return "None";
-  return "unspecified";
 }
 
 async function handleRequest(req) {
@@ -25,16 +19,7 @@ async function handleRequest(req) {
       throw new Error(`domain ${req.domain} not on Collector allowlist`);
     }
     const raw = await chrome.cookies.getAll({ domain: req.domain });
-    return raw.map((c) => ({
-      name: c.name,
-      value: c.value,
-      domain: c.domain,
-      path: c.path,
-      expires: c.expirationDate,
-      httpOnly: c.httpOnly,
-      secure: c.secure,
-      sameSite: mapSameSite(c.sameSite),
-    }));
+    return raw.map(mapCookie);
   }
   throw new Error(`unknown request type: ${req.type}`);
 }
