@@ -21,6 +21,16 @@ reserve = namespace["reserve_client_slot"]
 
 
 class StdioAdmissionTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is not installed")
+    def test_bootstrap_does_not_drain_input_before_mcp_transport_starts(self):
+        assignment = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "bootstrap" for t in n.targets))
+        values = {}
+        exec(compile(ast.Module(body=[assignment], type_ignores=[]), "bootstrap", "exec"), values)
+        script = "await new Promise(r=>setTimeout(r,150));process.stdin.on('data',d=>{process.stdout.write(d);process.exit(0)})"
+        result = subprocess.run([shutil.which("node"), "--import", values["bootstrap"], "--input-type=module", "-e", script], input="initialize fixture", capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "initialize fixture")
+
     def test_limits_clients_and_reclaims_closed_lease(self):
         with tempfile.TemporaryDirectory() as root:
             first = reserve(root)
