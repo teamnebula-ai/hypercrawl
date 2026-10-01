@@ -257,7 +257,10 @@ describe("search escalation", () => {
     expect(out.results).toHaveLength(1);
   });
 
-  it("throws when every engine is blocked, rather than reporting an empty result", async () => {
+  it("flags every-engine-blocked rather than reporting an empty result", async () => {
+    // Was a throw. Still never a bare [] -- that is the lie the caller cannot
+    // detect -- but now the documented {blocked, attempts, error} shape, so the
+    // REST and MCP surfaces describe a block the same way.
     const { deps } = serpDeps({
       "html.duckduckgo.com": DDG_BLOCKED,
       "www.bing.com": DDG_BLOCKED,
@@ -265,7 +268,9 @@ describe("search escalation", () => {
       "searx.be": DDG_BLOCKED,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).rejects.toThrow(/no SERP provider could answer/);
+    const out = (await rest.search("coffee", {})) as { results: unknown[]; blocked?: boolean };
+    expect(out.results).toEqual([]);
+    expect(out.blocked).toBe(true);
   });
 
   it("treats an engine that will not answer as unusable and moves on", async () => {
@@ -283,6 +288,167 @@ describe("search escalation", () => {
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("coffee", { provider: "bing" });
     expect(tried[0]).toBe("www.bing.com");
+  });
+
+  it("PINS an explicitly requested provider: never silently answers from another engine", async () => {
+    // Reported 2026-09-14: requests naming duckduckgo and searxng both came back
+    // `"provider":"bing"`. The named engine was blocked and the ladder walked on,
+    // so the echo described whoever answered rather than who was asked -- a
+    // caller comparing engines was silently measuring one engine.
+    const { deps, tried } = serpDeps({
+      "html.duckduckgo.com": DDG_BLOCKED,
+      "www.bing.com": BING_OK,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee", { provider: "duckduckgo" })) as {
+      provider: string;
+      blocked?: boolean;
+    };
+    expect(out.provider).toBe("duckduckgo");
+    expect(out.blocked).toBe(true);
+    expect(tried).toEqual(["html.duckduckgo.com"]);
+  });
+
+  it("reports an unconfigured pinned provider instead of falling through to another", async () => {
+    const { deps, tried } = serpDeps({ "www.bing.com": BING_OK });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee", { provider: "searxng" })) as {
+      provider: string;
+      blocked?: boolean;
+      error?: string;
+    };
+    expect(out.provider).toBe("searxng");
+    expect(out.blocked).toBe(true);
+    expect(out.error).toMatch(/not configured/i);
+    expect(tried).toEqual([]);
+  });
+
+  it("returns the documented {blocked, attempts, error} shape when every engine is blocked", async () => {
+    // Used to throw, which the façade turns into a 500 with a prose string. The
+    // MCP search tool already documents {blocked, attempts, error}; REST now
+    // answers in the same shape so one contract describes both surfaces.
+    const { deps } = serpDeps({
+      "html.duckduckgo.com": DDG_BLOCKED,
+      "www.bing.com": DDG_BLOCKED,
+      "search.brave.com": DDG_BLOCKED,
+      "searx.be": DDG_BLOCKED,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("coffee", {})) as {
+      query: string;
+      results: unknown[];
+      blocked?: boolean;
+      attempts?: number;
+      error?: string;
+    };
+    expect(out.query).toBe("coffee");
+    expect(out.results).toEqual([]);
+    expect(out.blocked).toBe(true);
+    expect(out.attempts).toBeGreaterThanOrEqual(1);
+    expect(out.error).toMatch(/blocked or unreachable/);
+  });
+
+  it("rejects a result set with no lexical overlap with the query rather than returning it", async () => {
+    // The worst failure available: ten well-formed organic rows about something
+    // else. Observed 2026-09-14 -- an ATARC/federal-agency query answered with a
+    // distance calculator, another with Chinese pizza pages. results.length > 0
+    // read as success and the caller could not tell it from a real answer.
+    const JUNK =
+      '<html><body><li class="b_algo"><h2><a href="https://calc.test/distance">Distance Calculator</a></h2>' +
+      "<p>Find the driving distance between two cities</p></li></body></html>";
+    const { deps, tried } = serpDeps({
+      "html.duckduckgo.com": JUNK,
+      "www.bing.com": JUNK,
+      "search.brave.com": JUNK,
+      "searx.be": JUNK,
+    });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("ATARC AI working group federal agency events", {})) as {
+      results: unknown[];
+      blocked?: boolean;
+    };
+    expect(out.results).toEqual([]);
+    expect(out.blocked).toBe(true);
+    // Junk is treated like a block, so the ladder keeps looking for a real answer.
+    expect(tried.length).toBeGreaterThan(1);
+  });
+
+  it("still returns an on-topic result set untouched", async () => {
+    const ON_TOPIC =
+      '<html><body><li class="b_algo"><h2><a href="https://atarc.test/wg">ATARC AI working group</a></h2>' +
+      "<p>federal agency events calendar</p></li></body></html>";
+    const { deps } = serpDeps({ "html.duckduckgo.com": DDG_BLOCKED, "www.bing.com": ON_TOPIC });
+    const rest = buildRestFacadeDeps(deps, {});
+    const out = (await rest.search("ATARC AI working group federal agency events", {})) as {
+      provider: string;
+      results: unknown[];
+      blocked?: boolean;
+    };
+    expect(out.provider).toBe("bing");
+    expect(out.results).toHaveLength(1);
+    expect(out.blocked).toBeUndefined();
+  });
+
+  it("retries a blocked HTML engine from the next exit when a rotation pool is configured", async () => {
+    // Engines rate-limit by exit IP, so a block is a property of the exit, not
+    // the query. The MCP search path already retried across the pool; REST asked
+    // each engine exactly once and moved on, which is why every engine looked
+    // blocked from this VM at once.
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    process.env.HYPERCRAWL_PROXIES = "http://a.test:1,http://b.test:1";
+    try {
+      let ddgCalls = 0;
+      const deps = {
+        fetchHtml: async (url: string) => {
+          if (new URL(url).host !== "html.duckduckgo.com") throw new Error("wrong engine");
+          ddgCalls += 1;
+          return ddgCalls === 1
+            ? DDG_BLOCKED
+            : '<a class="result__a" href="https://ex.test/a">Example A</a>';
+        },
+        registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+        tenantId: "local",
+        version: "test",
+      } as ServerDeps;
+      const rest = buildRestFacadeDeps(deps, {});
+      const out = (await rest.search("coffee", { provider: "duckduckgo" })) as {
+        provider: string;
+        blocked?: boolean;
+        attempts?: number;
+      };
+      expect(ddgCalls).toBeGreaterThan(1);
+      expect(out.provider).toBe("duckduckgo");
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+      else process.env.HYPERCRAWL_PROXIES = prev;
+    }
+  });
+
+  it("does not retry an engine that answered honestly empty — that burns exits to rediscover nothing", async () => {
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    process.env.HYPERCRAWL_PROXIES = "http://a.test:1,http://b.test:1";
+    try {
+      let ddgCalls = 0;
+      const { deps } = serpDeps({
+        "html.duckduckgo.com": DDG_EMPTY,
+        "www.bing.com": DDG_EMPTY,
+        "search.brave.com": DDG_EMPTY,
+        "searx.be": DDG_EMPTY,
+      });
+      const wrapped = {
+        ...deps,
+        fetchHtml: async (url: string) => {
+          if (new URL(url).host === "html.duckduckgo.com") ddgCalls += 1;
+          return deps.fetchHtml(url);
+        },
+      } as ServerDeps;
+      const rest = buildRestFacadeDeps(wrapped, {});
+      await rest.search("asdkjhasd qwerty", {});
+      expect(ddgCalls).toBe(1);
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+      else process.env.HYPERCRAWL_PROXIES = prev;
+    }
   });
 });
 
@@ -336,7 +502,7 @@ describe("search honours the site: operator", () => {
     expect(out.results.map((r) => r.url)).toEqual(["https://www.instagram.com/keep/"]);
   });
 
-  it("throws when every engine ignores the operator", async () => {
+  it("flags every-engine-ignores-the-operator as blocked", async () => {
     const off = `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">t</a>`;
     const { deps } = serpDeps({
       "html.duckduckgo.com": off,
@@ -345,7 +511,9 @@ describe("search honours the site: operator", () => {
       "searx.be": off,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("x site:instagram.com", {})).rejects.toThrow(/no SERP provider could answer/);
+    const out = (await rest.search("x site:instagram.com", {})) as { results: unknown[]; blocked?: boolean };
+    expect(out.results).toEqual([]);
+    expect(out.blocked).toBe(true);
   });
 });
 
@@ -532,7 +700,7 @@ describe("search answers inside a budget instead of hanging", () => {
     process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "100";
     const { deps, tried } = slowDeps();
     const rest = buildRestFacadeDeps(deps, {});
-    const result = expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
+    const result = expect(rest.search("coffee", {})).resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/exhausted its 200ms budget/) });
     await vi.advanceTimersByTimeAsync(200);
     await result;
     // It gave up mid-ladder rather than walking all three public engines.
@@ -549,7 +717,7 @@ describe("search answers inside a budget instead of hanging", () => {
       process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "60";
       const { deps, tried } = slowDeps();
       const result = expect(buildRestFacadeDeps(deps, {}).search("coffee", {}))
-        .rejects.toThrow(/exhausted its 180ms budget/);
+        .resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/exhausted its 180ms budget/) });
       await vi.advanceTimersByTimeAsync(180);
       await result;
       expect(tried).toHaveLength(3);
@@ -573,7 +741,7 @@ describe("search answers inside a budget instead of hanging", () => {
       version: "test",
     } as ServerDeps;
     const started = Date.now();
-    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).rejects.toThrow();
+    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).resolves.toMatchObject({ blocked: true });
     // Three engines x 60ms, not three engines x 5s.
     expect(Date.now() - started).toBeLessThan(1_000);
   });
@@ -582,7 +750,7 @@ describe("search answers inside a budget instead of hanging", () => {
     process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
     const { deps } = slowDeps();
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).rejects.toThrow(/out of time before:/);
+    await expect(rest.search("coffee", {})).resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/out of time before:/) });
   });
 
   it("passes the remaining budget to the browser as a navigation timeout", async () => {
@@ -622,7 +790,7 @@ describe("search answers inside a budget instead of hanging", () => {
       tenantId: "local",
       version: "test",
     } as ServerDeps;
-    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).rejects.toThrow(/budget/);
+    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/budget/) });
   });
 });
 
@@ -643,7 +811,7 @@ describe("the data paths report their real outcomes to health", () => {
       version: "test",
     } as ServerDeps;
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).rejects.toThrow();
+    await expect(rest.search("coffee", {})).resolves.toMatchObject({ blocked: true });
     const report = await reporter()();
     expect(report.checks.search!.status).toBe("down");
     expect(report.ok).toBe(false);

@@ -197,8 +197,7 @@ to report as "no matches", each of which it used to:
   enforced; an engine that honours none of it is treated as unusable.
 - **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
-  empty result is only returned once EVERY engine agrees, and if all of them
-  were blocked the call throws instead.
+  empty result is only returned once EVERY engine agrees.
 - **A metasearch node whose own engines all failed.** SearXNG answers 200 with
   `{"results": [], "unresponsive_engines": [["brave","Suspended: too many
   requests"], ["duckduckgo","CAPTCHA"], ["startpage","Suspended: CAPTCHA"]]}`,
@@ -233,14 +232,14 @@ The per-engine value does two jobs, because one engine is not one page load:
 then residential proxy, then managed unblocker. It goes to the browser as a
 navigation timeout, which cancels a doomed page load, and the ladder also stops
 waiting after the same interval so four tiers cannot spend four times the cap.
-Run out of clock and you get an error naming what happened:
+Run out of clock and the response carries `blocked: true` and an `error` naming what happened:
 
 ```
 search exhausted its 45000ms budget before the engines agreed
 (blocked or unreachable: brave, duckduckgo; out of time before: bing)
 ```
 
-Running out of time never returns `[]`. One engine reporting zero plus three
+Running out of time never returns a bare `[]`. One engine reporting zero plus three
 engines never tried is not agreement, and reporting it as an empty result would
 be the same silent failure wearing a different hat.
 
