@@ -1,6 +1,7 @@
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
+import { isIP } from "node:net";
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
-import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult } from "./proxy.js";
+import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult, isProxyTunnelFailure, shouldBypassProxy } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
@@ -574,6 +575,99 @@ export interface DrivablePage {
   close: () => Promise<void>;
 }
 
+interface ProxyFeedbackRequest {
+  url(): string;
+  isNavigationRequest(): boolean;
+  frame(): unknown;
+  failure(): { errorText: string } | null;
+}
+
+interface ProxyFeedbackResponse {
+  url(): string;
+  status(): number;
+  request(): ProxyFeedbackRequest;
+  fromCache?(): boolean;
+  fromServiceWorker?(): boolean;
+}
+
+interface ProxyFeedbackPage {
+  mainFrame(): unknown;
+  on(event: "response", listener: (response: ProxyFeedbackResponse) => void): unknown;
+  on(event: "requestfailed", listener: (request: ProxyFeedbackRequest) => void): unknown;
+}
+
+interface ProxyFeedbackContext {
+  on?: (event: string, listener: (value: never) => unknown) => unknown;
+}
+
+/** Observe transport outcomes without replaying an action or changing a live exit. */
+function observeDrivableProxy(
+  initialPage: ProxyFeedbackPage,
+  proxyUrl: string | undefined,
+  context: ProxyFeedbackContext | undefined,
+  backend: BackendId,
+): void {
+  const proxy = parseProxyUrl(proxyUrl);
+  if (!proxy) return;
+  // Snapshot the bypass configuration used to open this browser. Direct responses
+  // must not reset a proxy's breaker, even if the process env changes later.
+  const bypassEnv = { HYPERCRAWL_PROXY_BYPASS: proxy.bypass ?? "" };
+  // Playwright removes Chromium's implicit local bypass; Puppeteer retains it
+  // unless the configured list explicitly includes <-loopback>.
+  const implicitBypass = backend === "puppeteer" &&
+    !proxy.bypass?.split(/[;,]/).some((rule) => rule.trim().toLowerCase() === "<-loopback>");
+  const proxied = (url: string): boolean => {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+      const ip = isIP(host);
+      const local = host === "localhost" || host.endsWith(".localhost") ||
+        (ip === 4 && /^(127\.|169\.254\.)/.test(host)) ||
+        (ip === 6 && (host === "::1" || /^fe[89ab][0-9a-f]:/.test(host)));
+      return /^https?:$/.test(parsed.protocol) && !(implicitBypass && local) && !shouldBypassProxy(url, bypassEnv);
+    } catch {
+      return false;
+    }
+  };
+  const observed = new WeakSet<object>();
+  const attach = (page: ProxyFeedbackPage): void => {
+    if (observed.has(page) || typeof page.on !== "function" || typeof page.mainFrame !== "function") return;
+    observed.add(page);
+    const mainDocument = (request: ProxyFeedbackRequest): boolean => {
+      // Playwright can emit a navigation before its frame exists or after it
+      // detached. An observer must not throw into the browser's event loop.
+      try {
+        return request.isNavigationRequest() && request.frame() === page.mainFrame();
+      } catch {
+        return false;
+      }
+    };
+    page.on("response", (response) => {
+      // A target HTTP block says nothing about a dead CONNECT tunnel. Ignore it,
+      // while a successful proxied main document clears prior transport failures.
+      if (!response.fromCache?.() && !response.fromServiceWorker?.() &&
+          mainDocument(response.request()) && proxied(response.url()) && response.status() < 400) {
+        reportEnvProxyResult(proxyUrl, true);
+      }
+    });
+    page.on("requestfailed", (request) => {
+      if (mainDocument(request) && proxied(request.url()) && isProxyTunnelFailure(request.failure()?.errorText)) {
+        reportEnvProxyResult(proxyUrl, false);
+      }
+    });
+  };
+  attach(initialPage);
+  if (backend === "playwright") {
+    context?.on?.("page", attach);
+  } else {
+    context?.on?.("targetcreated", (target: { type(): string; page(): Promise<ProxyFeedbackPage | null> }) => {
+      if (target.type() !== "page") return;
+      // A target can close before page() resolves; teardown needs no feedback.
+      return target.page().then((page) => { if (page) attach(page); }).catch(() => {});
+    });
+  }
+}
+
 /**
  * Open a realistic browser context (same UA/viewport/extraHTTPHeaders + optional
  * storageState as the fetch helpers) and a page inside it, and hand them back to
@@ -663,11 +757,12 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // is never closed out from under its owner.
   if (opts.browser) {
     const browser = opts.browser;
+    const proxyUrl = resolveProxyUrl(opts.proxy);
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: opts.userAgent,
         storageState: opts.storageState,
-        proxyUrl: resolveProxyUrl(opts.proxy),
+        proxyUrl,
       }),
     );
     try {
@@ -677,6 +772,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       await applyEvalShim(context as unknown as InitScriptTarget);
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
       const close = async (): Promise<void> => {
         // Only the context is torn down; the injected browser is the caller's to close.
         await context.close();
@@ -694,7 +790,8 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // path is built around launch()+newContext(), which by construction cannot
   // reuse a profile.
   if (opts.userDataDir) {
-    const persistentProxy = parseProxyUrl(resolveProxyUrl(opts.proxy));
+    const proxyUrl = resolveProxyUrl(opts.proxy);
+    const persistentProxy = parseProxyUrl(proxyUrl);
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
       ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
@@ -719,6 +816,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       // leaving an orphan blank tab behind.
       const page = context.pages()[0] ?? (await context.newPage());
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
       return {
         page,
         close: async (): Promise<void> => {
@@ -760,6 +858,12 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   if (backendId === "playwright") {
     await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
   }
+  const feedbackPage = rawPage as ProxyFeedbackPage & {
+    context?: () => ProxyFeedbackContext;
+    browserContext?: () => ProxyFeedbackContext;
+  };
+  observeDrivableProxy(feedbackPage, proxyUrl,
+    backendId === "playwright" ? feedbackPage.context?.() : feedbackPage.browserContext?.(), backendId);
   return { page, close };
 }
 
