@@ -1,59 +1,41 @@
 #!/usr/bin/env tsx
-import { parseArgs } from "node:util";
+import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
-import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, toolsCmd } from "./commands.js";
+import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authList, authSave } from "./session.js";
+import { authDelete, authList, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { pushSession } from "./secrets.js";
 import { resolveAuthedSession } from "./session-resolve.js";
-import { withFirebaseAuth, firebaseVerifier, type GatedHandler } from "./auth-gate.js";
-import { formatCliFailure } from "./errors.js";
+import type { IncomingMessage } from "node:http";
+import { requestTenantEnv } from "./request-tenant-env.js";
+import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
+import { CliError, formatCliFailure } from "./errors.js";
+import { parseCliArgs, usageText } from "./args.js";
+import { describeApiKeyCreateFailure } from "./apikey-errors.js";
+import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 
 const VERSION = "0.2.0";
 
 async function main(): Promise<void> {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      format: { type: "string", default: "markdown" },
-      domain: { type: "string" },
-      tool: { type: "string" },
-      transport: { type: "string" },
-      "http-port": { type: "string" },
-      "http-host": { type: "string" },
-      "wait-until": { type: "string" },
-      actions: { type: "string" },
-      "paginate-next": { type: "string" },
-      "max-pages": { type: "string" },
-      "page-wait": { type: "string" },
-      goal: { type: "string" },
-      "from-browser": { type: "string" },
-      profile: { type: "string" },
-      schema: { type: "string" },
-      "allow-domains": { type: "string" },
-      "allow-actions": { type: "string" },
-      "max-steps": { type: "string" },
-      "max-usd": { type: "string" },
-      model: { type: "string" },
-      tenant: { type: "string" },
-      user: { type: "string" },
-      name: { type: "string" },
-      platform: { type: "string" },
-      label: { type: "string" },
-      proxy: { type: "string" },
-    },
-  });
+  const { values, positionals } = parseCliArgs(process.argv.slice(2));
   const [cmd, arg, arg2] = positionals;
+
+  // --help/-h and a bare `help` both print usage and exit 0. A request for help
+  // that is answered with a non-zero exit and no text is what this used to do.
+  if (values.help || cmd === "help") {
+    console.log(usageText());
+    return;
+  }
 
   switch (cmd) {
     case "doctor":
@@ -96,6 +78,24 @@ async function main(): Promise<void> {
       );
       return;
     }
+    case "jobs": {
+      const domains = positionals.slice(1).filter((d) => d.length > 0);
+      if (domains.length === 0) {
+        throw new Error(
+          "usage: hypercrawl jobs <domain...> [--concurrency N] [--json]\n" +
+            "  Sweeps each company's careers page for its ATS, reads the real board,\n" +
+            "  and reports whether the hiring fingerprint fired. Sequential by default.",
+        );
+      }
+      console.log(
+        await jobsCmd(process.env, domains, {
+          concurrency: numericOption("--concurrency", values.concurrency),
+          json: values.json === true,
+        }),
+      );
+      return;
+    }
+
     case "tools":
       console.log(await toolsCmd(process.env, values.domain ?? arg));
       return;
@@ -137,6 +137,14 @@ async function main(): Promise<void> {
           : await authSave(process.env, domain);
         const via = fromBrowser ? ` from ${fromBrowser}` : "";
         console.log(`Saved session for ${result.domain}${via}: ${result.cookieCount} cookies (encrypted, per-tenant)`);
+        if (result.droppedOversized.length > 0) {
+          // Loud on purpose: the session still works, but the operator should know
+          // which cookies are not in it before debugging a site that half-loads.
+          console.log(
+            `  skipped ${result.droppedOversized.length} cookie(s) over ${MAX_COOKIE_BYTES} bytes: ` +
+              `${result.droppedOversized.join(", ")}`,
+          );
+        }
         return;
       }
       if (sub === "list") {
@@ -298,7 +306,7 @@ async function main(): Promise<void> {
     case "apikey": {
       // Mint / list / revoke API keys for the REST façade. Needs a database.
       if (!process.env.DATABASE_URL) {
-        throw new Error("apikey requires DATABASE_URL (the api_keys table lives in Postgres).");
+        throw new CliError("apikey requires DATABASE_URL (the api_keys table lives in Postgres).");
       }
       const store = new ApiKeyStore();
       if (arg === "create") {
@@ -306,15 +314,24 @@ async function main(): Promise<void> {
         const user = values.user;
         const name = values.name;
         if (!tenant || !user || !name) {
-          throw new Error("usage: hypercrawl apikey create --tenant <id> --user <id> --name <label>");
+          throw new CliError(
+            "usage: hypercrawl apikey create --tenant <id> --user <id> --name <label>",
+          );
         }
-        const { apiKey, id } = await store.create(tenant, { userId: user, name });
+        // --tenant and --user are foreign keys; describeApiKeyCreateFailure turns
+        // the driver's constraint violation into which of the two is missing.
+        const created = await store
+          .create(tenant, { userId: user, name })
+          .catch((err: unknown) => {
+            throw describeApiKeyCreateFailure(err, { tenantId: tenant, userId: user });
+          });
+        const { apiKey, id } = created;
         console.log(`API key created (id ${id}) for tenant '${tenant}'.`);
         console.log("Store it now — it is shown ONCE and only its hash is kept:");
         console.log(`  ${apiKey}`);
       } else if (arg === "list") {
         const tenant = values.tenant;
-        if (!tenant) throw new Error("usage: hypercrawl apikey list --tenant <id>");
+        if (!tenant) throw new CliError("usage: hypercrawl apikey list --tenant <id>");
         const keys = await store.list(tenant);
         if (keys.length === 0) {
           console.log(`No API keys for tenant '${tenant}'.`);
@@ -330,11 +347,11 @@ async function main(): Promise<void> {
         }
       } else if (arg === "revoke") {
         const tenant = values.tenant;
-        if (!tenant || !arg2) throw new Error("usage: hypercrawl apikey revoke <id> --tenant <id>");
+        if (!tenant || !arg2) throw new CliError("usage: hypercrawl apikey revoke <id> --tenant <id>");
         await store.revoke(tenant, arg2);
         console.log(`Revoked API key ${arg2} for tenant '${tenant}'.`);
       } else {
-        throw new Error("usage: hypercrawl apikey <create|list|revoke> ...");
+        throw new CliError("usage: hypercrawl apikey <create|list|revoke> ...");
       }
       return;
     }
@@ -345,23 +362,21 @@ async function main(): Promise<void> {
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
-      const fetchHtml = async (
-        u: string,
-        // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
-        // backend/headless selectors) so the GCP serve path threads per-job backend +
-        // headful straight into fetchRenderedHtml instead of silently dropping them.
-        fopts?: FetchOptions,
-      ): Promise<string> => {
+      const resolveStorageState = async (u: string) => {
         let domain: string;
         try {
-          domain = new URL(u).hostname.replace(/^www\./, "");
+          domain = new URL(u).hostname;
         } catch {
-          return fetchRenderedHtml(u, fopts);
+          return undefined;
         }
         // Unified authed-session resolution: DB-first (the encrypted per-tenant store
         // that hypercrawl_auth_save writes), then the legacy GCP Secret Manager source,
         // then unauthed. Tenant follows per-request tenancy so the lookup matches the
         // tenant every other handler runs under (deps.tenantId's resolution).
+        // The real hostname is passed through here too (see commands.ts) — the
+        // candidate walk in getSession/resolveAuthedSession already tries the
+        // exact host before falling back to apex, so stripping www here would
+        // hide www-saved sessions from their own serve requests.
         const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
         const { storageState } = await resolveAuthedSession({
           domain,
@@ -369,14 +384,24 @@ async function main(): Promise<void> {
           hasDb: Boolean(process.env.DATABASE_URL),
           gcpProject,
         });
+        return storageState;
+      };
+      const fetchHtml = async (
+        u: string,
+        // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
+        // backend/headless selectors) into the rendered fetch.
+        fopts?: FetchOptions,
+      ): Promise<string> => {
+        const storageState = await resolveStorageState(u);
         return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
       };
       // Shared base wiring (registry + generate gated on the key) comes from
-      // buildServerDeps; serve overrides fetchHtml with the GCP-session-seeded
-      // fetcher above and adds a bridge-backed cookie source.
+      // buildServerDeps; keep the session-seeded browser inside its recovery pipeline
+      // so timeouts and blocked pages can reach the configured fallback routes.
       const serveDeps = buildServerDeps(process.env, {
         version: VERSION,
-        fetchHtml,
+        renderHtml: fetchHtml,
+        resolveStorageState,
         getCookies: async (domain: string): Promise<Cookie[]> => {
           const raw = await bridge.callExtension({ type: "cookies.pull", domain });
           return CookieSchema.array().parse(raw);
@@ -384,19 +409,21 @@ async function main(): Promise<void> {
         // The session store lives here in the CLI; mcp-server takes these as
         // injected deps because it cannot import from this package (the CLI
         // depends on mcp-server, so the import would be a cycle).
-        authSave: (domain: string) => authSave(process.env, domain),
-        authList: () => authList(process.env),
-        accountSave: (input) => accountSave(process.env, input),
-        accountList: () => accountList(process.env),
+        authSave: (domain: string) => authSave(requestTenantEnv(process.env), domain),
+        authList: () => authList(requestTenantEnv(process.env)),
+        authImport: (domain: string, cookies: Cookie[]) =>
+          storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
+        authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
+        accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
+        accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>
-          verifyAccount(process.env, {
+          verifyAccount(requestTenantEnv(process.env), {
             ...input,
             probe: (p) => probeAccount(process.env, p.platform, p.storageState, p.proxyUrl),
           }),
         // doctor() returns one blob; ops-tools wants lines.
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
-      const server = createServer(serveDeps);
       const serveOpts = buildServeOptions(process.env, {
         transport: values.transport === "http" ? "http" : undefined,
         httpHost: values["http-host"],
@@ -408,21 +435,34 @@ async function main(): Promise<void> {
         // Firebase Auth gate. Verified by the Admin SDK against HYPERCRAWL_GCP_PROJECT.
         // Loopback/local dev can bypass with HYPERCRAWL_AUTH_DISABLED=1 (never default).
         const authDisabled = process.env.HYPERCRAWL_AUTH_DISABLED === "1";
-        if (!authDisabled && !gcpProject) {
+        // A shared service token is a complete credential configuration on its
+        // own — it does not need a Firebase project, because it never reaches
+        // verifyIdToken. Requiring HYPERCRAWL_GCP_PROJECT anyway would refuse to
+        // start a deployment whose only intended caller is a service.
+        const mcpSharedToken = process.env.HYPERCRAWL_MCP_TOKEN ?? "";
+        const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        if (!authDisabled && !gcpProject && !mcpSharedToken && !apiKeyStore) {
           throw new Error(
-            "HTTP transport requires HYPERCRAWL_GCP_PROJECT (for Firebase token verification) " +
+            "HTTP transport requires DATABASE_URL (for per-user API keys), HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
+              "HYPERCRAWL_MCP_TOKEN (for a shared service credential), " +
               "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
           );
         }
-        const mcpHandler: GatedHandler = async (req, res, parsed) => {
-          // Stateless: a fresh transport per request (SDK enforces single-use).
-          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-          await server.connect(transport);
-          await transport.handleRequest(req, res, parsed);
-          res.on("close", () => { void transport.close(); });
-        };
+        const mcpHandler = createStatelessHttpMcpHandler(
+          // MCP tool callbacks may run after the auth gate's async context has
+          // unwound. Capture the verified tenant while constructing this request
+          // server. The factory also shares one browser store across requests.
+          createHttpRequestServerFactory(serveDeps),
+          () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
+        );
         const gated = withFirebaseAuth(
-          { verify: firebaseVerifier(gcpProject ?? ""), disabled: authDisabled },
+          {
+            verify: firebaseVerifier(gcpProject ?? ""),
+            disabled: authDisabled,
+            sharedToken: mcpSharedToken,
+            resolveApiKey: apiKeyStore ? (key) => apiKeyStore.resolveTenant(key) : undefined,
+            resolveUserTenant: apiKeyStore ? (uid) => apiKeyStore.resolveUserTenant(uid) : undefined,
+          },
           mcpHandler,
         );
         // Optional shared-secret for the REST shim (the plain-HTTP `/crawl` route
@@ -430,11 +470,26 @@ async function main(): Promise<void> {
         // require `Authorization: Bearer <token>`; when unset, the loopback/local
         // dev case is open (same spirit as HYPERCRAWL_AUTH_DISABLED).
         const restToken = process.env.HYPERCRAWL_REST_TOKEN ?? "";
+        // Fail closed. `if (restToken)` left /crawl and /apply open to anything
+        // that reached the process whenever the secret was unset or empty —
+        // the inverse of the guard's intent, and the same shape as the
+        // HYPERCRAWL_AUTH_DISABLED bypass. With no token configured only
+        // loopback may call these routes.
+        const restAllowed = (req: IncomingMessage): boolean => {
+          const auth = (req.headers["authorization"] as string | undefined) ?? "";
+          if (restToken) return auth === `Bearer ${restToken}`;
+          return isLoopbackPeer(req);
+        };
         // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
         // database; without one, authed routes fail closed (no key can resolve).
-        const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        // ONE readiness reporter for both surfaces. The plain /health shim and
+        // /v1/health used to be independent constants, so "verify the deploy with
+        // GET /health" checked nothing at all; sharing the reporter means the
+        // documented deploy check is the same check the façade answers.
+        const health = buildHealthReporter({ version: VERSION });
         const restFacade = createRestFacade(
           buildRestFacadeDeps(serveDeps, {
+            health,
             ...(authDisabled ? { authDisabled: true } : {}),
             ...(apiKeyStore
               ? {
@@ -446,17 +501,47 @@ async function main(): Promise<void> {
               : {}),
           }),
         );
+        assertBrokerAuthConfiguration();
+        const credentialHandler = createNebosCredentialHandler();
         const httpServer = http.createServer((req, res) => {
+          if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {
+            void credentialHandler(req, res);
+            return;
+          }
           // Tenant-aware REST façade — API-key auth, per-request tenant.
           if ((req.url ?? "").split("?")[0]?.startsWith("/v1/")) {
             restFacade(req, res);
             return;
           }
-          // Lightweight health probe (readiness for the apply driver / ops).
-          if (req.method === "GET" && (req.url === "/health" || req.url === "/healthz")) {
+          // Liveness: the process is up. A constant is the whole answer.
+          if (req.method === "GET" && req.url === "/healthz") {
             res.statusCode = 200;
             res.setHeader("content-type", "application/json");
-            res.end(JSON.stringify({ ok: true }));
+            res.end(JSON.stringify({ ok: true, status: "alive" }));
+            return;
+          }
+          // Readiness: can we serve? Same reporter as /v1/health, so the deploy
+          // check documented in the README fails when the data path is dead
+          // instead of confirming a socket.
+          if (req.method === "GET" && req.url === "/health") {
+            void health()
+              .then((report) => {
+                res.statusCode = report.ok ? 200 : 503;
+                res.setHeader("content-type", "application/json");
+                res.end(JSON.stringify(report));
+              })
+              .catch((err: unknown) => {
+                res.statusCode = 503;
+                res.setHeader("content-type", "application/json");
+                res.end(
+                  JSON.stringify({
+                    ok: false,
+                    status: "down",
+                    checks: {},
+                    detail: err instanceof Error ? err.message : String(err),
+                  }),
+                );
+              });
             return;
           }
           // REST crawl shim: `POST /crawl { url, waitUntil?, actions?, format? }`
@@ -468,14 +553,11 @@ async function main(): Promise<void> {
             req.on("data", (chunk) => { crawlBody += chunk; });
             req.on("end", async () => {
               try {
-                if (restToken) {
-                  const auth = (req.headers["authorization"] as string | undefined) ?? "";
-                  if (auth !== `Bearer ${restToken}`) {
-                    res.statusCode = 401;
-                    res.setHeader("content-type", "application/json");
-                    res.end(JSON.stringify({ error: "unauthorized" }));
-                    return;
-                  }
+                if (!restAllowed(req)) {
+                  res.statusCode = 401;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "unauthorized" }));
+                  return;
                 }
                 const input = (crawlBody ? JSON.parse(crawlBody) : {}) as {
                   url?: string;
@@ -519,14 +601,11 @@ async function main(): Promise<void> {
             req.on("data", (chunk) => { applyBody += chunk; });
             req.on("end", async () => {
               try {
-                if (restToken) {
-                  const auth = (req.headers["authorization"] as string | undefined) ?? "";
-                  if (auth !== `Bearer ${restToken}`) {
-                    res.statusCode = 401;
-                    res.setHeader("content-type", "application/json");
-                    res.end(JSON.stringify({ error: "unauthorized" }));
-                    return;
-                  }
+                if (!restAllowed(req)) {
+                  res.statusCode = 401;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ error: "unauthorized" }));
+                  return;
                 }
                 const input = (applyBody ? JSON.parse(applyBody) : {}) as Partial<
                   Parameters<typeof buildApplyConfig>[0]
@@ -587,40 +666,11 @@ async function main(): Promise<void> {
         });
         return;
       }
-      await server.connect(new StdioServerTransport());
+      await createServer(serveDeps).connect(new StdioServerTransport());
       return;
     }
     default:
-      console.log(
-        [
-          "hypercrawl <command>",
-          "  doctor                                  env/health check",
-          "  crawl <url> [--format ..]               fetch + markdown (or html)",
-          "         [--wait-until networkidle]        wait for network idle before capture (SPAs)",
-          "         [--actions '<json>']              run steps before capture: [{\"type\":\"click\",\"selector\":..}]",
-          "         [--paginate-next <selector>]      walk pages by clicking this 'next' control",
-          "         [--max-pages N] [--page-wait ms]  pagination cap + settle delay",
-          "  tools [--domain d]                      list registry tools",
-          "  import <registry.db>                    import a legacy registry",
-          "  generate <url>                          generate tools for a site (requires ANTHROPIC_API_KEY)",
-          "  extract <url> --domain <d> --tool <t>   run a generated tool",
-          "  agent <start-url> --goal '<goal>'        autonomous browse-AND-act agent",
-          "         [--schema '<json>']               JSON Schema the final data must satisfy",
-          "         [--allow-domains a.com,b.com]      navigable hosts (default: start-url host)",
-          "         [--allow-actions navigate,click..] permitted tools (default: all)",
-          "         [--max-steps N] [--max-usd N] [--model <id>]",
-          "  cookies sync <domain>                   pull cookies from the Collector extension",
-          "  auth save <domain>                      capture a logged-in session (storageState) locally",
-          "  auth list                               list saved sessions (domain, cookies, mtime)",
-          "  auth push <domain>                      upload a saved session to Secret Manager",
-          "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
-          "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",
-          "         [--http-port N] [--http-host H]",
-          "  apikey create --tenant <id> --user <id> --name <label>   mint a REST API key (shown once)",
-          "  apikey list --tenant <id>               list a tenant's API keys",
-          "  apikey revoke <id> --tenant <id>        revoke an API key",
-        ].join("\n"),
-      );
+      console.log(usageText());
   }
 }
 

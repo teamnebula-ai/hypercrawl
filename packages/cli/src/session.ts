@@ -1,5 +1,5 @@
 import { loadConfig } from "@hypercrawl/shared";
-import { getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
+import { deleteSession, getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
@@ -23,9 +23,40 @@ function mapSameSite(s: Cookie["sameSite"]): "Lax" | "Strict" | "None" {
   return "Lax";
 }
 
+/**
+ * Chromium's per-cookie ceiling: name + value must fit in 4096 bytes. CDP
+ * enforces it on the whole batch, so one oversized entry is not a partial loss.
+ */
+export const MAX_COOKIE_BYTES = 4096;
+
+/** name + value measured the way the browser measures it, not in UTF-16 units. */
+export function cookieByteLength(c: Pick<Cookie, "name" | "value">): number {
+  return Buffer.byteLength(c.name ?? "", "utf8") + Buffer.byteLength(c.value ?? "", "utf8");
+}
+
+/**
+ * Split captured cookies into the ones a browser will accept and the names of
+ * the ones it will not.
+ *
+ * This exists because `Storage.setCookies` rejects the ENTIRE batch with
+ * "Invalid cookie fields" when any single cookie breaks the 4096-byte limit.
+ * A Cloudflare challenge blob routinely does, so without this a saved session
+ * looks healthy in `auth list` and then fails every crawl that loads it. Losing
+ * one transient cookie beats losing the whole login.
+ */
+export function splitOversizedCookies(cookies: Cookie[]): { kept: Cookie[]; dropped: string[] } {
+  const kept: Cookie[] = [];
+  const dropped: string[] = [];
+  for (const c of cookies) {
+    if (cookieByteLength(c) > MAX_COOKIE_BYTES) dropped.push(c.name);
+    else kept.push(c);
+  }
+  return { kept, dropped };
+}
+
 export function cookiesToStorageState(cookies: Cookie[]): StorageState {
   return {
-    cookies: cookies.map((c) => ({
+    cookies: splitOversizedCookies(cookies).kept.map((c) => ({
       name: c.name,
       value: c.value,
       domain: c.domain,
@@ -55,6 +86,8 @@ export interface AuthSaveOpts {
 export interface AuthSaveResult {
   domain: string;
   cookieCount: number;
+  /** Names of cookies left out for exceeding the 4096-byte browser limit. */
+  droppedOversized: string[];
 }
 
 /** Capture cookies for a domain from the Collector extension via the WS bridge.
@@ -79,7 +112,14 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
         await new Promise((r) => setTimeout(r, 500));
       }
     }
-    throw lastErr ?? new Error("timed out waiting for the Collector extension to connect");
+    // The bridge listens on this machine only. When HyperCrawl runs on a server,
+    // no browser can reach it, so say what does work instead of just "timed out".
+    const reason = lastErr instanceof Error ? lastErr.message : "timed out waiting for the Collector extension to connect";
+    throw new Error(
+      `${reason}. The Collector bridge only reaches a browser on the same machine as HyperCrawl. ` +
+        `For a hosted server, sign in to ${domain} in Chrome and use the Collector's ` +
+        `"Send this site's login" button, which pushes the cookies to POST /v1/sessions.`,
+    );
   } finally {
     await bridge.stop();
   }
@@ -93,10 +133,26 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
  */
 export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}): Promise<AuthSaveResult> {
   const pull = opts.pullCookies ?? ((d: string) => pullViaBridge(env, d));
-  const cookies = await pull(domain);
+  return storeSessionCookies(env, domain, await pull(domain));
+}
+
+/**
+ * Persist cookies captured for `domain`, encrypted, for the current tenant.
+ * Shared by the bridge pull above and by `POST /v1/sessions`, where the
+ * Collector extension pushes a signed-in browser's cookies to a hosted server
+ * that its localhost bridge can never reach. The REST route validates the
+ * cookies before they get here.
+ */
+export async function storeSessionCookies(env: Env, domain: string, cookies: Cookie[]): Promise<AuthSaveResult> {
+  const { dropped } = splitOversizedCookies(cookies);
   const state = cookiesToStorageState(cookies);
   await putSession(tenantOf(env), domain, state);
-  return { domain, cookieCount: state.cookies.length };
+  return { domain, cookieCount: state.cookies.length, droppedOversized: dropped };
+}
+
+/** Delete the current tenant's session for exactly `domain`. Returns rows deleted. */
+export function authDelete(env: Env, domain: string): Promise<number> {
+  return deleteSession(tenantOf(env), domain);
 }
 
 export interface AuthListEntry {

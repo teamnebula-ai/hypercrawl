@@ -1,5 +1,23 @@
 # HyperCrawl on GCP — operator runbook
 
+## Guest-network recovery
+
+`hypercrawl-network-watchdog.timer` checks the GCE NIC address and metadata
+route every minute. After two failed checks, it restarts `systemd-networkd`
+and renews `ens4`, at most once per ten minutes. This covers the guest DHCP
+failure seen on September 25, 2026, which left the local HTTP watchdog unable
+to observe the public outage. Inspect `systemctl status hypercrawl-network-watchdog.service`
+and `journalctl -u hypercrawl-network-watchdog.service` on the VM. If networking
+does not return, the independent product uptime monitor on `neb-ops-gcp`
+alerts Slack `#tmn-ops`; a GCE VM reset remains the manual recovery path.
+
+The same VM hit a global OOM on September 26 while `hypercrawl.service` still
+had a 3 GiB memory ceiling on a 3.9 GiB host. The `90-memory-safety.conf`
+drop-in lowers that ceiling to 2300 MiB and sets a 1800 MiB high watermark,
+so the crawler is contained before the whole VM loses memory. After
+installation, check `systemctl show hypercrawl.service -p MemoryHigh -p MemoryMax`
+and the public `/v1/health` response.
+
 Deploy the full HyperCrawl engine (including authed cookie-pull scraping) to a single GCE VM in a
 dedicated GCP+Firebase project, fronted by Caddy auto-TLS and gated by Firebase Auth ID tokens.
 
@@ -155,9 +173,36 @@ npx playwright install chromium              # REQUIRED when the lockfile bumped
                                              #   else scraping fails with "Executable doesn't exist"
 sudo systemctl restart hypercrawl.service
 # verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
-curl -sS http://127.0.0.1:9967/health        # -> {"ok":true}   (gated root -> 401)
+curl -sS http://127.0.0.1:9967/healthz       # -> {"ok":true,"status":"alive"}  (the process is up)
+curl -sS -f http://127.0.0.1:9967/health | jq .   # readiness; non-zero exit = a critical subsystem is down
+# then exercise the data path, which readiness reports as "unknown" until real traffic arrives:
+curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
+  -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
 
 Skipping `npm install` leaves the running service on stale dependencies; skipping
 `npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
-so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime even though `/health` is 200.
+so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime.
+
+## Enable browser evaluation on the existing VM
+
+Shawn authorized `hypercrawl_browser_evaluate` for the production MCP. The startup
+unit enables it on newly provisioned VMs. On the existing VM, install the
+reviewed `deploy/gcp/browser-evaluate.conf` as
+`/etc/systemd/system/hypercrawl.service.d/95-browser-evaluate.conf`, run
+`systemctl daemon-reload`, and restart `hypercrawl.service`. This drop-in
+changes only the feature flag; it leaves the credential environment file alone.
+
+After restart, check `/healthz` and `/health`, then request the authenticated
+MCP `tools/list` and confirm `hypercrawl_browser_evaluate` appears. Open a
+browser session on a harmless page, evaluate a read-only expression, and close
+the session. A successful health check alone does not prove tool discovery.
+
+`/health` is the readiness report and it can fail. It checks egress (one CONNECT
+through the proxy pool), the configured SearXNG node, and the recent real
+outcomes of search/crawl/acquire. A 503 with `checks.egress.status: "down"` and a
+407 in its detail means the proxy account's credentials are dead: rotate them in
+the vendor dashboard, update `HYPERCRAWL_PROXIES`, `HYPERCRAWL_NATIVE_PROXY` and
+`HYPERCRAWL_RESIDENTIAL_PROXY` in `~/hypercrawl-residential.env`, then restart.
+That was the state of the box on 2026-09-10, when the old constant `/health`
+reported `{"ok":true}` while every browser fetch timed out.

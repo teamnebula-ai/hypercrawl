@@ -8,7 +8,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import { getSession } from "@hypercrawl/registry";
-import { cookiesToStorageState, authSave, authList } from "./session.js";
+import { cookiesToStorageState, authSave, authList, storeSessionCookies, authDelete } from "./session.js";
 
 // authSave/authList hit Postgres (testcontainers); skip where no container
 // runtime is reachable. cookiesToStorageState is pure and still runs.
@@ -17,7 +17,7 @@ let env: RegistryTestEnv;
 
 if (RUN) {
   beforeAll(async () => {
-    env = await startRegistryTestDb(["sess-save", "sess-list", "sess-empty"]);
+    env = await startRegistryTestDb(["sess-save", "sess-list", "sess-empty", "sess-push", "sess-push-other", "sess-del"]);
     process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
   }, 180_000);
 
@@ -141,5 +141,30 @@ describe.skipIf(!RUN)("authList", () => {
     expect(out[0]!.cookieCount).toBe(2);
     expect(typeof out[0]!.savedAt).toBe("string");
     expect(Number.isNaN(Date.parse(out[0]!.savedAt))).toBe(false);
+  });
+});
+
+describe.skipIf(!RUN)("storeSessionCookies (the extension push path)", () => {
+  it("stores pushed cookies for the tenant, leaving oversized ones out", async () => {
+    const tenant = "sess-push";
+    const result = await storeSessionCookies({ HYPERCRAWL_TENANT_ID: tenant }, "linkedin.com", [
+      { name: "li_at", value: "tok", domain: ".linkedin.com", path: "/", httpOnly: true, secure: true, sameSite: "None" },
+      { name: "cf_blob", value: "x".repeat(5000), domain: ".linkedin.com", path: "/" },
+    ]);
+    expect(result).toEqual({ domain: "linkedin.com", cookieCount: 1, droppedOversized: ["cf_blob"] });
+    const got = await getSession(tenant, "www.linkedin.com");
+    expect((got!.cookies as Array<{ name: string; sameSite: string }>).map((c) => [c.name, c.sameSite])).toEqual([
+      ["li_at", "None"],
+    ]);
+    // Another tenant's crawls never see it.
+    expect(await getSession("sess-push-other", "linkedin.com")).toBeNull();
+  });
+
+  it("authDelete removes the tenant's session and reports 0 the second time", async () => {
+    const env = { HYPERCRAWL_TENANT_ID: "sess-del" };
+    await storeSessionCookies(env, "x.com", [{ name: "auth_token", value: "t", domain: ".x.com", path: "/" }]);
+    expect(await authDelete(env, "x.com")).toBe(1);
+    expect(await authDelete(env, "x.com")).toBe(0);
+    expect(await getSession("sess-del", "x.com")).toBeNull();
   });
 });

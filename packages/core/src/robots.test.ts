@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseRobots } from "./robots.js";
+import { parseRobots, robotsCrawlDelaySeconds } from "./robots.js";
 
 describe("parseRobots", () => {
   it("allows everything when there are no disallow rules", () => {
@@ -40,5 +40,50 @@ describe("parseRobots", () => {
       `User-agent: *\nDisallow: /private #${"#".repeat(100_000)}`
     );
     expect(isAllowed("/private/data")).toBe(false);
+  });
+});
+
+describe("robotsCrawlDelaySeconds", () => {
+  it("reads the delay from the group for our user agent over the * group", () => {
+    const txt = [
+      "User-agent: *",
+      "Disallow: /tmp",
+      "Crawl-delay: 20",
+      "",
+      "User-agent: hypercrawl",
+      "Disallow:",
+      "Crawl-delay: 1",
+    ].join("\n");
+    expect(robotsCrawlDelaySeconds(txt, "hypercrawl")).toBe(1);
+    expect(robotsCrawlDelaySeconds(txt, "otherbot")).toBe(20);
+  });
+
+  it("falls back to the * group when no group names our agent", () => {
+    expect(robotsCrawlDelaySeconds("User-agent: *\nCrawl-delay: 3\nDisallow:", "hypercrawl")).toBe(3);
+  });
+
+  it("does not borrow a * delay when our agent's group sets none, matching Disallow grouping", () => {
+    const txt = "User-agent: *\nDisallow: /tmp\nCrawl-delay: 30\n\nUser-agent: hypercrawl\nDisallow: /private";
+    expect(robotsCrawlDelaySeconds(txt, "hypercrawl")).toBeUndefined();
+  });
+
+  it("accepts fractional seconds", () => {
+    expect(robotsCrawlDelaySeconds("User-agent: *\nCrawl-delay: 0.5", "hypercrawl")).toBe(0.5);
+  });
+
+  it("ignores values that are not non-negative numbers", () => {
+    const txt = "User-agent: *\nCrawl-delay: soon\nCrawl-delay: -4\nCrawl-delay:";
+    expect(robotsCrawlDelaySeconds(txt, "hypercrawl")).toBeUndefined();
+  });
+
+  it("returns undefined for a document with no groups", () => {
+    expect(robotsCrawlDelaySeconds("<html>not robots</html>", "hypercrawl")).toBeUndefined();
+    expect(robotsCrawlDelaySeconds("", "hypercrawl")).toBeUndefined();
+  });
+
+  it("leaves Allow/Disallow grouping unchanged when Crawl-delay sits between User-agent lines", () => {
+    const txt = "User-agent: a\nCrawl-delay: 5\nUser-agent: hypercrawl\nDisallow: /x";
+    expect(parseRobots(txt, "hypercrawl")("/x")).toBe(false);
+    expect(robotsCrawlDelaySeconds(txt, "hypercrawl")).toBe(5);
   });
 });

@@ -30,9 +30,48 @@ const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
 
 describe("handleRest", () => {
   it("serves health without auth", async () => {
+    const res = await handleRest(
+      { method: "GET", path: "/v1/health", headers: {}, body: undefined },
+      deps({ health: async () => ({ ok: true, status: "ok", checks: { egress: { status: "ok" } } }) }),
+    );
+    expect(res.status).toBe(200);
+    expect((res.json as { status: string }).status).toBe("ok");
+  });
+
+  it("serves liveness as a constant, separately from readiness", async () => {
+    // /v1/healthz answers the question it can actually answer — "is this process
+    // up" — so a load balancer keeps a cheap probe that never touches the proxy.
+    const res = await handleRest(
+      { method: "GET", path: "/v1/healthz", headers: {}, body: undefined },
+      deps({ health: async () => { throw new Error("readiness must not be consulted"); } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true, status: "alive" });
+  });
+
+  it("503s readiness when a critical subsystem is down", async () => {
+    // THE BUG THIS ENDPOINT EXISTS FOR. On 2026-09-10 the egress proxy rejected
+    // every CONNECT with a 407, every browser fetch hung to its 30s timeout, and
+    // search/crawl/acquire were all dead — while /v1/health answered {"ok":true}.
+    const res = await handleRest(
+      { method: "GET", path: "/v1/health", headers: {}, body: undefined },
+      deps({
+        health: async () => ({
+          ok: false,
+          status: "down",
+          checks: { egress: { status: "down", detail: "egress proxy 81.22.139.34:12323 rejected our credentials (407)" } },
+        }),
+      }),
+    );
+    expect(res.status).toBe(503);
+    expect((res.json as { checks: Record<string, { detail: string }> }).checks.egress!.detail).toContain("407");
+  });
+
+  it("says 'unknown' rather than 'ok' when nothing wired a reporter", async () => {
+    // Not being asked to check is not the same claim as having checked.
     const res = await handleRest({ method: "GET", path: "/v1/health", headers: {}, body: undefined }, deps());
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ ok: true });
+    expect(res.json).toEqual({ ok: true, status: "unknown", checks: {}, detail: "no readiness checks wired" });
   });
 
   it("serves the OpenAPI spec without auth", async () => {
@@ -426,5 +465,129 @@ describe("DELETE /v1/accounts", () => {
       { ...scoped, deleteAccount: async () => 0 } as never,
     );
     expect(out.status).toBe(404);
+  });
+});
+
+describe("API key header precedence", () => {
+  const deps = {
+    resolveTenant: async (key: string) =>
+      key === "good-key" ? { tenantId: "t1" } : null,
+    crawl: async () => ({ ok: true }),
+    search: async () => ({ ok: true }),
+    acquire: async () => ({ ok: true }),
+    openApiSpec: {},
+  } as unknown as Parameters<typeof handleRest>[1];
+
+  const req = (headers: Record<string, string | undefined>) => ({
+    method: "POST",
+    path: "/v1/crawl",
+    headers,
+    body: { url: "https://example.com" },
+    remoteAddress: "10.0.0.1",
+  });
+
+  it("accepts the key in x-api-key", async () => {
+    const res = await handleRest(req({ "x-api-key": "good-key" }), deps);
+    expect(res.status).toBe(200);
+  });
+
+  it("still accepts authorization: Bearer, for direct callers", async () => {
+    const res = await handleRest(req({ authorization: "Bearer good-key" }), deps);
+    expect(res.status).toBe(200);
+  });
+
+  it("prefers x-api-key when authorization belongs to a fronting proxy", async () => {
+    // Cloud Run with IAM puts its own identity token in authorization. Reading
+    // that as the API key is what makes the two layers mutually exclusive.
+    const res = await handleRest(
+      req({ authorization: "Bearer gcp-identity-token", "x-api-key": "good-key" }),
+      deps,
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a bad key in x-api-key rather than falling back to authorization", async () => {
+    const res = await handleRest(
+      req({ authorization: "Bearer good-key", "x-api-key": "wrong" }),
+      deps,
+    );
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("/v1/sessions (the Collector extension's push target)", () => {
+  const cookie = { name: "li_at", value: "secret-token", domain: ".linkedin.com", path: "/" };
+  const sessionsDep = () => {
+    const seen: Array<{ tenant: string | undefined; domain: string; count: number }> = [];
+    return {
+      seen,
+      sessions: {
+        save: async (domain: string, cookies: unknown[]) => {
+          seen.push({ tenant: currentTenant(), domain, count: cookies.length });
+          return { domain, cookieCount: cookies.length, droppedOversized: [] };
+        },
+        list: async () => [{ domain: "linkedin.com", cookieCount: 1, savedAt: "2026-09-26T00:00:00.000Z" }],
+        remove: async (domain: string) => (domain === "linkedin.com" ? 1 : 0),
+      },
+    };
+  };
+  const post = (body: unknown, key = "hc_good") => ({
+    method: "POST",
+    path: "/v1/sessions",
+    headers: auth(key),
+    body,
+  });
+
+  it("stores the pushed cookies under the API key's tenant and never echoes them", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "www.linkedin.com", cookies: [cookie] }), deps({ sessions: d.sessions }));
+    expect(res.status).toBe(200);
+    expect(d.seen).toEqual([{ tenant: "acme", domain: "www.linkedin.com", count: 1 }]);
+    expect(JSON.stringify(res.json)).not.toContain("secret-token");
+  });
+
+  it("answers 400 with the reason for a push it will not store", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "linkedin.com", cookies: [] }), deps({ sessions: d.sessions }));
+    expect(res.status).toBe(400);
+    expect((res.json as { error: string }).error).toContain("sign in");
+    expect(d.seen).toEqual([]);
+  });
+
+  it("fails closed without a key, and for a key scoped away from sessions", async () => {
+    const d = sessionsDep();
+    const noKey = await handleRest(
+      { method: "POST", path: "/v1/sessions", headers: {}, body: { domain: "linkedin.com", cookies: [cookie] } },
+      deps({ sessions: d.sessions }),
+    );
+    expect(noKey.status).toBe(401);
+    const scoped = await handleRest(
+      post({ domain: "linkedin.com", cookies: [cookie] }, "hc_crawl_only"),
+      deps({
+        sessions: d.sessions,
+        resolveTenant: async () => ({ tenantId: "acme", permissions: ["crawl"] }),
+      }),
+    );
+    expect(scoped.status).toBe(403);
+    expect(d.seen).toEqual([]);
+  });
+
+  it("lists and deletes by domain, 404 when there is nothing to delete", async () => {
+    const d = sessionsDep();
+    const list = await handleRest(
+      { method: "GET", path: "/v1/sessions", headers: auth("hc_good"), body: undefined },
+      deps({ sessions: d.sessions }),
+    );
+    expect(list.status).toBe(200);
+    expect(list.json).toEqual({ sessions: [expect.objectContaining({ domain: "linkedin.com" })] });
+    const del = (domain: string) =>
+      handleRest({ method: "DELETE", path: "/v1/sessions", headers: auth("hc_good"), body: { domain } }, deps({ sessions: d.sessions }));
+    expect((await del("linkedin.com")).status).toBe(200);
+    expect((await del("x.com")).status).toBe(404);
+  });
+
+  it("answers 503 when no session store is wired", async () => {
+    const res = await handleRest(post({ domain: "linkedin.com", cookies: [cookie] }), deps());
+    expect(res.status).toBe(503);
   });
 });

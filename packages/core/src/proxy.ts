@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+
 export interface ProxyPoolOptions {
   failureThreshold?: number;
   resetMs?: number;
@@ -80,10 +83,12 @@ export interface PlaywrightProxy {
   server: string;
   username?: string;
   password?: string;
+  /** Chromium proxy-bypass list: hosts routed direct (see {@link DEFAULT_PROXY_BYPASS}). */
+  bypass?: string;
 }
 
 /**
- * Pin a residential proxy to ONE exit IP by naming a session in the username.
+ * Pin a residential gateway session using its provider's credential syntax.
  *
  * Residential pools rotate the exit per request, which is what you want for
  * spreading a crawl and actively harmful for anything stateful. A login is the
@@ -93,13 +98,10 @@ export interface PlaywrightProxy {
  * normal 2FA prompt, the next was refused at the login form, with nothing
  * changed but the exit IP. Pinning fixed it.
  *
- * Apify, Webshare and Bright Data all express this the same way, as a
- * comma-separated parameter inside the username, so one rule covers them:
- *
- *   groups-RESIDENTIAL,country-US   ->   groups-RESIDENTIAL,country-US,session-<id>
- *
- * An existing `session-` is left alone: the caller was explicit and we do not
- * silently repin them somewhere else.
+ * IPRoyal's geo gateway uses password parameters and an eight-character ID.
+ * Dedicated IP endpoints retain their supplied credentials; a session suffix
+ * would break authentication. Other gateways retain the legacy Apify-style
+ * username suffix. Explicit sessions are preserved.
  */
 export function withProxySession(
   proxy: PlaywrightProxy | undefined,
@@ -110,11 +112,89 @@ export function withProxySession(
   // Nothing to attach a parameter to. Providers that authenticate by IP
   // allowlist have no username, and inventing one would break the auth.
   if (!username) return proxy;
+  let host = "";
+  try { host = new URL(proxy.server).hostname.replace(/^\[|\]$/g, ""); } catch { /* legacy server shape */ }
+  if (isIP(host)) return proxy;
+  if (host === "geo.iproyal.com") {
+    const password = proxy.password;
+    if (!password || /_session-/.test(password)) return proxy;
+    const id = /^[A-Za-z0-9]{8}$/.test(sessionId)
+      ? sessionId
+      : createHash("sha256").update(sessionId).digest("hex").slice(0, 8);
+    const lifetime = /_lifetime-/.test(password) ? "" : "_lifetime-10m";
+    return { ...proxy, password: `${password}_session-${id}${lifetime}` };
+  }
   if (/(^|,)session-/.test(username)) return proxy;
   // Keep the id to characters every provider accepts.
   const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
   if (!safe) return proxy;
   return { ...proxy, username: `${username},session-${safe}` };
+}
+
+/**
+ * Hosts routed DIRECT, never through the configured proxy.
+ *
+ * Not a preference — a hard requirement imposed by the proxy vendor. Every lease in
+ * the IPRoyal pool answers `CONNECT <host>.gov:443` with `HTTP/1.1 403 Forbidden`
+ * (verified on all four exits, 2026-09-14), which Chromium surfaces as the opaque
+ * `net::ERR_TUNNEL_CONNECTION_FAILED`. It is vendor policy, not a dead exit, so
+ * rotating to another proxy cannot help: every member fails identically, the
+ * circuit-breaker trips the whole pool, and a caller researching federal contract
+ * data gets nothing.
+ *
+ * The VM's own egress reaches these hosts perfectly well (www.sbir.gov 200,
+ * api.usaspending.gov 200), so the fix is to not proxy them at all. `.gov` and `.mil`
+ * are public-record sources with no bot-defence reason to hide our origin IP behind a
+ * residential exit, which is why bypassing them costs nothing.
+ *
+ * Syntax is Chromium's proxy-bypass list, which Playwright passes through verbatim:
+ * a leading dot is a domain-suffix match, so `.gov` covers `sbir.gov` and
+ * `api.www.sbir.gov` alike. Override with HYPERCRAWL_PROXY_BYPASS (empty string
+ * disables bypassing entirely).
+ */
+export const DEFAULT_PROXY_BYPASS = ".gov,.mil";
+
+/** The configured bypass list, defaulting to {@link DEFAULT_PROXY_BYPASS}. */
+export function proxyBypassList(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.HYPERCRAWL_PROXY_BYPASS;
+  return raw === undefined ? DEFAULT_PROXY_BYPASS : raw;
+}
+
+/**
+ * Does `host` match one entry of a Chromium-style bypass list?
+ *
+ * Implements the subset of Chromium's syntax we actually emit: a leading-dot or
+ * `*.`-prefixed entry is a domain-suffix match (`.gov` matches `sbir.gov` AND
+ * `api.www.sbir.gov`), anything else is an exact hostname match. Case-insensitive.
+ * Exists so the non-browser paths (plain HTTP fetch, the unblocker rung) honour the
+ * same list Chromium enforces for the browser paths — one rule, two enforcers.
+ */
+export function hostMatchesBypass(host: string, list: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (!h) return false;
+  return list
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .some((entry) => {
+      const suffix = entry.startsWith("*.") ? entry.slice(1) : entry;
+      if (suffix.startsWith(".")) return h === suffix.slice(1) || h.endsWith(suffix);
+      return h === suffix;
+    });
+}
+
+/**
+ * Should this URL skip the proxy entirely? True when its host matches the configured
+ * bypass list. Unparseable input is never bypassed (fail closed onto the proxy).
+ */
+export function shouldBypassProxy(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const list = proxyBypassList(env);
+  if (!list.trim()) return false;
+  try {
+    return hostMatchesBypass(new URL(url).hostname, list);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -141,6 +221,15 @@ export function parseProxyUrl(
   const proxy: PlaywrightProxy = { server: `${u.protocol}//${u.host}` };
   if (u.username) proxy.username = decodeURIComponent(u.username);
   if (u.password) proxy.password = decodeURIComponent(u.password);
+  // Attach the bypass list so Chromium routes .gov/.mil DIRECT instead of asking the
+  // proxy to CONNECT to a host it answers 403 for. Done here, at the single place a
+  // proxy URL becomes a browser proxy, so every capture path (fetch, paginated fetch,
+  // the drivable agent page) inherits it — including the drivable path, which opens a
+  // browser before it knows which URL it will visit and so could not be fixed by a
+  // per-URL check. Omitted when the list is empty, to keep the object shape unchanged
+  // for callers that disable bypassing.
+  const bypass = proxyBypassList(env);
+  if (bypass.trim()) proxy.bypass = bypass;
   return withProxySession(proxy, sessionId ?? env.HYPERCRAWL_PROXY_SESSION);
 }
 
@@ -204,7 +293,8 @@ export function envProxyPoolUrls(env: NodeJS.ProcessEnv = process.env): string[]
  * Pick the next proxy URL from the environment: a single `HYPERCRAWL_PROXY`, or the
  * next entry of the rotation pool (a comma-separated `HYPERCRAWL_PROXIES` list, or a
  * `HYPERCRAWL_PROXY_TEMPLATE` expansion) — round-robin with the same circuit-breaking
- * as {@link ProxyPool}. Returns undefined when none is set.
+ * as {@link ProxyPool}. Returns undefined when none is set. Throws when all
+ * configured exits are cooling down, so callers cannot silently go direct.
  */
 export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const single = env.HYPERCRAWL_PROXY?.trim();
@@ -219,7 +309,9 @@ export function nextEnvProxy(env: NodeJS.ProcessEnv = process.env): string | und
     envPool = new ProxyPool(members);
     envPoolKey = list;
   }
-  return envPool?.next();
+  const next = envPool?.next();
+  if (!next) throw new Error("No healthy proxy available; configured proxy pool is cooling down");
+  return next;
 }
 
 /**
@@ -236,6 +328,66 @@ export function reportEnvProxyResult(url: string | undefined, ok: boolean): void
   if (!url || !envPool) return;
   if (ok) envPool.markSuccess(url);
   else envPool.markFailure(url);
+}
+
+/**
+ * Markers of a proxy refusing to open a tunnel at all, as opposed to a site blocking us.
+ *
+ * Chromium collapses every CONNECT failure into `net::ERR_TUNNEL_CONNECTION_FAILED`,
+ * and curl into `CONNECT tunnel failed, response 403`. Both mean the request never
+ * reached the origin: the PROXY declined it. That distinction is what makes this worth
+ * detecting separately — a site block is worth escalating against (a stealthier
+ * browser, an agent, a specialist), while a refused tunnel is refused identically for
+ * every rung, so climbing the ladder just spends the budget to collect the same error
+ * five more times. That is precisely what burned a whole acquire slot budget on
+ * sbir.gov on 2026-09-14.
+ */
+const TUNNEL_FAILURE_MARKERS = [
+  "err_tunnel_connection_failed",
+  "connect tunnel failed",
+  "err_proxy_connection_failed",
+  "err_no_supported_proxies",
+  "proxy connection failed",
+];
+
+/**
+ * Is this error the proxy refusing to tunnel, rather than the origin blocking us?
+ *
+ * Callers use it to fail LOUDLY and immediately instead of escalating: no rung can
+ * reach a host the transport itself declines, so the honest outcome is a named block
+ * ("the proxy refused this host") delivered in seconds, not a silent budget burn
+ * ending in a generic timeout.
+ */
+export function isProxyTunnelFailure(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+  if (!msg) return false;
+  return TUNNEL_FAILURE_MARKERS.some((m) => msg.includes(m));
+}
+
+/**
+ * What a refused tunnel means for the rest of an acquire ladder on `url`:
+ *
+ *  - `bypass_listed` — the host is on the bypass list, so the vendor is known to refuse it
+ *    on every exit. A rung that still tunnelled it ignored the list; no rotation can help.
+ *  - `single_exit`   — at most one exit is configured (a single `HYPERCRAWL_PROXY`, a pool
+ *    of one, or none from the env, meaning an explicit per-call proxy). Every later rung
+ *    draws the same exit and hits the same refusal.
+ *  - `rotatable`     — a pool of two or more exits. Each rung resolves its own proxy and
+ *    round-robins the pool, so one dead or blacklisted exit is exactly the failure the
+ *    next rung's draw (and the circuit breaker) can route around.
+ *
+ * Only the first two are worth stopping the ladder for.
+ */
+export type TunnelFailureScope = "bypass_listed" | "single_exit" | "rotatable";
+
+export function classifyTunnelFailure(
+  url: string,
+  env: NodeJS.ProcessEnv = process.env,
+): TunnelFailureScope {
+  if (shouldBypassProxy(url, env)) return "bypass_listed";
+  // A single HYPERCRAWL_PROXY wins over any pool in nextEnvProxy, so no rotation happens.
+  if (env.HYPERCRAWL_PROXY?.trim()) return "single_exit";
+  return envProxyPoolUrls(env).length > 1 ? "rotatable" : "single_exit";
 }
 
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */

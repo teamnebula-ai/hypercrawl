@@ -5,8 +5,9 @@
  * (plus optional jitter); different hosts are independent.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { HostThrottle, crawlThrottleFromEnv } from "./throttle.js";
+import { RobotsDelayCache } from "./robots-delay.js";
 
 /** A fake clock: now() reads t; sleep(ms) records the delay and advances t. */
 function fakeClock() {
@@ -87,13 +88,43 @@ describe("HostThrottle", () => {
 });
 
 describe("crawlThrottleFromEnv", () => {
-  it("returns undefined when the delay env is unset (politeness opt-in)", () => {
+  it("returns undefined when the delay env is unset and no default is given", () => {
+    // A library caller constructing this by hand gets no surprise latency.
     expect(crawlThrottleFromEnv({})).toBeUndefined();
+  });
+
+  it("falls back to the caller's default when the delay env is unset", async () => {
+    // What the server passes, so a deployment is polite without configuration.
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_JITTER_MS: "0" }, { now: c.now, sleep: c.sleep }, 250);
+    expect(throttle).toBeDefined();
+    await throttle!.wait("https://x.test/a");
+    await throttle!.wait("https://x.test/b");
+    expect(c.slept).toEqual([250]);
+  });
+
+  it("lets an explicit 0 switch politeness off even when a default is given", () => {
+    // The escape hatch has to beat the default, or there is no way to opt out.
+    expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "0" }, undefined, 250)).toBeUndefined();
   });
 
   it("returns undefined for a zero or non-numeric delay", () => {
     expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "0" })).toBeUndefined();
     expect(crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_DELAY_MS: "abc" })).toBeUndefined();
+  });
+
+  it("defaults jitter to a quarter of the delay, not to the delay", async () => {
+    // Jitter equal to the delay made spacing land in [delay, 2*delay), so
+    // setting 2000 averaged 3000 and the knob did not mean what it said.
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_DELAY_MS: "2000" },
+      { now: c.now, sleep: c.sleep, rng: () => 0.999 },
+    );
+    await throttle!.wait("https://x.test/a");
+    await throttle!.wait("https://x.test/b");
+    // Worst-case jitter: 2000 + floor(0.999 * 500) = 2499, not 3998.
+    expect(c.slept).toEqual([2499]);
   });
 
   it("builds a throttle that paces to the configured delay", async () => {
@@ -106,5 +137,138 @@ describe("crawlThrottleFromEnv", () => {
     await throttle!.wait("https://x.test/a");
     await throttle!.wait("https://x.test/b");
     expect(c.slept).toEqual([500]);
+  });
+});
+describe("the per-host map does not grow without bound", () => {
+  it("drops hosts whose slot has passed", async () => {
+    const clock = fakeClock();
+    const t = new HostThrottle({ minIntervalMs: 100, ...clock });
+
+    for (let i = 0; i < 50; i++) await t.wait(`https://host${i}.test/`);
+    expect(t.trackedHosts).toBe(50);
+
+    // Move well past every reserved slot and past the sweep interval, then touch
+    // one host: the sweep runs and the 50 stale entries go.
+    clock.advance(120_000);
+    await t.wait("https://fresh.test/");
+    expect(t.trackedHosts).toBe(1);
+  });
+
+  it("keeps hosts whose slot is still in the future", async () => {
+    const clock = fakeClock();
+    const t = new HostThrottle({ minIntervalMs: 60_000, ...clock });
+    await t.wait("https://a.test/");
+    await t.wait("https://b.test/");
+    clock.advance(120_001); // past the sweep interval, but slots are 60s out
+    await t.wait("https://a.test/");
+    expect(t.trackedHosts).toBeGreaterThanOrEqual(1);
+  });
+});
+
+/**
+ * A site can ask for its own spacing with robots.txt `Crawl-delay`. The throttle
+ * spaces each host by the longer of that and HyperCrawl's own delay.
+ */
+describe("HostThrottle with a site delay", () => {
+  it("uses the site's delay when it is longer than ours", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({
+      minIntervalMs: 250,
+      siteDelayMs: async () => 5_000,
+      now: c.now,
+      sleep: c.sleep,
+    });
+
+    await throttle.wait("https://slow.test/a");
+    await throttle.wait("https://slow.test/b");
+
+    expect(c.slept).toEqual([5_000]);
+  });
+
+  it("uses our delay when it is longer than the site's", async () => {
+    const c = fakeClock();
+    const siteDelayMs = vi.fn(async () => 100);
+    const throttle = new HostThrottle({
+      minIntervalMs: 1_000,
+      siteDelayMs,
+      now: c.now,
+      sleep: c.sleep,
+    });
+
+    await throttle.wait("https://fast.test/a");
+    await throttle.wait("https://fast.test/b");
+
+    expect(siteDelayMs).toHaveBeenCalledWith("https://fast.test/a");
+    expect(siteDelayMs).toHaveBeenCalledTimes(2);
+    expect(c.slept).toEqual([1_000]);
+  });
+
+  it("still spaces concurrent callers for one host into separate slots", async () => {
+    // A frozen clock: every caller reserves at t=0, and sleep records when it would wake.
+    const wakeAt: number[] = [];
+    const throttle = new HostThrottle({
+      minIntervalMs: 0,
+      siteDelayMs: async () => 2_000,
+      now: () => 0,
+      sleep: async (ms) => void wakeAt.push(ms),
+    });
+
+    await Promise.all([
+      throttle.wait("https://slow.test/1"),
+      throttle.wait("https://slow.test/2"),
+      throttle.wait("https://slow.test/3"),
+    ]);
+
+    expect([...wakeAt].sort((a, b) => a - b)).toEqual([2_000, 4_000]);
+  });
+
+  it("looks robots.txt up once per host through RobotsDelayCache", async () => {
+    const c = fakeClock();
+    const fetchText = vi.fn(async () => "User-agent: *\nCrawl-delay: 3");
+    const robots = new RobotsDelayCache({ fetchText, now: c.now });
+    const throttle = new HostThrottle({
+      minIntervalMs: 250,
+      siteDelayMs: (u) => robots.delayMs(u),
+      now: c.now,
+      sleep: c.sleep,
+    });
+
+    await throttle.wait("https://site.test/a");
+    await throttle.wait("https://site.test/b");
+    await throttle.wait("https://site.test/c");
+
+    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect(c.slept).toEqual([3_000, 3_000]);
+  });
+});
+
+describe("crawlThrottleFromEnv with a site delay", () => {
+  it("keeps honoring the site's delay when HYPERCRAWL_CRAWL_DELAY_MS=0 turns ours off", async () => {
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_DELAY_MS: "0" },
+      { now: c.now, sleep: c.sleep },
+      250,
+      async () => 1_500,
+    );
+
+    expect(throttle).toBeDefined();
+    await throttle!.wait("https://site.test/a");
+    await throttle!.wait("https://site.test/b");
+    expect(c.slept).toEqual([1_500]);
+  });
+
+  it("paces at ours when the site asks for nothing", async () => {
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_JITTER_MS: "0" },
+      { now: c.now, sleep: c.sleep },
+      250,
+      async () => 0,
+    );
+
+    await throttle!.wait("https://site.test/a");
+    await throttle!.wait("https://site.test/b");
+    expect(c.slept).toEqual([250]);
   });
 });

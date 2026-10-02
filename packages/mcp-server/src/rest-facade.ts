@@ -14,6 +14,10 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Cookie } from "@hypercrawl/bridge";
+import type { HealthReport } from "@hypercrawl/core";
+import { normalizeHost } from "@hypercrawl/registry";
+import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
 
 export interface RestFacadeDeps {
@@ -34,6 +38,19 @@ export interface RestFacadeDeps {
   }) => Promise<void>;
   /** Remove an account from the pool. Returns rows deleted (0 = not found). */
   deleteAccount?: (platform: string, label: string) => Promise<number>;
+  /**
+   * Per-domain authenticated sessions, written by the Collector extension's
+   * "Send to HyperCrawl" button. Crawls of that domain load them. Absent -> 503.
+   */
+  sessions?: {
+    save: (
+      domain: string,
+      cookies: Cookie[],
+    ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
+    list: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+    /** Rows deleted (0 = not found). */
+    remove: (domain: string) => Promise<number>;
+  };
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
   search: (query: string, opts: { provider?: string }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
@@ -49,6 +66,11 @@ export interface RestFacadeDeps {
     referenceUrl: string,
     opts: { searchTerms: string[]; limit: number },
   ) => Promise<{ profile: Record<string, unknown>; candidates: Record<string, unknown>[] }>;
+  /**
+   * Readiness: per-subsystem status for /v1/health. Optional so an embedder that
+   * wires nothing still gets a truthful "unknown" rather than a fabricated green.
+   */
+  health?: () => Promise<HealthReport>;
   /** The OpenAPI document served at /v1/openapi.json. */
   openApiSpec: unknown;
   /**
@@ -89,6 +111,9 @@ const ROUTE_SCOPE: Record<string, string> = {
   // authenticate as anyone" -- useful to a caller, and not something a
   // crawl-only key should enumerate.
   "/v1/accounts": "accounts",
+  // Writing a session lets later crawls act as that login, so a crawl-only key
+  // must not be able to plant or read one.
+  "/v1/sessions": "sessions",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -102,7 +127,21 @@ function permitted(permissions: string[] | undefined, scope: string): boolean {
   return !permissions || permissions.length === 0 || permissions.includes(scope);
 }
 
+/**
+ * The caller's HyperCrawl API key.
+ *
+ * `x-api-key` is checked FIRST because `authorization` may not be ours. Behind
+ * an authenticating proxy — Cloud Run with IAM, an API gateway — that header
+ * already carries the platform's own token, and the two cannot share it. A
+ * deployment that requires both auth layers sends the platform token in
+ * `authorization` and the HyperCrawl key in `x-api-key`.
+ *
+ * `authorization: Bearer` still works and stays the default for direct callers.
+ */
 function bearer(headers: Record<string, string | undefined>): string | null {
+  const apiKeyHeader = headers["x-api-key"] ?? headers["X-Api-Key"];
+  if (apiKeyHeader && apiKeyHeader.length > 0) return apiKeyHeader;
+
   const h = headers.authorization ?? headers.Authorization;
   if (!h) return null;
   const m = /^Bearer (.+)$/.exec(h);
@@ -119,7 +158,30 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   const { method, path } = req;
 
   // Open routes — no auth, no tenant.
-  if (method === "GET" && (path === "/v1/health" || path === "/v1/healthz")) return ok({ ok: true });
+  //
+  // TWO PROBES, TWO QUESTIONS. `/v1/healthz` is LIVENESS: is this process up?
+  // It answers a constant, which is the correct answer to that question and the
+  // only thing the old shared handler could ever say.
+  //
+  // `/v1/health` is READINESS: can HyperCrawl actually do its job? It used to
+  // answer the same constant, so it stayed green through a total outage --
+  // 2026-09-10, egress proxy 407ing, every browser navigation hanging to its
+  // 30s timeout, search/crawl/acquire all dead, probe green throughout. A
+  // readiness endpoint that cannot fail is not a check, it is a decoration.
+  // It now reports per-subsystem status and answers 503 when a critical one is
+  // down, so an unhealthy server is unhealthy to anything that looks.
+  if (method === "GET" && path === "/v1/healthz") return ok({ ok: true, status: "alive" });
+
+  if (method === "GET" && path === "/v1/health") {
+    if (!deps.health) {
+      // Nothing wired a reporter. Say so rather than inventing a green light:
+      // "I was not asked to check" and "I checked and all is well" are different
+      // claims and only one of them is true here.
+      return ok({ ok: true, status: "unknown", checks: {}, detail: "no readiness checks wired" });
+    }
+    const report = await deps.health();
+    return { status: report.ok ? 200 : 503, json: report };
+  }
 
   if (method === "GET" && path === "/v1/openapi.json") return ok(deps.openApiSpec);
 
@@ -212,6 +274,23 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     );
     if (removed === 0) return fail(404, "no such account");
     return ok({ deleted: { platform: body.platform, label: body.label } });
+  }
+
+  if (path === "/v1/sessions" && ["GET", "POST", "DELETE"].includes(method)) {
+    if (!deps.sessions) return fail(503, "session store unavailable");
+    const sessions = deps.sessions;
+    if (method === "GET") return ok({ sessions: await run(() => sessions.list()) });
+    if (method === "POST") {
+      const parsed = parseSessionImport(req.body);
+      if (!parsed.ok) return fail(400, parsed.error);
+      // Report counts only. The cookies are the login; they never leave again.
+      return ok({ saved: await run(() => sessions.save(parsed.domain, parsed.cookies)) });
+    }
+    const domain = (req.body as { domain?: unknown } | undefined)?.domain;
+    if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");
+    const removed = await run(() => sessions.remove(normalizeHost(domain)));
+    if (removed === 0) return fail(404, "no session for that domain");
+    return ok({ deleted: { domain: normalizeHost(domain) } });
   }
 
   if (method === "POST" && path === "/v1/crawl") {

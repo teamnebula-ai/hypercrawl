@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, crawlThrottleFromEnv, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
+import { looksBlocked } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -27,6 +29,7 @@ export interface CrawlSnapshotLike {
 
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
+  /** Fetches a page. The server's fetchHtml paces each request per host, so these tools do not wait on their own. */
   fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
   /** Like fetchHtml but keeps the escalation verdict, so search can tell a challenge page
    *  apart from a genuinely empty result set and retry the former on the next proxy exit.
@@ -45,6 +48,8 @@ export interface SiteToolDeps {
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
   httpFetch?: (url: string) => Promise<string>;
+  /** Anonymous public HTTP transport; never the authenticated/session browser path. */
+  publicHttpFetch?: (url: string) => Promise<string>;
   /** DB-backed snapshot store for `track` (structural — keeps this module decoupled).
    *  Absent when the server runs without a database; track then degrades loud. */
   snapshots?: {
@@ -65,6 +70,7 @@ const scopeShape = {
   concurrency: z.number().int().positive().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
   headless: z.boolean().optional(),
+  fetchMode: z.enum(["browser", "public-http-first"]).optional(),
 };
 
 interface ScopeArgs {
@@ -80,6 +86,7 @@ interface ScopeArgs {
   concurrency?: number;
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
+  fetchMode?: "browser" | "public-http-first";
 }
 
 /** crawl_site adds intent selection + the data-intent knobs (needle + aggregate budget). */
@@ -117,6 +124,105 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; head
     ...(a.backend ? { backend: a.backend } : {}),
     ...(a.headless !== undefined ? { headless: a.headless } : {}),
   };
+}
+
+/** TMN-1813 AC 4: distinguishable states for the crawl side. See docs/error-codes.md.
+ *  Kept flat and stringy on purpose — matches the search envelope shape #276 landed
+ *  ({blocked, attempts, error}). Adds `code` and `retryable` so a caller can filter
+ *  without grepping the human message. Exported so rest-wiring uses the same table. */
+export interface CrawlEnvelope {
+  code: "CHALLENGE" | "TIMEOUT" | "BLOCKED_403" | "BLOCKED_429" | "UNREACHABLE" | "EMPTY" | "UNKNOWN";
+  retryable: boolean;
+  error: string;
+}
+
+/** Classify a fetch failure into one of the crawl envelope codes.
+ *  Runs on `deps.fetchHtml`'s thrown error string. Signals come from Playwright
+ *  ("Timeout 30000ms exceeded"), node's undici (ENOTFOUND, ECONNREFUSED), or the
+ *  raw HTTP status when the browser rung surfaces it. Unknown failures retain
+ *  their own code so callers do not mistake them for an upstream refusal. */
+export function classifyCrawlError(err: unknown): CrawlEnvelope {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/timeout|ETIMEDOUT/i.test(message)) {
+    return { code: "TIMEOUT", retryable: true, error: message };
+  }
+  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|getaddrinfo/i.test(message)) {
+    return { code: "UNREACHABLE", retryable: true, error: message };
+  }
+  if (/\b429\b|rate.?limit/i.test(message)) {
+    return { code: "BLOCKED_429", retryable: true, error: message };
+  }
+  if (/\b403\b|forbidden|access.?denied/i.test(message)) {
+    return { code: "BLOCKED_403", retryable: false, error: message };
+  }
+  // "blocked or empty" is what fetchSiteHtml throws for the public-first path;
+  // treat it as a challenge because the caller can retry with a different fetch mode.
+  if (/blocked or empty|challenge|interstitial/i.test(message)) {
+    return { code: "CHALLENGE", retryable: true, error: message };
+  }
+  return { code: "UNKNOWN", retryable: false, error: message };
+}
+
+/** Explicit interstitial/challenge markers. looksBlocked() also fires on
+ *  short empty pages via its size floor, which conflates "the page is empty"
+ *  with "the page is a CAPTCHA" — the distinction the audit could not make.
+ *  These markers pick out challenges specifically so EMPTY stays distinct. */
+const CHALLENGE_MARKERS = [
+  "cf-chl",
+  "checking your browser",
+  "please complete the captcha",
+  "verify you are human",
+  "distil_r_captcha",
+  "anomaly detected",
+  "unusual traffic",
+  "prove you are human",
+  "prove you're human",
+];
+
+/** Classify a page whose fetch SUCCEEDED but whose body cannot serve the caller.
+ *  A challenge marker in the body ⇒ CHALLENGE (retryable from another exit).
+ *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
+ *  Returns undefined when the body carries usable content. */
+export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
+  const lower = html.toLowerCase();
+  if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) {
+    return {
+      code: "CHALLENGE",
+      retryable: true,
+      error: "upstream served an interstitial or challenge page instead of content",
+    };
+  }
+  if (!htmlToMarkdown(html).trim()) {
+    return {
+      code: "EMPTY",
+      retryable: false,
+      error: "upstream answered 200 but the body had no usable content",
+    };
+  }
+  return undefined;
+}
+
+async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {
+  if (a.fetchMode === "public-http-first") {
+    try {
+      const text = await (deps.publicHttpFetch ?? fetchPublicText)(url);
+      const validMetadata = metadata && (text === "" || (metadata === "robots"
+        ? /^\s*user-agent\s*:/im.test(text)
+        : /<(?:urlset|sitemapindex)\b/i.test(text)));
+      // HTML block heuristics treat short plaintext/XML as an empty HTML stub.
+      // Parseable crawler metadata has its own shape and must bypass that heuristic.
+      if (validMetadata || (!metadata && !looksBlocked(text) && htmlToMarkdown(text).length >= 80)) return text;
+    } catch (error) {
+      // A public-only policy failure must not fall through to a browser that can
+      // reach private destinations. Ordinary fetch failures may use recovery.
+      if (error instanceof UnsafePublicUrl) throw error;
+    }
+  }
+  // Existing session-aware browser, residential and unblocker recovery are intact.
+  const html = await deps.fetchHtml(url, fetchOptsOf(a));
+  if (a.fetchMode === "public-http-first" && !metadata &&
+      (looksBlocked(html) || !htmlToMarkdown(html).trim())) throw new Error("public research returned blocked or empty content");
+  return html;
 }
 
 interface TrackingReport {
@@ -222,7 +328,7 @@ async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilt
   if (!a.respectRobots) return undefined;
   try {
     const origin = new URL(a.url).origin;
-    const txt = await deps.fetchHtml(`${origin}/robots.txt`, fetchOptsOf(a));
+    const txt = await fetchSiteHtml(deps, a, `${origin}/robots.txt`, "robots");
     return parseRobots(txt, "hypercrawl");
   } catch {
     return undefined; // no/failed robots.txt -> allow all
@@ -231,7 +337,6 @@ async function buildRobots(deps: SiteToolDeps, a: ScopeArgs): Promise<RobotsFilt
 
 /** Build traverse() deps from the injected fetch, applying link scope + sitemap seeding + robots. */
 function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): TraverseDeps {
-  const fetchOpts = fetchOptsOf(a);
   const scope = {
     ...(a.sameOrigin !== undefined ? { sameOrigin: a.sameOrigin } : {}),
     ...(a.includePaths ? { includePaths: a.includePaths } : {}),
@@ -251,12 +356,8 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       return true;
     }
   };
-  // Per-host politeness (opt-in via HYPERCRAWL_CRAWL_DELAY_MS). One throttle per
-  // crawl so its per-host spacing state is scoped to this traversal.
-  const throttle = crawlThrottleFromEnv();
   return {
-    fetchPage: (url) => deps.fetchHtml(url, fetchOpts),
-    ...(throttle ? { throttle: (url: string) => throttle.wait(url) } : {}),
+    fetchPage: (url) => fetchSiteHtml(deps, a, url),
     discoverLinks: (html, base) => extractLinks(html, base, scope).filter(robotsOk),
     seedUrls: async (seed) => {
       // Apply the same scope to sitemap entries as to on-page links: wrap each in a
@@ -265,7 +366,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
       const inScope = (u: string): boolean => extractLinks(`<a href="${u}"></a>`, seed, scope).length > 0;
       try {
         const origin = new URL(seed).origin;
-        const root = parseSitemap(await deps.fetchHtml(`${origin}/sitemap.xml`, fetchOpts));
+        const root = parseSitemap(await fetchSiteHtml(deps, a, `${origin}/sitemap.xml`, "sitemap"));
         const collected = [...root.urls];
         // One level of sitemap-index recursion: a sitemapindex points at child sitemaps
         // rather than pages, so fetch each child and merge its URLs (bounded so a huge
@@ -273,7 +374,7 @@ function traverseDeps(deps: SiteToolDeps, a: ScopeArgs, robots?: RobotsFilter): 
         const MAX_CHILDREN = 25;
         for (const child of root.sitemaps.slice(0, MAX_CHILDREN)) {
           try {
-            collected.push(...parseSitemap(await deps.fetchHtml(child, fetchOpts)).urls);
+            collected.push(...parseSitemap(await fetchSiteHtml(deps, a, child, "sitemap")).urls);
           } catch {
             // unreachable child sitemap -> skip
           }
@@ -308,14 +409,49 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: scopeShape,
     },
     async (a: ScopeArgs) => {
-      const robots = await buildRobots(deps, a);
-      const r = await traverse(a.url, traverseDeps(deps, a, robots), traverseOpts(a));
-      await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
-      return {
-        content: [
-          { type: "text" as const, text: JSON.stringify({ urls: r.urls, count: r.urls.length, stoppedReason: r.stoppedReason }, null, 2) },
-        ],
-      };
+      // TMN-1813 AC 2/4: a caller cannot tell "the seed serves a challenge"
+      // apart from "the site is empty" from traverse's raw output — both come
+      // back as {urls: []}. traverse itself catches fetchPage failures and
+      // records them as visited entries with ok:false, so the top-level try
+      // below only catches URL/config throws; the seed-failure check after
+      // traverse turns the audit's actual failure mode into the envelope.
+      try {
+        const robots = await buildRobots(deps, a);
+        const htmlByUrl = new Map<string, string>();
+        const tdeps: TraverseDeps = {
+          ...traverseDeps(deps, a, robots),
+          onVisit: (url, html) => htmlByUrl.set(url, html),
+        };
+        const r = await traverse(a.url, tdeps, traverseOpts(a));
+        // `urls` is the admitted frontier (not fetched-successfully URLs), so an
+        // all-fail run still lists the seed there. `visited.some(v => v.ok)` is
+        // the honest "did anything come back" signal.
+        const seedVisit = r.visited.find((v) => v.url === a.url);
+        const anyOk = r.visited.some((v) => v.ok);
+        if (!anyOk && seedVisit && !seedVisit.ok) {
+          const envelope = classifyCrawlError(new Error(seedVisit.error ?? "seed URL fetch failed"));
+          return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+        }
+        if (seedVisit?.ok) {
+          const envelope = classifyCrawlBody(htmlByUrl.get(a.url) ?? "");
+          // A challenge at the requested URL is always a failed map. An empty
+          // seed can still be a useful sitemap-only site when traversal found
+          // usable content at another admitted URL.
+          const hasUsableBody = [...htmlByUrl.values()].some((html) => !classifyCrawlBody(html));
+          if (envelope && (envelope.code !== "EMPTY" || !hasUsableBody)) {
+            return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+          }
+        }
+        await deps.registry.recordRequest(deps.tenantId, new URL(a.url).hostname, "ok");
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify({ urls: r.urls, count: r.urls.length, stoppedReason: r.stoppedReason }, null, 2) },
+          ],
+        };
+      } catch (err) {
+        const envelope = classifyCrawlError(err);
+        return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+      }
     },
   );
 
@@ -329,7 +465,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "full acquire() ladder per page (API replay/hydration → learned tool → DOM agent → SoM → " +
         "vision → specialist) to extract structured data, bounded by an AGGREGATE budget across the " +
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
-        "`needle` to steer extraction. Same scope + auth threading as hypercrawl_map. Per-page " +
+        "`needle` to steer extraction. fetchMode='public-http-first' tries anonymous, bounded " +
+        "HTTP for public research before browser/proxy recovery; browser remains the default. " +
+        "Same scope + auth threading as hypercrawl_map. Per-page " +
         "failures are isolated (ok:false), never fatal. CHANGE TRACKING (both intents): pass " +
         "`previousHashes` (a prior crawl's {url:hash} map) and each page is classified " +
         "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +
@@ -343,6 +481,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       inputSchema: crawlShape,
     },
     async (a: CrawlArgs) => {
+      // TMN-1813 AC 2/4: same top-level envelope as hypercrawl_map above. The
+      // per-page ok/error fields already isolate individual failures; this
+      // catches the seed-URL and orchestration failures that used to arrive as
+      // untyped MCP errors.
+      try {
       const host = new URL(a.url).hostname;
       const robots = await buildRobots(deps, a);
       if ((a.intent ?? "markdown") === "data" && deps.runAcquire) {
@@ -359,16 +502,25 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const htmlByUrl = new Map<string, string>();
       const tdeps: TraverseDeps = { ...traverseDeps(deps, a, robots), onVisit: (u, html) => htmlByUrl.set(u, html) };
       const r = await traverse(a.url, tdeps, traverseOpts(a));
-      const pages: { url: string; markdown?: string; ok: boolean; error?: string; contentHash?: string; change?: string }[] = r.visited.map(
+      // TMN-1813 AC 4: per-page errors carry the machine-readable envelope
+      // alongside the existing `error` string. Backward-compatible — existing
+      // callers reading only {ok, error} still work.
+      const pages: { url: string; markdown?: string; ok: boolean; error?: string; code?: string; retryable?: boolean; contentHash?: string; change?: string }[] = r.visited.map(
         (v) => {
-          if (!v.ok) return { url: v.url, ok: false, error: v.error };
-          const markdown = htmlToMarkdown(htmlByUrl.get(v.url) ?? "");
+          if (!v.ok) {
+            const env = classifyCrawlError(new Error(v.error ?? "fetch failed"));
+            return { url: v.url, ok: false, error: v.error, code: env.code, retryable: env.retryable };
+          }
+          const html = htmlByUrl.get(v.url) ?? "";
+          const env = classifyCrawlBody(html);
+          if (env) return { url: v.url, ok: false, ...env };
+          const markdown = htmlToMarkdown(html);
           const hash = contentHash(markdown);
           const change = classifyChange(v.url, hash, baseline);
           return { url: v.url, markdown, ok: true, contentHash: hash, ...(change ? { change } : {}) };
         },
       );
-      const seen = r.visited.filter((v) => v.ok).map((v) => v.url);
+      const seen = pages.filter((p) => p.ok).map((p) => p.url);
       if (tracking) {
         const thisHashes = Object.fromEntries(
           pages.filter((p) => p.ok && p.contentHash).map((p) => [p.url, p.contentHash!]),
@@ -395,6 +547,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           },
         ],
       };
+      } catch (err) {
+        const envelope = classifyCrawlError(err);
+        return { content: [{ type: "text" as const, text: JSON.stringify({ url: a.url, blocked: true, ...envelope }, null, 2) }] };
+      }
     },
   );
 
@@ -462,19 +618,32 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       let body = "";
       let hits: SerpResult[] = [];
       let blocked = false;
+      let blockError: string | undefined;
       let attempts = 0;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         attempts = attempt + 1;
         // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
         let fetchBlocked = false;
-        if (provider.json) {
-          body = await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl);
-        } else if (deps.fetchPage) {
-          const page = await deps.fetchPage(searchUrl, fetchOpts);
-          body = page.html;
-          fetchBlocked = page.blocked;
-        } else {
-          body = await deps.fetchHtml(searchUrl, fetchOpts);
+        try {
+          if (provider.json) {
+            body = await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl);
+          } else if (deps.fetchPage) {
+            const page = await deps.fetchPage(searchUrl, fetchOpts);
+            body = page.html;
+            fetchBlocked = page.blocked;
+          } else {
+            body = await deps.fetchHtml(searchUrl, fetchOpts);
+          }
+        } catch (err) {
+          // Pool exhaustion must preserve the structured blocked search contract.
+          // No exit is usable until cooldown ends, so another retry cannot help.
+          if (!(err instanceof Error) || err.message !== "No healthy proxy available; configured proxy pool is cooling down") {
+            throw err;
+          }
+          blocked = true;
+          hits = [];
+          blockError = err.message;
+          break;
         }
         hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
@@ -515,11 +684,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
                   ? {
                       blocked: true,
                       attempts,
-                      error:
+                      error: blockError ?? (
                         `${provider.id} returned a challenge/interstitial instead of results after ` +
                         `${attempts} attempt(s). Configure a rotation pool ` +
                         `(HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) ` +
-                        `or try another provider.`,
+                        `or try another provider.`),
                     }
                   : {}),
               },

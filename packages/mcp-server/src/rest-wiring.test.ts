@@ -4,10 +4,21 @@
  * search's fetch->parse are verified directly.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
-import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
+import { mapProfile } from "@hypercrawl/platforms";
+
+const platformMocks = vi.hoisted(() => ({
+  platformFetch: vi.fn(),
+}));
+
+vi.mock("@hypercrawl/platforms", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hypercrawl/platforms")>()),
+  platformFetch: platformMocks.platformFetch,
+}));
 
 function fakeDeps(html: string): ServerDeps {
   return {
@@ -64,6 +75,51 @@ describe("buildRestFacadeDeps", () => {
     );
     expect(res.status).toBe(503);
   });
+
+  it("preserves the provider record ID in an Instagram discovery profile", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: [
+        {
+          id: "987654321",
+          url: "https://www.instagram.com/americatechinc/",
+          fields: { username: "americatechinc", followerCount: 1200, postCount: 34 },
+        },
+      ],
+      meta: { fetchedAt: "2026-09-05T00:00:00.000Z" },
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+
+    const out = await rest.instagramDiscover("https://www.instagram.com/americatechinc/", {
+      searchTerms: [],
+      limit: 25,
+    });
+
+    expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc" });
+  });
+
+  it.each([987654321, "987654321"])("carries a mapped provider ID %s through discovery", async (id) => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: mapProfile({ id, username: "americatechinc", follower_count: 1200 }),
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    const out = await rest.instagramDiscover("https://www.instagram.com/americatechinc/", {
+      searchTerms: [], limit: 1,
+    });
+    expect(out.profile).toMatchObject({ id: "987654321", username: "americatechinc", followersCount: 1200 });
+  });
+
+  it("does not turn a numeric username into an Instagram identity", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce({
+      platform: "instagram",
+      records: mapProfile({ username: "12345", follower_count: 1200 }),
+    });
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    const out = await rest.instagramDiscover("https://www.instagram.com/12345/", { searchTerms: [], limit: 1 });
+    expect(out.profile).not.toHaveProperty("id");
+    expect(out.profile.username).toBe("12345");
+  });
 });
 
 describe("toDiscoveryProfile", () => {
@@ -91,6 +147,30 @@ describe("toDiscoveryProfile", () => {
     const out = toDiscoveryProfile({ username: "a", followerCount: "many" });
     expect(out).not.toHaveProperty("followersCount");
     expect(out).not.toHaveProperty("posts");
+  });
+
+  it("omits an absent, empty, or non-string provider identity", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+
+    expect(toDiscoveryProfile({ username: "a" })).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, "")).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, 123)).not.toHaveProperty("id");
+    expect(toDiscoveryProfile({ username: "a" }, "americatechinc")).not.toHaveProperty("id");
+  });
+
+  it("uses the provider identity instead of an untrusted fields.id value", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+
+    expect(toDiscoveryProfile({ username: "a", id: "field-id" }, "987654321")).toMatchObject({
+      id: "987654321",
+    });
+  });
+
+  it("omits a fields.id when no valid provider identity exists", async () => {
+    const { toDiscoveryProfile } = await import("./rest-wiring.js");
+    for (const id of [undefined, "", "username:12345", 123]) {
+      expect(toDiscoveryProfile({ username: "a", id: "987654321" }, id)).not.toHaveProperty("id");
+    }
   });
 });
 
@@ -410,4 +490,281 @@ describe("search prefers a configured SearXNG instance", () => {
     await rest.search("plain query", {});
     expect(tried.every((h) => !h.includes("searx"))).toBe(true);
   });
-})
+});
+
+describe("search answers inside a budget instead of hanging", () => {
+  /**
+   * THE OUTAGE THIS EXISTS FOR. On hypercrawl-vm 2026-09-10 the egress proxy
+   * rejected every CONNECT with a 407, so each browser SERP fetch hung to its
+   * own 30s timeout: duckduckgo 22.8s, brave 30.6s, bing 30.7s. The ladder had
+   * no clock, so it spent ~85s walking engines that could not answer and the
+   * caller's read timeout always fired first -- surfacing as a bare
+   * `ReadTimeout` with none of what the server already knew.
+   */
+  const SLOW_MS = 120;
+
+  function slowDeps() {
+    const tried: string[] = [];
+    const deps = {
+      fetchHtml: async (url: string) => {
+        tried.push(new URL(url).host);
+        await new Promise((r) => setTimeout(r, SLOW_MS));
+        // A DDG-shaped block: chrome present, results absent.
+        return "<html><body>Please complete the captcha to continue.</body></html>";
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    return { deps, tried };
+  }
+
+  afterEach(() => {
+    delete process.env.HYPERCRAWL_SEARCH_BUDGET_MS;
+    delete process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS;
+    __resetDataPathObservations();
+  });
+
+  it("stops climbing when the budget is spent, and says so", async () => {
+    vi.useFakeTimers();
+    try {
+    process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
+    process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "100";
+    const { deps, tried } = slowDeps();
+    const rest = buildRestFacadeDeps(deps, {});
+    const result = expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
+    await vi.advanceTimersByTimeAsync(200);
+    await result;
+    // It gave up mid-ladder rather than walking all three public engines.
+    expect(tried.length).toBeLessThan(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports budget exhaustion when the last engine uses the remaining time", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "180";
+      process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "60";
+      const { deps, tried } = slowDeps();
+      const result = expect(buildRestFacadeDeps(deps, {}).search("coffee", {}))
+        .rejects.toThrow(/exhausted its 180ms budget/);
+      await vi.advanceTimersByTimeAsync(180);
+      await result;
+      expect(tried).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a single engine even when its fetch climbs several tiers", async () => {
+    // deps.fetchHtml is fetchWithEscalation on the server path: direct, captcha,
+    // residential, unblocker. A navigation timeout bounds one of those; this
+    // bounds the engine.
+    process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "5000";
+    process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "60";
+    const deps = {
+      // Ignores timeoutMs entirely, exactly as a multi-tier escalation would
+      // outlive any single navigation budget.
+      fetchHtml: async () => new Promise<string>((r) => setTimeout(() => r("<html></html>"), 5_000)),
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    const started = Date.now();
+    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).rejects.toThrow();
+    // Three engines x 60ms, not three engines x 5s.
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("names the engines it never got to, so the error is actionable", async () => {
+    process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
+    const { deps } = slowDeps();
+    const rest = buildRestFacadeDeps(deps, {});
+    await expect(rest.search("coffee", {})).rejects.toThrow(/out of time before:/);
+  });
+
+  it("passes the remaining budget to the browser as a navigation timeout", async () => {
+    // Racing the wait would leave the page loading; a real timeout cancels it.
+    process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "5000";
+    const seen: (number | undefined)[] = [];
+    const deps = {
+      fetchHtml: async (_url: string, opts?: { timeoutMs?: number }) => {
+        seen.push(opts?.timeoutMs);
+        return '<a class="result__a" href="https://a.test/">a</a>';
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    await buildRestFacadeDeps(deps, {}).search("coffee", {});
+    expect(seen[0]).toBeGreaterThan(0);
+    expect(seen[0]).toBeLessThanOrEqual(5000);
+  });
+
+  it("refuses to call an unfinished ladder an empty result", async () => {
+    // An honest zero from one engine plus 'we ran out of time' is not agreement,
+    // and returning [] there would be the same silent failure in a new costume.
+    process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "150";
+    const bodies: Record<string, string> = {
+      // A full-furniture zero-hit page: honestly empty, not blocked.
+      "html.duckduckgo.com":
+        '<html><body><form id="search_form"></form><div>No results found.</div>' +
+        `<footer>${"about privacy settings help ".repeat(80)}</footer></body></html>`,
+    };
+    const deps = {
+      fetchHtml: async (url: string) => {
+        await new Promise((r) => setTimeout(r, 160));
+        return bodies[new URL(url).host] ?? "<html><body>captcha</body></html>";
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).rejects.toThrow(/budget/);
+  });
+});
+
+describe("the data paths report their real outcomes to health", () => {
+  beforeEach(__resetDataPathObservations);
+  afterEach(__resetDataPathObservations);
+
+  function reporter() {
+    // No active probes: this is about whether REAL traffic reaches the report.
+    return buildHealthReporter({ probes: {}, ttlMs: 0 });
+  }
+
+  it("turns a run of failed searches into a down subsystem", async () => {
+    const deps = {
+      fetchHtml: async () => "<html><body>captcha</body></html>",
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    const rest = buildRestFacadeDeps(deps, {});
+    await expect(rest.search("coffee", {})).rejects.toThrow();
+    const report = await reporter()();
+    expect(report.checks.search!.status).toBe("down");
+    expect(report.ok).toBe(false);
+  });
+
+  it("records a failed crawl and returns the structured envelope (TMN-1813)", async () => {
+    // Before TMN-1813 this rethrew, so callers saw a 500 with a stringy body
+    // and could not tell a timeout apart from a challenge or a DNS failure.
+    // Now the handler classifies the failure into docs/error-codes.md codes
+    // and returns {url, blocked, code, retryable, error} on a 200 — the health
+    // surface still records the failure so /v1/health shows it as `down`.
+    const deps = {
+      fetchHtml: async () => {
+        throw new Error("page.goto: Timeout 30000ms exceeded.");
+      },
+      registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
+      tenantId: "local",
+      version: "test",
+    } as ServerDeps;
+    const out = await buildRestFacadeDeps(deps, {}).crawl("https://x.test/", {}) as { blocked?: boolean; code?: string; retryable?: boolean; error?: string };
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe("TIMEOUT");
+    expect(out.retryable).toBe(true);
+    expect(out.error).toMatch(/Timeout/);
+    const report = await reporter()();
+    expect(report.checks.crawl!.status).toBe("down");
+    expect(report.checks.crawl!.detail).toContain("Timeout");
+  });
+
+  it("reports an idle path as unknown, not as healthy", async () => {
+    const report = await reporter()();
+    expect(report.checks.acquire!.status).toBe("unknown");
+    expect(report.status).toBe("unknown");
+  });
+});
+
+describe("buildHealthReporter", () => {
+  beforeEach(__resetDataPathObservations);
+
+  it("fails the report when egress is down", async () => {
+    const report = await buildHealthReporter({
+      ttlMs: 0,
+      probes: { egress: async () => ({ status: "down", detail: "407" }) },
+    })();
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe("down");
+  });
+
+  it("caches so a polling monitor cannot become a CONNECT storm", async () => {
+    let calls = 0;
+    const health = buildHealthReporter({
+      ttlMs: 60_000,
+      probes: {
+        egress: async () => {
+          calls++;
+          return { status: "ok" };
+        },
+      },
+    });
+    await health();
+    await health();
+    await health();
+    expect(calls).toBe(1);
+  });
+});
+
+describe("probeSearxng", () => {
+  it("is degraded — not ok — when the node answers but its upstreams are blocked", async () => {
+    const body = JSON.stringify({ results: [], unresponsive_engines: [["brave", "Suspended"]] });
+    const out = await probeSearxng("http://searx.test:8888", {
+      fetchImpl: (async () => ({ ok: true, status: 200, text: async () => body })) as unknown as typeof fetch,
+    });
+    expect(out.status).toBe("degraded");
+    expect(out.detail).toContain("brave");
+  });
+
+  it("is unconfigured when no node is set", async () => {
+    expect((await probeSearxng(undefined)).status).toBe("unconfigured");
+  });
+
+  it("is down when the node cannot be reached", async () => {
+    const out = await probeSearxng("http://searx.test:8888", {
+      fetchImpl: (async () => {
+        throw new Error("ECONNREFUSED");
+      }) as unknown as typeof fetch,
+    });
+    expect(out.status).toBe("down");
+  });
+});
+
+describe("buildRestFacadeDeps sessions", () => {
+  it("serves /v1/sessions from the injected session store, and documents the route", async () => {
+    const saved: Array<[string, number]> = [];
+    const rest = buildRestFacadeDeps(
+      {
+        ...fakeDeps(""),
+        authImport: async (domain, cookies) => {
+          saved.push([domain, cookies.length]);
+          return { domain, cookieCount: cookies.length, droppedOversized: [] };
+        },
+        authList: async () => [],
+        authDelete: async () => 1,
+      },
+      { authDisabled: true },
+    );
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/sessions",
+        headers: {},
+        remoteAddress: "127.0.0.1",
+        body: { domain: "linkedin.com", cookies: [{ name: "li_at", value: "t", domain: ".linkedin.com", path: "/" }] },
+      },
+      rest,
+    );
+    expect(res.status).toBe(200);
+    expect(saved).toEqual([["linkedin.com", 1]]);
+    expect(Object.keys((REST_OPENAPI_SPEC as { paths: object }).paths)).toContain("/v1/sessions");
+  });
+
+  it("leaves sessions unwired when the server has no session store", () => {
+    expect(buildRestFacadeDeps(fakeDeps(""), {}).sessions).toBeUndefined();
+  });
+});

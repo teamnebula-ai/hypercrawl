@@ -15,6 +15,10 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { createDriver } from "./driver.js";
 import type { DriverHandle, DriverPage } from "@hypercrawl/core";
 
@@ -34,6 +38,9 @@ function fakeHandle(): DriverHandle & { calls: string[] } {
     }),
     pressEnter: vi.fn(async () => {
       calls.push("pressEnter");
+    }),
+    setInputFiles: vi.fn(async (paths: string[]) => {
+      calls.push(`setInputFiles:${paths.join(",")}`);
     }),
   };
 }
@@ -310,6 +317,41 @@ describe("createDriver — shared loop over a fake DriverPage (backend-agnostic)
       expect(r.text).toContain("not configured");
     } finally {
       if (prev !== undefined) process.env.HYPERCRAWL_CAPTCHA_API_KEY = prev;
+    }
+  });
+
+  it("upload refuses every path when no upload root is configured", async () => {
+    // The guard runs before the element is resolved, so a disabled deployment
+    // never touches the page and never reveals whether the file exists.
+    const page = fakeDriverPage({ title: "T", content: "<html></html>" });
+    const driver = createDriver(page);
+    const prev = process.env.HYPERCRAWL_UPLOAD_ROOT;
+    delete process.env.HYPERCRAWL_UPLOAD_ROOT;
+    try {
+      const r = await driver.upload({ selector: "#f", paths: ["/etc/passwd"] });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toContain("uploading is disabled");
+    } finally {
+      if (prev !== undefined) process.env.HYPERCRAWL_UPLOAD_ROOT = prev;
+    }
+  });
+
+  it("upload attaches the files once the path passes the guard", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "hc-drv-upload-")));
+    const file = join(base, "photo.jpg");
+    writeFileSync(file, "jpg");
+    const page = fakeDriverPage({ title: "T", content: "<html></html>" });
+    const driver = createDriver(page);
+    const prev = process.env.HYPERCRAWL_UPLOAD_ROOT;
+    process.env.HYPERCRAWL_UPLOAD_ROOT = base;
+    try {
+      const r = await driver.upload({ selector: "#f", paths: [file] });
+      expect(r.ok).toBe(true);
+      expect(page.handle.calls).toContain(`setInputFiles:${file}`);
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_UPLOAD_ROOT;
+      else process.env.HYPERCRAWL_UPLOAD_ROOT = prev;
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
+import type { StorageState } from "@hypercrawl/core";
 import type { BrowserSessionStore } from "./browser-sessions.js";
 
 type TextResult = { content: Array<{ type: "text"; text: string }> };
@@ -15,7 +16,12 @@ const text = (t: string): TextResult => ({ content: [{ type: "text" as const, te
  * a multi-step interaction look successful while every step landed on a
  * different blank page.
  */
-export function registerBrowserTools(server: McpServer, store: BrowserSessionStore): void {
+export function registerBrowserTools(
+  server: McpServer,
+  store: BrowserSessionStore,
+  resolveStorageState?: (url: string) => Promise<StorageState | undefined>,
+  tenantId: () => string = () => "local",
+): void {
   const sessionId = z.string().describe("Session id from hypercrawl_browser_open.");
 
   /** Resolve a session, or return the loud not-found payload. */
@@ -23,7 +29,7 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
     id: string,
     fn: (driver: PageDriver) => Promise<TextResult>,
   ): Promise<TextResult> => {
-    const s = store.get(id);
+    const s = store.get(id, tenantId());
     if (!s) {
       return text(
         `no open browser session "${id}". Open one with hypercrawl_browser_open; ` +
@@ -40,7 +46,8 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
         "Open a persistent browser session and return its sessionId. Every other " +
         "hypercrawl_browser_* tool takes that id, so a multi-step interaction " +
         "(click, type, submit) acts on ONE page. Sessions are capped " +
-        "(HYPERCRAWL_MAX_SESSIONS, default 4) and idle-swept — close yours when done.",
+        "(HYPERCRAWL_MAX_SESSIONS, default 4) and idle-swept — close yours when done. " +
+        "A URL with a saved authenticated session seeds the new browser before navigation.",
       inputSchema: {
         url: z.string().url().optional().describe("Navigate here immediately after opening."),
         headless: z.boolean().optional(),
@@ -48,11 +55,15 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
       },
     },
     async ({ url, headless, proxy }) => {
+      let id: string | undefined;
+      const owner = tenantId();
       try {
-        const id = await store.open({ headless, proxy });
-        if (url) await store.get(id)?.driver.navigate({ url });
+        const storageState = url ? await resolveStorageState?.(url) : undefined;
+        id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
+        if (url) await store.get(id, owner)?.driver.navigate({ url });
         return text(JSON.stringify({ sessionId: id, url: url ?? null }, null, 2));
       } catch (err) {
+        if (id) await store.close(id, owner);
         return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);
       }
     },
@@ -65,7 +76,7 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
       inputSchema: { sessionId },
     },
     async ({ sessionId: id }) =>
-      text((await store.close(id)) ? `closed ${id}` : `no open browser session "${id}"`),
+      text((await store.close(id, tenantId())) ? `closed ${id}` : `no open browser session "${id}"`),
   );
 
   server.registerTool(
@@ -74,7 +85,7 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
       description: "List open browser sessions with their current URL and idle time.",
       inputSchema: {},
     },
-    async () => text(JSON.stringify(store.list(), null, 2)),
+    async () => text(JSON.stringify(store.list(tenantId()), null, 2)),
   );
 
   server.registerTool(
@@ -112,17 +123,69 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
   server.registerTool(
     "hypercrawl_browser_type",
     {
-      description: "Type text into an element, optionally submitting afterwards.",
+      description:
+        "Type text into an element, optionally submitting afterwards. Defaults " +
+        "to replacing the field's value in one shot. Pass `clear: false` to " +
+        "send real keystrokes instead, appending to whatever is already there " +
+        "— use it for an editor that responds to typing but not to a value " +
+        "replacement, and when you mean to add to a field rather than reset it.",
       inputSchema: {
         sessionId,
         text: z.string(),
         ref: z.string().optional(),
         selector: z.string().optional(),
+        clear: z.boolean().optional(),
         submit: z.boolean().optional(),
       },
     },
     async ({ sessionId: id, ...params }) =>
       withSession(id, async (d) => text(JSON.stringify(await d.type(params)))),
+  );
+
+  // Off unless a deployment opts in. Running arbitrary script in a live,
+  // authenticated session is the broadest thing this surface can do: it reads
+  // anything the page can read and acts as the signed-in user. The upload root
+  // is gated the same way and for the same reason, and a version bump should
+  // not arm either one on deployments that never asked for it.
+  if ((process.env.HYPERCRAWL_EVALUATE ?? "").trim() === "1") {
+    server.registerTool(
+      "hypercrawl_browser_evaluate",
+      {
+        description:
+          "Run JavaScript in the page and return its JSON result. Use when the " +
+          "fixed primitives cannot express what you need: reading a field " +
+          "read_page does not serialise, or applying a formatting command to " +
+          "one block of a rich-text editor. `script` is an expression or an " +
+          "`(arg) => …` function; `arg` must be serialisable.",
+        inputSchema: {
+          sessionId,
+          script: z.string(),
+          arg: z.unknown().optional(),
+        },
+      },
+      async ({ sessionId: id, script, arg }) =>
+        withSession(id, async (d) => text(JSON.stringify(await d.evaluate({ script, arg })))),
+    );
+  }
+
+  server.registerTool(
+    "hypercrawl_browser_upload",
+    {
+      description:
+        "Attach local files to a file input. `selector` must target the " +
+        '<input type="file"> itself, not the button styled over it: the picker a ' +
+        "button opens is a native dialog no automation can reach, and a hidden " +
+        "input is still settable. Paths must be absolute and inside " +
+        "HYPERCRAWL_UPLOAD_ROOT, which is unset (and uploading therefore off) " +
+        "unless a deployment opts in.",
+      inputSchema: {
+        sessionId,
+        selector: z.string(),
+        paths: z.array(z.string()).min(1),
+      },
+    },
+    async ({ sessionId: id, selector, paths }) =>
+      withSession(id, async (d) => text(JSON.stringify(await d.upload({ selector, paths })))),
   );
 
   server.registerTool(
@@ -172,7 +235,7 @@ export function registerBrowserTools(server: McpServer, store: BrowserSessionSto
       inputSchema: { sessionId },
     },
     async ({ sessionId: id }) => {
-      const s = store.get(id);
+      const s = store.get(id, tenantId());
       if (!s) return text(`no open browser session "${id}"`);
       const b64 = await s.driver.screenshot();
       return { content: [{ type: "image" as const, data: b64, mimeType: "image/png" }] };
