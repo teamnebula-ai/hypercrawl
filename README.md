@@ -1752,7 +1752,14 @@ calculating the next occurrence. Cron, timezone, run kind, input shape, and
 pagination validation reject invalid settings before writes. Creation captures
 validated settings before waiting for database locks, including nested JSON input. Run
 `npm test -- packages/registry/src/schedules.test.ts` for restricted-login and
-cross-tenant checks. Due firing and the scheduler loop follow in separate changes.
+cross-tenant checks. `due(now?, limit?)` provides a diagnostic scan. `fireDue(now?, limit?)`
+atomically claims enabled schedules of live tenants, enqueues their runs, and
+rearms their next occurrence. Peers skip tenant or schedule locks. A later insert
+failure rolls back earlier runs and timestamp changes from that transaction.
+Production calls omit `now` to use PostgreSQL's clock after connection waits;
+the explicit clock supports deterministic tests. Run
+`npm test -- packages/registry/src/schedules-fire.test.ts` for concurrent firing,
+RLS isolation, and rollback checks. The scheduler loop follows separately.
 
 ### Embedding in a host application's database
 
