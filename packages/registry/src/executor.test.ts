@@ -177,4 +177,12 @@ describe.skipIf(!hasContainerRuntime())("RunExecutor restricted runtime", () => 
     expect(() => make().start(0)).toThrow("interval");
     for (const cost of [-1, NaN, Infinity]) expect(() => new RunHandlerError("invalid", cost)).toThrow(RangeError);
   });
+
+  it("rejects Node timer overflow while keeping long database leases configurable", () => {
+    expect(() => make({ leaseMs: 8_000_000_000, heartbeatMs: 2_147_483_648 })).toThrow("Heartbeat");
+    expect(() => make({ leaseMs: 8_000_000_000 })).toThrow("Heartbeat");
+    const exec = make({ leaseMs: 8_000_000_000, heartbeatMs: 1000 });
+    try { expect(() => exec.start(2_147_483_648)).toThrow("interval"); }
+    finally { exec.stop(); }
+  });
 });

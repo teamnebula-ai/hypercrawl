@@ -30,7 +30,7 @@ export class RunExecutor {
     this.heartbeatMs = opts.heartbeatMs ?? Math.max(1, Math.floor(this.leaseMs / 3));
     validateLease(this.leaseMs);
     if (!Number.isSafeInteger(this.maxAttempts) || this.maxAttempts <= 0) throw new Error("Run attempts must be a positive integer");
-    if (!Number.isSafeInteger(this.heartbeatMs) || this.heartbeatMs <= 0 || this.heartbeatMs >= this.leaseMs) throw new Error("Heartbeat must be positive integer milliseconds shorter than the lease");
+    if (!Number.isSafeInteger(this.heartbeatMs) || this.heartbeatMs <= 0 || this.heartbeatMs > 2_147_483_647 || this.heartbeatMs >= this.leaseMs) throw new Error("Heartbeat must be positive integer milliseconds no greater than 2147483647 and shorter than the lease");
   }
   private report(error: unknown, phase: string, run?: RunRow): void {
     const observer = run ? this.opts.onError : this.opts.onLoopError;
@@ -97,7 +97,7 @@ export class RunExecutor {
     return count;
   }
   start(intervalMs = 1000): void {
-    if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0) throw new Error("Run polling interval must be a positive integer");
+    if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0 || intervalMs > 2_147_483_647) throw new Error("Run polling interval must be a positive integer no greater than 2147483647");
     if (this.running) return;
     this.running = true;
     const loop = async () => {

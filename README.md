@@ -1771,6 +1771,8 @@ tenant and run IDs. The default policy allows three attempts and renews claims
 at one third of the lease. Claims and heartbeats use PostgreSQL time. Failed
 billable attempts retain their cost; successful attempts publish results atomically.
 Explicit lease loss stops publication, and only one renewal can be in flight.
+Polling and heartbeat timers accept at most 2147483647 milliseconds. Longer
+database leases require an explicit heartbeat within that timer limit.
 `onError` observes attempt and heartbeat errors; `onLoopError` observes queue errors.
 Throwing or rejected diagnostic callbacks leave persistence running. Default logs
 identify the phase and run ID without including SQL parameters or crawl input.
