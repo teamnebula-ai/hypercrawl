@@ -718,6 +718,16 @@ and shares one bounded browser-session store across request servers. That lets
 `browser_open`, `browser_list`, and later calls use the same tenant's session after
 the first HTTP response ends.
 
+Process owners can await `BrowserSessionStore.dispose()` for terminal page cleanup.
+It rejects new opens, waits for pending opens, closes and sweeps, and releases late
+pages before resolving. Pending opens count toward the session cap. `closeAll()`
+still allows reuse. A failed close remains owned for disposal to retry; disposal
+attempts all pages before reporting an `AggregateError`, and a later disposal call
+can retry failed handles. Stop request and worker activity and dispose the owned
+sweep timer before calling this store API.
+Run `npm test -- packages/mcp-server/src/browser-session-disposal.test.ts` for the
+pending-open, running-close, sweep, cleanup-failure and terminal-reuse controls.
+
 ### Script in the page, off by default
 
 `hypercrawl_browser_evaluate` runs JavaScript in the live session and returns its JSON
