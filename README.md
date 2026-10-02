@@ -1853,6 +1853,14 @@ Delivery must validate again and pin its connection to the resulting addresses.
 Run `webhook-url-guard.test.ts` with the preceding handler runtime suites; the
 subscription store and delivery worker follow in separate slices.
 
+The handler consumer tree now includes the reviewed webhook subscription and
+admission store. Creation validates runtime inputs and DNS, locks a live tenant
+before persistence and omits signing secrets from public views. Delivery
+admission locks same-tenant references and preserves replay behavior for a
+webhook/run pair. The subscription and admission suites exercise restricted
+Postgres roles, pool waits and concurrent deletion or disabling. Delivery claims,
+fenced outcomes and transport follow in the next integration slices.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
