@@ -2030,7 +2030,7 @@ provisioning. Supply an absolute `DATABASE_URL_OUTPUT_FILE` in a trusted private
 directory; the script writes it with mode 0600 and excludes the URL from logs.
 
 Local PostgreSQL requires `HYPERCRAWL_DATABASE_MODE=local`, root, and an existing
-OS account selected with `HYPERCRAWL_USER`. The script refuses a configured runtime
+OS account selected with `HYPERCRAWL_USER`, with a UID greater than zero. The script refuses a configured runtime
 URL in local mode. Its peer-authenticated login uses that OS username, has
 `NOINHERIT`, and receives only `hypercrawl_service` and `hypercrawl_app` membership.
 Unexpected existing login privileges or database ownership stop provisioning.

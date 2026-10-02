@@ -118,6 +118,10 @@ chmod 700 /root/bin/*
       expect(role.output.trim()).toBe("t|f|f|f|f|f");
       const membership = await container.exec(["gosu", "postgres", "psql", "-Atc", "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member WHERE u.rolname='fixture-worker' ORDER BY r.rolname"]);
       expect(membership.output.trim()).toBe("hypercrawl_app\nhypercrawl_service");
+      expect((await container.exec(["useradd", "-o", "-u", "0", "fixture-root"])).exitCode).toBe(0);
+      const rootAlias = await container.exec(["bash", "-c", "PATH=/root/bin:$PATH HYPERCRAWL_PROVISION_DATABASE=1 HYPERCRAWL_DATABASE_MODE=local HYPERCRAWL_USER=fixture-root DATABASE_URL_OUTPUT_FILE=/root/settings/database-url bash /root/provision-db.sh"]);
+      expect(rootAlias.exitCode).toBe(1); expect(rootAlias.output).toContain("UID zero");
+      expect((await container.exec(["cat", "/root/settings/database-url"])).output).toBe(output.output);
       const escalate = await container.exec(["gosu", "postgres", "psql", "-c", 'ALTER ROLE "fixture-worker" SUPERUSER']);
       expect(escalate.exitCode).toBe(0);
       const rejected = await container.exec(["bash", "-c", "PATH=/root/bin:$PATH HYPERCRAWL_PROVISION_DATABASE=1 HYPERCRAWL_DATABASE_MODE=local HYPERCRAWL_USER=fixture-worker DATABASE_URL_OUTPUT_FILE=/root/settings/database-url bash /root/provision-db.sh"]);

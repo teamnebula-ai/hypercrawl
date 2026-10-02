@@ -25,7 +25,7 @@ case "$DATABASE_MODE" in
     SERVICE_USER="${HYPERCRAWL_USER:-hypercrawl}"
     [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "Invalid service username"
     case "$SERVICE_USER" in
-      postgres|hypercrawl_owner|hypercrawl_service|hypercrawl_app) fail "Reserved service username" ;;
+      root|postgres|hypercrawl_owner|hypercrawl_service|hypercrawl_app) fail "Reserved service username" ;;
     esac
     ;;
   *) fail "HYPERCRAWL_DATABASE_MODE must be external or local" ;;
@@ -53,6 +53,8 @@ except (OSError, ValueError):
 PY
 if [ "$DATABASE_MODE" = local ]; then
   id "$SERVICE_USER" >/dev/null 2>&1 || fail "Service OS user is missing"
+  RUNTIME_UID="$(id -u "$SERVICE_USER" 2>/dev/null)" || fail "Service OS identity lookup failed"
+  [[ "$RUNTIME_UID" =~ ^[0-9]+$ && "$RUNTIME_UID" -ne 0 ]] || fail "Service OS user must not have UID zero"
   if ! command -v psql >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y >/dev/null 2>&1 || fail "PostgreSQL package update failed"
