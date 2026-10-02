@@ -1610,6 +1610,16 @@ Configure `DATABASE_URL` for learned templates, capability memory, saved login s
 the native account pool, API keys, and stateful `track=true` crawl baselines. Saved sessions
 and platform accounts also require `SESSION_ENC_KEY`. Lazy database clients allow imports
 without a database, but a database-backed operation can still fail when it accesses storage.
+For runtime access, grant the configured login membership in `hypercrawl_app` and
+`hypercrawl_service`; the login should use `NOBYPASSRLS` and `NOINHERIT`.
+`withTenantContext` rejects missing or blank tenant IDs, assumes `hypercrawl_app`
+inside its transaction, and restores the prior connection role and tenant setting on commit
+or rollback. Background `getDb()` connections assume `hypercrawl_service` at startup.
+The service client preserves a single URI `options` value and appends its required
+role after those settings. It rejects duplicate values, null bytes, or an unmatched
+trailing escape before connecting. Test the boundary with
+`npm test -- packages/db/src/__tests__/role-boundary.test.ts`; with Docker available,
+the suite migrates ephemeral Postgres and authenticates as a restricted shared login.
 The server reports `tracking.error` and `saved: false` when tracking has no snapshot store;
 authenticated REST routes report an unavailable key store when no database is configured.
 
@@ -1709,6 +1719,12 @@ renewal or delivery outcomes.
 Migration `0014_delivery_outbox_indexes.sql` enforces one delivery per
 subscription/run pair and indexes status plus next attempt time for the global
 due scan. This completes the run-primitives schema; stores and workers follow.
+
+Runtime store tests use `packages/registry/src/runtime-test-helpers.ts`: the
+fixture applies the full migration journal, creates a restricted login, and
+configures worker access through the service role. Tenant assertions call the
+production app wrapper. Teardown closes the runtime pools and restores the
+prior environment; failed setup also stops its container.
 
 ### Embedding in a host application's database
 
