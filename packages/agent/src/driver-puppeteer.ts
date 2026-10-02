@@ -24,7 +24,7 @@
  */
 
 import type { ElementHandle, KeyInput, Page } from "puppeteer";
-import type { DriverHandle, DriverPage, MouseButton } from "@hypercrawl/core";
+import type { DriverHandle, DriverPage, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
 
 /**
@@ -173,6 +173,7 @@ async function resolveByRoleText(
  * differences (no fill/locator/getByRole, tab-via-newPage) are encapsulated here.
  */
 export function createPuppeteerDriverPage(page: Page): DriverPage {
+  let navigationResponse: NavigationResponseInfo | undefined;
   return {
     url(): string {
       return page.url();
@@ -188,8 +189,16 @@ export function createPuppeteerDriverPage(page: Page): DriverPage {
       // ("load"|"domcontentloaded"|"networkidle0"/"networkidle2"). The agent only ever
       // passes load/domcontentloaded/networkidle; map "networkidle" -> "networkidle0".
       const waitUntil = opts.waitUntil === "networkidle" ? "networkidle0" : opts.waitUntil;
-      await page.goto(url, { waitUntil });
+      navigationResponse = undefined;
+      const response = await page.goto(url, { waitUntil });
+      if (response) {
+        navigationResponse = {
+          status: response.status(),
+          contentType: response.headers()["content-type"],
+        };
+      }
     },
+    navigationResponse: () => navigationResponse,
     // Puppeteer's page.evaluate accepts a (arg) => T callback plus a serializable arg,
     // same shape as the agent's read_page snapshot. The __name shim is installed by the
     // backend so esbuild's named-function rewrite is safe in-page.

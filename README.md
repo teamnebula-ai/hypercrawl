@@ -812,6 +812,13 @@ Saved cookies can establish a login, but a site may still block the new browser 
 network exit. Check the page returned by `hypercrawl_browser_read_page` before
 treating the session as authenticated.
 
+Browser navigation and new-tab tools skip the challenge-settling delay after a
+successful JSON or plaintext response. The driver uses the final response status
+and content type, so small IP-echo or API documents do not spend the 20-second
+HTML challenge budget. HTML responses, HTTP errors, and responses without that
+metadata retain the existing challenge checks. This applies to Playwright and
+Puppeteer; it does not change navigation retries or proxy routing.
+
 **`hypercrawl_browser_upload` attaches local files to a file input, and it is off by
 default.** Point `selector` at the `<input type="file">` itself, never at the button
 styled over it: the picker a button opens is a native OS dialog no automation can reach,

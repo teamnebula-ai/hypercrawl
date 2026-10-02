@@ -57,6 +57,7 @@ import type {
   TabInfo,
 } from "@hypercrawl/core";
 import { resolveUploadPaths } from "./upload-root.js";
+import { isSuccessfulPlainDocument } from "./navigation-document.js";
 
 /** Internal record kept for each ref so we can resolve it back to a live element. */
 interface RefEntry {
@@ -94,6 +95,12 @@ function challengePageFor(driverPage: DriverPage): ChallengePage {
     content: () => driverPage.content(),
     waitForTimeout: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   };
+}
+
+async function settleDocument(driverPage: DriverPage): Promise<void> {
+  if (!isSuccessfulPlainDocument(driverPage.navigationResponse?.())) {
+    await waitForChallengeResolved(challengePageFor(driverPage));
+  }
 }
 
 /**
@@ -336,7 +343,7 @@ export function createDriver(initialPage: DriverPage): PageDriver {
     async navigate(params: NavigateParams): Promise<DriverResult> {
       await page.goto(params.url, { waitUntil: params.waitUntil ?? "domcontentloaded" });
       // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before the model reads the page.
-      await waitForChallengeResolved(challengePageFor(page));
+      await settleDocument(page);
       return { text: `navigated to ${page.url()}` };
     },
 
@@ -395,7 +402,7 @@ export function createDriver(initialPage: DriverPage): PageDriver {
         await newPage.goto(params.url, {
           waitUntil: params.waitUntil ?? "domcontentloaded",
         });
-        await waitForChallengeResolved(challengePageFor(newPage));
+        await settleDocument(newPage);
       }
       return { text: `opened tab ${active} (${page.url()})` };
     },
