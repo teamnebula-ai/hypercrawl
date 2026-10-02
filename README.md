@@ -950,6 +950,8 @@ URL hostname and TLS verification. It requires HTTPS, rejects redirects, and
 tries alternate vetted addresses under the same caller-supplied abort signal.
 Call `response.body?.cancel()` after reading the status to release the body and
 agent; bodyless responses and failed requests close their agents before returning.
+If cancellation or a request fails along with agent cleanup, the rejected
+`AggregateError` preserves both failures. Repeated cancellation shares one result.
 The pinned lookup handles both scalar and address-array callbacks used by Node.
 Worker integration follows in the run-primitives stack. Run
 `npm test -- packages/registry/src/webhook-transport.test.ts` for injected fetch

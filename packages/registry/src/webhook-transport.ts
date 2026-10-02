@@ -79,7 +79,14 @@ export function createPinnedDeliveryFetch(
         body: {
           cancel: () => cancelled ??= (async () => {
             try { await body.cancel(); }
-            finally { await agent.close(); }
+            catch (error) {
+              try { await agent.close(); }
+              catch (closeError) {
+                throw new AggregateError([error, closeError], "webhook cancellation and agent cleanup failed");
+              }
+              throw error;
+            }
+            await agent.close();
           })(),
         },
       };

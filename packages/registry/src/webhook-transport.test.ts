@@ -126,6 +126,20 @@ describe("pinned fetch", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it.each([new Error("cancellation failed"), undefined])("preserves cancellation and cleanup failures for %j", async (cancelError) => {
+    const cleanupError = new Error("cleanup failed");
+    const cancel = vi.fn(async () => { throw cancelError; });
+    const close = vi.fn(async () => { throw cleanupError; });
+    const fetch = createPinnedDeliveryFetch(async () => ({ status: 200, body: { cancel } }), () => ({ close }));
+    const response = await fetch(url, request());
+    const cancellation = response.body!.cancel();
+    expect(response.body!.cancel()).toBe(cancellation);
+    await expect(cancellation).rejects.toBeInstanceOf(AggregateError);
+    await expect(cancellation).rejects.toMatchObject({ errors: [cancelError, cleanupError] });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("does not issue another POST when cleanup of a successful bodyless response fails", async () => {
     const error = new Error("cleanup failed");
     const close = vi.fn(async () => { throw error; });
