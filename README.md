@@ -1702,6 +1702,10 @@ Migration `0012_delivery_retry_state.sql` adds delivery status, attempt count,
 next retry time, response status, and creation time. New rows start pending with
 zero attempts. Claim leases and queue indexes precede worker integration.
 
+Migration `0013_delivery_claims.sql` adds nullable claim tokens and expiry times
+and indexes processing leases. The later store will fence expired claims before
+renewal or delivery outcomes.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema

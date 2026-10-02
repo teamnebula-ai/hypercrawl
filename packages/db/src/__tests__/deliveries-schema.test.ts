@@ -45,6 +45,13 @@ describe.skipIf(!RUN)("delivery schema tenancy", () => {
     expect(await asTenant(env!, "A", "SELECT status,attempt,response_status,created_at=next_attempt_at AS dated FROM hypercrawl.webhook_deliveries")).toEqual([{ status: "pending", attempt: 0, response_status: null, dated: true }]);
     expect(await asTenant(env!, "A", "UPDATE hypercrawl.webhook_deliveries SET status='delivered',attempt=1,response_status=204 RETURNING status,attempt,response_status")).toEqual([{ status: "delivered", attempt: 1, response_status: 204 }]);
   });
+  it("stores claims and indexes expiry", async () => {
+    expect(await asTenant(env!, "A", "SELECT claim_token,claim_expires_at FROM hypercrawl.webhook_deliveries")).toEqual([{ claim_token: null, claim_expires_at: null }]);
+    const rows = await asTenant(env!, "A", "UPDATE hypercrawl.webhook_deliveries SET claim_token='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',claim_expires_at='2030-01-01T00:00:00Z' RETURNING claim_token,claim_expires_at");
+    expect(rows).toEqual([{ claim_token: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", claim_expires_at: new Date("2030-01-01T00:00:00Z") }]);
+    const index = (await env!.admin.query("SELECT indexdef FROM pg_indexes WHERE schemaname='hypercrawl' AND indexname='idx_webhook_deliveries_expired_claims'")).rows[0].indexdef;
+    expect(index).toContain("WHERE (status = 'processing'::text)");
+  });
   it("forces owner isolation", async () => {
     expect(await readAsOwner(env!, "webhook_deliveries")).toEqual([]);
   });
