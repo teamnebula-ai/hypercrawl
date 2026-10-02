@@ -1,6 +1,6 @@
-/** Tenant-scoped subscriptions; delivery queue operations follow separately. */
-import { and, desc, eq, getTableColumns, isNull } from "drizzle-orm";
-import { getDb, tenants, webhooks, type Db, type WebhookRow } from "@hypercrawl/db";
+/** Tenant-scoped subscriptions and delivery admission; worker claims follow. */
+import { and, desc, eq, getTableColumns, isNull, sql, type SQL } from "drizzle-orm";
+import { getDb, runs, tenants, webhooks, webhookDeliveries, type Db, type WebhookRow, type WebhookDeliveryRow } from "@hypercrawl/db";
 import { validateWebhookUrl, type ValidatedWebhookUrl } from "./webhook-url-guard.js";
 
 export type WebhookEvent = "run.succeeded" | "run.failed";
@@ -20,6 +20,18 @@ const publicColumns = {
 function validateTenant(tenantId: string): void {
   if (typeof tenantId !== "string" || tenantId.trim().length === 0)
     throw new Error("Webhook tenant must be a non-empty string");
+}
+
+function validateDeliveryId(value: string): void {
+  if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
+    throw new Error("Invalid delivery identifier");
+}
+
+/** Snapshot injected clocks; production time comes from PostgreSQL after waits. */
+function deliveryClock(now?: Date): SQL {
+  if (now === undefined) return sql`clock_timestamp()`;
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new Error("Invalid delivery clock");
+  return sql`${now.toISOString()}::timestamptz`;
 }
 
 export class WebhookStore {
@@ -85,5 +97,50 @@ export class WebhookStore {
       .innerJoin(tenants, eq(tenants.id, webhooks.tenantId))
       .where(and(eq(webhooks.tenantId, tenantId), isNull(tenants.deletedAt)))
       .orderBy(desc(webhooks.createdAt), desc(webhooks.id)).limit(limit);
+  }
+
+  /** Nullable run association preserves generic manual admission. */
+  async enqueue(
+    tenantId: string, input: { webhookId: string; runId: string | null }, now?: Date,
+  ): Promise<WebhookDeliveryRow> {
+    validateTenant(tenantId);
+    if (input === null || typeof input !== "object" || Array.isArray(input))
+      throw new Error("Delivery input must be an object");
+    const { webhookId, runId } = input;
+    validateDeliveryId(webhookId);
+    if (runId !== null) validateDeliveryId(runId);
+    const clock = deliveryClock(now);
+    return this.db.transaction(async (tx) => {
+      await this.lockLiveTenant(tx as unknown as Db, tenantId);
+      // Match run publication: tenant → optional run → webhook → delivery.
+      if (runId !== null) {
+        const [run] = await tx.select({ id: runs.id }).from(runs)
+          .where(and(eq(runs.tenantId, tenantId), eq(runs.id, runId))).for("share");
+        if (!run) throw new Error("Delivery run is unavailable");
+      }
+      const [hook] = await tx.select({ id: webhooks.id }).from(webhooks)
+        .where(and(eq(webhooks.tenantId, tenantId), eq(webhooks.id, webhookId))).for("share");
+      if (!hook) throw new Error("Delivery webhook is unavailable");
+      const [row] = await tx.insert(webhookDeliveries)
+        .values({ tenantId, webhookId, runId, status: "pending", attempt: 0, nextAttemptAt: clock })
+        .onConflictDoNothing({ target: [webhookDeliveries.webhookId, webhookDeliveries.runId] }).returning();
+      if (row) return row;
+      if (runId !== null) {
+        const [existing] = await tx.select().from(webhookDeliveries).where(and(
+          eq(webhookDeliveries.tenantId, tenantId), eq(webhookDeliveries.webhookId, webhookId), eq(webhookDeliveries.runId, runId)));
+        if (existing) return existing;
+      }
+      throw new Error("Delivery could not be queued");
+    });
+  }
+
+  async getDelivery(tenantId: string, deliveryId: string): Promise<WebhookDeliveryRow | null> {
+    validateTenant(tenantId);
+    validateDeliveryId(deliveryId);
+    const [row] = await this.db.select(getTableColumns(webhookDeliveries)).from(webhookDeliveries)
+      .innerJoin(tenants, eq(tenants.id, webhookDeliveries.tenantId))
+      .where(and(eq(webhookDeliveries.tenantId, tenantId), eq(webhookDeliveries.id, deliveryId), isNull(tenants.deletedAt)))
+      .limit(1);
+    return row ?? null;
   }
 }

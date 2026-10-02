@@ -1752,9 +1752,19 @@ enabled subscriptions for a run event. Both `create` and `createValidated` valid
 HTTPS destinations at the storage boundary, including runtime casts of branded
 URLs. Creation captures event, URL, secret, and enabled state before DNS or database
 waits, then locks the active tenant before insertion. Public listings omit signing
-secrets and hide deleted tenants. Delivery enqueue, claiming, and acknowledgment
-follow in separate changes. Run `npm test -- packages/registry/src/webhooks.test.ts`
+secrets and hide deleted tenants. Run `npm test -- packages/registry/src/webhooks.test.ts`
 for restricted-login, tenant-isolation, URL-validation, and deletion-race checks.
+
+Delivery admission preserves optional run associations. `enqueue` locks the live
+tenant, associated run when present, and webhook before storing a pending delivery.
+Replays for one webhook/run pair return the existing row without resetting state;
+manual deliveries with a null run remain distinct. Manual admission may target a
+disabled hook; worker claiming will require an enabled hook. `getDelivery` names
+the tenant and delivery ID and hides retained rows after tenant deletion. Runtime
+enqueue timestamps come from PostgreSQL after connection and lock waits. Run
+`npm test -- packages/registry/src/webhook-deliveries.test.ts` for restricted app
+and service access, replay deduplication, lock order, and deletion races. Claiming
+and acknowledgment follow in separate changes.
 
 ### Embedding in a host application's database
 
