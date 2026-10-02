@@ -1694,6 +1694,10 @@ Migration `0010_deliveries_schema.sql` creates tenant-owned delivery records wit
 a composite tenant/subscription foreign key, cascade deletion, and forced RLS.
 Run associations, retry claims, and the delivery worker follow in separate slices.
 
+Migration `0011_delivery_run_link.sql` adds an optional run association with a
+composite tenant/run foreign key. Deliveries may omit the run; a linked run must
+belong to the subscription's tenant, and deleting it removes its deliveries.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema

@@ -1,13 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hasContainerRuntime, startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "../../../registry/src/test-helpers.js";
 import { asTenant, readAsOwner } from "./schema-test-helpers.js";
-let env: RegistryTestEnv | undefined, hookB: string;
+let env: RegistryTestEnv | undefined, hookB: string, runA: string, runB: string;
 const RUN = hasContainerRuntime();
 if (RUN) beforeAll(async () => {
   env = await startRegistryTestDb(["A", "B"]);
   const hooks = (await env.admin.query("INSERT INTO hypercrawl.webhooks(tenant_id,event,url,secret) VALUES ('A','run.failed','https://example.com','a'),('B','run.failed','https://example.org','b') RETURNING id")).rows;
   hookB = hooks[1].id;
   await env.admin.query("INSERT INTO hypercrawl.webhook_deliveries(tenant_id,webhook_id) VALUES ('A',$1),('B',$2)", [hooks[0].id, hookB]);
+  const jobs = (await env.admin.query("INSERT INTO hypercrawl.runs(tenant_id,kind) VALUES ('A','crawl'),('B','crawl') RETURNING id")).rows;
+  [runA, runB] = jobs.map((row) => row.id);
+  await env.admin.query("UPDATE hypercrawl.webhook_deliveries SET run_id=$1 WHERE tenant_id='A'", [runA]);
 }, 180_000);
 if (RUN) afterAll(async () => stopRegistryTestDb(env));
 describe.skipIf(!RUN)("delivery schema tenancy", () => {
@@ -23,6 +26,19 @@ describe.skipIf(!RUN)("delivery schema tenancy", () => {
     try {
       await c.query("DELETE FROM hypercrawl.webhooks WHERE id=$1", [hookB]);
       expect((await c.query("SELECT id FROM hypercrawl.webhook_deliveries WHERE webhook_id=$1", [hookB])).rows).toEqual([]);
+    } finally { await c.query("ROLLBACK"); }
+  });
+  it("accepts own and absent run links but rejects a foreign run", async () => {
+    expect(await asTenant(env!, "A", "SELECT run_id FROM hypercrawl.webhook_deliveries")).toEqual([{ run_id: runA }]);
+    expect(await asTenant(env!, "B", "SELECT run_id FROM hypercrawl.webhook_deliveries")).toEqual([{ run_id: null }]);
+    await expect(asTenant(env!, "A", "UPDATE hypercrawl.webhook_deliveries SET run_id=$1", [runB])).rejects.toMatchObject({ code: "23503", constraint: "deliveries_tenant_run_fk" });
+  });
+  it("cascades run deletion", async () => {
+    const c = env!.admin;
+    await c.query("BEGIN");
+    try {
+      await c.query("DELETE FROM hypercrawl.runs WHERE id=$1", [runA]);
+      expect((await c.query("SELECT id FROM hypercrawl.webhook_deliveries WHERE run_id=$1", [runA])).rows).toEqual([]);
     } finally { await c.query("ROLLBACK"); }
   });
   it("forces owner isolation", async () => {
