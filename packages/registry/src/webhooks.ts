@@ -1,0 +1,89 @@
+/** Tenant-scoped subscriptions; delivery queue operations follow separately. */
+import { and, desc, eq, getTableColumns, isNull } from "drizzle-orm";
+import { getDb, tenants, webhooks, type Db, type WebhookRow } from "@hypercrawl/db";
+import { validateWebhookUrl, type ValidatedWebhookUrl } from "./webhook-url-guard.js";
+
+export type WebhookEvent = "run.succeeded" | "run.failed";
+export type PublicWebhook = Omit<WebhookRow, "secret">;
+export interface CreateWebhookInput {
+  event: WebhookEvent;
+  url: string;
+  secret: string;
+  enabled?: boolean;
+}
+
+const publicColumns = {
+  id: webhooks.id, tenantId: webhooks.tenantId, event: webhooks.event,
+  url: webhooks.url, enabled: webhooks.enabled, createdAt: webhooks.createdAt,
+};
+
+function validateTenant(tenantId: string): void {
+  if (typeof tenantId !== "string" || tenantId.trim().length === 0)
+    throw new Error("Webhook tenant must be a non-empty string");
+}
+
+export class WebhookStore {
+  constructor(private _db?: Db) {}
+  private get db(): Db { return this._db ??= getDb(); }
+
+  private async lockLiveTenant(db: Db, tenantId: string): Promise<void> {
+    const [tenant] = await db.select({ id: tenants.id }).from(tenants)
+      .where(and(eq(tenants.id, tenantId), isNull(tenants.deletedAt))).for("share");
+    if (!tenant) throw new Error("Webhook tenant is unavailable");
+  }
+
+  /** Capture validated fields before DNS or database waits. */
+  async create(tenantId: string, input: CreateWebhookInput): Promise<PublicWebhook> {
+    validateTenant(tenantId);
+    if (input === null || typeof input !== "object" || Array.isArray(input))
+      throw new Error("Webhook input must be an object");
+    const { event, url: rawUrl, secret, enabled = true } = input;
+    if (event !== "run.succeeded" && event !== "run.failed")
+      throw new Error("Unsupported webhook event");
+    if (typeof rawUrl !== "string" || rawUrl.trim().length === 0)
+      throw new Error("Webhook URL must be a non-empty string");
+    if (typeof secret !== "string" || secret.trim().length === 0)
+      throw new Error("Webhook secret must be a non-empty string");
+    if (typeof enabled !== "boolean") throw new Error("Webhook enabled must be a boolean");
+    const url = await validateWebhookUrl(rawUrl);
+    return this.db.transaction(async (tx) => {
+      await this.lockLiveTenant(tx as unknown as Db, tenantId);
+      try {
+        const [row] = await tx.insert(webhooks).values({ tenantId, event, url, secret, enabled })
+          .returning(publicColumns);
+        return row!;
+      } catch {
+        // ORM insert errors include bound values, including the signing secret.
+        throw new Error("Webhook subscription could not be stored");
+      }
+    });
+  }
+
+  /** Revalidate public branded values because runtime callers can forge a cast. */
+  async createValidated(
+    tenantId: string,
+    input: Omit<CreateWebhookInput, "url"> & { url: ValidatedWebhookUrl },
+  ): Promise<PublicWebhook> {
+    return this.create(tenantId, input);
+  }
+
+  /** Worker subscriptions include the signing secret and remain tenant-scoped. */
+  async forEvent(tenantId: string, event: string): Promise<WebhookRow[]> {
+    validateTenant(tenantId);
+    return this.db.select(getTableColumns(webhooks)).from(webhooks)
+      .innerJoin(tenants, eq(tenants.id, webhooks.tenantId))
+      .where(and(eq(webhooks.tenantId, tenantId), eq(webhooks.event, event),
+        eq(webhooks.enabled, true), isNull(tenants.deletedAt)));
+  }
+
+  /** Public subscription listing hides secrets and deleted tenants. */
+  async list(tenantId: string, limit = 100): Promise<PublicWebhook[]> {
+    validateTenant(tenantId);
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      throw new Error("Webhook limit must be a positive integer");
+    return this.db.select(publicColumns).from(webhooks)
+      .innerJoin(tenants, eq(tenants.id, webhooks.tenantId))
+      .where(and(eq(webhooks.tenantId, tenantId), isNull(tenants.deletedAt)))
+      .orderBy(desc(webhooks.createdAt), desc(webhooks.id)).limit(limit);
+  }
+}

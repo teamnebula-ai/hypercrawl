@@ -1747,6 +1747,15 @@ webhook URL guard. Subscription storage follows in a separate change. Check this
 combined base with the URL-guard and runtime-fixture test files before integrating
 storage or delivery code.
 
+`WebhookStore` creates and lists subscriptions for an explicit tenant and selects
+enabled subscriptions for a run event. Both `create` and `createValidated` validate
+HTTPS destinations at the storage boundary, including runtime casts of branded
+URLs. Creation captures event, URL, secret, and enabled state before DNS or database
+waits, then locks the active tenant before insertion. Public listings omit signing
+secrets and hide deleted tenants. Delivery enqueue, claiming, and acknowledgment
+follow in separate changes. Run `npm test -- packages/registry/src/webhooks.test.ts`
+for restricted-login, tenant-isolation, URL-validation, and deletion-race checks.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
