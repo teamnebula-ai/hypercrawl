@@ -3,7 +3,7 @@
  *
  * Seven tables forming the SaaS data foundation. Row-Level Security (RLS) is
  * enabled on every table; per-tenant isolation is enforced by policies that
- * compare `tenant_id` against `current_tenant_id()` — a SQL helper installed
+ * compare `tenant_id` against `hypercrawl.current_tenant_id()` — a SQL helper installed
  * by the RLS bootstrap that reads the `app.current_tenant_id` GUC set inside
  * withTenantContext().
  *
@@ -11,7 +11,7 @@
  * api_keys), renamed for HyperCrawl.
  *
  * Column DB names are snake_case (tenant_id, url_pattern, ...) so the RLS
- * predicate `tenant_id = current_tenant_id()` references real columns.
+ * predicate `tenant_id = hypercrawl.current_tenant_id()` references real columns.
  */
 
 import {
@@ -85,8 +85,8 @@ export const tenants = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`id = current_tenant_id()`,
-      withCheck: sql`id = current_tenant_id()`,
+      using: sql`id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -149,8 +149,8 @@ export const apiKeys = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -190,8 +190,8 @@ export const registryEntries = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -217,8 +217,8 @@ export const requestLog = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -251,8 +251,8 @@ export const sessions = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -310,8 +310,8 @@ export const capabilityMemory = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -352,8 +352,8 @@ export const crawlSnapshots = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -405,8 +405,8 @@ export const platformAccounts = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -414,6 +414,39 @@ export const platformAccounts = hypercrawlSchema.table(
 // =============================================================================
 // TYPE EXPORTS
 // =============================================================================
+
+// =============================================================================
+// ASYNCHRONOUS RUNS
+// =============================================================================
+
+/** Queue records carry an expiring claim token so later workers can fence stale owners. */
+export const runs = hypercrawlSchema.table("runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  input: jsonb("input").notNull().default({}),
+  status: text("status").notNull().default("queued"),
+  datasetId: uuid("dataset_id"),
+  costUsd: doublePrecision("cost_usd").notNull().default(0),
+  attempt: integer("attempt").notNull().default(0),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  claimToken: uuid("claim_token"),
+  claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  error: text("error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_runs_tenant_id").on(table.tenantId, table.id),
+  index("idx_runs_status_created").on(table.status, table.createdAt),
+  index("idx_runs_expired_claims").on(table.claimExpiresAt, table.createdAt).where(sql`status = 'running'`),
+  index("idx_runs_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  pgPolicy("hc_runs", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
 
 export type TenantRow = typeof tenants.$inferSelect;
 export type NewTenantRow = typeof tenants.$inferInsert;
@@ -433,3 +466,6 @@ export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
 export type PlatformAccountRow = typeof platformAccounts.$inferSelect;
 export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;
+
+export type RunRow = typeof runs.$inferSelect;
+export type NewRunRow = typeof runs.$inferInsert;
