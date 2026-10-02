@@ -69,16 +69,15 @@ export function createPinnedDeliveryFetch(
         continue;
       }
       const body = response.body;
-      if (!body) {
-        await agent.close();
-        return { status: response.status, body: null };
-      }
+      // Expose the acknowledged status before cleanup, including bodyless 204s.
+      // The caller cancels this wrapper under its deadline and can persist success
+      // even when closing the agent fails.
       let cancelled: Promise<void> | undefined;
       return {
         status: response.status,
         body: {
           cancel: () => cancelled ??= (async () => {
-            try { await body.cancel(); }
+            try { await body?.cancel(); }
             catch (error) {
               try { await agent.close(); }
               catch (closeError) {

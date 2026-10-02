@@ -64,7 +64,10 @@ describe("pinned fetch", () => {
   it("closes an agent when the response has no body", async () => {
     const close = vi.fn(async () => {});
     const fetch = createPinnedDeliveryFetch(async () => ({ status: 204 }), () => ({ close }));
-    await expect(fetch(url, request())).resolves.toEqual({ status: 204, body: null });
+    const response = await fetch(url, request());
+    expect(response.status).toBe(204);
+    expect(close).not.toHaveBeenCalled();
+    await response.body!.cancel();
     expect(close).toHaveBeenCalledTimes(1);
   });
 
@@ -74,8 +77,10 @@ describe("pinned fetch", () => {
     const fetchImpl = vi.fn()
       .mockRejectedValueOnce(new Error("unreachable"))
       .mockResolvedValueOnce({ status: 204 });
-    await createPinnedDeliveryFetch(fetchImpl, factory)(url, { ...request(), addresses: [other, target] });
+    const response = await createPinnedDeliveryFetch(fetchImpl, factory)(url, { ...request(), addresses: [other, target] });
     expect(factory.mock.calls).toEqual([[other], [target]]);
+    expect(close).toHaveBeenCalledTimes(1);
+    await response.body!.cancel();
     expect(close).toHaveBeenCalledTimes(2);
   });
 
@@ -145,7 +150,11 @@ describe("pinned fetch", () => {
     const close = vi.fn(async () => { throw error; });
     const fetchImpl = vi.fn(async () => ({ status: 204 }));
     const fetch = createPinnedDeliveryFetch(fetchImpl, () => ({ close }));
-    await expect(fetch(url, { ...request(), addresses: [target, other] })).rejects.toBe(error);
+    const response = await fetch(url, { ...request(), addresses: [target, other] });
+    expect(response.status).toBe(204);
+    const cancellation = response.body!.cancel();
+    expect(response.body!.cancel()).toBe(cancellation);
+    await expect(cancellation).rejects.toBe(error);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
   });

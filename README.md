@@ -1833,3 +1833,8 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+The pinned webhook transport returns the HTTP status before closing the agent,
+including bodyless responses. Call `response.body.cancel()` to close resources.
+A cleanup error remains observable without turning an acknowledged POST into a
+network failure that the delivery worker retries.
