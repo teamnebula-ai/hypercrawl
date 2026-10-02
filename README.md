@@ -944,6 +944,18 @@ itself.
 
 ## Testing
 
+Webhook integrations can import `packages/registry/src/webhook-url-guard.ts`.
+Call `validateWebhookUrl` before storing a URL to obtain its branded value and
+`resolveSafeWebhookUrl` before delivery to obtain the hostname and vetted addresses
+for connection pinning. The guard requires HTTPS and rejects any private, loopback,
+link-local, site-local (`fec0::/10`), or otherwise blocked DNS answer. It also rejects
+empty answers, mismatched address families, lookup errors, and lookups that exceed
+the default 10-second deadline. IPv6 checks cover canonical and expanded DNS forms
+and apply IPv4 range rules to mapped addresses. Integration follows in the webhook
+stack; this module supplies validation without issuing webhook requests.
+Run `npm test -- packages/registry/src/webhook-url-guard.test.ts` for deterministic
+defensive fixtures with injected DNS and no network or database access.
+
 `npm test` runs everything. Two kinds of suite need more than Node:
 
 - **Postgres-backed suites** (registry, sessions, the DB-touching CLI commands) start an
