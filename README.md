@@ -1742,6 +1742,17 @@ The run-primitives schema and restricted app/service clients include the
 reviewed cron helper. Schedule storage and atomic firing follow in separate
 changes. Check the combined base with the cron and runtime-fixture test files.
 
+`ScheduleStore` stores cron schedules with an explicit tenant. It checks that the
+tenant is active and holds a tenant lock during create, enable/disable, and
+rearming operations. Reads hide retained schedules after tenant deletion. Calls
+inside `withTenantContext` use the app role; process-owned callers use the
+service role and still name the tenant and schedule ID on writes. `advance`
+requires `(tenantId, scheduleId, firedAt)` and locks that schedule before
+calculating the next occurrence. Cron, timezone, run kind, input shape, and
+pagination validation reject invalid settings before writes. Run
+`npm test -- packages/registry/src/schedules.test.ts` for restricted-login and
+cross-tenant checks. Due firing and the scheduler loop follow in separate changes.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
