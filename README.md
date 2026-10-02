@@ -1976,3 +1976,11 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+### Scheduler runtime integration
+
+The run runtime includes atomic due-schedule firing and the process-owned scheduler
+loop. Firing queues one run and advances the cursor in a single transaction after
+locking a live tenant and due schedule. Overlapping interval ticks are suppressed;
+database failures reach the error reporter. Callers must stop scheduling before
+releasing its database. Process lifecycle wiring follows in the runtime integration.
