@@ -944,6 +944,17 @@ itself.
 
 ## Testing
 
+`pinnedDeliveryFetch` in `@hypercrawl/registry` accepts the addresses returned by
+`resolveSafeWebhookUrl` and connects to those addresses while preserving the
+URL hostname and TLS verification. It requires HTTPS, rejects redirects, and
+tries alternate vetted addresses under the same caller-supplied abort signal.
+Call `response.body?.cancel()` after reading the status to release the body and
+agent; bodyless responses and failed requests close their agents before returning.
+The pinned lookup handles both scalar and address-array callbacks used by Node.
+Worker integration follows in the run-primitives stack. Run
+`npm test -- packages/registry/src/webhook-transport.test.ts` for injected fetch
+and agent tests plus a Node socket callback check that blocks connections.
+
 Webhook integrations can import `packages/registry/src/webhook-url-guard.ts`.
 Call `validateWebhookUrl` before storing a URL to obtain its branded value and
 `resolveSafeWebhookUrl` before delivery to obtain the hostname and vetted addresses
