@@ -1824,9 +1824,17 @@ The run-controller and per-job-handler tree includes the reviewed cron parser an
 tenant-scoped `ScheduleStore` CRUD APIs. Schedule dates use the configured timezone;
 advancement snapshots a supplied date before database waits. App-role calls use
 the tenant transaction, and service-role reads hide schedules of deleted tenants.
-The scheduler and process wiring follow in separate integration slices.
+Process worker startup follows in a later integration slice.
 Run the registry `cron.test.ts` and `schedules.test.ts` suites with the MCP handler
 and controller suites to check this dependency integration.
+
+The handler runtime dependencies also include the reviewed atomic schedule firing
+and `Scheduler`. Due firing checks live tenants after waits, creates one deduplicated
+run, and advances the schedule in the same transaction. A failed transaction leaves
+the scheduled time available for retry. The scheduler prevents overlapping ticks
+and reports failures through an explicit observer; default logs use fixed text.
+Run `schedules-fire.test.ts` and `scheduler.test.ts` with the preceding integration
+suites to verify these dependencies. Process startup remains a later slice.
 
 ### Embedding in a host application's database
 

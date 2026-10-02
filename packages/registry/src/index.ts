@@ -14,3 +14,4 @@ export * from "./runs.js";
 export * from "./executor.js";
 export * from "./cron.js";
 export * from "./schedules.js";
+export { Scheduler } from "./scheduler.js";
