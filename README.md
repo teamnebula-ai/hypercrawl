@@ -944,6 +944,17 @@ itself.
 
 ## Testing
 
+Webhook helpers in `@hypercrawl/registry` sign the exact UTF-8 delivery body with
+HMAC-SHA256 and return a bare hexadecimal digest for `X-HyperCrawl-Signature`.
+Receivers must verify the raw body before parsing or reformatting JSON. Each
+webhook supplies its own secret. After failures, `nextAttemptAt` schedules five
+retries at 1 minute, 5 minutes, 25 minutes, 2 hours, and 10 hours. These are waits
+from each failed attempt, allowing six total attempts. Exhausted or unusable
+attempt numbers return `null`. Store and network delivery integration follows
+in the run-primitives stack.
+Run `npm test -- packages/registry/src/webhook-delivery.test.ts` for the fixed
+HMAC vectors, body-byte sensitivity, retry boundaries, and elapsed-time checks.
+
 `npm test` runs everything. Two kinds of suite need more than Node:
 
 - **Postgres-backed suites** (registry, sessions, the DB-touching CLI commands) start an
