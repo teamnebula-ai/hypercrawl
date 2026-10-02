@@ -1,20 +1,26 @@
 /**
  * apply-rls.ts
  *
- * Applies drizzle/rls_bootstrap.sql — the one-time-per-environment setup for
+ * Applies drizzle/rls_bootstrap.sql — the per-environment setup for
  * RLS roles, grants, the current_tenant_id() helper, and column-level revokes
  * for sensitive credentials (sessions.storage_state_encrypted, api_keys.key_hash).
  *
- * Run AFTER the generated migration (the REVOKEs target columns that must
- * already exist):
+ * For a fresh dedicated HyperCrawl database, run from the repository root:
  *
- *   npm run db:migrate        # creates tables + policies
- *   npm run db:rls-bootstrap  # creates roles + helper + revokes (this script)
+ *   npm run db:rls-bootstrap --workspace @hypercrawl/db
+ *   npm run db:migrate --workspace @hypercrawl/db
+ *   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
+ *   npm run db:rls-bootstrap --workspace @hypercrawl/db
+ *
+ * First bootstrap: roles + helper for migration policies. The Drizzle journal
+ * covers 0000-0003; apply 0004 explicitly to move tables to `hypercrawl`, then
+ * bootstrap again for table grants and credential-column restrictions.
+ * Do not apply historical migrations to an occupied host database; see README.
  *
  * Safe to re-run: all statements are idempotent.
  *
- * The script connects as the DATABASE_URL owner (admin / service role) since
- * it needs permission to CREATE ROLE.
+ * The script connects as the DATABASE_URL administrator, which needs CREATE ROLE
+ * and superuser authority to create the current BYPASSRLS role.
  */
 
 import { readFileSync } from "node:fs";

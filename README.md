@@ -1614,18 +1614,22 @@ The server reports `tracking.error` and `saved: false` when tracking has no snap
 authenticated REST routes report an unavailable key store when no database is configured.
 
 For a **fresh dedicated HyperCrawl database**, run these commands from the repository root
-with an administrator connection that can create the bootstrap roles:
+with PostgreSQL's `psql` client installed and an administrator connection that can create
+the bootstrap roles:
 
 ```bash
 export DATABASE_URL='postgresql://.../hypercrawl_db'
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 npm run db:migrate --workspace @hypercrawl/db
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 ```
 
 The first bootstrap creates roles and `current_tenant_id()` for migration policies. The
-second applies grants and credential-column restrictions after the tables exist. The DB
-scripts belong to `@hypercrawl/db`; the root package has no `db:*` scripts. Keep the default
+Drizzle journal currently lists 0000 through 0003; `db:migrate` does not apply 0004. The
+explicit `psql` step moves the dedicated database's tables into `hypercrawl`, then the
+second bootstrap applies grants and credential-column restrictions. The DB scripts
+belong to `@hypercrawl/db`; the root package has no `db:*` scripts. Keep the default
 search path through the historical migrations, which reference `public.tenants`, then seed
 the configured tenant in `hypercrawl.tenants`. Create the matching user row before minting
 an API key. Current bootstrap SQL requests `BYPASSRLS`; check that your database administrator
@@ -1641,8 +1645,9 @@ EngageMate is the first consumer to do this. It runs HyperCrawl as part of the a
 than as a service on the far side of the network, so both share one Neon database.
 
 HyperCrawl names four tables `users`, `sessions`, `api_keys` and `tenants`, which a host
-application may already use. Migrations 0000 through 0003 create unqualified tables with
-`CREATE TABLE IF NOT EXISTS` and reference `public.tenants`. Applying those migrations to
+application may already use. Migrations 0000 through 0003 create unqualified tables and
+reference `public.tenants`; 0000 uses `CREATE TABLE IF NOT EXISTS` for the collision-prone
+common names. Applying those migrations to
 an occupied host database can reuse host tables before migration 0004 moves them. Use a
 dedicated database for the bootstrap sequence above. A host integration needs a migration
 path that preserves the host's tables before it applies the historical files.

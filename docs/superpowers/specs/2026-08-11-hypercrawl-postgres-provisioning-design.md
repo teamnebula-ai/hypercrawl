@@ -53,21 +53,27 @@ Running migrations before the bootstrap therefore lacks policy prerequisites in 
 The [registry test helper](../../../packages/registry/src/test-helpers.ts) uses:
 
 ```text
-bootstrap (roles + helper) → migrations (tables + policies) → bootstrap (grants + restrictions)
+bootstrap (roles + helper) → migrations (tables + policies + schema move) → bootstrap (grants + restrictions)
 ```
 
-For a fresh **dedicated HyperCrawl database**, run from the repository root:
+The test helper reads all numbered SQL filenames, including 0004. Drizzle's
+[migration journal](../../../packages/db/drizzle/meta/_journal.json) lists only 0000 through
+0003, so `db:migrate` does not perform the schema move. For a fresh **dedicated HyperCrawl
+database**, run from the repository root with PostgreSQL's `psql` client installed:
 
 ```bash
 export DATABASE_URL='postgresql://.../hypercrawl_db'
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 npm run db:migrate --workspace @hypercrawl/db
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 ```
 
 The [DB package](../../../packages/db/package.json) owns these commands; the root package
-has no `db:*` scripts. The second bootstrap applies credential-column restrictions after the
-tables exist. Its `fn_grant_select_except` helper returns before the target columns exist on
+has no `db:*` scripts. The explicit `psql` step applies 0004 to move the dedicated database's
+tables into `hypercrawl`; `-X` ignores a local psql startup file, and `ON_ERROR_STOP` stops on
+a SQL error. The second bootstrap applies credential-column restrictions after the tables
+exist in that schema. Its `fn_grant_select_except` helper returns before the target columns exist on
 the first pass. The bootstrap now creates the `hypercrawl` schema itself, so the first pass
 can grant against that schema before migrations run.
 
@@ -78,9 +84,9 @@ Create the configured tenant row, and the matching user row before minting an AP
 Additional authenticated tenants need their own rows before they write tenant-owned data.
 
 The comments in [apply-rls.ts](../../../packages/db/scripts/apply-rls.ts) and
-[rls_bootstrap.sql](../../../packages/db/drizzle/rls_bootstrap.sql) still describe migration-first
-ordering. Correcting those source comments and adding a provisioning wrapper remain
-implementation work outside this documentation PR.
+[rls_bootstrap.sql](../../../packages/db/drizzle/rls_bootstrap.sql) describe this order too.
+Integrating the schema move into the migration runner and adding a provisioning wrapper
+remain implementation work outside this documentation PR.
 
 ### Existing host databases
 
