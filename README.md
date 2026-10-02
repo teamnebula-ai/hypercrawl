@@ -1606,6 +1606,18 @@ capture through a logged-in AccountPool account instead (see the platform-provid
 
 ## Database-backed capabilities and bootstrap
 
+`DatasetStore` creates or reuses one result container per run, appends consecutive
+item sequences, and replaces retry results in one transaction. Pass the request's
+tenant transaction for app access. Service operations still bind the tenant and
+record IDs, require an active tenant, and reject conflicting reciprocal run links.
+Dataset creation does not set `runs.dataset_id`; claim-fenced RunStore completion
+owns publication.
+Empty writes check ownership; deleted tenants return no reads and reject writes.
+Pagination accepts non-negative PostgreSQL integers and defaults to 100 items.
+Use valid record UUIDs and JSON-serializable item arrays; creation requires a nonempty name.
+Run `npm test -- packages/registry/src/datasets.test.ts` for SQL-seeded runs, restricted
+runtime roles, concurrency, pagination, replacement rollback, and tenant boundaries.
+
 Configure `DATABASE_URL` for learned templates, capability memory, saved login sessions,
 the native account pool, API keys, and stateful `track=true` crawl baselines. Saved sessions
 and platform accounts also require `SESSION_ENC_KEY`. Lazy database clients allow imports
@@ -1747,6 +1759,12 @@ nonempty name and an int32 item count, then snapshots all
 JSON values. Invalid items stop before writes; a later database batch error,
 outbox error, or lease expiry before the terminal update rolls back publication
 and leaves the run pointer unpublished.
+
+Run publication and `DatasetStore` share the same tenant and run ownership checks.
+A dataset can hold results before publication; the run's claim-fenced completion
+sets the pointer. Request reads use the app role's tenant transaction, while worker
+publication uses the service role. The integration suite checks both paths against
+real restricted PostgreSQL logins, including reused containers and foreign reads.
 
 ### Embedding in a host application's database
 
