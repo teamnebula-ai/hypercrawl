@@ -1794,7 +1794,18 @@ release resources. Cleanup errors remain observable without losing acknowledged
 success. These helpers now share the delivery store's runtime dependency stack.
 Run `npm test -- packages/registry/src/webhook-delivery.test.ts packages/registry/src/webhook-transport.test.ts`
 for offline signing, retry, address selection, and acknowledgment checks.
-The process-owned worker follows in a separate change.
+`WebhookWorker` claims one delivery per available network slot and signs its exact
+payload. One deadline covers DNS, the pinned POST, and response cleanup. Only
+accepted fenced writes count as delivered, rescheduled, or failed; rejected
+outcomes count as `claimLost`. Network and cleanup errors remain observable, and
+acknowledged HTTP success survives cleanup failure. Queue failures wait for all
+active pumps before the interval retries, preventing overlap.
+`stop()` finishes claimed work and prevents further claims; `stopAndWait()` also
+waits for its active interval tick before process resource cleanup. Polling, batch,
+concurrency, and timeout inputs require supported positive integers.
+Run `npm test -- packages/registry/src/webhook-worker.test.ts packages/registry/src/webhook-worker-persistence.test.ts`
+for offline deadline, concurrency, lifecycle, and real restricted PostgreSQL
+acknowledgment checks. Production store clocks come from PostgreSQL after waits.
 
 ### Embedding in a host application's database
 
