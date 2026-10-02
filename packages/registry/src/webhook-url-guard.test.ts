@@ -47,6 +47,20 @@ describe("assertSafeWebhookUrl", () => {
     ])).resolves.toBe(url);
   });
 
+  it.each([
+    "https://fixture-user:fixture-password@",
+    "http://hook.example/x?token=fixture-private-token",
+    "https://127.0.0.1/x?token=fixture-private-token",
+    "https://hook.example/x?token=fixture-private-token",
+  ])("omits supplied URL values from validation errors: %s", async (url) => {
+    const error = await resolveSafeWebhookUrl(url, async () => [
+      { address: "127.0.0.1", family: 4 },
+    ]).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(UnsafeWebhookUrlError);
+    expect((error as Error).message).not.toContain(url);
+    expect((error as Error).message).not.toMatch(/fixture-(user|password|private-token)/);
+  });
+
   it("rejects loopback IP literals", async () => {
     await expect(assertSafeWebhookUrl("https://127.0.0.1/hook")).rejects.toThrow(
       UnsafeWebhookUrlError
