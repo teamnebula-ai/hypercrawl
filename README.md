@@ -2005,3 +2005,13 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+## Runtime seed integration
+
+The runtime includes the reviewed transactional seed helper in
+`packages/db/scripts/seed-runtime.ts`. An operator must provide `DATABASE_URL`
+and a nonempty `HYPERCRAWL_TENANT_ID` when invoking it through `tsx`. The optional
+`HYPERCRAWL_BOOTSTRAP_FIREBASE_UID` may enroll a new user in that tenant; an existing
+user keeps its tenant mapping. A conflicting mapping or deleted tenant rolls back
+the seed. Importing the helper opens no connection. Deployment does not invoke it
+until the operator opts into database migration.
