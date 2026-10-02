@@ -955,6 +955,8 @@ and apply IPv4 range rules to mapped addresses. Integration follows in the webho
 stack; this module supplies validation without issuing webhook requests.
 URLs with username or password userinfo are unsupported; the guard rejects them
 before DNS with a fixed diagnostic. Query parameters remain supported.
+Validation errors omit the supplied URL, including malformed userinfo and query
+values; hostname-resolution errors identify the hostname for diagnosis.
 Run `npm test -- packages/registry/src/webhook-url-guard.test.ts` for deterministic
 defensive fixtures with injected DNS and no network or database access.
 

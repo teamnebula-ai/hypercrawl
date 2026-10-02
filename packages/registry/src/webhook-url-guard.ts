@@ -116,13 +116,13 @@ export async function resolveSafeWebhookUrl(
   try {
     parsed = new URL(url);
   } catch {
-    throw new UnsafeWebhookUrlError(`invalid webhook url '${url}'`);
+    throw new UnsafeWebhookUrlError("invalid webhook URL");
   }
   if (parsed.username || parsed.password) {
     throw new UnsafeWebhookUrlError("webhook URL userinfo is not supported");
   }
   if (parsed.protocol !== "https:") {
-    throw new UnsafeWebhookUrlError(`webhook url must use https: '${url}'`);
+    throw new UnsafeWebhookUrlError("webhook URL must use HTTPS");
   }
 
   // URL.hostname keeps the brackets around an IPv6 literal (e.g. "[::1]");
@@ -130,7 +130,7 @@ export async function resolveSafeWebhookUrl(
   const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
   if (isIP(hostname)) {
     if (isDisallowedAddress(hostname)) {
-      throw new UnsafeWebhookUrlError(`webhook url targets a disallowed address: '${url}'`);
+      throw new UnsafeWebhookUrlError("webhook URL targets a disallowed address");
     }
     return { hostname, addresses: [{ address: hostname, family: isIP(hostname) as 4 | 6 }] };
   }
@@ -148,7 +148,7 @@ export async function resolveSafeWebhookUrl(
   if (addresses.length === 0 || addresses.some(({ address, family }) =>
     isIP(address) !== family || isDisallowedAddress(address)
   )) {
-    throw new UnsafeWebhookUrlError(`webhook url resolves to a disallowed address: '${url}'`);
+    throw new UnsafeWebhookUrlError("webhook URL resolves to a disallowed address");
   }
   return { hostname, addresses };
 }
