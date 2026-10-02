@@ -1651,6 +1651,14 @@ keeps the public helper that those historical migrations need. The added compact
 matches the generated ten-table schema. Fresh and existing dedicated database migrations,
 RLS isolation and public-helper shadowing have regression coverage.
 
+### Dataset schema prerequisite
+
+Migration 0006 adds one result dataset per run. Composite foreign keys bind a dataset to
+its tenant's run and a run's result pointer to its tenant's dataset. Knowing another tenant's
+UUID cannot create either association. The `(tenant_id, id)` dataset key supports ordered
+items in the next schema part, and forced RLS isolates dataset access for the app role and
+ordinary owners. Dataset storage APIs and the executor arrive in later parts.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
