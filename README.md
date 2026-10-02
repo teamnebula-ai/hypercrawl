@@ -1659,6 +1659,14 @@ UUID cannot create either association. The `(tenant_id, id)` dataset key support
 items in the next schema part, and forced RLS isolates dataset access for the app role and
 ordinary owners. Dataset storage APIs and the executor arrive in later parts.
 
+### Dataset item schema prerequisite
+
+Migration `0007_dataset_items_schema.sql` adds ordered JSON results with a unique
+sequence number per dataset. The composite tenant/dataset foreign key rejects
+cross-tenant attachments and cascades dataset deletion to its items. The app role
+can read and write its tenant's rows; forced RLS also constrains table owners.
+Pagination and publication APIs follow in later run-primitives slices.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema

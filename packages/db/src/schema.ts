@@ -500,3 +500,25 @@ export const datasets = hypercrawlSchema.table("datasets", {
 
 export type DatasetRow = typeof datasets.$inferSelect;
 export type NewDatasetRow = typeof datasets.$inferInsert;
+
+/** Ordered results remain attached to a dataset in the same tenant. */
+export const datasetItems = hypercrawlSchema.table("dataset_items", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  datasetId: uuid("dataset_id").notNull(),
+  seq: integer("seq").notNull(),
+  data: jsonb("data").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_dataset_items_dataset_seq").on(table.datasetId, table.seq),
+  index("idx_dataset_items_dataset_seq").on(table.datasetId, table.seq),
+  foreignKey({ name: "dataset_items_tenant_dataset_fk", columns: [table.tenantId, table.datasetId], foreignColumns: [datasets.tenantId, datasets.id] }).onDelete("cascade"),
+  pgPolicy("hc_dataset_items", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type DatasetItemRow = typeof datasetItems.$inferSelect;
+export type NewDatasetItemRow = typeof datasetItems.$inferInsert;
