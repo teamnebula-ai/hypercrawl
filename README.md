@@ -2067,7 +2067,9 @@ on import; CLI and HTTP process wiring must provide lifecycle ownership.
 `buildRunSeams` binds the seven async run, dataset, schedule and webhook tools to
 tenant transactions. `createServer` registers them when the process supplies
 `runTools`; it binds each callback to that server's verified tenant. Webhook URL
-validation runs before the tenant transaction opens. Returned views omit signing
+validation runs before the tenant transaction opens. The store accepts an opaque,
+tenant-bound preparation receipt and rejects forged receipts or a different
+tenant. Existing `create` and `createValidated` calls still validate their inputs. Returned views omit signing
 secrets and claim tokens.
 
 The serving process can call `startRunWorkers` once after setup. The factory

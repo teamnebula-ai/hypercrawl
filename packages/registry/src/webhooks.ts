@@ -13,6 +13,26 @@ export interface CreateWebhookInput {
   enabled?: boolean;
 }
 
+declare const preparedWebhookBrand: unique symbol;
+export interface PreparedWebhook { readonly [preparedWebhookBrand]: true }
+const preparedWebhooks = new WeakMap<PreparedWebhook, Readonly<CreateWebhookInput & { tenantId: string }>>();
+
+/** Validate before acquiring a tenant transaction; the opaque receipt carries no secret fields. */
+export async function prepareWebhook(tenantId: string, input: CreateWebhookInput): Promise<PreparedWebhook> {
+  validateTenant(tenantId);
+  if (input === null || typeof input !== "object" || Array.isArray(input))
+    throw new Error("Webhook input must be an object");
+  const { event, url: rawUrl, secret, enabled = true } = input;
+  if (event !== "run.succeeded" && event !== "run.failed") throw new Error("Unsupported webhook event");
+  if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) throw new Error("Webhook URL must be a non-empty string");
+  if (typeof secret !== "string" || secret.trim().length === 0) throw new Error("Webhook secret must be a non-empty string");
+  if (typeof enabled !== "boolean") throw new Error("Webhook enabled must be a boolean");
+  const url = await validateWebhookUrl(rawUrl);
+  const receipt = Object.freeze({}) as PreparedWebhook;
+  preparedWebhooks.set(receipt, Object.freeze({ tenantId, event, url, secret, enabled }));
+  return receipt;
+}
+
 export interface PendingDelivery {
   id: string;
   tenantId: string;
@@ -64,18 +84,15 @@ export class WebhookStore {
 
   /** Capture validated fields before DNS or database waits. */
   async create(tenantId: string, input: CreateWebhookInput): Promise<PublicWebhook> {
+    return this.createPrepared(tenantId, await prepareWebhook(tenantId, input));
+  }
+
+  /** Accept only this module's tenant-bound validation receipt, without DNS inside a transaction. */
+  async createPrepared(tenantId: string, receipt: PreparedWebhook): Promise<PublicWebhook> {
     validateTenant(tenantId);
-    if (input === null || typeof input !== "object" || Array.isArray(input))
-      throw new Error("Webhook input must be an object");
-    const { event, url: rawUrl, secret, enabled = true } = input;
-    if (event !== "run.succeeded" && event !== "run.failed")
-      throw new Error("Unsupported webhook event");
-    if (typeof rawUrl !== "string" || rawUrl.trim().length === 0)
-      throw new Error("Webhook URL must be a non-empty string");
-    if (typeof secret !== "string" || secret.trim().length === 0)
-      throw new Error("Webhook secret must be a non-empty string");
-    if (typeof enabled !== "boolean") throw new Error("Webhook enabled must be a boolean");
-    const url = await validateWebhookUrl(rawUrl);
+    const prepared = preparedWebhooks.get(receipt);
+    if (!prepared || prepared.tenantId !== tenantId) throw new Error("Invalid prepared webhook for tenant");
+    const { event, url, secret, enabled } = prepared;
     return this.db.transaction(async (tx) => {
       await this.lockLiveTenant(tx as unknown as Db, tenantId);
       try {

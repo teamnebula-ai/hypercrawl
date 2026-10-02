@@ -75,7 +75,7 @@ it("binds all store operations to the caller and projects only public row fields
   const seen: string[] = [];
   const methods = { enqueue: vi.fn(async () => row), get: vi.fn(async () => row),
     items: vi.fn(async () => [{ seq: 1, data: null }]), create: vi.fn(async () => row),
-    list: vi.fn(async () => [row]), createValidated: vi.fn(async () => row) };
+    list: vi.fn(async () => [row]), createPrepared: vi.fn(async () => row) };
   const inTenant: WithTenantStores = async (tenant, fn) => {
     seen.push(tenant);
     return fn({ runStore: methods, datasetStore: methods, scheduleStore: methods, webhookStore: methods } as unknown as RunStores);
@@ -88,7 +88,7 @@ it("binds all store operations to the caller and projects only public row fields
   ]);
   expect(seen).toEqual(Array(7).fill("B"));
   expect(JSON.stringify(results)).not.toMatch(/private|claimToken|secret/);
-  expect(methods.createValidated).toHaveBeenCalledWith("B", expect.objectContaining({ url: row.url }));
+  expect(methods.createPrepared).toHaveBeenCalledWith("B", expect.any(Object));
   await expect(deps.createWebhook("B", { event: "run.succeeded", url: "https://127.0.0.1/hook", secret: "a".repeat(32) })).rejects.toThrow();
   expect(seen).toHaveLength(7);
 });

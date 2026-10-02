@@ -6,7 +6,7 @@ import {
   RunExecutor,
   Scheduler,
   WebhookWorker,
-  validateWebhookUrl,
+  prepareWebhook,
   type RunHandler,
 } from "@hypercrawl/registry";
 import { withTenantContext, type Db } from "@hypercrawl/db";
@@ -108,10 +108,9 @@ export function buildRunSeams(
         (await scheduleStore.list(t, limit)).map(scheduleView),
       ),
     createWebhook: async (t, input) => {
-      const snapshot = { ...input };
-      const url = await validateWebhookUrl(snapshot.url);
+      const prepared = await prepareWebhook(t, input);
       return inTenant(t, async ({ webhookStore }) => {
-        const w = await webhookStore.createValidated(t, { ...snapshot, url });
+        const w = await webhookStore.createPrepared(t, prepared);
         return { id: w.id, event: w.event, url: w.url, enabled: w.enabled };
       });
     },
