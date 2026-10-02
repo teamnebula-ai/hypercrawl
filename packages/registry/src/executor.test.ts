@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Client } from "pg";
 import { RunStore } from "./runs.js";
 import { RunExecutor, RunHandlerError, type RunExecutorOptions } from "./executor.js";
 import { hasContainerRuntime } from "./test-helpers.js";
@@ -132,6 +133,59 @@ describe.skipIf(!hasContainerRuntime())("RunExecutor restricted runtime", () => 
     } finally { exec.stop(); release?.(); }
   });
 
+  it.each(["immediate", "scheduled"])("awaits publication during %s background shutdown", async (launch) => {
+    let release: (() => void) | undefined, entered = false, stopped = false;
+    const exec = make({ handlers: { crawl: async () => {
+      entered = true; await new Promise<void>((resolve) => { release = resolve; });
+      return { items: [{ finished: true }] };
+    } } });
+    if (launch === "scheduled") {
+      const poll = vi.spyOn(exec, "runOnce");
+      exec.start(5); await waitFor(() => poll.mock.results.some((result) => result.type === "return"));
+      await waitFor(async () => await poll.mock.results[0]!.value === "idle");
+    }
+    const first = await store.enqueue("A", "crawl"), second = await store.enqueue("B", "crawl");
+    await env.admin.query("UPDATE hypercrawl.runs SET created_at='2020-01-01' WHERE id=$1", [first.id]);
+    const blocker = new Client({ connectionString: env.uri });
+    await blocker.connect();
+    let locked = false;
+    try {
+      if (launch === "immediate") exec.start(5);
+      await waitFor(() => entered);
+      await blocker.query("BEGIN"); locked = true;
+      await blocker.query("SELECT id FROM hypercrawl.runs WHERE id=$1 FOR UPDATE", [first.id]);
+      const shutdown = exec.stopAndWait().then(() => { stopped = true; });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(stopped).toBe(false);
+      expect((await store.get("A", first.id))?.status).toBe("running");
+      release!();
+      await waitFor(async () => (await env.admin.query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND usename='runtime_test_login' AND wait_event_type='Lock') AS waiting")).rows[0]?.waiting === true);
+      expect(stopped).toBe(false);
+      expect((await store.get("A", first.id))?.status).toBe("running");
+      await blocker.query("COMMIT"); locked = false;
+      await shutdown;
+      expect((await store.get("A", first.id))?.status).toBe("succeeded");
+      expect((await env.pool.query("SELECT data FROM hypercrawl.dataset_items")).rows).toEqual([{ data: { finished: true } }]);
+      expect((await store.get("B", second.id))?.status).toBe("queued");
+    } finally {
+      exec.stop(); release?.();
+      if (locked) await blocker.query("ROLLBACK");
+      await blocker.end();
+      if (entered) await waitFor(async () => (await store.get("A", first.id))?.status === "succeeded");
+    }
+  });
+
+  it("allows idle and repeated awaited shutdown", async () => {
+    const exec = make();
+    await exec.stopAndWait();
+    exec.start(5);
+    await Promise.all([exec.stopAndWait(), exec.stopAndWait()]);
+    await exec.stopAndWait();
+    const run = await store.enqueue("A", "unknown");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect((await store.get("A", run.id))?.status).toBe("queued");
+  });
+
   it("rejects inherited handler names instead of executing object prototype methods", async () => {
     const run = await store.enqueue("A", "constructor", { items: ["unintended"] });
     await make({ maxAttempts: 1 }).runOnce();
@@ -143,6 +197,17 @@ describe.skipIf(!hasContainerRuntime())("RunExecutor restricted runtime", () => 
     await make({ maxAttempts: 1, onError: (_error, row) => {
       row.id = "00000000-0000-0000-0000-000000000000"; row.claimToken = "changed"; row.attempt = 0;
     } }).runOnce();
+    expect((await store.get("A", run.id))?.status).toBe("failed");
+  });
+
+  it("uses captured claim identity in default logs after a throwing observer mutates the row", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {}), run = await store.enqueue("A", "unknown");
+    await make({ maxAttempts: 1, onError: (_error, row) => {
+      row.id = "fixture-private-observer-input";
+      throw new Error("fixture-private-observer-input");
+    } }).runOnce();
+    expect(log.mock.calls.flat()).toContain(`[RunExecutor] attempt failed for run ${run.id}`);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("fixture-private-observer-input");
     expect((await store.get("A", run.id))?.status).toBe("failed");
   });
 
