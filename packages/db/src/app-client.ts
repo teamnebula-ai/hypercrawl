@@ -10,10 +10,10 @@
  * functions.
  *
  * HOW IT WORKS:
- *   1. Opens a transaction on the RLS-constrained hypercrawl_app connection
+ *   1. Opens a transaction and assumes hypercrawl_app with SET LOCAL ROLE
  *   2. Sets app.current_tenant_id = tenantId scoped to the transaction (is_local=true)
  *   3. Passes the constrained tx to your callback
- *   4. Clears the session variable automatically on commit/rollback
+ *   4. Restores the connection role and tenant context on commit/rollback
  *
  * LAZY: the app drizzle client + pool are created on first call, NOT at import.
  * A missing APP_DATABASE_URL / DATABASE_URL only throws when withTenantContext()
@@ -68,11 +68,12 @@ export async function withTenantContext<T>(
   tenantId: string,
   fn: (tx: Db) => Promise<T>
 ): Promise<T> {
-  if (!tenantId) {
+  if (typeof tenantId !== "string" || tenantId.trim().length === 0) {
     throw new Error("withTenantContext: tenantId must be a non-empty string");
   }
 
   return getAppDb().transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL ROLE hypercrawl_app`);
     await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`);
     return fn(tx as unknown as Db);
   });

@@ -1610,6 +1610,16 @@ Configure `DATABASE_URL` for learned templates, capability memory, saved login s
 the native account pool, API keys, and stateful `track=true` crawl baselines. Saved sessions
 and platform accounts also require `SESSION_ENC_KEY`. Lazy database clients allow imports
 without a database, but a database-backed operation can still fail when it accesses storage.
+For runtime access, grant the configured login membership in `hypercrawl_app` and
+`hypercrawl_service`; the login should use `NOBYPASSRLS` and `NOINHERIT`.
+`withTenantContext` rejects missing or blank tenant IDs, assumes `hypercrawl_app`
+inside its transaction, and restores the login role and tenant setting on commit
+or rollback. Background `getDb()` connections assume `hypercrawl_service` at startup.
+The service client preserves a single URI `options` value and appends its required
+role after those settings. It rejects duplicate values, null bytes, or an unmatched
+trailing escape before connecting. Test the boundary with
+`npm test -- packages/db/src/__tests__/role-boundary.test.ts`; with Docker available,
+the suite migrates ephemeral Postgres and authenticates as a restricted shared login.
 The server reports `tracking.error` and `saved: false` when tracking has no snapshot store;
 authenticated REST routes report an unavailable key store when no database is configured.
 
