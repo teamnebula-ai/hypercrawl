@@ -4,7 +4,7 @@
  * Seven tables forming the SaaS data foundation. Row-Level Security (RLS) is
  * enabled on every table; per-tenant isolation is enforced by policies that
  * compare `tenant_id` against `hypercrawl.current_tenant_id()` — a SQL helper installed
- * by the RLS bootstrap that reads the `app.current_tenant_id` GUC set inside
+ * by migrations that reads the `app.current_tenant_id` GUC set inside
  * withTenantContext().
  *
  * Mirrors HyperScale's proven recipe (organizations/api_keys → tenants/
