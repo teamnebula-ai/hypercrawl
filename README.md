@@ -1976,3 +1976,6 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+Schedule rearming captures a validated date before database lock waits, so
+mutating the caller's Date cannot change the requested rearm instant.

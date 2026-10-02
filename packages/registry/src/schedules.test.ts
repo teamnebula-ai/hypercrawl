@@ -125,6 +125,33 @@ describe.skipIf(!RUN)("ScheduleStore tenant-scoped CRUD", () => {
       enabled: true, nextRunAt: FIRE, runInput: input.runInput });
   });
 
+  it("captures the rearm instant before waiting for the schedule lock", async () => {
+    const row = await store.create("A", input, T0);
+    const requested = new Date(FIRE.getTime());
+    await env!.admin.query("BEGIN");
+    await env!.admin.query("SELECT id FROM hypercrawl.schedules WHERE tenant_id='A' AND id=$1 FOR UPDATE", [row.id]);
+    const advancing = store.advance("A", row.id, requested);
+    try {
+      let observed = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        await env!.admin.query("SELECT pg_stat_clear_snapshot()");
+        const result = await env!.admin.query("SELECT count(*)::int AS count FROM pg_stat_activity WHERE usename=$1 AND wait_event_type='Lock'", [new URL(env!.runtimeUri).username]);
+        if (result.rows[0].count > 0) { observed = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(observed).toBe(true);
+      requested.setUTCFullYear(2030);
+    } finally { await env!.admin.query("COMMIT"); await advancing; }
+    expect(await store.get("A", row.id)).toMatchObject({ lastRunAt: FIRE,
+      nextRunAt: new Date("2026-06-01T02:00:00Z") });
+  });
+
+  it("validates the rearm instant even when the schedule is absent", async () => {
+    for (const value of [new Date(NaN), null, "2026-06-01"])
+      await expect(store.advance("A", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", value as Date))
+        .rejects.toThrow(/valid date/);
+  });
+
   it("hides retained schedules and rejects writes after soft deletion", async () => {
     const a = await store.create("A", input, T0);
     await env!.admin.query("UPDATE hypercrawl.tenants SET deleted_at=now() WHERE id='A'");
