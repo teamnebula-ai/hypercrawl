@@ -25,6 +25,28 @@ describe("assertSafeWebhookUrl", () => {
     await expect(assertSafeWebhookUrl("not a url")).rejects.toThrow(UnsafeWebhookUrlError);
   });
 
+  it.each([
+    "https://fixture-user:fixture-password@hook.example/x",
+    "https://fixture-user@hook.example/x",
+    "http://fixture-user:fixture-password@hook.example/x",
+  ])("rejects unsupported userinfo without DNS or credential echoes: %s", async (url) => {
+    let resolverCalled = false;
+    const error = await resolveSafeWebhookUrl(url, async () => {
+      resolverCalled = true;
+      return [{ address: "93.184.216.34", family: 4 }];
+    }).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(UnsafeWebhookUrlError);
+    expect((error as Error).message).toBe("webhook URL userinfo is not supported");
+    expect(resolverCalled).toBe(false);
+  });
+
+  it("preserves query parameters when branding a supported URL", async () => {
+    const url = "https://hook.example/x?token=fixture";
+    await expect(validateWebhookUrl(url, async () => [
+      { address: "93.184.216.34", family: 4 },
+    ])).resolves.toBe(url);
+  });
+
   it("rejects loopback IP literals", async () => {
     await expect(assertSafeWebhookUrl("https://127.0.0.1/hook")).rejects.toThrow(
       UnsafeWebhookUrlError

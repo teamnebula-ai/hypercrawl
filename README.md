@@ -953,6 +953,8 @@ empty answers, mismatched address families, lookup errors, and lookups that exce
 the default 10-second deadline. IPv6 checks cover canonical and expanded DNS forms
 and apply IPv4 range rules to mapped addresses. Integration follows in the webhook
 stack; this module supplies validation without issuing webhook requests.
+URLs with username or password userinfo are unsupported; the guard rejects them
+before DNS with a fixed diagnostic. Query parameters remain supported.
 Run `npm test -- packages/registry/src/webhook-url-guard.test.ts` for deterministic
 defensive fixtures with injected DNS and no network or database access.
 

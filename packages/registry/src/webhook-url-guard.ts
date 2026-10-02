@@ -118,6 +118,9 @@ export async function resolveSafeWebhookUrl(
   } catch {
     throw new UnsafeWebhookUrlError(`invalid webhook url '${url}'`);
   }
+  if (parsed.username || parsed.password) {
+    throw new UnsafeWebhookUrlError("webhook URL userinfo is not supported");
+  }
   if (parsed.protocol !== "https:") {
     throw new UnsafeWebhookUrlError(`webhook url must use https: '${url}'`);
   }
