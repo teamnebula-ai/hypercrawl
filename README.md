@@ -1606,6 +1606,17 @@ capture through a logged-in AccountPool account instead (see the platform-provid
 
 ## Database-backed capabilities and bootstrap
 
+The standalone run-data MCP controllers register `hypercrawl_run`,
+`hypercrawl_run_get`, and `hypercrawl_dataset_get` over injected store operations.
+They resolve the tenant for every call, reject missing scope before store access,
+and project the response fields explicitly. Dataset pagination is limited to
+1,000 items and PostgreSQL's integer offset range. An `onError` callback receives
+internal failures; caller responses and default logs omit database query details.
+These controllers remain inactive until the reviewed process wiring registers them.
+Run `npm test -- packages/mcp-server/src/run-data-tools.test.ts` for actual MCP
+transport checks of validation, tenant changes, response fields, and error handling.
+
+
 `DatasetStore` creates or reuses one result container per run, appends consecutive
 item sequences, and replaces retry results in one transaction. Pass the request's
 tenant transaction for app access. Service operations still bind the tenant and
