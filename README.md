@@ -2034,5 +2034,9 @@ OS account selected with `HYPERCRAWL_USER`. The script refuses a configured runt
 URL in local mode. Its peer-authenticated login uses that OS username, has
 `NOINHERIT`, and receives only `hypercrawl_service` and `hypercrawl_app` membership.
 Unexpected existing login privileges or database ownership stop provisioning.
+The canonical owner, service and app roles must have the expected privilege flags
+and no parent memberships. Existing runtime memberships must allow explicit role
+selection without ADMIN OPTION or automatic inherited access, including the
+per-membership inheritance option in PostgreSQL 16.
 This helper creates no cloud resource and does not run migrations or change the
 service environment. The tests execute the local role SQL in disposable PostgreSQL.

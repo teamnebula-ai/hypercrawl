@@ -75,6 +75,22 @@ describe("database provisioning opt-in and provider preservation", () => {
 });
 
 describe("local database provisioning in isolated PostgreSQL", () => {
+  it.each([
+    "CREATE ROLE hypercrawl_service NOLOGIN SUPERUSER",
+    "CREATE ROLE hypercrawl_owner NOLOGIN; CREATE ROLE hypercrawl_service NOLOGIN BYPASSRLS; GRANT hypercrawl_owner TO hypercrawl_service",
+    "CREATE ROLE hypercrawl_service NOLOGIN BYPASSRLS; CREATE ROLE runtime_probe LOGIN NOINHERIT; GRANT hypercrawl_service TO runtime_probe WITH ADMIN OPTION",
+    "CREATE ROLE hypercrawl_service NOLOGIN BYPASSRLS; CREATE ROLE runtime_probe LOGIN NOINHERIT; GRANT hypercrawl_service TO runtime_probe WITH INHERIT TRUE",
+  ])("rejects privileged canonical roles and unsafe membership options: %s", async (setup) => {
+    const container = await new PostgreSqlContainer("postgres:16").withUsername("postgres").withDatabase("postgres").start();
+    try {
+      expect((await container.exec(["psql", "-U", "postgres", "-d", "postgres", "-c", setup])).exitCode).toBe(0);
+      const source = readFileSync(script, "utf8");
+      const sql = source.split("<<'SQL'")[1]!.split("\n").slice(2).join("\n").split("\nSQL")[0]!;
+      const result = spawnSync("docker", ["exec", "-i", container.getId(), "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-v", "runtime_role=runtime_probe"], { input: sql, encoding: "utf8" });
+      expect(result.status).toBe(3); expect(result.stderr).toContain("unexpected privileges");
+    } finally { await container.stop(); }
+  }, 180_000);
+
   it("uses the configured OS username and grants only the two runtime roles on repeated provisioning", async () => {
     let container: StartedPostgreSqlContainer | undefined;
     try {

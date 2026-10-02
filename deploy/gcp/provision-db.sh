@@ -74,6 +74,15 @@ DO $$ DECLARE login_name text := current_setting('hypercrawl.runtime_role'); BEG
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_app') THEN
     CREATE ROLE hypercrawl_app NOLOGIN NOINHERIT;
   END IF;
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname IN
+    ('hypercrawl_owner', 'hypercrawl_service', 'hypercrawl_app') AND
+    (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+      OR rolbypassrls <> (rolname = 'hypercrawl_service')
+      OR (rolname = 'hypercrawl_app' AND rolinherit)))
+    OR EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member
+      WHERE u.rolname IN ('hypercrawl_owner', 'hypercrawl_service', 'hypercrawl_app')) THEN
+    RAISE EXCEPTION 'Canonical database roles have unexpected privileges';
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = login_name) THEN
     EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', login_name);
   END IF;
@@ -81,7 +90,9 @@ DO $$ DECLARE login_name text := current_setting('hypercrawl.runtime_role'); BEG
     (NOT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit))
     OR EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
       JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = login_name
-      AND r.rolname NOT IN ('hypercrawl_app', 'hypercrawl_service')) THEN
+      AND (r.rolname NOT IN ('hypercrawl_app', 'hypercrawl_service') OR m.admin_option
+        OR COALESCE((to_jsonb(m)->>'inherit_option')::boolean, u.rolinherit)
+        OR NOT COALESCE((to_jsonb(m)->>'set_option')::boolean, true))) THEN
     RAISE EXCEPTION 'Existing runtime login has unexpected privileges';
   END IF;
 END $$;
