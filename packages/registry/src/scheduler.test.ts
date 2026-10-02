@@ -43,7 +43,7 @@ describe("observable scheduler", () => {
     scheduler = new Scheduler({ scheduleStore: { fireDue: vi.fn().mockRejectedValue(error) } });
     scheduler.start(10);
     await vi.advanceTimersByTimeAsync(10);
-    expect(log).toHaveBeenCalledExactlyOnceWith("HyperCrawl scheduler tick failed", error);
+    expect(log).toHaveBeenCalledExactlyOnceWith("HyperCrawl scheduler tick failed");
   });
 
   it("preserves both failures if an error reporter throws and continues ticking", async () => {
@@ -54,8 +54,7 @@ describe("observable scheduler", () => {
     scheduler.start(10);
     await vi.advanceTimersByTimeAsync(20);
     expect(fireDue).toHaveBeenCalledTimes(2);
-    expect(log).toHaveBeenCalledExactlyOnceWith("HyperCrawl scheduler error reporter failed",
-      expect.objectContaining({ errors: [error, reportingError] }));
+    expect(log).toHaveBeenCalledExactlyOnceWith("HyperCrawl scheduler error reporter failed");
   });
 
   it("observes an asynchronous error reporter rejection and retries", async () => {
@@ -66,8 +65,7 @@ describe("observable scheduler", () => {
     scheduler.start(10);
     await vi.advanceTimersByTimeAsync(20);
     expect(fireDue).toHaveBeenCalledTimes(2);
-    expect(log).toHaveBeenCalledExactlyOnceWith("HyperCrawl scheduler error reporter failed",
-      expect.objectContaining({ errors: [error, reportingError] }));
+    expect(log).toHaveBeenCalledExactlyOnceWith("HyperCrawl scheduler error reporter failed");
   });
 
   it("does not overlap interval transactions, including across stop and restart", async () => {
@@ -107,4 +105,20 @@ describe("observable scheduler", () => {
     expect(() => scheduler!.start(interval)).toThrow(/interval/);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+ it("keeps input-bearing database and reporter failures out of default logs", async () => {
+  const marker = "fixture-private-run-input";
+  const error = new Error(`Failed SQL params: ${marker}`);
+  const reportingError = new Error(`Reporter rejected: ${marker}`);
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  scheduler = new Scheduler({ scheduleStore: { fireDue: vi.fn().mockRejectedValue(error) } });
+  scheduler.start(10); await vi.advanceTimersByTimeAsync(10); scheduler.stop();
+  const onError = vi.fn().mockRejectedValue(reportingError);
+  scheduler = new Scheduler({ scheduleStore: { fireDue: vi.fn().mockRejectedValue(error) }, onError });
+  scheduler.start(10); await vi.advanceTimersByTimeAsync(10);
+  expect(onError).toHaveBeenCalledWith(error);
+  expect(JSON.stringify(log.mock.calls)).not.toContain(marker);
+  expect(log.mock.calls.flat()).not.toContain(error);
+  expect(log.mock.calls.flat().some((v) => v instanceof AggregateError)).toBe(false);
 });

@@ -14,7 +14,7 @@ export class Scheduler {
 
   constructor(options: SchedulerOptions) {
     this.scheduleStore = options.scheduleStore;
-    this.onError = options.onError ?? ((error) => console.error("HyperCrawl scheduler tick failed", error));
+    this.onError = options.onError ?? (() => console.error("HyperCrawl scheduler tick failed"));
   }
 
   async tick(now?: Date): Promise<number> { return this.scheduleStore.fireDue(now); }
@@ -28,9 +28,8 @@ export class Scheduler {
       this.ticking = true;
       void this.tick().catch(async (error) => {
         try { await this.onError(error); }
-        catch (reportingError) {
-          console.error("HyperCrawl scheduler error reporter failed",
-            new AggregateError([error, reportingError], "scheduler tick and error reporter failed"));
+        catch {
+          console.error("HyperCrawl scheduler error reporter failed");
         }
       }).finally(() => { this.ticking = false; });
     }, intervalMs);

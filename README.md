@@ -1984,3 +1984,9 @@ loop. Firing queues one run and advances the cursor in a single transaction afte
 locking a live tenant and due schedule. Overlapping interval ticks are suppressed;
 database failures reach the error reporter. Callers must stop scheduling before
 releasing its database. Process lifecycle wiring follows in the runtime integration.
+
+Schedule rearming captures a validated date before database lock waits, so
+mutating the caller's Date cannot change the requested rearm instant.
+
+The scheduler default logger emits fixed failure text and excludes raw SQL
+parameters. Explicit internal error observers retain the original failure.

@@ -123,14 +123,17 @@ export class ScheduleStore {
 
   /** Lock the scoped schedule before reading its cron and rearming it. */
   async advance(tenantId: string, scheduleId: string, firedAt: Date): Promise<void> {
+    const milliseconds = firedAt instanceof Date ? firedAt.getTime() : NaN;
+    if (!Number.isFinite(milliseconds)) throw new Error("schedule rearm clock must be a valid date");
+    const instant = new Date(milliseconds);
     await this.db.transaction(async (tx) => {
       await this.activeTenant(tx as unknown as Db, tenantId);
       const [row] = await tx.select({ cron: schedules.cron, timezone: schedules.timezone }).from(schedules)
         .where(and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)))
         .for("update");
       if (!row) return;
-      await tx.update(schedules).set({ lastRunAt: firedAt,
-        nextRunAt: nextRun(row.cron, row.timezone, firedAt) })
+      await tx.update(schedules).set({ lastRunAt: instant,
+        nextRunAt: nextRun(row.cron, row.timezone, instant) })
         .where(and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)));
     });
   }
