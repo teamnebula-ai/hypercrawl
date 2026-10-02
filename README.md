@@ -1990,3 +1990,8 @@ mutating the caller's Date cannot change the requested rearm instant.
 
 The scheduler default logger emits fixed failure text and excludes raw SQL
 parameters. Explicit internal error observers retain the original failure.
+
+Scheduler process owners can await `stopAndWait()` before closing database
+resources. It stops future interval ticks and waits for the active firing
+transaction and its asynchronous error observer. Restricted PostgreSQL pool-wait
+checks confirm that shutdown finishes run enqueueing and cursor advancement.
