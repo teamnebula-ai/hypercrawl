@@ -56,25 +56,23 @@ The [registry test helper](../../../packages/registry/src/test-helpers.ts) uses:
 bootstrap (roles + helper) → migrations (tables + policies + schema move) → bootstrap (grants + restrictions)
 ```
 
-The test helper reads all numbered SQL filenames, including 0004. Drizzle's
-[migration journal](../../../packages/db/drizzle/meta/_journal.json) lists only 0000 through
-0003, so `db:migrate` does not perform the schema move. For a fresh **dedicated HyperCrawl
-database**, run from the repository root with PostgreSQL's `psql` client installed:
+The test helper reads all numbered SQL filenames, including 0004. The
+[migration journal](../../../packages/db/drizzle/meta/_journal.json) now includes the existing
+0004 schema move too. For a fresh **dedicated HyperCrawl database**, run from the repository
+root:
 
 ```bash
 export DATABASE_URL='postgresql://.../hypercrawl_db'
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 npm run db:migrate --workspace @hypercrawl/db
-psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 ```
 
 The [DB package](../../../packages/db/package.json) owns these commands; the root package
-has no `db:*` scripts. The explicit `psql` step applies 0004 to move the dedicated database's
-tables into `hypercrawl`; `-X` ignores a local psql startup file, and `ON_ERROR_STOP` stops on
-a SQL error. The second bootstrap applies credential-column restrictions after the tables
-exist in that schema. Its `fn_grant_select_except` helper returns before the target columns exist on
-the first pass. The bootstrap now creates the `hypercrawl` schema itself, so the first pass
+has no `db:*` scripts. The journal-driven migrator applies 0004 to move the dedicated
+database's tables into `hypercrawl`. The second bootstrap applies credential-column restrictions
+after the tables exist in that schema. Its `fn_grant_select_except` helper returns before
+the target columns exist on the first pass. The bootstrap now creates the `hypercrawl` schema itself, so the first pass
 can grant against that schema before migrations run.
 
 Keep the default search path during historical migrations: 0000 through 0003 create
@@ -85,8 +83,8 @@ Additional authenticated tenants need their own rows before they write tenant-ow
 
 The comments in [apply-rls.ts](../../../packages/db/scripts/apply-rls.ts) and
 [rls_bootstrap.sql](../../../packages/db/drizzle/rls_bootstrap.sql) describe this order too.
-Integrating the schema move into the migration runner and adding a provisioning wrapper
-remain implementation work outside this documentation PR.
+The schema move now has a journal entry and compact metadata snapshot. A provisioning
+wrapper and provider changes remain separate implementation work.
 
 ### Existing host databases
 

@@ -9,12 +9,11 @@
  *
  *   npm run db:rls-bootstrap --workspace @hypercrawl/db
  *   npm run db:migrate --workspace @hypercrawl/db
- *   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
  *   npm run db:rls-bootstrap --workspace @hypercrawl/db
  *
  * First bootstrap: roles + helper for migration policies. The Drizzle journal
- * covers 0000-0003; apply 0004 explicitly to move tables to `hypercrawl`, then
- * bootstrap again for table grants and credential-column restrictions.
+ * includes 0004, which moves tables to `hypercrawl`. Bootstrap again for table
+ * grants and credential-column restrictions.
  * Do not apply historical migrations to an occupied host database; see README.
  *
  * Safe to re-run: all statements are idempotent.
