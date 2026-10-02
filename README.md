@@ -1923,3 +1923,7 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+Schedule rearming validates and captures its date before waiting for database
+locks. Callers can reuse or mutate their original Date without changing the
+requested rearm time. Invalid dates fail before any schedule lookup.
