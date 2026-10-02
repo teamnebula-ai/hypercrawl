@@ -69,14 +69,15 @@ describe("Puppeteer driver proxy authentication", () => {
       expect(page.setViewport).toHaveBeenCalledWith({ width: 900, height: 700 });
       expect(page.setExtraHTTPHeaders).toHaveBeenCalledWith({ "X-Test": "fixture", "Accept-Language": "fr-FR,en;q=0.9" });
       expect(page.evaluateOnNewDocument).toHaveBeenCalledWith(expect.stringContaining("__name"));
-      expect(page.evaluateOnNewDocument).toHaveBeenCalledWith(expect.stringContaining("localStorage.setItem"));
     }
     for (const page of h.pages.slice(1)) {
       expect(page.authenticate.mock.invocationCallOrder[0]).toBeLessThan(page.goto.mock.invocationCallOrder[0]!);
       expect(page.evaluateOnNewDocument.mock.invocationCallOrder.at(-1)).toBeLessThan(page.goto.mock.invocationCallOrder[0]!);
       expect(page.setCookie).not.toHaveBeenCalled();
+      expect(page.evaluateOnNewDocument).not.toHaveBeenCalledWith(expect.stringContaining("localStorage.setItem"));
     }
     expect(h.pages[0]!.setCookie).toHaveBeenCalledOnce();
+    expect(h.pages[0]!.evaluateOnNewDocument).toHaveBeenCalledWith(expect.stringContaining("localStorage.setItem"));
     await opened.close();
   });
 
