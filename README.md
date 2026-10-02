@@ -944,6 +944,22 @@ itself.
 
 ## Testing
 
+Webhook integrations can import `packages/registry/src/webhook-url-guard.ts`.
+Call `validateWebhookUrl` before storing a URL to obtain its branded value and
+`resolveSafeWebhookUrl` before delivery to obtain the hostname and vetted addresses
+for connection pinning. The guard requires HTTPS and rejects any private, loopback,
+link-local, site-local (`fec0::/10`), or otherwise blocked DNS answer. It also rejects
+empty answers, mismatched address families, lookup errors, and lookups that exceed
+the default 10-second deadline. IPv6 checks cover canonical and expanded DNS forms
+and apply IPv4 range rules to mapped addresses. Integration follows in the webhook
+stack; this module supplies validation without issuing webhook requests.
+URLs with username or password userinfo are unsupported; the guard rejects them
+before DNS with a fixed diagnostic. Query parameters remain supported.
+Validation errors omit the supplied URL, including malformed userinfo and query
+values; hostname-resolution errors identify the hostname for diagnosis.
+Run `npm test -- packages/registry/src/webhook-url-guard.test.ts` for deterministic
+defensive fixtures with injected DNS and no network or database access.
+
 `npm test` runs everything. Two kinds of suite need more than Node:
 
 - **Postgres-backed suites** (registry, sessions, the DB-touching CLI commands) start an
@@ -1725,6 +1741,11 @@ fixture applies the full migration sequence, creates a restricted login, and
 configures worker access through the service role. Tenant assertions call the
 production app wrapper. Teardown closes the runtime pools and restores the
 prior environment; failed setup also stops its container.
+
+The run-primitives schema and restricted runtime fixture now include the reviewed
+webhook URL guard. Subscription storage follows in a separate change. Check this
+combined base with the URL-guard and runtime-fixture test files before integrating
+storage or delivery code.
 
 ### Embedding in a host application's database
 
