@@ -196,7 +196,7 @@ export class PuppeteerBackend implements BrowserBackend {
     page: Page,
     spec: OpenPageSpec,
     parsedProxy: ReturnType<typeof parseProxyUrl>,
-    seedCookies: boolean,
+    seedStorageState: boolean,
   ): Promise<void> {
     // Authenticate to the proxy when the URL carried user:pass (must precede navigation).
     if (parsedProxy?.username) {
@@ -226,12 +226,13 @@ export class PuppeteerBackend implements BrowserBackend {
       "globalThis.__name=globalThis.__name||function(f){return f};",
     );
 
-    // Child tabs share cookies; only the initial page seeds them to preserve refreshed cookies.
-    await this.seedSession(page, spec.storageState, seedCookies);
+    // Child tabs share cookies and origin localStorage. Reseeding either would overwrite
+    // changes made by the live session, so only the initial page loads saved storage.
+    if (seedStorageState) await this.seedSession(page, spec.storageState);
   }
 
   /** Map a Playwright-shaped StorageState onto a Puppeteer page (cookies + localStorage). */
-  private async seedSession(page: Page, storageState: StorageState | undefined, seedCookies: boolean): Promise<void> {
+  private async seedSession(page: Page, storageState: StorageState | undefined): Promise<void> {
     if (!storageState) return;
 
     // Cookies → page.setCookie(...cookies). Normalize each entry (sameSite/expires) and
@@ -239,7 +240,7 @@ export class PuppeteerBackend implements BrowserBackend {
     const cookies = Array.isArray(storageState.cookies)
       ? storageState.cookies.map(toCookieParam).filter((c): c is CookieParam => c !== null)
       : [];
-    if (seedCookies && cookies.length > 0) {
+    if (cookies.length > 0) {
       await page.setCookie(...cookies);
     }
 

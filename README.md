@@ -884,8 +884,8 @@ minutes. Close yours when done. An unknown `sessionId` is a loud error, never a 
 fresh page.
 
 Puppeteer agent tabs inherit proxy authentication, user-agent, viewport, headers,
-and initialization scripts before navigation. Child tabs share the context's
-current cookies rather than overwriting them with the original saved session.
+and the eval shim before navigation. Child tabs share the context's current cookies
+and origin localStorage. Only the initial tab loads the original saved session.
 If tab setup fails, HyperCrawl closes that tab and returns the error. Puppeteer
 also passes the configured proxy bypass list to Chromium, matching the
 Playwright backend's direct-route configuration.
