@@ -1759,11 +1759,21 @@ failure rolls back earlier runs and timestamp changes from that transaction.
 Production calls omit `now` to use PostgreSQL's clock after connection waits;
 the explicit clock supports deterministic tests. Run
 `npm test -- packages/registry/src/schedules-fire.test.ts` for concurrent firing,
-RLS isolation, and rollback checks. The scheduler loop follows separately.
+RLS isolation, and rollback checks.
+
+`Scheduler` calls atomic firing on one process-owned interval. It omits the
+production clock argument so PostgreSQL chooses the firing instant. A tick failure
+calls `onError` and the next interval retries; the default reporter logs the error.
+An asynchronous error reporter keeps the interval guarded until reporting finishes.
+If reporting also fails, the fallback records both failures. Interval transactions
+do not overlap, including across stop and restart. `stop()` cancels future ticks;
+an in-flight transaction may finish. Manual `tick(now?)` propagates failures to its
+caller. Run `npm test -- packages/registry/src/scheduler.test.ts` for clock forwarding,
+error reporting, retry, timer limits, and lifecycle checks.
 
 ### Embedding in a host application's database
 
-HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
+HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
 boundary does not make the historical migration sequence safe to run against an occupied
 host database.
 
