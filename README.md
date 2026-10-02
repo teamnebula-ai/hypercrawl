@@ -1738,6 +1738,11 @@ configures worker access through the service role. Tenant assertions call the
 production app wrapper. Teardown closes the runtime pools and restores the
 prior environment; failed setup also stops its container.
 
+`RunStore.get` and `list` hide retained runs when their tenant is soft-deleted.
+The read query checks both the supplied tenant ID and its current active state;
+app-role reads also use the caller's transaction tenant. Status filters, limits,
+and live-tenant results retain their existing behavior.
+
 `RunStore` enqueues jobs for live tenants and claims queued or expired jobs across
 tenants with PostgreSQL `SKIP LOCKED`. Workers lock the tenant before the run and
 skip tenants undergoing deletion. Claim renewal and retry require the current

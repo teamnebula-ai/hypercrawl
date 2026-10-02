@@ -53,7 +53,8 @@ describe.skipIf(!hasContainerRuntime())("RunStore restricted queue", () => {
     expect((await store.claimNext(new Date(t0.getTime() + 2000)))?.id).toBe(live.id);
     expect(await store.claimNext(new Date(t0.getTime() + 2000))).toBeNull();
     await expect(store.enqueue("A", "crawl")).rejects.toThrow("unavailable");
-    expect((await store.get("A", old.id))?.attempt).toBe(1);
+    expect(await store.get("A", old.id)).toBeNull();
+    expect((await env.admin.query("SELECT attempt FROM hypercrawl.runs WHERE id=$1", [old.id])).rows[0].attempt).toBe(1);
   });
 
   it("skips a tenant held for deletion before taking its run lock", async () => {
@@ -102,7 +103,9 @@ describe.skipIf(!hasContainerRuntime())("RunStore restricted queue", () => {
     await env.admin.query("UPDATE hypercrawl.tenants SET deleted_at=now() WHERE id='B'");
     expect(await store.renewClaim(run.id, claimed!.claimToken!, t0)).toBe(false);
     await store.requeue(run.id, claimed!.claimToken!, 3, t0);
-    expect(await store.get("B", run.id)).toMatchObject({ status: "running", costUsd: 0 });
+    expect(await store.get("B", run.id)).toBeNull();
+    expect((await env.admin.query('SELECT status,cost_usd AS "costUsd" FROM hypercrawl.runs WHERE id=$1', [run.id])).rows[0])
+      .toMatchObject({ status: "running", costUsd: 0 });
   });
 
   it("checks the database clock after waiting for a run lock", async () => {

@@ -56,7 +56,9 @@ describe.skipIf(!hasContainerRuntime())("RunStore terminal failure and outbox", 
     await withTenantContext("A", (tx) => new RunStore(tx).fail(run.id, claimed!.claimToken!, "foreign", 4, t0));
     await env.admin.query("UPDATE hypercrawl.tenants SET deleted_at=now() WHERE id='B'");
     await store.fail(run.id, claimed!.claimToken!, "deleted", 4, t0);
-    expect(await store.get("B", run.id)).toMatchObject({ status: "running", error: null, costUsd: 0 });
+    expect(await store.get("B", run.id)).toBeNull();
+    expect((await env.admin.query('SELECT status,error,cost_usd AS "costUsd" FROM hypercrawl.runs WHERE id=$1', [run.id])).rows[0])
+      .toMatchObject({ status: "running", error: null, costUsd: 0 });
     expect(await outbox()).toEqual([]);
   });
 
