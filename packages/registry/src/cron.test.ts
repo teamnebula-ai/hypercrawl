@@ -57,6 +57,24 @@ describe("nextRun", () => {
     expect(after.toISOString()).toBe("2026-03-07T12:00:00.000Z");
   });
 
+  it.each(["UTC", "America/New_York"])("repeats the same hashed occurrence in %s", (timezone) => {
+    const after = new Date("2026-03-07T00:00:00Z");
+    const occurrences = Array.from({ length: 8 }, () => nextRun("H H * * *", timezone, after).getTime());
+    expect(new Set(occurrences).size).toBe(1);
+  });
+
+  it("keeps the hashed daily time when the boundary date changes", () => {
+    const first = nextRun("H H * * *", "UTC", new Date("2026-03-07T00:00:00Z"));
+    let previous = first;
+    for (let day = 1; day <= 8; day++) {
+      const next = nextRun("H H * * *", "UTC", previous);
+      expect(next.getTime() - previous.getTime()).toBe(24 * 60 * 60 * 1000);
+      expect(next.getUTCHours()).toBe(first.getUTCHours());
+      expect(next.getUTCMinutes()).toBe(first.getUTCMinutes());
+      previous = next;
+    }
+  });
+
   it.each(["", "   "])("rejects empty expression %j instead of selecting a default schedule", (cron) => {
     expect(() => nextRun(cron, "UTC", new Date("2026-03-07T10:00:00Z"))).toThrow(/cron/i);
   });
@@ -84,7 +102,7 @@ describe("isValidCron", () => {
     expect(isValidCron(cron)).toBe(false);
   });
 
-  it.each(["@daily", "*/10 * * * * *", "0 0 29 2 *"])("accepts supported expression %j", (cron) => {
+  it.each(["@daily", "*/10 * * * * *", "0 0 29 2 *", "H H * * *"])("accepts supported expression %j", (cron) => {
     expect(isValidCron(cron)).toBe(true);
   });
 

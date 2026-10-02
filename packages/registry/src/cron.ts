@@ -29,7 +29,11 @@ export function nextRun(cron: string, timezone: string, after: Date): Date {
     throw new Error("after must be a valid date");
   }
   try {
-    const next = CronExpressionParser.parse(cron, { currentDate: after, tz: timezone }).next().toDate();
+    const next = CronExpressionParser.parse(cron, {
+      currentDate: after,
+      tz: timezone,
+      hashSeed: JSON.stringify([cron, timezone]),
+    }).next().toDate();
     if (!Number.isFinite(next.getTime()) || next.getTime() <= after.getTime()) {
       throw new Error("no occurrence strictly after the supplied date");
     }
