@@ -1944,3 +1944,6 @@ This part carries the following files from the original change. Later parts depe
 The scheduler default logger emits fixed failure text. An explicit internal
 error observer still receives the original failure; reporter rejection logs
 omit raw database errors and schedule inputs.
+
+Schedule rearming captures a validated date before database lock waits, so
+mutating the caller's Date cannot change the requested rearm instant.
