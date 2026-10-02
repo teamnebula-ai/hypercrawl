@@ -28,9 +28,10 @@ export async function lockLiveTenant(tx: RunTransaction, tenantId: string): Prom
 /** Tenant → run matches DatasetStore's lock order and excludes deleted tenants. */
 export async function withActiveRun<T>(
   db: Db, runId: string, claimToken: string, now: Date | undefined,
-  write: (tx: RunTransaction, run: RunRow) => Promise<T>,
+  write: (tx: RunTransaction, run: RunRow, now?: Date) => Promise<T>,
 ): Promise<T | null> {
-  const clock = runClock(now);
+  const instant = now === undefined ? undefined : new Date(now.getTime());
+  const clock = runClock(instant);
   return db.transaction(async (tx) => {
     const [candidate] = await tx.select({ tenantId: runs.tenantId }).from(runs).where(eq(runs.id, runId));
     if (!candidate || !await lockLiveTenant(tx, candidate.tenantId)) return null;
@@ -39,6 +40,6 @@ export async function withActiveRun<T>(
     // Check expiry in a new statement after acquiring the run lock.
     const [run] = await tx.select().from(runs).where(and(scope,
       eq(runs.status, "running"), eq(runs.claimToken, claimToken), gt(runs.claimExpiresAt, clock)));
-    return run ? write(tx, run) : null;
+    return run ? write(tx, run, instant) : null;
   });
 }

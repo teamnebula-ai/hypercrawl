@@ -21,6 +21,55 @@ describe.skipIf(!hasContainerRuntime())("RunStore atomic dataset publication", (
       items: (await env.pool.query("SELECT seq,data FROM hypercrawl.dataset_items ORDER BY seq")).rows,
       deliveries: (await env.pool.query("SELECT tenant_id,run_id FROM hypercrawl.webhook_deliveries")).rows };
   }
+  async function waitBlocked(fragment: string) {
+    for (let i = 0; i < 100; i++) {
+      await env.admin.query("SELECT pg_stat_clear_snapshot()");
+      const blocked = (await env.admin.query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename='runtime_test_login' AND wait_event_type='Lock' AND query LIKE $1) AS blocked", [`%${fragment}%`])).rows[0].blocked;
+      if (blocked) return;
+      await env.admin.query("SELECT pg_sleep(0.01)");
+    }
+    throw new Error("Runtime publication never reached the expected database wait");
+  }
+
+  it("snapshots name and all JSON items before an observed first-insert database wait", async () => {
+    const run = await store.enqueue("A", "crawl"), claimed = await store.claimNext(t0);
+    const item = { value: "original" }, input = { datasetName: "original", items: [item], costUsd: 0.2 };
+    const clock = new Date(t0);
+    await env.admin.query(`CREATE FUNCTION hypercrawl.block_result_insert() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN IF NEW.seq=1 THEN PERFORM pg_advisory_xact_lock(74147); END IF; RETURN NEW; END $$;
+      CREATE TRIGGER block_result_insert BEFORE INSERT ON hypercrawl.dataset_items
+      FOR EACH ROW EXECUTE FUNCTION hypercrawl.block_result_insert()`);
+    await env.admin.query("BEGIN; SELECT pg_advisory_xact_lock(74147)");
+    const pending = store.completeWithResults(run.id, claimed!.claimToken!, input, clock);
+    let waitError: unknown;
+    try {
+      await waitBlocked("dataset_items");
+      input.datasetName = "mutated"; item.value = "mutated"; input.items.push({ value: "late" }); input.costUsd = 8;
+      clock.setTime(t0.getTime() + 60 * 60_000);
+    } catch (error) { waitError = error; }
+    finally { await env.admin.query("ROLLBACK"); }
+    try {
+      if (waitError) { await pending.catch(() => {}); throw waitError; }
+      await pending;
+      expect(await state()).toMatchObject({ datasets: [{ name: "original", item_count: 1 }], items: [{ seq: 1, data: { value: "original" } }] });
+      expect((await store.get("A", run.id))?.costUsd).toBe(0.2);
+    } finally { await env.admin.query("DROP TRIGGER block_result_insert ON hypercrawl.dataset_items; DROP FUNCTION hypercrawl.block_result_insert()"); }
+  });
+
+  it("captures the completion dataset id before an observed tenant-lock wait", async () => {
+    const run = await store.enqueue("A", "crawl"), claimed = await store.claimNext(t0), other = await store.enqueue("A", "crawl");
+    const owned = await seedDataset("A", run.id), wrong = await seedDataset("A", other.id);
+    const input = { datasetId: owned };
+    await env.admin.query("BEGIN; SELECT id FROM hypercrawl.tenants WHERE id='A' FOR UPDATE");
+    const pending = store.complete(run.id, claimed!.claimToken!, input, t0);
+    let waitError: unknown;
+    try { await waitBlocked("tenants"); input.datasetId = wrong; }
+    catch (error) { waitError = error; }
+    finally { await env.admin.query("ROLLBACK"); }
+    if (waitError) { await pending.catch(() => {}); throw waitError; }
+    await pending;
+    expect(await store.get("A", run.id)).toMatchObject({ status: "succeeded", datasetId: owned });
+  });
 
   it("publishes ordered batches including JSON null with the pointer, cost and outbox", async () => {
     await hook(); const run = await store.enqueue("A", "crawl"), claimed = await store.claimNext(t0);
@@ -94,12 +143,31 @@ describe.skipIf(!hasContainerRuntime())("RunStore atomic dataset publication", (
     expect((await store.get("A", run.id))?.status).toBe("running");
   });
 
-  it("rolls back dataset creation and the first item batch if a later item is invalid", async () => {
+  it("rejects invalid JSON result items before writes", async () => {
     const run = await store.enqueue("A", "crawl"), claimed = await store.claimNext(t0);
     const items: unknown[] = [...Array.from({ length: 1000 }, (_, index) => ({ index })), undefined];
     await expect(store.completeWithResults(run.id, claimed!.claimToken!, { datasetName: "bad", items }, t0)).rejects.toThrow("JSON values");
     expect(await state()).toEqual({ datasets: [], items: [], deliveries: [] });
     expect(await store.get("A", run.id)).toMatchObject({ status: "running", datasetId: null, costUsd: 0 });
+  });
+
+  it("rolls back the first item batch on an actual PostgreSQL second-batch constraint failure", async () => {
+    const run = await store.enqueue("A", "crawl"), claimed = await store.claimNext(t0);
+    await env.admin.query("ALTER TABLE hypercrawl.dataset_items ADD CONSTRAINT fixture_second_batch CHECK (seq < 1001)");
+    try {
+      const items = Array.from({ length: 1001 }, (_, index) => ({ index }));
+      await expect(store.completeWithResults(run.id, claimed!.claimToken!, { datasetName: "bad", items }, t0)).rejects.toMatchObject({ cause: { code: "23514", constraint: "fixture_second_batch" } });
+      expect(await state()).toEqual({ datasets: [], items: [], deliveries: [] });
+      expect(await store.get("A", run.id)).toMatchObject({ status: "running", datasetId: null, costUsd: 0 });
+    } finally { await env.admin.query("ALTER TABLE hypercrawl.dataset_items DROP CONSTRAINT fixture_second_batch"); }
+  });
+
+  it("rejects blank names and item counts outside the stored int32 range before writes", async () => {
+    const run = await store.enqueue("A", "crawl"), claimed = await store.claimNext(t0);
+    for (const datasetName of ["", "   "]) await expect(store.completeWithResults(run.id, claimed!.claimToken!, { datasetName, items: [] }, t0)).rejects.toThrow("name");
+    const items: unknown[] = []; items.length = 2_147_483_648;
+    await expect(store.completeWithResults(run.id, claimed!.claimToken!, { datasetName: "too many", items }, t0)).rejects.toThrow("count");
+    expect(await state()).toEqual({ datasets: [], items: [], deliveries: [] });
   });
 
   it("rolls back result publication when creating the outbox fails", async () => {

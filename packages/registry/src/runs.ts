@@ -48,19 +48,19 @@ export class RunStore {
   async renewClaim(runId: string, claimToken: string, now?: Date, leaseMs = 30 * 60_000): Promise<boolean> {
     validateLease(leaseMs);
     const clock = runClock(now);
-    return (await withActiveRun(this.db, runId, claimToken, now, async (tx, run) => {
+    return (await withActiveRun(this.db, runId, claimToken, now, async (tx, run, instant) => {
       const rows = await tx.update(runs).set({ claimExpiresAt: sql`${clock} + ${leaseMs} * interval '1 millisecond'` })
-        .where(activeRunWhere(run, claimToken, now)).returning({ id: runs.id });
+        .where(activeRunWhere(run, claimToken, instant)).returning({ id: runs.id });
       return rows.length === 1;
     })) === true;
   }
 
   async requeue(runId: string, claimToken: string, costUsd = 0, now?: Date): Promise<void> {
     if (!Number.isFinite(costUsd) || costUsd < 0) throw new Error("Run cost must be finite and nonnegative");
-    await withActiveRun(this.db, runId, claimToken, now, async (tx, run) => {
+    await withActiveRun(this.db, runId, claimToken, now, async (tx, run, instant) => {
       await tx.update(runs).set({ status: "queued", startedAt: null, claimToken: null,
         claimExpiresAt: null, costUsd: sql`${runs.costUsd} + ${costUsd}` })
-        .where(activeRunWhere(run, claimToken, now));
+        .where(activeRunWhere(run, claimToken, instant));
     });
   }
 

@@ -14,13 +14,13 @@ async function checkDatasetOwner(tx: RunTransaction, run: RunRow, dataset: Datas
 export async function completeRun(
   db: Db, runId: string, token: string, result: { datasetId: string; costUsd?: number }, now?: Date,
 ): Promise<void> {
-  const cost = result.costUsd ?? 0; validateRunCost(cost);
-  await publishClaim(db, runId, token, now, async (tx, run) => {
+  const cost = result.costUsd ?? 0, datasetId = result.datasetId; validateRunCost(cost);
+  await publishClaim(db, runId, token, now, async (tx, run, instant) => {
     const [dataset] = await tx.select().from(datasets).where(and(
-      eq(datasets.tenantId, run.tenantId), eq(datasets.id, result.datasetId), eq(datasets.runId, run.id))).for("update");
+      eq(datasets.tenantId, run.tenantId), eq(datasets.id, datasetId), eq(datasets.runId, run.id))).for("update");
     if (!dataset) throw new Error("Dataset does not belong to the claimed run");
     await checkDatasetOwner(tx, run, dataset);
-    await commitRunEvent(tx, run, token, "run.succeeded", { status: "succeeded", datasetId: dataset.id, error: null }, cost, now);
+    await commitRunEvent(tx, run, token, "run.succeeded", { status: "succeeded", datasetId: dataset.id, error: null }, cost, instant);
   });
 }
 
@@ -28,26 +28,32 @@ export async function completeRunWithResults(
   db: Db, runId: string, token: string, result: { datasetName: string; items: unknown[]; costUsd?: number }, now?: Date,
 ): Promise<void> {
   const cost = result.costUsd ?? 0; validateRunCost(cost);
-  if (!Array.isArray(result.items)) throw new Error("Run results must be an array");
-  await publishClaim(db, runId, token, now, async (tx, run) => {
+  const datasetName = result.datasetName, inputItems = result.items;
+  if (typeof datasetName !== "string" || datasetName.trim().length === 0) throw new Error("Run dataset name must be nonempty");
+  if (!Array.isArray(inputItems)) throw new Error("Run results must be an array");
+  if (inputItems.length > 2_147_483_647) throw new Error("Run result count exceeds the stored int32 range");
+  // Private JSON strings capture nested values and array shape before any await.
+  const encodedItems = Array.from(inputItems.slice(), (data) => {
+    const encoded = JSON.stringify(data);
+    if (encoded === undefined) throw new Error("Run results must be JSON values");
+    return encoded;
+  });
+  await publishClaim(db, runId, token, now, async (tx, run, instant) => {
     const scope = and(eq(datasets.tenantId, run.tenantId), eq(datasets.runId, run.id));
     let [dataset] = await tx.select().from(datasets).where(scope).for("update");
     if (dataset) await checkDatasetOwner(tx, run, dataset);
     else {
       if (run.datasetId !== null) throw new Error("Dataset does not belong to the claimed run");
-      [dataset] = await tx.insert(datasets).values({ tenantId: run.tenantId, runId: run.id, name: result.datasetName }).returning();
+      [dataset] = await tx.insert(datasets).values({ tenantId: run.tenantId, runId: run.id, name: datasetName }).returning();
     }
     if (!dataset) throw new Error("Run dataset creation failed");
     const datasetScope = and(eq(datasets.tenantId, run.tenantId), eq(datasets.id, dataset.id));
     await tx.delete(datasetItems).where(and(eq(datasetItems.tenantId, run.tenantId), eq(datasetItems.datasetId, dataset.id)));
-    for (let offset = 0; offset < result.items.length; offset += 1000) {
-      await tx.insert(datasetItems).values(result.items.slice(offset, offset + 1000).map((data, index) => {
-        const encoded = JSON.stringify(data);
-        if (encoded === undefined) throw new Error("Run results must be JSON values");
-        return { tenantId: run.tenantId, datasetId: dataset!.id, seq: offset + index + 1, data: sql`${encoded}::jsonb` };
-      }));
+    for (let offset = 0; offset < encodedItems.length; offset += 1000) {
+      await tx.insert(datasetItems).values(encodedItems.slice(offset, offset + 1000).map((encoded, index) =>
+        ({ tenantId: run.tenantId, datasetId: dataset!.id, seq: offset + index + 1, data: sql`${encoded}::jsonb` })));
     }
-    await tx.update(datasets).set({ name: result.datasetName, itemCount: result.items.length }).where(datasetScope);
-    await commitRunEvent(tx, run, token, "run.succeeded", { status: "succeeded", datasetId: dataset.id, error: null }, cost, now);
+    await tx.update(datasets).set({ name: datasetName, itemCount: encodedItems.length }).where(datasetScope);
+    await commitRunEvent(tx, run, token, "run.succeeded", { status: "succeeded", datasetId: dataset.id, error: null }, cost, instant);
   });
 }
