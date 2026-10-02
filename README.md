@@ -1726,6 +1726,12 @@ configures worker access through the service role. Tenant assertions call the
 production app wrapper. Teardown closes the runtime pools and restores the
 prior environment; failed setup also stops its container.
 
+`RunStore` enqueues jobs for live tenants and claims queued or expired jobs across
+tenants with PostgreSQL `SKIP LOCKED`. Workers lock the tenant before the run and
+skip tenants undergoing deletion. Claim renewal and retry require the current
+token and an unexpired lease. Production expiry checks use the database clock
+after connection and row-lock waits; tests can pass an explicit clock.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
