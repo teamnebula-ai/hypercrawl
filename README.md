@@ -1706,6 +1706,10 @@ Migration `0013_delivery_claims.sql` adds nullable claim tokens and expiry times
 and indexes processing leases. The later store will fence expired claims before
 renewal or delivery outcomes.
 
+Migration `0014_delivery_outbox_indexes.sql` enforces one delivery per
+subscription/run pair and indexes status plus next attempt time for the global
+due scan. This completes the run-primitives schema; stores and workers follow.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema

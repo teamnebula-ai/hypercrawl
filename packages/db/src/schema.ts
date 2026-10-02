@@ -588,6 +588,8 @@ export const webhookDeliveries = hypercrawlSchema.table("webhook_deliveries", {
   foreignKey({ name: "deliveries_tenant_webhook_fk", columns: [table.tenantId, table.webhookId], foreignColumns: [webhooks.tenantId, webhooks.id] }).onDelete("cascade"),
   foreignKey({ name: "deliveries_tenant_run_fk", columns: [table.tenantId, table.runId], foreignColumns: [runs.tenantId, runs.id] }).onDelete("cascade"),
   index("idx_webhook_deliveries_expired_claims").on(table.claimExpiresAt).where(sql`status = 'processing'`),
+  unique("uq_webhook_deliveries_webhook_run").on(table.webhookId, table.runId),
+  index("idx_webhook_deliveries_status_next").on(table.status, table.nextAttemptAt),
   pgPolicy("hc_webhook_deliveries", {
     as: "permissive", for: "all", to: hypercrawlApp,
     using: sql`tenant_id = hypercrawl.current_tenant_id()`,
