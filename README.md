@@ -1759,16 +1759,26 @@ Delivery admission preserves optional run associations. `enqueue` locks the live
 tenant, associated run when present, and webhook before storing a pending delivery.
 Replays for one webhook/run pair return the existing row without resetting state;
 manual deliveries with a null run remain distinct. Manual admission may target a
-disabled hook; worker claiming will require an enabled hook. `getDelivery` names
+disabled hook; worker claiming requires an enabled hook. `getDelivery` names
 the tenant and delivery ID and hides retained rows after tenant deletion. Runtime
 enqueue timestamps come from PostgreSQL after connection and lock waits. Run
 `npm test -- packages/registry/src/webhook-deliveries.test.ts` for restricted app
-and service access, replay deduplication, lock order, and deletion races. Claiming
-and acknowledgment follow in separate changes.
+and service access, replay deduplication, lock order, and deletion races.
+
+`claimDue(now?, limit?, leaseMs?)` leases due or expired deliveries with
+`SKIP LOCKED`. Its scan locks tenant, webhook, then delivery and skips tenants or
+hooks undergoing deletion or disabling. Claims require a live tenant and enabled
+subscription; each claim gets a fresh token. Updates name the trusted tenant and
+delivery ID. Injected app transactions remain inside their RLS scope, while
+process-owned service workers may scan across tenants. Production clocks run in
+PostgreSQL after connection waits; injected clock values are captured before waits.
+Run `npm test -- packages/registry/src/webhook-claims.test.ts` for restricted
+concurrency, lease expiry, disabled and deleted scopes, and clock-wait checks.
+Fenced acknowledgments follow in a separate change.
 
 ### Embedding in a host application's database
 
-HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
+HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
 boundary does not make the historical migration sequence safe to run against an occupied
 host database.
 

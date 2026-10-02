@@ -1,4 +1,5 @@
-/** Tenant-scoped subscriptions and delivery admission; worker claims follow. */
+/** Tenant-scoped subscriptions and leased deliveries; acknowledgments follow. */
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, getTableColumns, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb, runs, tenants, webhooks, webhookDeliveries, type Db, type WebhookRow, type WebhookDeliveryRow } from "@hypercrawl/db";
 import { validateWebhookUrl, type ValidatedWebhookUrl } from "./webhook-url-guard.js";
@@ -10,6 +11,18 @@ export interface CreateWebhookInput {
   url: string;
   secret: string;
   enabled?: boolean;
+}
+
+export interface PendingDelivery {
+  id: string;
+  tenantId: string;
+  webhookId: string;
+  runId: string | null;
+  attempt: number;
+  claimToken: string;
+  event: string;
+  url: string;
+  secret: string;
 }
 
 const publicColumns = {
@@ -142,5 +155,43 @@ export class WebhookStore {
       .where(and(eq(webhookDeliveries.tenantId, tenantId), eq(webhookDeliveries.id, deliveryId), isNull(tenants.deletedAt)))
       .limit(1);
     return row ?? null;
+  }
+
+  /** Claim live, enabled subscriptions; workers may scan across tenant scopes. */
+  async claimDue(now?: Date, limit = 50, leaseMs = 30_000): Promise<PendingDelivery[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2_147_483_647)
+      throw new Error("Delivery claim limit must be a supported positive integer");
+    if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0)
+      throw new Error("Delivery lease must be positive integer milliseconds");
+    const clock = deliveryClock(now);
+    return this.db.transaction(async (tx) => {
+      // Row marks follow relation order: tenant SHARE → webhook SHARE → delivery UPDATE.
+      const picked = await tx.execute<{
+        id: string; tenant_id: string; event: string; url: string; secret: string;
+      }>(sql`
+        SELECT d.id,d.tenant_id,w.event,w.url,w.secret FROM hypercrawl.tenants t
+        JOIN hypercrawl.webhooks w ON w.tenant_id=t.id
+        JOIN hypercrawl.webhook_deliveries d ON d.tenant_id=w.tenant_id AND d.webhook_id=w.id
+        WHERE t.deleted_at IS NULL AND w.enabled=true AND
+          ((d.status='pending' AND d.next_attempt_at<=${clock}) OR
+           (d.status='processing' AND d.claim_expires_at<=${clock}))
+        ORDER BY d.next_attempt_at,d.id LIMIT ${limit}
+        FOR SHARE OF t SKIP LOCKED FOR SHARE OF w SKIP LOCKED FOR UPDATE OF d SKIP LOCKED`);
+      const claimed: PendingDelivery[] = [];
+      for (const candidate of picked.rows) {
+        const token = randomUUID();
+        const [row] = await tx.update(webhookDeliveries).set({ status: "processing",
+          claimToken: token, claimExpiresAt: sql`${clock} + ${leaseMs} * interval '1 millisecond'` })
+          .where(and(eq(webhookDeliveries.tenantId, candidate.tenant_id), eq(webhookDeliveries.id, candidate.id),
+            sql`((${webhookDeliveries.status}='pending' AND ${webhookDeliveries.nextAttemptAt}<=${clock}) OR
+              (${webhookDeliveries.status}='processing' AND ${webhookDeliveries.claimExpiresAt}<=${clock}))`))
+          .returning({ id: webhookDeliveries.id, tenantId: webhookDeliveries.tenantId,
+            webhookId: webhookDeliveries.webhookId, runId: webhookDeliveries.runId,
+            attempt: webhookDeliveries.attempt, claimToken: webhookDeliveries.claimToken });
+        if (row) claimed.push({ ...row, claimToken: row.claimToken!,
+          event: candidate.event, url: candidate.url, secret: candidate.secret });
+      }
+      return claimed;
+    });
   }
 }
