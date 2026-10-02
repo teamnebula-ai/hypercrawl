@@ -1681,6 +1681,12 @@ forced RLS and a composite tenant/id key for future delivery associations.
 The store and transport slices will validate public URLs and deliver signed
 events; this migration only creates the storage boundary.
 
+Database schema tests share transaction-local role and tenant setup in
+`packages/db/src/__tests__/schema-test-helpers.ts`. Each assertion rolls back its
+writes; owner checks transfer real table ownership before reading without a
+tenant context. New table slices can reuse these checks alongside compact,
+complete generated snapshots to keep their diffs within the review budget.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
