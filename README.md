@@ -1845,6 +1845,14 @@ tick, including asynchronous error reporting. Repeated and idle calls are safe.
 Direct manual ticks remain caller-owned. The shutdown suites hold handler work,
 PostgreSQL publication locks and pool waits to check completion before teardown.
 
+Webhook dependency integration begins with the reviewed HTTPS and public-network
+URL guard. The registry exports `validateWebhookUrl` so adapters can validate a
+destination before entering a tenant transaction. Validation checks all DNS
+answers and rejects credentials, local hosts and reserved address ranges.
+Delivery must validate again and pin its connection to the resulting addresses.
+Run `webhook-url-guard.test.ts` with the preceding handler runtime suites; the
+subscription store and delivery worker follow in separate slices.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
