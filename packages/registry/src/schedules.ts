@@ -64,6 +64,7 @@ export class ScheduleStore {
   }
 
   async setEnabled(tenantId: string, scheduleId: string, enabled: boolean): Promise<void> {
+    if (typeof enabled !== "boolean") throw new Error("schedule enabled must be a boolean");
     await this.db.transaction(async (tx) => {
       await this.activeTenant(tx as unknown as Db, tenantId);
       await tx.update(schedules).set({ enabled })

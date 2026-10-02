@@ -73,6 +73,13 @@ describe.skipIf(!RUN)("ScheduleStore tenant-scoped CRUD", () => {
     expect((await store.get("A", a.id))!.enabled).toBe(false);
   });
 
+  it("rejects coerced enabled values without changing a schedule", async () => {
+    const a = await store.create("A", input, T0);
+    for (const value of ["false", "true", 0, 1, null, undefined])
+      await expect(store.setEnabled("A", a.id, value as unknown as boolean)).rejects.toThrow(/boolean/);
+    expect((await store.get("A", a.id))!.enabled).toBe(true);
+  });
+
   it("requires tenant and row ID when advancing and rearms the own schedule", async () => {
     const a = await store.create("A", input, T0);
     await store.advance("B", a.id, FIRE);
