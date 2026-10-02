@@ -128,15 +128,15 @@ export async function startRegistryTestDb(tenants: string[] = ["local"]): Promis
   // env-gated skip in the Postgres-backed suites.
   const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
   const container = await new PostgreSqlContainer("postgres:16").start();
+  let admin: Client | undefined, pool: Pool | undefined;
+  try {
   const uri = container.getConnectionUri();
 
   // Surface to lazy clients (getDb / withTenantContext) in case anything reads env.
   process.env.DATABASE_URL = uri;
   process.env.APP_DATABASE_URL = uri;
 
-  const admin = new Client({ connectionString: uri });
-  let pool: Pool | undefined;
-  try {
+  admin = new Client({ connectionString: uri });
   await admin.connect();
 
 
@@ -185,7 +185,7 @@ export async function startRegistryTestDb(tenants: string[] = ["local"]): Promis
   } catch (error) {
     // The caller has no env until setup returns, so clean partial setup here.
     await pool?.end().catch(() => {});
-    await admin.end().catch(() => {});
+    await admin?.end().catch(() => {});
     await container.stop().catch(() => {});
     throw error;
   }

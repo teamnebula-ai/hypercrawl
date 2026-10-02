@@ -5,6 +5,30 @@ import { hasContainerRuntime } from "./test-helpers.js";
 import { startRuntimeTestDb, stopRuntimeTestDb } from "./runtime-test-helpers.js";
 
 describe.skipIf(!hasContainerRuntime())("restricted runtime fixture", () => {
+  it("stops the container when the PostgreSQL client constructor fails", async () => {
+    const previous = [process.env.DATABASE_URL, process.env.APP_DATABASE_URL, process.env.PGSSLNEGOTIATION];
+    const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
+    const start = PostgreSqlContainer.prototype.start;
+    let container: Awaited<ReturnType<typeof start>> | undefined, stopped = false;
+    vi.spyOn(PostgreSqlContainer.prototype, "start").mockImplementation(async function (this: InstanceType<typeof PostgreSqlContainer>, ...args) {
+      container = await start.apply(this, args);
+      const stop = container.stop.bind(container);
+      container.stop = async (...options) => { stopped = true; return stop(...options); };
+      return container;
+    });
+    process.env.PGSSLNEGOTIATION = "fixture-invalid";
+    try {
+      await expect(startRuntimeTestDb()).rejects.toThrow("sslnegotiation");
+      expect(stopped).toBe(true);
+      expect(process.env.DATABASE_URL === previous[0] && process.env.APP_DATABASE_URL === previous[1]).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      if (previous[2] === undefined) delete process.env.PGSSLNEGOTIATION;
+      else process.env.PGSSLNEGOTIATION = previous[2];
+      await container?.stop().catch(() => {});
+    }
+  }, 180_000);
+
   it("cleans up when a migration fails before the base fixture returns", async () => {
     const previous = [process.env.DATABASE_URL, process.env.APP_DATABASE_URL];
     const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
