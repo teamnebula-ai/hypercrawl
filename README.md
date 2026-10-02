@@ -1613,7 +1613,7 @@ without a database, but a database-backed operation can still fail when it acces
 For runtime access, grant the configured login membership in `hypercrawl_app` and
 `hypercrawl_service`; the login should use `NOBYPASSRLS` and `NOINHERIT`.
 `withTenantContext` rejects missing or blank tenant IDs, assumes `hypercrawl_app`
-inside its transaction, and restores the login role and tenant setting on commit
+inside its transaction, and restores the prior connection role and tenant setting on commit
 or rollback. Background `getDb()` connections assume `hypercrawl_service` at startup.
 The service client preserves a single URI `options` value and appends its required
 role after those settings. It rejects duplicate values, null bytes, or an unmatched
