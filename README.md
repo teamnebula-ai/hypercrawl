@@ -1786,6 +1786,16 @@ attempts must fit a nonnegative PostgreSQL integer. Run
 `npm test -- packages/registry/src/webhook-outcomes.test.ts` for fenced writes,
 runtime RLS scope, lock races, and clock boundaries.
 
+Webhook delivery uses the reviewed HMAC and retry helpers with the pinned HTTPS
+transport. The transport preserves the hostname for TLS and connects only to
+vetted DNS answers under the caller's abort signal. Its response exposes the HTTP
+status before cleanup, including bodyless 204s; cancel the returned wrapper to
+release resources. Cleanup errors remain observable without losing acknowledged
+success. These helpers now share the delivery store's runtime dependency stack.
+Run `npm test -- packages/registry/src/webhook-delivery.test.ts packages/registry/src/webhook-transport.test.ts`
+for offline signing, retry, address selection, and acknowledgment checks.
+The process-owned worker follows in a separate change.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
