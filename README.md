@@ -2040,3 +2040,9 @@ selection without ADMIN OPTION or automatic inherited access, including the
 per-membership inheritance option in PostgreSQL 16.
 This helper creates no cloud resource and does not run migrations or change the
 service environment. The tests execute the local role SQL in disposable PostgreSQL.
+
+The deployment template at `deploy/.env.example` lists the opt-in flag, external
+mode, runtime URL aliases, private output path, and local service user. Keep the
+flag at `0` until the provisioning step is approved. The template uses a
+configurable data path so copying it does not bind another host to an operator's
+home directory.
