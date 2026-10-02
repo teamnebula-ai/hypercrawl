@@ -1721,7 +1721,7 @@ subscription/run pair and indexes status plus next attempt time for the global
 due scan. This completes the run-primitives schema; stores and workers follow.
 
 Runtime store tests use `packages/registry/src/runtime-test-helpers.ts`: the
-fixture applies the full migration journal, creates a restricted login, and
+fixture applies the full migration sequence, creates a restricted login, and
 configures worker access through the service role. Tenant assertions call the
 production app wrapper. Teardown closes the runtime pools and restores the
 prior environment; failed setup also stops its container.

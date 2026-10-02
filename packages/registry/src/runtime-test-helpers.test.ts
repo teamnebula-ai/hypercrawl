@@ -1,10 +1,39 @@
-import { describe, expect, it } from "vitest";
-import { Pool } from "pg";
+import { describe, expect, it, vi } from "vitest";
+import { Client, Pool } from "pg";
 import { runs, withTenantContext } from "@hypercrawl/db";
 import { hasContainerRuntime } from "./test-helpers.js";
 import { startRuntimeTestDb, stopRuntimeTestDb } from "./runtime-test-helpers.js";
 
 describe.skipIf(!hasContainerRuntime())("restricted runtime fixture", () => {
+  it("cleans up when a migration fails before the base fixture returns", async () => {
+    const previous = [process.env.DATABASE_URL, process.env.APP_DATABASE_URL];
+    const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
+    const start = PostgreSqlContainer.prototype.start, query = Client.prototype.query;
+    let container: Awaited<ReturnType<typeof start>> | undefined;
+    let admin: Client | undefined;
+    let stopped = false, ended = false;
+    vi.spyOn(PostgreSqlContainer.prototype, "start").mockImplementation(async function (this: InstanceType<typeof PostgreSqlContainer>, ...args) {
+      container = await start.apply(this, args);
+      const stop = container.stop.bind(container);
+      container.stop = async (...options) => { stopped = true; return stop(...options); };
+      return container;
+    });
+    vi.spyOn(Client.prototype, "query").mockImplementation(function (this: Client, ...args: unknown[]) {
+      if (typeof args[0] === "string" && args[0].startsWith("CREATE TABLE")) {
+        admin = this;
+        const end = this.end.bind(this);
+        this.end = async () => { ended = true; await end(); };
+        return Reflect.apply(query, this, ["SELECT * FROM hypercrawl.missing_migration_relation"]);
+      }
+      return Reflect.apply(query, this, args);
+    } as typeof query);
+    try {
+      await expect(startRuntimeTestDb()).rejects.toMatchObject({ code: "42P01" });
+      expect([ended, stopped]).toEqual([true, true]);
+      expect(process.env.DATABASE_URL === previous[0] && process.env.APP_DATABASE_URL === previous[1]).toBe(true);
+    } finally { vi.restoreAllMocks(); await admin?.end().catch(() => {}); await container?.stop().catch(() => {}); }
+  }, 180_000);
+
   it("uses a real restricted login for workers and tenant transactions, then restores pools and env", async () => {
     const previous = [process.env.DATABASE_URL, process.env.APP_DATABASE_URL];
     const env = await startRuntimeTestDb();
