@@ -1613,6 +1613,12 @@ and project the response fields explicitly. Dataset pagination is limited to
 1,000 items and PostgreSQL's integer offset range. An `onError` callback receives
 internal failures; caller responses and default logs omit database query details.
 These controllers remain inactive until the reviewed process wiring registers them.
+The standalone schedule controllers add `hypercrawl_schedule_create` and
+`hypercrawl_schedule_list`. They admit registered run kinds, retain optional
+timezone/input/enabled values, and return the public schedule fields. Scope and
+error handling use the same per-call boundary as the run-data controllers.
+They also remain inactive until process registration.
+
 Run `npm test -- packages/mcp-server/src/run-data-tools.test.ts` for actual MCP
 transport checks of validation, tenant changes, response fields, and error handling.
 
