@@ -954,8 +954,9 @@ itself.
 - **Real-browser suites** drive the Playwright Chromium the crawler itself uses.
 
 `@hypercrawl/registry` exports `nextRun(cron, timezone, after)` and `isValidCron(cron)`.
-For hashed `H` expressions, `nextRun` derives a stable parser seed from the expression
-and timezone, so repeated calculations retain the same schedule as `after` advances.
+For hashed `H` expressions, both helpers use the expression as a stable parser seed.
+Validation and calculation choose the same hashed fields across timezones and boundary
+dates, so repeated calculations retain the same local schedule as `after` advances.
 The helpers use `cron-parser` with five-field, six-field, and named expression
 support. `nextRun` requires an explicit IANA timezone and a valid boundary date;
 it returns a new `Date` strictly after that boundary. Empty expressions and invalid

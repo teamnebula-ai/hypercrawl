@@ -32,7 +32,7 @@ export function nextRun(cron: string, timezone: string, after: Date): Date {
     const next = CronExpressionParser.parse(cron, {
       currentDate: after,
       tz: timezone,
-      hashSeed: JSON.stringify([cron, timezone]),
+      hashSeed: cron,
     }).next().toDate();
     if (!Number.isFinite(next.getTime()) || next.getTime() <= after.getTime()) {
       throw new Error("no occurrence strictly after the supplied date");
@@ -48,7 +48,7 @@ export function nextRun(cron: string, timezone: string, after: Date): Date {
 export function isValidCron(cron: string): boolean {
   try {
     requireExpression(cron);
-    CronExpressionParser.parse(cron);
+    CronExpressionParser.parse(cron, { hashSeed: cron });
     return true;
   } catch {
     return false;

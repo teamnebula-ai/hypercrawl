@@ -106,6 +106,22 @@ describe("isValidCron", () => {
     expect(isValidCron(cron)).toBe(true);
   });
 
+  it.each(["0 0 H(29-31) 2 *", "0 0 H(28-31) 2 *", "0 0 H 2 *"])(
+    "keeps calendar-hash validation and calculation consistent for %j",
+    (cron) => {
+      const valid = isValidCron(cron);
+      const validations = Array.from({ length: 100 }, () => isValidCron(cron));
+      expect(validations).toEqual(Array(100).fill(valid));
+      for (const timezone of ["UTC", "America/New_York"]) {
+        for (const after of ["2026-01-01T00:00:00Z", "2027-02-01T00:00:00Z"]) {
+          const calculate = () => nextRun(cron, timezone, new Date(after));
+          if (valid) expect(calculate).not.toThrow();
+          else expect(calculate).toThrow(/cron/i);
+        }
+      }
+    },
+  );
+
   it("rejects an invalid expression", () => {
     expect(isValidCron("99 99 * * *")).toBe(false);
   });
