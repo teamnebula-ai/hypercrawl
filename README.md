@@ -1861,6 +1861,15 @@ webhook/run pair. The subscription and admission suites exercise restricted
 Postgres roles, pool waits and concurrent deletion or disabling. Delivery claims,
 fenced outcomes and transport follow in the next integration slices.
 
+The consumer now includes the reviewed leased claim and fenced outcome paths.
+Claims lock live tenant, enabled webhook and due delivery rows with `SKIP LOCKED`
+and receive fresh tokens. Acknowledgments bind the tenant, delivery and webhook,
+check the current token and recheck expiry after database or lock waits. Restricted
+Postgres tests cover concurrent claims, pool waits, deletion, disabling and stale
+outcomes. The source and both suites match the reviewed delivery outcome slice. The executor
+shutdown fixture holds scheduled claims until queue setup finishes, so the test
+does not race its own row locks before checking publication drain.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
