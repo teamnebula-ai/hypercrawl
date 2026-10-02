@@ -1684,7 +1684,8 @@ events; this migration only creates the storage boundary.
 Database schema tests share transaction-local role and tenant setup in
 `packages/db/src/__tests__/schema-test-helpers.ts`. Each assertion rolls back its
 writes; owner checks transfer real table ownership before reading without a
-tenant context. New table slices can reuse these checks alongside compact,
+tenant context, then roll back the role and ownership changes in the same
+transaction. New table slices can reuse these checks alongside compact,
 complete generated snapshots to keep their diffs within the review budget.
 
 ### Embedding in a host application's database

@@ -15,11 +15,11 @@ export async function asTenant(env: RegistryTestEnv, tenant: string, query: stri
 export async function readAsOwner(env: RegistryTestEnv, table: string) {
   if (!/^[a-z_]+$/.test(table)) throw new Error("Expected a test table identifier");
   const c = env.admin, role = `${table}_test_owner`;
-  await c.query(`CREATE ROLE ${role} NOLOGIN`);
-  await c.query(`GRANT USAGE ON SCHEMA hypercrawl TO ${role}`);
-  await c.query(`ALTER TABLE hypercrawl.${table} OWNER TO ${role}`);
   await c.query("BEGIN");
   try {
+    await c.query(`CREATE ROLE ${role} NOLOGIN`);
+    await c.query(`GRANT USAGE ON SCHEMA hypercrawl TO ${role}`);
+    await c.query(`ALTER TABLE hypercrawl.${table} OWNER TO ${role}`);
     await c.query(`SET LOCAL ROLE ${role}`);
     return (await c.query(`SELECT id FROM hypercrawl.${table}`)).rows;
   } finally { await c.query("ROLLBACK"); }

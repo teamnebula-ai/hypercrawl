@@ -20,4 +20,12 @@ describe.skipIf(!RUN)("schedule schema tenant isolation", () => {
   it("forces RLS for an ordinary table owner", async () => {
     expect(await readAsOwner(env!, "schedules")).toEqual([]);
   });
+  it("restores ownership and removes the role between repeated owner checks", async () => {
+    const c = env!.admin;
+    const owner = (await c.query("SELECT tableowner FROM pg_tables WHERE schemaname='hypercrawl' AND tablename='schedules'")).rows;
+    expect(await readAsOwner(env!, "schedules")).toEqual([]);
+    expect(await readAsOwner(env!, "schedules")).toEqual([]);
+    expect((await c.query("SELECT tableowner FROM pg_tables WHERE schemaname='hypercrawl' AND tablename='schedules'")).rows).toEqual(owner);
+    expect((await c.query("SELECT rolname FROM pg_roles WHERE rolname='schedules_test_owner'")).rows).toEqual([]);
+  });
 });
