@@ -1,5 +1,5 @@
 /** Tenant-scoped cron schedules. Background firing follows in the next slice. */
-import { and, desc, eq, getTableColumns, isNull } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { getDb, schedules, tenants, type Db, type ScheduleRow } from "@hypercrawl/db";
 import { nextRun } from "./cron.js";
 
@@ -28,19 +28,22 @@ export class ScheduleStore {
   async create(tenantId: string, input: CreateScheduleInput, now = new Date()): Promise<ScheduleRow> {
     if (input === null || typeof input !== "object" || Array.isArray(input))
       throw new Error("schedule input must be an object");
-    if (input.enabled !== undefined && typeof input.enabled !== "boolean")
+    const { cron, timezone = "UTC", runKind, enabled = true, runInput = {} } = input;
+    if (typeof enabled !== "boolean")
       throw new Error("schedule enabled must be a boolean");
-    if (input.runInput !== undefined && (input.runInput === null || typeof input.runInput !== "object" || Array.isArray(input.runInput)))
+    if (runInput === null || typeof runInput !== "object" || Array.isArray(runInput))
       throw new Error("schedule runInput must be an object");
-    const timezone = input.timezone ?? "UTC";
-    const next = nextRun(input.cron, timezone, now);
-    if (typeof input.runKind !== "string" || input.runKind.trim().length === 0)
+    const payload = JSON.stringify(runInput);
+    if (payload === undefined || JSON.parse(payload) === null || typeof JSON.parse(payload) !== "object" || Array.isArray(JSON.parse(payload)))
+      throw new Error("schedule runInput must serialize to an object");
+    const next = nextRun(cron, timezone, now);
+    if (typeof runKind !== "string" || runKind.trim().length === 0)
       throw new Error("schedule runKind must be a non-empty string");
     return this.db.transaction(async (tx) => {
       await this.activeTenant(tx as unknown as Db, tenantId);
-      const [row] = await tx.insert(schedules).values({ tenantId, cron: input.cron,
-        timezone, runKind: input.runKind, runInput: input.runInput ?? {},
-        enabled: input.enabled ?? true, nextRunAt: next }).returning();
+      const [row] = await tx.insert(schedules).values({ tenantId, cron,
+        timezone, runKind, runInput: sql`${payload}::jsonb`,
+        enabled, nextRunAt: next }).returning();
       return row!;
     });
   }

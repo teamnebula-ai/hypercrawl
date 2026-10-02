@@ -1749,7 +1749,8 @@ inside `withTenantContext` use the app role; process-owned callers use the
 service role and still name the tenant and schedule ID on writes. `advance`
 requires `(tenantId, scheduleId, firedAt)` and locks that schedule before
 calculating the next occurrence. Cron, timezone, run kind, input shape, and
-pagination validation reject invalid settings before writes. Run
+pagination validation reject invalid settings before writes. Creation captures
+validated settings before waiting for database locks, including nested JSON input. Run
 `npm test -- packages/registry/src/schedules.test.ts` for restricted-login and
 cross-tenant checks. Due firing and the scheduler loop follow in separate changes.
 

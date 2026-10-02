@@ -105,6 +105,26 @@ describe.skipIf(!RUN)("ScheduleStore tenant-scoped CRUD", () => {
     expect(await store.get("A", a.id)).toEqual(a);
   });
 
+  it("captures validated settings before waiting for the tenant lock", async () => {
+    const settings = { ...input, enabled: true, runInput: { url: "https://example.com" } };
+    await env!.admin.query("BEGIN; UPDATE hypercrawl.tenants SET id=id WHERE id='A'");
+    const created = store.create("A", settings, T0);
+    try {
+      let observed = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        await env!.admin.query("SELECT pg_stat_clear_snapshot()");
+        const result = await env!.admin.query("SELECT count(*)::int AS count FROM pg_stat_activity WHERE usename=$1 AND wait_event_type='Lock'", [new URL(env!.runtimeUri).username]);
+        if (result.rows[0].count > 0) { observed = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(observed).toBe(true);
+      settings.cron = "0 0 * * *"; settings.runKind = " "; settings.enabled = false;
+      settings.runInput.url = "https://changed.test";
+    } finally { await env!.admin.query("COMMIT"); }
+    expect(await created).toMatchObject({ cron: input.cron, runKind: input.runKind,
+      enabled: true, nextRunAt: FIRE, runInput: input.runInput });
+  });
+
   it("hides retained schedules and rejects writes after soft deletion", async () => {
     const a = await store.create("A", input, T0);
     await env!.admin.query("UPDATE hypercrawl.tenants SET deleted_at=now() WHERE id='A'");
