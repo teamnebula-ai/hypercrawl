@@ -26,19 +26,22 @@ export async function seedRuntime(
   admin: Pool | Client | PoolClient,
   options: RuntimeSeedOptions,
 ): Promise<void> {
-  requireNonempty(options.tenantId, "HYPERCRAWL_TENANT_ID");
-  if (options.bootstrapFirebaseUid !== undefined) {
-    requireNonempty(options.bootstrapFirebaseUid, "HYPERCRAWL_BOOTSTRAP_FIREBASE_UID");
+  // Capture primitives before a pool wait can let the caller mutate its input.
+  const { tenantId, bootstrapFirebaseUid } = options;
+  requireNonempty(tenantId, "HYPERCRAWL_TENANT_ID");
+  if (bootstrapFirebaseUid !== undefined) {
+    requireNonempty(bootstrapFirebaseUid, "HYPERCRAWL_BOOTSTRAP_FIREBASE_UID");
   }
+  const snapshot = { tenantId, bootstrapFirebaseUid };
   if (admin instanceof Pool) {
     const client = await admin.connect();
     try {
-      await seedWithClient(client, options);
+      await seedWithClient(client, snapshot);
     } finally {
       client.release();
     }
   } else {
-    await seedWithClient(admin, options);
+    await seedWithClient(admin, snapshot);
   }
 }
 

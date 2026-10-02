@@ -162,6 +162,24 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
     expect((await admin.query("SELECT active_tenant_id FROM hypercrawl.users")).rows).toEqual(users);
   });
 
+  it("captures validated tenant and UID before waiting for a pool connection", async () => {
+    const singlePool = new Pool({ connectionString: container.getConnectionUri(), max: 1 });
+    let held: import("pg").PoolClient | undefined = await singlePool.connect();
+    try {
+      const options = { tenantId: "seed-original", bootstrapFirebaseUid: "uid-original" };
+      const pending = seedRuntime(singlePool, options);
+      expect(singlePool.waitingCount).toBe(1);
+      options.tenantId = "seed-changed";
+      options.bootstrapFirebaseUid = "uid-changed";
+      held.release(); held = undefined;
+      await pending;
+      expect((await admin.query("SELECT id FROM hypercrawl.tenants ORDER BY id")).rows)
+        .toEqual([{ id: "seed-original" }]);
+      expect((await admin.query("SELECT id, active_tenant_id FROM hypercrawl.users ORDER BY id")).rows)
+        .toEqual([{ id: "uid-original", active_tenant_id: "seed-original" }]);
+    } finally { held?.release(); await singlePool.end(); }
+  });
+
   it.each(["", "   "])("rejects an empty tenant before beginning a transaction", async (tenantId) => {
     await expect(seedRuntime(admin, { tenantId })).rejects.toThrow("HYPERCRAWL_TENANT_ID must be a nonempty string");
     expect((await admin.query("SELECT id FROM hypercrawl.tenants")).rows).toEqual([]);

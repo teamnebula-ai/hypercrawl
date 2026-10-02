@@ -2015,3 +2015,8 @@ and a nonempty `HYPERCRAWL_TENANT_ID` when invoking it through `tsx`. The option
 user keeps its tenant mapping. A conflicting mapping or deleted tenant rolls back
 the seed. Importing the helper opens no connection. Deployment does not invoke it
 until the operator opts into database migration.
+
+Runtime seeding captures the validated tenant and optional Firebase UID before it
+waits for a pool connection. Caller mutation during that wait cannot change the
+privileged seed target. The regression holds the only connection in a real
+PostgreSQL pool, mutates the caller input, and checks the persisted tenant and user.
