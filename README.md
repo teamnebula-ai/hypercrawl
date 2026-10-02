@@ -1766,6 +1766,19 @@ sets the pointer. Request reads use the app role's tenant transaction, while wor
 publication uses the service role. The integration suite checks both paths against
 real restricted PostgreSQL logins, including reused containers and foreign reads.
 
+`RunExecutor` dispatches queued jobs by their registered kind with the claimed
+tenant and run IDs. The default policy allows three attempts and renews claims
+at one third of the lease. Claims and heartbeats use PostgreSQL time. Failed
+billable attempts retain their cost; successful attempts publish results atomically.
+Explicit lease loss stops publication, and only one renewal can be in flight.
+`onError` observes attempt and heartbeat errors; `onLoopError` observes queue errors.
+Throwing or rejected diagnostic callbacks leave persistence running. Default logs
+identify the phase and run ID without including SQL parameters or crawl input.
+Publication errors use a fixed tenant-visible message. `stop()` finishes the
+current background job and leaves the next queued job unclaimed.
+Run `npm test -- packages/registry/src/executor.test.ts` to check dispatch, billing,
+lease renewal, database-error recovery, and stopping against restricted PostgreSQL.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
