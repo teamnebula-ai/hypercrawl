@@ -1818,3 +1818,8 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+Runtime seeding captures the validated tenant and optional Firebase UID before it
+waits for a pool connection. Caller mutation during that wait cannot change the
+privileged seed target. The regression holds the only connection in a real
+PostgreSQL pool, mutates the caller input, and checks the persisted tenant and user.
