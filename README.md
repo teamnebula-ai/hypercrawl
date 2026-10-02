@@ -1976,3 +1976,7 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+Webhook worker default diagnostics omit raw database and reporter errors.
+Explicit internal error observers and manual tick rejection retain the original
+failures for diagnostics without exposing their SQL parameters in default logs.

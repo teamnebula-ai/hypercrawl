@@ -185,16 +185,37 @@ describe("process-owned webhook delivery", () => {
     expect(await pending).toMatchObject({ delivered: 1 }); expect(f.store.claimDue).toHaveBeenCalledOnce();
   });
 
-  it("reports interval failure, retains reporter failure, and retries next interval", async () => {
+  it("reports interval and reporter failure without exposing private details, and retries", async () => {
     vi.useFakeTimers(); const db = new Error("database failed"), observer = new Error("observer failed");
     const f = fixture({ onError: async () => { throw observer; } });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     f.store.claimDue.mockReset().mockRejectedValueOnce(db).mockResolvedValue([]); f.worker.start(10);
     try {
       await vi.advanceTimersByTimeAsync(20);
-      expect(log).toHaveBeenCalledWith("HyperCrawl webhook error reporter failed", expect.objectContaining({ errors: [expect.objectContaining({ errors: [db] }), observer] }));
+      expect(log).toHaveBeenCalledWith("HyperCrawl webhook error reporter failed");
       expect(f.store.claimDue.mock.calls.length).toBeGreaterThan(1);
     } finally { f.worker.stop(); }
+  });
+
+  it("omits private database and reporter errors from default logs", async () => {
+    vi.useFakeTimers();
+    const marker = "fixture-private-delivery-input";
+    const db = new Error(`Failed SQL params: ${marker}`), observer = new Error(`Reporter: ${marker}`);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = fixture({ onError: undefined });
+    f.store.claimDue.mockReset().mockRejectedValueOnce(db).mockResolvedValue([]);
+    f.worker.start(10);
+    try { await vi.advanceTimersByTimeAsync(10); } finally { await f.worker.stopAndWait(); }
+    const onError = vi.fn().mockRejectedValue(observer);
+    const g = fixture({ onError });
+    g.store.claimDue.mockReset().mockRejectedValueOnce(db).mockResolvedValue([]);
+    g.worker.start(10);
+    try { await vi.advanceTimersByTimeAsync(10); } finally { await g.worker.stopAndWait(); }
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ errors: [db] }));
+    expect(log).toHaveBeenCalledWith("HyperCrawl webhook worker failed");
+    expect(log).toHaveBeenCalledWith("HyperCrawl webhook error reporter failed");
+    expect(log.mock.calls.flat().every((value) => typeof value === "string")).toBe(true);
+    expect(log.mock.calls.flat().join(" ")).not.toContain(marker);
   });
 
   it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_648])("rejects unsupported timer inputs %j", (value) => {

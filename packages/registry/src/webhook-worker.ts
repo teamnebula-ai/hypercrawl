@@ -53,7 +53,7 @@ export class WebhookWorker {
     this.store = options.store; this.clock = options.clock;
     this.fetch = options.fetch ?? createPinnedDeliveryFetch();
     this.resolve = options.resolve ?? resolveSafeWebhookUrl;
-    this.onError = options.onError ?? ((error) => console.error("HyperCrawl webhook worker failed", error));
+    this.onError = options.onError ?? (() => console.error("HyperCrawl webhook worker failed"));
     this.batchSize = options.batchSize ?? 50;
     this.concurrency = options.concurrency ?? 5;
     this.timeoutMs = options.timeoutMs ?? 10_000;
@@ -63,8 +63,7 @@ export class WebhookWorker {
 
   private async report(error: unknown): Promise<void> {
     try { await this.onError(error); }
-    catch (reportingError) { console.error("HyperCrawl webhook error reporter failed",
-      new AggregateError([error, reportingError], "webhook operation and reporter failed")); }
+    catch { console.error("HyperCrawl webhook error reporter failed"); }
   }
 
   async tick(now?: Date): Promise<TickSummary> {
