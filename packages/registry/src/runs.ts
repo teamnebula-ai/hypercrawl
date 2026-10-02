@@ -3,6 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { getDb, runs, type Db, type RunRow } from "@hypercrawl/db";
 import { activeRunWhere, lockLiveTenant, runClock, validateLease, withActiveRun } from "./run-claim.js";
 import { failRun } from "./run-publication.js";
+import { completeRun, completeRunWithResults } from "./run-results.js";
 
 export interface EnqueueInput { [key: string]: unknown }
 export interface ListRunsOptions { status?: string; limit?: number }
@@ -65,6 +66,15 @@ export class RunStore {
 
   async fail(runId: string, claimToken: string, error: string, costUsd = 0, now?: Date): Promise<void> {
     await failRun(this.db, runId, claimToken, error, costUsd, now);
+  }
+
+  async complete(runId: string, claimToken: string, result: { datasetId: string; costUsd?: number }, now?: Date): Promise<void> {
+    await completeRun(this.db, runId, claimToken, result, now);
+  }
+
+  async completeWithResults(runId: string, claimToken: string,
+    result: { datasetName: string; items: unknown[]; costUsd?: number }, now?: Date): Promise<void> {
+    await completeRunWithResults(this.db, runId, claimToken, result, now);
   }
 
   async get(tenantId: string, runId: string): Promise<RunRow | null> {
