@@ -95,7 +95,9 @@ export class WebhookWorker {
               .catch((error) => this.report(error));
           }, () => {});
           const response = await abortable(fetched, signal);
-          status = response.status;
+          const responseStatus = response.status;
+          if (Number.isInteger(responseStatus) && responseStatus >= 100 && responseStatus <= 599) status = responseStatus;
+          else operationErrors.push(new Error("Unsupported webhook response status"));
           try { await abortable(response.body?.cancel() ?? Promise.resolve(), signal); } catch (error) { operationErrors.push(error); }
         } catch (error) { operationErrors.push(error); }
         try {

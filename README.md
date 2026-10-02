@@ -1980,3 +1980,8 @@ This part carries the following files from the original change. Later parts depe
 Webhook worker default diagnostics omit raw database and reporter errors.
 Explicit internal error observers and manual tick rejection retain the original
 failures for diagnostics without exposing their SQL parameters in default logs.
+
+The webhook worker treats statuses outside 100 through 599 as transport
+failures. It releases the response body and advances the fenced retry state
+without passing an unsupported status to storage. This prevents a malformed
+HTTP response from leaving a delivery processing through repeated lease expiry.

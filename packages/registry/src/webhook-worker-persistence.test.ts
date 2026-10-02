@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MockAgent } from "undici";
 import { WebhookStore } from "./webhooks.js";
 import { WebhookWorker } from "./webhook-worker.js";
 import { createPinnedDeliveryFetch } from "./webhook-transport.js";
@@ -31,6 +32,22 @@ describe.skipIf(!hasContainerRuntime())("Webhook worker restricted persistence",
     expect(await store.getDelivery("A", a.id)).toMatchObject({ status: "delivered", responseStatus: 204, claimToken: null });
     expect(await store.getDelivery("B", b.id)).toMatchObject({ status: "delivered", responseStatus: 204, claimToken: null });
     expect(await store.getDelivery("B", a.id)).toBeNull();
+  });
+
+  it("advances retry state for an actual Undici response outside the persistence status range", async () => {
+    const row = await queue("A"), agent = new MockAgent(), errors: unknown[] = [];
+    agent.disableNetConnect();
+    agent.get("https://1.1.1.1").intercept({ path: "/hook", method: "POST" }).reply(700, "");
+    const fetch = createPinnedDeliveryFetch(undefined, () => agent);
+    const worker = new WebhookWorker({ store, fetch, batchSize: 1, concurrency: 1,
+      resolve: async () => target, onError: (error) => { errors.push(error); } });
+    try {
+      expect(await worker.tick(now)).toEqual({ delivered: 0, rescheduled: 1, failed: 0, claimLost: 0 });
+      expect(await store.getDelivery("A", row.id)).toMatchObject({ status: "pending", attempt: 1, responseStatus: null,
+        claimToken: null, nextAttemptAt: new Date(now.getTime() + 60_000) });
+      expect(errors).toEqual([expect.objectContaining({ message: "Unsupported webhook response status" })]);
+      agent.assertNoPendingInterceptors();
+    } finally { await agent.close().catch(() => {}); }
   });
 
   it("reports an expired real fence instead of counting an acknowledgment", async () => {

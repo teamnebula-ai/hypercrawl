@@ -57,6 +57,21 @@ describe("process-owned webhook delivery", () => {
     expect(f.store.reschedule).toHaveBeenCalledExactlyOnceWith("delivery", "token", 1, new Date(T0.getTime() + 60_000), 503, T0);
   });
 
+  it.each([0, 99, 600, 700, NaN, 400.5])("retries unsupported HTTP status %j without passing it to persistence", async (status) => {
+    const f = fixture(); f.fetch.mockResolvedValue({ status, body: { cancel: f.cancel } });
+    expect(await f.worker.tick(T0)).toMatchObject({ rescheduled: 1, delivered: 0 });
+    expect(f.store.reschedule).toHaveBeenCalledWith("delivery", "token", 1, new Date(T0.getTime() + 60_000), undefined, T0);
+    expect(f.cancel).toHaveBeenCalledOnce();
+    expect(f.onError).toHaveBeenCalledWith(expect.objectContaining({ message: "Unsupported webhook response status" }));
+  });
+
+  it("fails an exhausted delivery after an unsupported HTTP status", async () => {
+    const f = fixture(); f.store.claimDue.mockReset().mockResolvedValueOnce([{ ...delivery(), attempt: 5 }]).mockResolvedValue([]);
+    f.fetch.mockResolvedValue({ status: 700, body: null });
+    expect(await f.worker.tick(T0)).toMatchObject({ failed: 1 });
+    expect(f.store.markFailed).toHaveBeenCalledWith("delivery", "token", undefined, T0);
+  });
+
   it("persists a network failure before reporting it", async () => {
     const f = fixture(), error = new Error("network failed"), observed: string[] = [];
     f.fetch.mockRejectedValue(error);
