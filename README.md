@@ -1940,3 +1940,7 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+The scheduler default logger emits fixed failure text. An explicit internal
+error observer still receives the original failure; reporter rejection logs
+omit raw database errors and schedule inputs.
