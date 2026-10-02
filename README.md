@@ -1774,7 +1774,17 @@ process-owned service workers may scan across tenants. Production clocks run in
 PostgreSQL after connection waits; injected clock values are captured before waits.
 Run `npm test -- packages/registry/src/webhook-claims.test.ts` for restricted
 concurrency, lease expiry, disabled and deleted scopes, and clock-wait checks.
-Fenced acknowledgments follow in a separate change.
+
+`markDelivered`, `reschedule`, and `markFailed` return whether they wrote an
+outcome. Each derives the delivery's trusted tenant, locks the live tenant,
+enabled webhook, and delivery in that order, then checks the current token and
+unexpired lease. Expired, reclaimed, disabled, deleted, or already acknowledged
+claims return `false`. Production expiry checks use PostgreSQL time after all
+connection and lock waits; injected outcome and retry clocks are captured before
+waits. HTTP results must be integer status codes from 100 through 599, and retry
+attempts must fit a nonnegative PostgreSQL integer. Run
+`npm test -- packages/registry/src/webhook-outcomes.test.ts` for fenced writes,
+runtime RLS scope, lock races, and clock boundaries.
 
 ### Embedding in a host application's database
 
