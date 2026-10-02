@@ -134,6 +134,29 @@ describe("BrowserSessionStore terminal disposal", () => {
     expect(opener).toHaveBeenCalledOnce();
   });
 
+  it("reserves capacity until an invisible running close releases its page", async () => {
+    const gate = deferred<void>(), entered = deferred<void>();
+    const close = vi.fn(async () => { entered.resolve(); await gate.promise; });
+    const opener = vi.fn(async () => page(close)), store = new BrowserSessionStore({ open: opener, maxSessions: 1 });
+    const id = await store.open({}), closing = store.close(id);
+    await entered.promise;
+    try {
+      await expect(store.open({})).rejects.toThrow("max_sessions");
+      expect(opener).toHaveBeenCalledOnce();
+    } finally { gate.resolve(); await closing; await store.dispose(); }
+  });
+
+  it("keeps a failed close counted so repeated opens cannot accumulate live pages", async () => {
+    const close = vi.fn().mockRejectedValue(new Error("close failure")), opener = vi.fn(async () => page(close));
+    const store = new BrowserSessionStore({ open: opener, maxSessions: 1 });
+    const id = await store.open({});
+    await store.close(id);
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) await expect(store.open({})).rejects.toThrow("max_sessions");
+      expect(opener).toHaveBeenCalledOnce();
+    } finally { close.mockResolvedValue(undefined); await store.dispose(); }
+  });
+
   it("keeps caller tenant ownership even when an opener returns extra metadata", async () => {
     const store = new BrowserSessionStore({ open: async () => ({ ...page(), tenantId: "B" }) });
     const id = await store.open({}, "A");

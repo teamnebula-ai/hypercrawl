@@ -76,9 +76,9 @@ export class BrowserSessionStore {
   /** Open a session. Throws `max_sessions` when the cap is already met. */
   async open(opts: DrivablePageOptions, tenantId = "local"): Promise<string> {
     if (this.disposed) throw new Error("browser session store is disposed");
-    if (this.sessions.size + this.pendingOpens >= this.maxSessions) {
+    if (this.owned.size + this.pendingOpens >= this.maxSessions) {
       throw new Error(
-        `max_sessions: ${this.sessions.size + this.pendingOpens}/${this.maxSessions} browser sessions are open or opening. ` +
+        `max_sessions: ${this.owned.size + this.pendingOpens}/${this.maxSessions} browser pages are open, opening, or awaiting cleanup. ` +
           `Close one with hypercrawl_browser_close, or raise HYPERCRAWL_MAX_SESSIONS.`,
       );
     }
@@ -106,9 +106,8 @@ export class BrowserSessionStore {
   }
 
   /**
-   * Release a session. Returns false for an unknown id. A close() that throws
-   * (page already gone) still drops the entry — otherwise a dead handle would
-   * occupy a slot forever.
+   * Release a visible session. Returns false for an unknown id. Failed closes
+   * hide the entry but retain ownership and capacity until disposal retries.
    */
   async close(id: string, tenantId = "local"): Promise<boolean> {
     const s = this.sessions.get(id);
