@@ -1687,6 +1687,12 @@ writes; owner checks transfer real table ownership before reading without a
 tenant context. New table slices can reuse these checks alongside compact,
 complete generated snapshots to keep their diffs within the review budget.
 
+### Webhook delivery storage prerequisite
+
+Migration `0010_deliveries_schema.sql` creates tenant-owned delivery records with
+a composite tenant/subscription foreign key, cascade deletion, and forced RLS.
+Run associations, retry claims, and the delivery worker follow in separate slices.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
