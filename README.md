@@ -1797,6 +1797,16 @@ current background job and leaves the next queued job unclaimed.
 Run `npm test -- packages/registry/src/executor.test.ts` to check dispatch, billing,
 lease renewal, database-error recovery, and stopping against restricted PostgreSQL.
 
+The reviewed cron helpers and `ScheduleStore` now share the run/executor stack.
+Cron evaluation uses the stored timezone, rejects invalid schedules, and bounds
+its search. Schedule writes name the tenant and row, lock an active tenant, and
+capture validated fields and JSON before database waits. Enabled state requires
+a boolean; changed schedules rearm at their next occurrence. Reads hide deleted
+tenants, and app transactions retain caller scope.
+Run `npm test -- packages/registry/src/cron.test.ts packages/registry/src/schedules.test.ts`
+for parser boundaries and real restricted PostgreSQL CRUD, lock, and mutation
+checks. Atomic firing and the process scheduler follow separately.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
