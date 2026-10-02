@@ -2061,3 +2061,17 @@ status even if cleanup fails. Invalid HTTP statuses follow the retry path.
 Worker tests cover deadline cleanup, fenced outcomes, restricted PostgreSQL
 persistence, and scheduled shutdown drain. This module does not start a worker
 on import; CLI and HTTP process wiring must provide lifecycle ownership.
+
+## Run runtime wiring
+
+`buildRunSeams` binds the seven async run, dataset, schedule and webhook tools to
+tenant transactions. `createServer` registers them when the process supplies
+`runTools`; it binds each callback to that server's verified tenant. Webhook URL
+validation runs before the tenant transaction opens. Returned views omit signing
+secrets and claim tokens.
+
+The serving process can call `startRunWorkers` once after setup. The factory
+validates polling intervals before starting any loop, drains partial startup on
+failure, and returns a memoized `stopAndWait()`. Shutdown fences all loops before
+awaiting their active work and preserves drain errors. Request-server creation
+does not start workers. The CLI connects these seams in a later lifecycle slice.

@@ -1,0 +1,114 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { buildRunSeams, buildRunStores, startRunWorkers, type RunStores, type WithTenantStores } from "./run-wiring.js";
+import { createServer } from "./index.js";
+import { BrowserSessionStore } from "./browser-sessions.js";
+
+const id = "11111111-1111-4111-8111-111111111111";
+const handler = async () => ({ items: [] });
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+function stores() {
+  return { runStore: { claimNext: vi.fn(async () => null) },
+    scheduleStore: { fireDue: vi.fn(async () => 0) },
+    webhookStore: { claimDue: vi.fn(async () => []) }, datasetStore: {} } as unknown as RunStores;
+}
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+describe("process-owned worker lifecycle", () => {
+  it.each([0, -1, NaN, Infinity, 1.5, 2_147_483_648])("refuses interval %s before claiming", async (delay) => {
+    const deps = stores();
+    await expect(startRunWorkers(deps, { crawl: handler }, { webhookMs: delay })).rejects.toThrow("intervals");
+    expect(deps.runStore.claimNext).not.toHaveBeenCalled();
+    expect(deps.scheduleStore.fireDue).not.toHaveBeenCalled();
+    expect(deps.webhookStore.claimDue).not.toHaveBeenCalled();
+  });
+  it("fences all loops and awaits active claims before resolving one memoized drain", async () => {
+    vi.useFakeTimers();
+    const run = deferred<null>(), schedule = deferred<number>(), hook = deferred<never[]>();
+    const deps = stores();
+    vi.mocked(deps.runStore.claimNext).mockImplementation(() => run.promise);
+    vi.mocked(deps.scheduleStore.fireDue).mockImplementation(() => schedule.promise);
+    vi.mocked(deps.webhookStore.claimDue).mockImplementation(() => hook.promise);
+    const workers = await startRunWorkers(deps, { crawl: handler }, { executorMs: 1, schedulerMs: 2, webhookMs: 3 });
+    await vi.advanceTimersByTimeAsync(3);
+    expect(deps.runStore.claimNext).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleStore.fireDue).toHaveBeenCalledTimes(1);
+    expect(deps.webhookStore.claimDue).toHaveBeenCalledTimes(5);
+    const drain = workers.stopAndWait(); expect(workers.stopAndWait()).toBe(drain);
+    let settled = false; void drain.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(100); expect(settled).toBe(false);
+    run.resolve(null); schedule.resolve(0); await Promise.resolve(); expect(settled).toBe(false);
+    hook.resolve([]); await drain;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(deps.runStore.claimNext).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleStore.fireDue).toHaveBeenCalledTimes(1);
+    expect(deps.webhookStore.claimDue).toHaveBeenCalledTimes(5);
+  });
+  it("drains the executor if later loop startup fails", async () => {
+    const deps = stores(), pending = deferred<null>();
+    vi.mocked(deps.runStore.claimNext).mockImplementation(() => pending.promise);
+    const failure = new Error("fixture timer unavailable");
+    vi.spyOn(globalThis, "setInterval").mockImplementation(() => { throw failure; });
+    const starting = startRunWorkers(deps, { crawl: handler });
+    let settled = false; void starting.catch(() => { settled = true; });
+    await Promise.resolve(); expect(settled).toBe(false);
+    pending.resolve(null); await expect(starting).rejects.toBe(failure);
+  });
+});
+
+it("builds stores lazily without opening an environment database", () => {
+  vi.stubEnv("DATABASE_URL", "");
+  const built = buildRunStores();
+  expect(Object.keys(built).sort()).toEqual(["datasetStore", "runStore", "scheduleStore", "webhookStore"]);
+});
+
+it("binds all store operations to the caller and projects only public row fields", async () => {
+  const row = { id, kind: "crawl", status: "succeeded", datasetId: id, error: null, costUsd: 0,
+    name: "data", itemCount: 1, runId: id, cron: "0 * * * *", timezone: "UTC", runKind: "crawl",
+    enabled: true, nextRunAt: new Date("2026-06-01T00:00:00Z"), event: "run.succeeded",
+    url: "https://1.1.1.1/hook", secret: "private", claimToken: "private-token" };
+  const seen: string[] = [];
+  const methods = { enqueue: vi.fn(async () => row), get: vi.fn(async () => row),
+    items: vi.fn(async () => [{ seq: 1, data: null }]), create: vi.fn(async () => row),
+    list: vi.fn(async () => [row]), createValidated: vi.fn(async () => row) };
+  const inTenant: WithTenantStores = async (tenant, fn) => {
+    seen.push(tenant);
+    return fn({ runStore: methods, datasetStore: methods, scheduleStore: methods, webhookStore: methods } as unknown as RunStores);
+  };
+  const deps = buildRunSeams(() => "B", { crawl: handler }, inTenant);
+  const results = await Promise.all([
+    deps.enqueueRun("B", "crawl", {}), deps.getRun("B", id), deps.getDataset("B", id, {}),
+    deps.createSchedule("B", { cron: "0 * * * *", runKind: "crawl" }), deps.listSchedules("B"),
+    deps.createWebhook("B", { event: "run.succeeded", url: row.url, secret: "a".repeat(32) }), deps.listWebhooks("B"),
+  ]);
+  expect(seen).toEqual(Array(7).fill("B"));
+  expect(JSON.stringify(results)).not.toMatch(/private|claimToken|secret/);
+  expect(methods.createValidated).toHaveBeenCalledWith("B", expect.objectContaining({ url: row.url }));
+  await expect(deps.createWebhook("B", { event: "run.succeeded", url: "https://127.0.0.1/hook", secret: "a".repeat(32) })).rejects.toThrow();
+  expect(seen).toHaveLength(7);
+});
+
+it("registers seven run tools in the real server without starting workers and pins request tenant", async () => {
+  vi.stubEnv("DATABASE_URL", "");
+  const deps = buildRunSeams("untrusted", { crawl: handler }, async () => { throw new Error("unexpected store access"); });
+  deps.enqueueRun = vi.fn(async () => ({ id, status: "queued", kind: "crawl" }));
+  const timer = vi.spyOn(globalThis, "setInterval");
+  const server = createServer({ version: "test", registry: {} as never, fetchHtml: async () => "",
+    browserSessions: new BrowserSessionStore({ open: async () => { throw new Error("unexpected browser"); } }),
+    tenantId: "verified-B", runTools: deps });
+  const client = new Client({ name: "fixture", version: "0" }), [a, b] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const name of ["run", "run_get", "dataset_get", "schedule_create", "schedule_list", "webhook_create", "webhook_list"])
+      expect(names).toContain(`hypercrawl_${name}`);
+    await client.callTool({ name: "hypercrawl_run", arguments: { kind: "crawl", input: {} } });
+    expect(deps.enqueueRun).toHaveBeenCalledWith("verified-B", "crawl", {});
+    expect(timer).not.toHaveBeenCalled();
+  } finally { await client.close(); await server.close(); }
+});
