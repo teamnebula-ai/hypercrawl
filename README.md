@@ -1635,6 +1635,20 @@ the configured tenant in `hypercrawl.tenants`. Create the matching user row befo
 an API key. Current bootstrap SQL requests `BYPASSRLS`; check that your database administrator
 can create that role before using this sequence on a managed provider.
 
+After migrations, an administrator can run `npx tsx packages/db/scripts/seed-runtime.ts`
+with `DATABASE_URL` and an explicit, nonempty `HYPERCRAWL_TENANT_ID`. Set
+`HYPERCRAWL_BOOTSTRAP_FIREBASE_UID` to create a synthetic bootstrap user when needed.
+The seed runs in one transaction against `hypercrawl`: it creates missing rows,
+preserves existing tenant and user fields, and rejects a soft-deleted tenant or a
+user whose active tenant differs (including an unassigned user). Concurrent seeds
+cannot move a user between tenants. The script prints fixed diagnostics without
+connection details. Deployment integration remains a separate step.
+
+The exported `seedRuntime(admin, options)` helper accepts an administrator `pg.Pool`
+or an idle connected client. The caller owns that connection's lifecycle. Run
+`npm test -- packages/db/src/__tests__/seed-runtime.test.ts` to check creation,
+repeat runs, rollback, deleted tenants, and concurrent claims in ephemeral Postgres.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
