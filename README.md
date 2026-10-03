@@ -2352,3 +2352,7 @@ execution and safe/unsafe webhook destinations through the package-root API.
 The source-policy module supplies an anonymous HTTP GET helper for the planned prompt-to-data route. It rejects private or mixed DNS answers, pins the connection to a checked address and repeats validation for redirects. One deadline includes DNS, requests and redirect hops; caller cancellation settles pending work before a delayed lookup can start a request. Redirect responses close without downloading their bodies.
 
 This part adds the helper and its tests. REST analysis wiring follows in separate changes. The helper uses Node HTTP; authenticated browser sessions and protected proxy routes keep their existing entrypoints. Local transport tests exercise loopback fixtures and injected DNS without contacting social sites or a production service.
+
+## Browser cancellation
+
+Browser captures accept an `AbortSignal`. HyperCrawl checks cancellation before opening a context, closes a context or backend page when the caller stops waiting, and closes a context that finishes opening after cancellation. Proxy feedback ignores caller cancellation, so a disconnected client does not mark a healthy IPRoyal or other configured exit as failed. `fetchRenderedDocument` also returns the final URL alongside captured HTML while `fetchRenderedHtml` keeps its string API.
