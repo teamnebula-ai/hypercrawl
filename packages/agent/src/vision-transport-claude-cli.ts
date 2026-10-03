@@ -27,6 +27,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComputerUseTransport } from "./vision-loop.js";
 import { createProtocolComputerUseTransport } from "./vision-transport-protocol.js";
+import { createHermesComputerUseTransport } from "./vision-transport-hermes.js";
+import { createLatchedTransport, type TransportFailoverOptions } from "./transport-failover.js";
 
 import { createClaudeCliImageExec, type ClaudeCliExec } from "./claude-cli-image.js";
 export type { ClaudeCliExec } from "./claude-cli-image.js";
@@ -77,4 +79,22 @@ export function createClaudeCliComputerUseTransport(
       }
     },
   });
+}
+
+/** Original shim constructor API, using the shared Hermes HTTP/protocol path. */
+export interface CreateShimComputerUseTransportOptions {
+  url: string;
+  token?: string;
+  model?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export function createShimComputerUseTransport(opts: CreateShimComputerUseTransportOptions): ComputerUseTransport {
+  return createHermesComputerUseTransport({ ...opts, baseUrl: opts.url });
+}
+
+/** Primary failure switches later calls to fallback; first double failure retains the primary error. */
+export function createFailoverComputerUseTransport(cfg: TransportFailoverOptions): ComputerUseTransport {
+  return createLatchedTransport(cfg);
 }

@@ -532,6 +532,19 @@ or failure, and uses the same scoped Read permission and timeout as computer use
 CLI token usage is unavailable, so callers must retain their step limit. Server
 provider selection for this transport is tracked in the next repair of #184.
 
+The original shim APIs, `createShimComputerUseTransport` and
+`createShimSomTransport`, accept a URL, bearer token, model, timeout and injectable
+fetch. They use the Hermes HTTP path for image forwarding and upstream error
+details. Shim SoM accepts the original act/finish envelope and reprompts once;
+`createHermesSomTransport` retains its single-call malformed-reply fallthrough.
+
+`createFailoverComputerUseTransport` and `createFailoverSomTransport` switch
+later calls to fallback after the first primary failure. If both legs fail on
+that first call, they report the primary error. Later calls report fallback
+errors. A failing diagnostic callback does not prevent the fallback attempt.
+The latch belongs to one transport instance; constructing another starts with
+the primary again. These package APIs do not change server provider selection.
+
 ### The vision rungs inherit the DOM tier's provider
 
 `HYPERCRAWL_VISION_PROVIDER=hermes` backs BOTH deep rungs — the Computer-Use

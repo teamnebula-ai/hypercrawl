@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { createClaudeCliImageExec, type ClaudeCliExec } from "./claude-cli-image.js";
 import type { SomVisionTransport } from "./som-rung-real.js";
 import { stripFences } from "./vision-transport-protocol.js";
+import { createHermesVisionGenerate, type HermesVisionGenerate } from "./vision-transport-hermes.js";
+import { createLatchedTransport, type TransportFailoverOptions } from "./transport-failover.js";
 
 export type SomCliExec = ClaudeCliExec;
 export interface CreateClaudeCliSomTransportOptions {
@@ -37,6 +39,39 @@ function parseReply(raw: string): Reply | null {
   return Number.isSafeInteger(mark) && mark > 0 ? { name: "act", input: { mark } } : null;
 }
 
+
+function somInput(params: unknown): { text: string; imageB64: string | null } {
+  const messages = (params as { messages?: { role?: string; content?: unknown }[] } | null)?.messages;
+  const user = Array.isArray(messages) ? messages.find((m) => m.role === "user") : undefined;
+  const blocks = (Array.isArray(user?.content) ? user.content : []) as Block[];
+  const text = blocks.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+  const imageBlocks = Array.isArray(messages)
+    ? messages.flatMap((m) => Array.isArray(m.content) ? m.content as Block[] : []) : [];
+  const imageB64 = imageBlocks.find((b) => b?.type === "image" && typeof b.source?.data === "string")?.source?.data ?? null;
+  return { text, imageB64 };
+}
+
+async function somReply(input: ReturnType<typeof somInput>, generate: HermesVisionGenerate, label: string): Promise<Reply> {
+  const { text, imageB64 } = input;
+  const prompt = text + "\n\n" + (imageB64
+    ? "Read the marked screenshot at ./screenshot.png, then reply with one JSON object."
+    : "No screenshot is available; use the legend and reply with one JSON object.");
+  let reply = parseReply(await generate({ prompt, system: SYSTEM, imageB64 }));
+  if (!reply) reply = parseReply(await generate({
+    prompt: prompt + "\n\nYour previous reply was rejected. Follow the JSON act/finish contract.",
+    system: SYSTEM, imageB64,
+  }));
+  if (!reply) throw new Error(`${label}: unusable reply after retry`);
+  return reply;
+}
+
+function fabricate(reply: Reply, id: string) {
+  return {
+    content: [{ type: "tool_use", id, ...reply }],
+    stop_reason: "tool_use", usage: { input_tokens: 0, output_tokens: 0 },
+  };
+}
+
 /** One format retry; invocation failures propagate without replay. Token usage is unavailable. */
 export function createClaudeCliSomTransport(opts: CreateClaudeCliSomTransportOptions = {}): SomVisionTransport {
   const exec = opts.exec ?? createClaudeCliImageExec(
@@ -44,32 +79,34 @@ export function createClaudeCliSomTransport(opts: CreateClaudeCliSomTransportOpt
   );
   let counter = 0;
   return async (params) => {
-    const messages = (params as { messages?: { role?: string; content?: unknown }[] } | null)?.messages;
-    const user = Array.isArray(messages) ? messages.find((m) => m.role === "user") : undefined;
-    const blocks = (Array.isArray(user?.content) ? user.content : []) as Block[];
-    const text = blocks.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
-    const imageBlocks = Array.isArray(messages)
-      ? messages.flatMap((m) => Array.isArray(m.content) ? m.content as Block[] : []) : [];
-    const imageB64 = imageBlocks.find((b) => b?.type === "image" && typeof b.source?.data === "string")?.source?.data;
-    const dir = imageB64 ? await mkdtemp(join(tmpdir(), "hc-som-")) : null;
+    const input = somInput(params);
+    const dir = input.imageB64 ? await mkdtemp(join(tmpdir(), "hc-som-")) : null;
     const imagePath = dir ? join(dir, "screenshot.png") : null;
     try {
-      if (imagePath && imageB64) await writeFile(imagePath, Buffer.from(imageB64, "base64"));
-      const prompt = text + "\n\n" + (imagePath
-        ? "Read the marked screenshot at ./screenshot.png, then reply with one JSON object."
-        : "No screenshot is available; use the legend and reply with one JSON object.");
-      let reply = parseReply(await exec({ prompt, system: SYSTEM, imagePath }));
-      if (!reply) reply = parseReply(await exec({
-        prompt: prompt + "\n\nYour previous reply was rejected. Follow the JSON act/finish contract.",
-        system: SYSTEM, imagePath,
-      }));
-      if (!reply) throw new Error("claude CLI (SoM): unusable reply after retry");
-      return {
-        content: [{ type: "tool_use", id: `ccs-${++counter}`, ...reply }],
-        stop_reason: "tool_use", usage: { input_tokens: 0, output_tokens: 0 },
-      };
+      if (imagePath && input.imageB64) await writeFile(imagePath, Buffer.from(input.imageB64, "base64"));
+      const reply = await somReply(input, ({ prompt, system }) => exec({ prompt, system, imagePath }), "claude CLI (SoM)");
+      return fabricate(reply, `ccs-${++counter}`);
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true });
     }
   };
+}
+
+export interface CreateShimSomTransportOptions {
+  url: string;
+  token?: string;
+  model?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/** Legacy shim reply envelopes use one format retry; current Hermes SoM keeps its fallthrough policy. */
+export function createShimSomTransport(opts: CreateShimSomTransportOptions): SomVisionTransport {
+  const generate = createHermesVisionGenerate({ ...opts, baseUrl: opts.url });
+  let counter = 0;
+  return async (params) => fabricate(await somReply(somInput(params), generate, "shim SoM"), `shs-${++counter}`);
+}
+
+export function createFailoverSomTransport(cfg: TransportFailoverOptions): SomVisionTransport {
+  return createLatchedTransport(cfg);
 }
