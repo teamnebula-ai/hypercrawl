@@ -281,7 +281,10 @@ own engines:
    browser context (see [Fingerprint rotation](#fingerprint-rotation)). Pinning one profile to
    each pooled account is still open.
 
-Requires Postgres in production, which the current GCP deploy does not provision — see milestone 0.
+Requires a configured Postgres database. The checked-in GCP bootstrap does not provision one;
+operators can supply `DATABASE_URL` through deployment configuration. The
+[Milestone 0 design](docs/superpowers/specs/2026-08-11-hypercrawl-postgres-provisioning-design.md)
+records the original Cloud SQL proposal and the later configuration findings.
 
 ### Implementation plans
 
@@ -1601,42 +1604,67 @@ Verified live against a Cloudflare-protected fortress (g2.com returned full cont
 LinkedIn is intentionally NOT served here — Bright Data gates it. It runs on its own native Voyager
 capture through a logged-in AccountPool account instead (see the platform-providers section).
 
-## Embedding in a host application's database
+## Database-backed capabilities and bootstrap
 
-Every HyperCrawl table lives in a Postgres schema named `hypercrawl`, not in `public`. Point
-`DATABASE_URL` at a database you already run, and HyperCrawl keeps its nine tables to itself.
+Configure `DATABASE_URL` for learned templates, capability memory, saved login sessions,
+the native account pool, API keys, and stateful `track=true` crawl baselines. Saved sessions
+and platform accounts also require `SESSION_ENC_KEY`. Lazy database clients allow imports
+without a database, but a database-backed operation can still fail when it accesses storage.
+The server reports `tracking.error` and `saved: false` when tracking has no snapshot store;
+authenticated REST routes report an unavailable key store when no database is configured.
+
+For a **fresh dedicated HyperCrawl database**, run these commands from the repository root
+with PostgreSQL's `psql` client installed and an administrator connection that can create
+the bootstrap roles:
+
+```bash
+export DATABASE_URL='postgresql://.../hypercrawl_db'
+npm run db:rls-bootstrap --workspace @hypercrawl/db
+npm run db:migrate --workspace @hypercrawl/db
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
+npm run db:rls-bootstrap --workspace @hypercrawl/db
+```
+
+The first bootstrap creates roles and `current_tenant_id()` for migration policies. The
+Drizzle journal currently lists 0000 through 0003; `db:migrate` does not apply 0004. The
+explicit `psql` step moves the dedicated database's tables into `hypercrawl`, then the
+second bootstrap applies grants and credential-column restrictions. The DB scripts
+belong to `@hypercrawl/db`; the root package has no `db:*` scripts. Keep the default
+search path through the historical migrations, which reference `public.tenants`, then seed
+the configured tenant in `hypercrawl.tenants`. Create the matching user row before minting
+an API key. Current bootstrap SQL requests `BYPASSRLS`; check that your database administrator
+can create that role before using this sequence on a managed provider.
+
+### Embedding in a host application's database
+
+HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
+boundary does not make the historical migration sequence safe to run against an occupied
+host database.
 
 EngageMate is the first consumer to do this. It runs HyperCrawl as part of the application rather
 than as a service on the far side of the network, so both share one Neon database.
 
-The schema is load-bearing, not tidiness. HyperCrawl names four of its tables `users`, `sessions`,
-`api_keys` and `tenants`, which any host application is likely to have taken. Migrations 0000
-through 0003 create tables with `CREATE TABLE IF NOT EXISTS`, so a collision raises no error. The
-migration would skip the create, and HyperCrawl would then read and write the host's table. You
-would find out from corrupted data, not from a failed deploy.
+HyperCrawl names four tables `users`, `sessions`, `api_keys` and `tenants`, which a host
+application may already use. Migrations 0000 through 0003 create unqualified tables and
+reference `public.tenants`; 0000 uses `CREATE TABLE IF NOT EXISTS` for the collision-prone
+common names. Applying those migrations to
+an occupied host database can reuse host tables before migration 0004 moves them. Use a
+dedicated database for the bootstrap sequence above. A host integration needs a migration
+path that preserves the host's tables before it applies the historical files.
 
-Two changes protect that boundary:
+The existing schema migration and grants have narrower guarantees:
 
-**Migration 0004 moves tables only in databases HyperCrawl owns.** It checks for
-`public.registry_entries` and `public.capability_memory`, two names no host application shares,
-and moves the nine tables only when it finds both. In a host database the check fails and the
-migration leaves `public` alone. It uses `ALTER TABLE ... SET SCHEMA`, which carries rows, indexes,
-constraints and policies across, so hypercrawl-prod keeps its data.
+**Migration 0004 checks two legacy ownership markers.** It moves the nine tables when it
+finds both `public.registry_entries` and `public.capability_memory`. It uses
+`ALTER TABLE ... SET SCHEMA` to retain rows, indexes, constraints and policies. Earlier
+migrations can create both markers in a host database, so this check does not prove that
+the other public tables belong to HyperCrawl.
 
 **The RLS bootstrap grants against `hypercrawl`.** These grants used to target `public`, which was
 safe while HyperCrawl owned its database. Inside a host database, `GRANT ... ON ALL TABLES IN
 SCHEMA public` would give `hypercrawl_service` and `hypercrawl_app` full read and write on every
 table the host owns, and the `ALTER DEFAULT PRIVILEGES` beside it would extend that to every table
 the host creates later. Keep these statements schema-qualified when you edit them.
-
-Order matters, as before:
-
-```bash
-export DATABASE_URL='postgresql://.../host_db'
-npm run db:migrate        # creates the schema and the tables inside it
-npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
-```
-
 
 ### Mac MCP execution on GCP
 
