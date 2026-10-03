@@ -19,6 +19,7 @@ import type { HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 
 export interface RestFacadeDeps {
   /**
@@ -319,6 +320,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof referenceUrl !== "string" || referenceUrl.length === 0) {
       return fail(400, "body requires a 'referenceUrl' string");
     }
+    if (!isInstagramProfileUrl(referenceUrl)) return fail(400, INSTAGRAM_PROFILE_URL_ERROR);
     const rawTerms = (req.body as { searchTerms?: unknown }).searchTerms;
     // Absent is fine and means "profile only" — the caller's first pass asks
     // for exactly that, before it has any terms to search with.
