@@ -65,6 +65,7 @@ import {
   createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   runHermesVisionLoop as runHermesVisionLoopReal,
+  createBrowserCheckpointJudgeFromEnv,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -129,6 +130,11 @@ function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): 
     }) };
   }
   return {};
+}
+
+function browserCheckpointFromEnv() {
+  const judge = createBrowserCheckpointJudgeFromEnv(process.env);
+  return judge ? { browserCheckpoint: judge } : {};
 }
 
 import type { Page as PuppeteerPage } from "puppeteer";
@@ -649,6 +655,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(headless !== undefined ? { headless } : {}),
         apiKey: visionEnv.ANTHROPIC_API_KEY,
         ...visionTransportFromEnv(visionProvider, visionEnv),
+        ...browserCheckpointFromEnv(),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -1470,6 +1477,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(headless !== undefined ? { headless } : {}),
           apiKey: visionEnv.ANTHROPIC_API_KEY,
           ...visionTransportFromEnv(visionProvider, visionEnv),
+          ...browserCheckpointFromEnv(),
         };
         // Native Hermes uses its own protocol; CLI and shim use the standard
         // loop, which consumes config.transport. Injected runners take precedence.

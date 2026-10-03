@@ -81,6 +81,12 @@ function fakePlaywrightPage(startUrl = "https://fixture.test/"): {
         rec.calls.push(`press:${k}`);
       },
     },
+    title: async () => "Fixture page",
+    evaluate: async () => ({
+      visibleText: "A visible fixture page",
+      headings: ["Fixture"],
+      interactiveLabels: ["Next"],
+    }),
     // Distinct PNG bytes so a tool_result image-block round-trip is assertable.
     screenshot: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 7, 7, 7]),
   };
@@ -171,6 +177,46 @@ describe("vision-loop — parseComputerAction (validation boundary)", () => {
 });
 
 describe("vision-loop — fake model + fake page drives to completion", () => {
+  it("adds only a high-confidence JEV checkpoint as advisory text", async () => {
+    const { page } = fakePlaywrightPage();
+    const { transport, requests } = scriptedTransport([turn({ text: "done" })]);
+    const checkpointCalls: unknown[] = [];
+    const result = await runVisionLoop({
+      goal: "collect the visible records",
+      url: "https://checkpoint.test/",
+      transport,
+      page,
+      maxSteps: 3,
+      maxUsd: 100,
+      browserCheckpoint: {
+        assess: async (state) => {
+          checkpointCalls.push(state);
+          return {
+            recommendation: "extract_now",
+            confidence: 0.92,
+            probabilities: {
+              extract_now: 0.92,
+              continue_scroll: 0.02,
+              open_next: 0.01,
+              expand_content: 0.01,
+              retry_capture: 0.01,
+              stop_blocked: 0.01,
+              needs_review: 0.02,
+            },
+            costUsd: 0.00001,
+          };
+        },
+      },
+    });
+
+    expect(result.stoppedReason).toBe("end_turn");
+    expect(result.jevUsdSpent).toBe(0.00001);
+    expect(checkpointCalls).toHaveLength(1);
+    expect(JSON.stringify(checkpointCalls[0])).not.toMatch(/base64|screenshot/);
+    const first = requests[0] as { messages: Array<{ content: unknown }> };
+    expect(JSON.stringify(first.messages[0]!.content)).toContain("extract_now");
+  });
+
   it("navigates, screenshots, dispatches a recorded action sequence, ends on end_turn", async () => {
     const { page, rec } = fakePlaywrightPage("https://start.test/");
     // Turn 1: the model clicks at (100,200) and types "neo".
