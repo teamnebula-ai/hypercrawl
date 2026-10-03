@@ -164,25 +164,37 @@ sudo systemctl restart hypercrawl.service
 
 ## Update the deployed code
 
+Use a trusted, clean checkout of the reviewed release. Update both the startup
+script metadata and commit pin, then invoke the startup runner:
+
 ```bash
-# on the VM, as the hypercrawl user:
-cd ~/hypercrawl
-git fetch && git reset --hard origin/main   # robust vs a diverged working tree
-npm install                                  # REQUIRED when deps/lockfile changed
-npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
-                                             #   else scraping fails with "Executable doesn't exist"
-sudo systemctl restart hypercrawl.service
-# verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
-curl -sS http://127.0.0.1:9967/healthz       # -> {"ok":true,"status":"alive"}  (the process is up)
-curl -sS -f http://127.0.0.1:9967/health | jq .   # readiness; non-zero exit = a critical subsystem is down
-# then exercise the data path, which readiness reports as "unknown" until real traffic arrives:
+release_commit="$(git rev-parse HEAD)"
+gcloud compute instances add-metadata <vm-name> --zone=<zone> --project=<project> \
+  --metadata HYPERCRAWL_RELEASE_COMMIT="${release_commit}" \
+  --metadata-from-file=startup-script=deploy/gcp/vm-startup.sh
+gcloud compute ssh <vm-name> --zone=<zone> --project=<project> \
+  --command 'sudo google_metadata_script_runner startup'
+```
+
+Startup stops the existing service before changing its checkout, uses `npm ci`,
+installs the matching Chromium binary and starts the updated unit. It rejects a
+dirty source checkout. A failed installation can leave the service stopped; an
+operator must resolve the error before rerunning it. Existing database and proxy
+credential files stay in place. Database provisioning and migrations use their
+separate opt-in procedure.
+
+After startup, verify readiness and an authenticated data path on the VM:
+
+```bash
+curl -sS http://127.0.0.1:9967/healthz
+curl -sS -f http://127.0.0.1:9967/health | jq .
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
 
-Skipping `npm install` leaves the running service on stale dependencies; skipping
-`npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
-so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime.
+The liveness response proves that the process answers. Readiness checks egress
+and configured subsystems; the authenticated search verifies the requested data
+path.
 
 ## Enable browser evaluation on the existing VM
 
@@ -223,3 +235,19 @@ environment files and other drop-ins. The generated unit reads optional
 script nor the launcher writes credentials or selects a new database provider.
 Run workers remain disabled until an operator configures both database URLs and
 sets `HYPERCRAWL_RUNS_ENABLED=1` after setup and tenant seeding.
+
+## Privileged installation source
+
+Before changing the service checkout, startup fetches one commit into a fresh
+root-owned directory in `/run` and extracts it with `git archive`. Root installs
+lockfile dependencies there with lifecycle hooks disabled. Playwright OS library
+installation and copied systemd/watchdog files use this archive, so the service
+account cannot substitute them through its writable checkout. Startup installs
+the browser binary and runtime packages as the service user at that same commit.
+
+To pin a reviewed release, supply a full `HYPERCRAWL_RELEASE_COMMIT` through the
+root startup environment or GCE instance metadata. An unset pin resolves remote
+HEAD once. Both root and the service user need read-only Git access through SSH
+or a credential helper. Do not embed credentials in `REPO_URL`; startup rejects
+those URLs. The temporary archive is removed on exit. Startup does not run the
+separately reviewed opt-in database helpers or write credential environment files.
