@@ -1200,7 +1200,8 @@ in this order: a pinned account exit, `HYPERCRAWL_NATIVE_PROXY`,
 `HYPERCRAWL_PROXY_TEMPLATE` pool. Anonymous JSON, multi-page JSON and HTML capture
 all accept pool-only configuration and select an exit for each capture. Account
 capture and verification use the same resolver. A cooling pool prevents browser
-opening; it does not select an unconfigured exit.
+opening. If the supplied configuration loses its proxy after builder creation,
+the capture rejects before opening a browser.
 
 Run `npm test -- packages/mcp-server/src/native-proxy-pools.test.ts` to check
 pool and template routing, precedence, pinned accounts and teardown with mocked

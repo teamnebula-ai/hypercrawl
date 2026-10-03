@@ -49,6 +49,13 @@ describe("shared pools at native capture boundaries", () => {
       await capture(url, "api"); await capture(url, "api");
       expect(io.open.mock.calls.map(([opts]) => opts.proxy)).toEqual(env.HYPERCRAWL_PROXIES.split(","));
     });
+    it.each(["HYPERCRAWL_NATIVE_PROXY", "HYPERCRAWL_PROXIES", "HYPERCRAWL_PROXY_TEMPLATE"])(`rejects removed %s at anonymous seam ${index}`, async (setting) => {
+      const env: Record<string, string | undefined> = { [setting]: setting.endsWith("TEMPLATE") ? "http://removed-{session}.test:80" : "http://removed.test:80" };
+      const capture = build(env)!;
+      delete env[setting];
+      await expect(capture(url, "api")).rejects.toThrow(/proxy.*configured/);
+      expect(io.open).not.toHaveBeenCalled();
+    });
     it(`preserves native and single precedence at anonymous seam ${index}`, async () => {
       await build({ ...list, HYPERCRAWL_NATIVE_PROXY: "http://native.test:80", HYPERCRAWL_PROXY: "http://single.test:80" })!(url, "api");
       await build({ ...list, HYPERCRAWL_PROXY: "http://single.test:80" })!(url, "api");

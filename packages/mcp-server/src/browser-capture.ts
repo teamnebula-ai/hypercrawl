@@ -42,6 +42,12 @@ export function resolveNativeProxy(env: Env, explicit?: string): string | undefi
   return base ? withSession(base) : undefined;
 }
 
+function requireNativeProxy(env: Env): string {
+  const proxy = resolveNativeProxy(env);
+  if (!proxy) throw new Error("Native capture proxy is no longer configured");
+  return proxy;
+}
+
 /** Check configuration without consuming the pool cursor or its health state. */
 function hasNativeProxy(env: Env): boolean {
   return Boolean(env.HYPERCRAWL_NATIVE_PROXY?.trim() || env.HYPERCRAWL_PROXY?.trim() || envProxyPoolUrls(env).length);
@@ -52,7 +58,7 @@ export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) =>
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring) => {
-    const proxy = resolveNativeProxy(env);
+    const proxy = requireNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureJsonAfterNavigate(
@@ -91,7 +97,7 @@ export type BrowserCaptureAll = (
 export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
-    const proxy = resolveNativeProxy(env);
+    const proxy = requireNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureAllJsonAfterNavigate(
@@ -128,7 +134,7 @@ export type BrowserRenderHtml = (navigateUrl: string) => Promise<string | null>;
 export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl) => {
-    const proxy = resolveNativeProxy(env);
+    const proxy = requireNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       const p = page as unknown as {
