@@ -681,8 +681,8 @@ When `hypercrawl serve` has a saved authenticated session for the URL's domain,
 `hypercrawl_browser_open` loads that session's cookies and storage into its new
 browser context before the first navigation. The lookup uses the request tenant and
 the same DB-first, Secret Manager fallback as rendered fetches. Pass the destination
-URL to `browser_open` to seed it; opening a blank browser does not select a saved
-session. Browser session IDs are scoped to their tenant, including list and close.
+URL to `browser_open` to seed it; opening a blank browser without `authDomain` or inline `storageState` does not
+select a saved session. Browser session IDs are scoped to their tenant, including list and close.
 During a login or challenge redirect, the browser waits briefly for the new
 document before reading page content, so that redirect does not fail the open.
 Saved cookies can establish a login, but a site may still block the new browser or
@@ -755,6 +755,20 @@ parens, and requiring one sent that spelling down the expression path — return
 function object and handing the caller `{ok:true, text:"null"}`, the same silent false
 success the wrapping exists to prevent. It does not widen the match: `asyncResults` and
 `asyncthing.value` have no arrow and are still passed through untouched.
+
+`hypercrawl_browser_open` accepts `authDomain` for a stored host session and
+`storageState` for inline Playwright cookies/origins. Inline state takes precedence
+and needs no database. Without either input, URL-based session seeding still works.
+An explicit host lookup that is unwired, missing or unavailable refuses to open
+an anonymous context. The CLI resolves stored sessions under the authenticated
+request tenant, and each browser remains owned by that tenant. Failed initial
+navigation closes the newly opened context.
+
+The response's `auth` field reports the selected source (`none`, `inline` or
+`session:<host>`); it does not confirm that the site accepted the login. Run
+`npm test -- packages/mcp-server/src/browser-auth-inputs.test.ts packages/cli/src/auth-load.test.ts`
+for MCP transport, precedence, refusal, tenancy and cleanup controls without a
+real browser or stored credentials.
 
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
