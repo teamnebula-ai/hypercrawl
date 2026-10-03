@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
-import { loadConfig } from "@hypercrawl/shared";
+import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import {
@@ -66,6 +66,7 @@ export async function doctor(env: Env = process.env): Promise<string> {
       `Engine ${engine}: ${s.installed ? "installed" : "NOT installed"}${s.path ? ` (${s.path})` : ""}`,
     );
   }
+  lines.push(...formatCapabilities(resolveCapabilities(env)));
   return lines.join("\n");
 }
 

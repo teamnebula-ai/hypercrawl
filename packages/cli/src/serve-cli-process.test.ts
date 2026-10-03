@@ -60,6 +60,17 @@ describe("actual CLI serving lifetime", () => {
     try { await reply; f.child.kill("SIGTERM"); expect(await f.exited).toEqual({ code: 0, signal: null }); }
     finally { upload.destroy(); }
   }, 12000);
+  it("keeps credential-free capability diagnostics on stderr during stdio initialization", async () => {
+    const f = launch([], { HYPERCRAWL_WS_PORT: String(await freePort()), HYPERCRAWL_PROXIES: "http://fixture:synthetic-password@proxy.invalid:8080" });
+    f.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "capability-test", version: "1" } } }) + "\n");
+    await f.until('"serverInfo"');
+    expect(f.stderr()).toContain("hypercrawl: capabilities armed: native-capture (via HYPERCRAWL_PROXIES), rotation-pool (1 exit)");
+    expect(f.stderr()).not.toContain("synthetic-password");
+    expect(f.stderr()).not.toContain("proxy.invalid");
+    expect(f.stdout()).not.toContain("hypercrawl: capabilities");
+    expect(f.stdout().trim().split("\n").map(line => JSON.parse(line)).some(message => message.id === 1)).toBe(true);
+    f.child.stdin.end(); expect(await f.exited).toEqual({ code: 0, signal: null });
+  }, 12000);
   it("drains on stdio EOF after protocol initialization", async () => {
     const f = launch([], { HYPERCRAWL_WS_PORT: String(await freePort()) });
     f.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "lifetime-test", version: "1" } } }) + "\n");
