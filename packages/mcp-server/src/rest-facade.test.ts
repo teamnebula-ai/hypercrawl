@@ -29,6 +29,17 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
 const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
 
 describe("handleRest", () => {
+  it("forwards the request abort signal into expensive work", async () => {
+    const controller = new AbortController();
+    let received: AbortSignal | undefined;
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com" }, signal: controller.signal },
+      deps({ crawl: async (_url, opts) => { received = opts.signal; return { ok: true }; } }),
+    );
+    expect(res.status).toBe(200);
+    expect(received).toBe(controller.signal);
+  });
+
   it("serves health without auth", async () => {
     const res = await handleRest(
       { method: "GET", path: "/v1/health", headers: {}, body: undefined },

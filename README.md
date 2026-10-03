@@ -2356,3 +2356,7 @@ This part adds the helper and its tests. REST analysis wiring follows in separat
 ## Browser cancellation
 
 Browser captures accept an `AbortSignal`. HyperCrawl checks cancellation before opening a context, closes a context or backend page when the caller stops waiting, and closes a context that finishes opening after cancellation. Proxy feedback ignores caller cancellation, so a disconnected client does not mark a healthy IPRoyal or other configured exit as failed. `fetchRenderedDocument` also returns the final URL alongside captured HTML while `fetchRenderedHtml` keeps its string API.
+
+## REST cancellation and capacity
+
+The REST adapter creates a request-scoped abort signal and passes it to crawl, search, and acquire work. Request and response disconnects stop queued or in-flight work, while oversized bodies abort before dispatch. The reusable `AsyncSemaphore` removes cancelled waiters, bounds queue depth and wait time, and checks cancellation again after a permit grant so a released permit cannot start cancelled work.
