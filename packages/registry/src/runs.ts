@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { getDb, runs, type Db, type RunRow } from "@hypercrawl/db";
+import { getDb, runs, tenants, type Db, type RunRow } from "@hypercrawl/db";
 import { activeRunWhere, lockLiveTenant, runClock, validateLease, withActiveRun } from "./run-claim.js";
 import { failRun } from "./run-publication.js";
 import { completeRun, completeRunWithResults } from "./run-results.js";
 
 export interface EnqueueInput { [key: string]: unknown }
 export interface ListRunsOptions { status?: string; limit?: number }
+
+function liveTenant(tenantId: string) {
+  return sql`EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${tenantId} AND ${tenants.deletedAt} IS NULL)`;
+}
 
 /** Inject a tenant transaction for requests; omit it for process-owned workers. */
 export class RunStore {
@@ -79,12 +83,13 @@ export class RunStore {
 
   async get(tenantId: string, runId: string): Promise<RunRow | null> {
     const [row] = await this.db.select().from(runs)
-      .where(and(eq(runs.tenantId, tenantId), eq(runs.id, runId))).limit(1);
+      .where(and(eq(runs.tenantId, tenantId), eq(runs.id, runId), liveTenant(tenantId))).limit(1);
     return row ?? null;
   }
 
   async list(tenantId: string, opts: ListRunsOptions = {}): Promise<RunRow[]> {
     const where = opts.status ? and(eq(runs.tenantId, tenantId), eq(runs.status, opts.status)) : eq(runs.tenantId, tenantId);
-    return this.db.select().from(runs).where(where).orderBy(sql`${runs.createdAt} DESC`, runs.id).limit(opts.limit ?? 50);
+    return this.db.select().from(runs).where(and(where, liveTenant(tenantId)))
+      .orderBy(sql`${runs.createdAt} DESC`, runs.id).limit(opts.limit ?? 50);
   }
 }
