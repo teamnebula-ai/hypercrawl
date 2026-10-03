@@ -1,17 +1,12 @@
 # HyperCrawl
 
-Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
-(DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
-auth cookies on-demand from a real logged-in browser. Internal NEB tool — today it delegates
-LinkedIn to Apify actors and otherwise runs on its own engine.
+Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
-Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
+The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn specialist and native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
 
-The GCE deployment probes guest networking every minute. Two failed NIC/metadata
-checks restart `systemd-networkd`, with a ten-minute cooldown. The crawler's
-memory ceiling is 2300 MiB on the 3.9 GiB VM, leaving room for the operating
-system after a September 26 global OOM. Team Nebula's external product monitor
-reports a remaining public outage in Slack `#tmn-ops`.
+The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3ab3d9c627de13a78398e821445493ca401356`, covering setup, package boundaries, acquisition, APIs, persistence and operations. Maintainers should refresh the relevant pages and snapshot SHA when those contracts change. The guide records source behavior; verify the running revision and requested data path before claiming deployment or delivery success.
+
+The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
 ## The health probe can fail, and how to verify a deploy
 
