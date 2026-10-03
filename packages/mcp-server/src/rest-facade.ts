@@ -52,9 +52,9 @@ export interface RestFacadeDeps {
     /** Rows deleted (0 = not found). */
     remove: (domain: string) => Promise<number>;
   };
-  crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string }) => Promise<unknown>;
-  acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
+  crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
+  search: (query: string, opts: { provider?: string; signal?: AbortSignal }) => Promise<unknown>;
+  acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -89,6 +89,8 @@ export interface RestRequest {
   body: unknown;
   /** Peer address (req.socket.remoteAddress); gates the authDisabled bypass. */
   remoteAddress?: string;
+  /** Aborts queued and in-flight work when the HTTP client disconnects. */
+  signal?: AbortSignal;
 }
 
 export interface RestResponse {
@@ -210,6 +212,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   // Run the matched operation under the resolved tenant.
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
     tenantId ? runWithTenant(tenantId, fn) : fn();
+  const signal = req.signal;
 
   if (method === "GET" && path === "/v1/accounts") {
     // Authed and scoped, deliberately: this enumerates which accounts a tenant
@@ -298,21 +301,21 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
     const format = (req.body as { format?: "markdown" | "html" }).format;
-    return ok(await run(() => deps.crawl(url, format ? { format } : {})));
+    return ok(await run(() => deps.crawl(url, { ...(format ? { format } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/acquire") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
     const intent = (req.body as { intent?: "markdown" | "data" }).intent;
-    return ok(await run(() => deps.acquire(url, intent ? { intent } : {})));
+    return ok(await run(() => deps.acquire(url, { ...(intent ? { intent } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/search") {
     const query = (req.body as { query?: unknown })?.query;
     if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
     const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+    return ok(await run(() => deps.search(query, { ...(provider ? { provider } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {
@@ -353,16 +356,25 @@ export function createRestFacade(
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1)
     throw new RangeError("REST body limit must be a positive safe integer");
   return (req, res) => new Promise<void>((resolve) => {
+    const requestAbort = new AbortController();
+    const abortRequest = (reason: Error): void => {
+      if (!requestAbort.signal.aborted) requestAbort.abort(reason);
+    };
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false; // guards against acting twice after a 413 / stream error
 
     // A stream error (aborted/reset connection) must not leak the socket.
     req.on("error", () => {
+      abortRequest(new Error("client request failed"));
       if (!done) { done = true; resolve(); }
     });
     req.on("aborted", () => {
+      abortRequest(new Error("client disconnected"));
       if (!done) { done = true; resolve(); }
+    });
+    res.once?.("close", () => {
+      if (!res.writableEnded) abortRequest(new Error("client disconnected"));
     });
 
     req.on("data", (c: Buffer) => {
@@ -372,6 +384,7 @@ export function createRestFacade(
         // Reject BEFORE auth — an unauthenticated caller cannot stream unbounded
         // data into the heap. Stop reading and close the connection.
         done = true;
+        abortRequest(new Error("request body too large"));
         writeJson(res, fail(413, "request body too large"));
         req.destroy();
         resolve();
@@ -403,6 +416,7 @@ export function createRestFacade(
               headers: req.headers as Record<string, string | undefined>,
               body,
               ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+              signal: requestAbort.signal,
             },
             deps,
           );
