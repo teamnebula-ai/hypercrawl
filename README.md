@@ -1618,6 +1618,13 @@ The standalone schedule controllers add `hypercrawl_schedule_create` and
 timezone/input/enabled values, and return the public schedule fields. Scope and
 error handling use the same per-call boundary as the run-data controllers.
 They also remain inactive until process registration.
+The webhook controllers add `hypercrawl_webhook_create` and
+`hypercrawl_webhook_list`. Signing keys require at least 32 UTF-8 bytes, and
+subscription URLs require HTTPS. Both responses select public fields explicitly,
+so extra signing-secret fields returned by a store stay private. `registerRunTools`
+combines all seven standalone controllers with one per-call tenant boundary.
+Registration in the application process follows in the integration slice.
+
 
 Run `npm test -- packages/mcp-server/src/run-data-tools.test.ts` for actual MCP
 transport checks of validation, tenant changes, response fields, and error handling.
