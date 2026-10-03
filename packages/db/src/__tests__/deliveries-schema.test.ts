@@ -41,6 +41,10 @@ describe.skipIf(!RUN)("delivery schema tenancy", () => {
       expect((await c.query("SELECT id FROM hypercrawl.webhook_deliveries WHERE run_id=$1", [runA])).rows).toEqual([]);
     } finally { await c.query("ROLLBACK"); }
   });
+  it("defaults retry state and records an own-tenant response", async () => {
+    expect(await asTenant(env!, "A", "SELECT status,attempt,response_status,created_at=next_attempt_at AS dated FROM hypercrawl.webhook_deliveries")).toEqual([{ status: "pending", attempt: 0, response_status: null, dated: true }]);
+    expect(await asTenant(env!, "A", "UPDATE hypercrawl.webhook_deliveries SET status='delivered',attempt=1,response_status=204 RETURNING status,attempt,response_status")).toEqual([{ status: "delivered", attempt: 1, response_status: 204 }]);
+  });
   it("forces owner isolation", async () => {
     expect(await readAsOwner(env!, "webhook_deliveries")).toEqual([]);
   });

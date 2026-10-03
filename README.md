@@ -1698,6 +1698,10 @@ Migration `0011_delivery_run_link.sql` adds an optional run association with a
 composite tenant/run foreign key. Deliveries may omit the run; a linked run must
 belong to the subscription's tenant, and deleting it removes its deliveries.
 
+Migration `0012_delivery_retry_state.sql` adds delivery status, attempt count,
+next retry time, response status, and creation time. New rows start pending with
+zero attempts. Claim leases and queue indexes precede worker integration.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
