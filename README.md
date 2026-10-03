@@ -2232,3 +2232,14 @@ npm test -- packages/db/src/__tests__/webhooks-schema.test.ts packages/registry/
 
 These tests cover credential grants, restricted-login subscription operations,
 worker admission and the reported policy count.
+
+The direct RLS bootstrap validates existing `hypercrawl_app` and
+`hypercrawl_service` roles before granting table access. It rejects unexpected
+login, administrative or replication privileges, app-role inheritance or RLS
+bypass, missing service-role bypass, and upstream role memberships. A role with
+unexpected attributes causes the command to fail; an operator must inspect and
+repair that role before rerunning. The bootstrap preserves role attributes and
+memberships, including restricted runtime logins granted the two shared roles.
+
+Run `npm test -- packages/db/src/__tests__/bootstrap-roles.test.ts` with a container
+runtime to check unsafe-role rejection and valid bootstrap reruns in PostgreSQL.

@@ -62,6 +62,24 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Existing canonical roles must enforce the same boundary as fresh roles.
+-- Reject drift before grants; do not change the operator's role attributes or
+-- memberships. The dedicated provisioning helpers apply the same checks.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT FROM pg_roles
+    WHERE rolname IN ('hypercrawl_service', 'hypercrawl_app') AND
+      (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+        OR rolbypassrls <> (rolname = 'hypercrawl_service')
+        OR (rolname = 'hypercrawl_app' AND rolinherit))
+  ) OR EXISTS (
+    SELECT FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member
+    WHERE u.rolname IN ('hypercrawl_service', 'hypercrawl_app')
+  ) THEN
+    RAISE EXCEPTION 'Canonical database roles have unexpected privileges';
+  END IF;
+END $$;
+
 
 -- =============================================================================
 -- 2.  GRANTS
