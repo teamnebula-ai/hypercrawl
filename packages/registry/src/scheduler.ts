@@ -11,6 +11,7 @@ export class Scheduler {
   private readonly onError: NonNullable<SchedulerOptions["onError"]>;
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticking = false;
+  private activeTick: Promise<unknown> | undefined;
 
   constructor(options: SchedulerOptions) {
     this.scheduleStore = options.scheduleStore;
@@ -26,7 +27,7 @@ export class Scheduler {
     this.timer = setInterval(() => {
       if (this.ticking) return;
       this.ticking = true;
-      void this.tick().catch(async (error) => {
+      this.activeTick = this.tick().catch(async (error) => {
         try { await this.onError(error); }
         catch {
           console.error("HyperCrawl scheduler error reporter failed");
@@ -40,4 +41,6 @@ export class Scheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
   }
+  /** Drain active firing and its error observer before resource cleanup. */
+  async stopAndWait(): Promise<void> { this.stop(); await this.activeTick; }
 }

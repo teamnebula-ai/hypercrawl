@@ -1806,7 +1806,10 @@ database leases require an explicit heartbeat within that timer limit.
 Throwing or rejected diagnostic callbacks leave persistence running. Default logs
 identify the phase and run ID without including SQL parameters or crawl input.
 Publication errors use a fixed tenant-visible message. `stop()` finishes the
-current background job and leaves the next queued job unclaimed.
+current background job and leaves the next queued job unclaimed. Process owners
+await `RunExecutor.stopAndWait()` before closing resources so claim renewal and
+publication finish first. Default logs keep the captured claim ID even if an
+observer changes the diagnostic row.
 Run `npm test -- packages/registry/src/executor.test.ts` to check dispatch, billing,
 lease renewal, database-error recovery, and stopping against restricted PostgreSQL.
 
@@ -1835,6 +1838,12 @@ the scheduled time available for retry. The scheduler prevents overlapping ticks
 and reports failures through an explicit observer; default logs use fixed text.
 Run `schedules-fire.test.ts` and `scheduler.test.ts` with the preceding integration
 suites to verify these dependencies. Process startup remains a later slice.
+
+The handler dependency tree includes the reviewed executor and scheduler drain
+APIs. `Scheduler.stopAndWait()` stops future ticks and awaits the active interval
+tick, including asynchronous error reporting. Repeated and idle calls are safe.
+Direct manual ticks remain caller-owned. The shutdown suites hold handler work,
+PostgreSQL publication locks and pool waits to check completion before teardown.
 
 ### Embedding in a host application's database
 
