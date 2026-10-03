@@ -2364,3 +2364,7 @@ The REST adapter creates a request-scoped abort signal and passes it to crawl, s
 ## Reused browser profiles
 
 CDP-attached profiles keep one browser context alive across captures. Stealth and the eval shim now register their init scripts once per context, so later captures and tabs do not hit duplicate property-definition errors. `auth push` reports the typed `secret_unavailable` condition when neither the encrypted store nor the legacy file has a session, preserving the documented recovery command.
+
+## WebSocket bridge binding
+
+The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_WS_HOST` and reports the address it actually bound. The CLI passes the configured host to the bridge instead of relying on a hardcoded address, so operators can keep the extension listener on loopback or place it behind an intentional network boundary.
