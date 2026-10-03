@@ -1194,6 +1194,12 @@ GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
+Local Chromium cookie import accepts SQLite BLOBs returned as `Uint8Array` and
+normalizes the selected byte range before plaintext decoding or decryption. It
+preserves the cookie value and Chromium domain-hash handling. Run
+`npm test -- packages/cli/src/browser-cookies.test.ts` for synthetic encrypted,
+plaintext, empty and byte-view controls, including an in-memory SQLite query.
+
 Native capture resolves proxy configuration from the supplied server environment
 in this order: a pinned account exit, `HYPERCRAWL_NATIVE_PROXY`,
 `HYPERCRAWL_PROXY`, then the shared `HYPERCRAWL_PROXIES` list or
