@@ -33,7 +33,7 @@ import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers
 const VERSION = "0.2.0";
 
 async function main(): Promise<void> {
-const { values, positionals } = parseCliArgs(process.argv.slice(2));
+  const { values, positionals } = parseCliArgs(process.argv.slice(2));
   const [cmd, arg, arg2] = positionals;
 
   // --help/-h and a bare `help` both print usage and exit 0. A request for help
@@ -770,7 +770,7 @@ const { values, positionals } = parseCliArgs(process.argv.slice(2));
       }
     }
     default:
-console.log(usageText());
+      console.log(usageText());
   }
 }
 
