@@ -349,6 +349,32 @@ export function isProxyTunnelFailure(err: unknown): boolean {
   return TUNNEL_FAILURE_MARKERS.some((m) => msg.includes(m));
 }
 
+/**
+ * What a refused tunnel means for the rest of an acquire ladder on `url`:
+ *
+ *  - `bypass_listed` — the host is on the bypass list, so the vendor is known to refuse it
+ *    on every exit. A rung that still tunnelled it ignored the list; no rotation can help.
+ *  - `single_exit`   — at most one exit is configured (a single `HYPERCRAWL_PROXY`, a pool
+ *    of one, or none from the env, meaning an explicit per-call proxy). Every later rung
+ *    draws the same exit and hits the same refusal.
+ *  - `rotatable`     — a pool of two or more exits. Each rung resolves its own proxy and
+ *    round-robins the pool, so one dead or blacklisted exit is exactly the failure the
+ *    next rung's draw (and the circuit breaker) can route around.
+ *
+ * Only the first two are worth stopping the ladder for.
+ */
+export type TunnelFailureScope = "bypass_listed" | "single_exit" | "rotatable";
+
+export function classifyTunnelFailure(
+  url: string,
+  env: NodeJS.ProcessEnv = process.env,
+): TunnelFailureScope {
+  if (shouldBypassProxy(url, env)) return "bypass_listed";
+  // A single HYPERCRAWL_PROXY wins over any pool in nextEnvProxy, so no rotation happens.
+  if (env.HYPERCRAWL_PROXY?.trim()) return "single_exit";
+  return envProxyPoolUrls(env).length > 1 ? "rotatable" : "single_exit";
+}
+
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */
 export function resolveProxyUrl(
   explicit: string | undefined,

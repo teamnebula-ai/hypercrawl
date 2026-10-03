@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  classifyTunnelFailure,
   DEFAULT_PROXY_BYPASS,
   hostMatchesBypass,
   parseProxyUrl,
@@ -71,5 +72,52 @@ describe("proxy bypass", () => {
       parseProxyUrl("http://u:p@gw.proxy.io:8080", undefined, { HYPERCRAWL_PROXY_BYPASS: "" })
         ?.bypass,
     ).toBeUndefined();
+  });
+});
+
+/**
+ * A refused tunnel only ends the acquire ladder when no later rung can draw a different
+ * exit. Getting this wrong in the strict direction turns one dead exit in a healthy pool
+ * into a failed acquisition; in the loose direction it burns the slot budget on a host the
+ * vendor refuses everywhere.
+ */
+describe("classifyTunnelFailure", () => {
+  const pool = { HYPERCRAWL_PROXIES: "http://a.proxy:1,http://b.proxy:2,http://c.proxy:3" };
+
+  it("treats a bypass-listed host as terminal even with a pool configured", () => {
+    expect(classifyTunnelFailure("https://www.sbir.gov/awards", pool)).toBe("bypass_listed");
+    expect(
+      classifyTunnelFailure("https://intranet.example.internal/", {
+        ...pool,
+        HYPERCRAWL_PROXY_BYPASS: ".example.internal",
+      }),
+    ).toBe("bypass_listed");
+  });
+
+  it("lets a multi-exit pool rotate past an ordinary host", () => {
+    expect(classifyTunnelFailure("https://www.dice.com/jobs", pool)).toBe("rotatable");
+    expect(
+      classifyTunnelFailure("https://www.dice.com/jobs", {
+        HYPERCRAWL_PROXY_TEMPLATE: "http://user-{session}:p@gw.proxy.io:8080",
+        HYPERCRAWL_PROXY_POOL_SIZE: "4",
+      }),
+    ).toBe("rotatable");
+  });
+
+  it("treats one exit, or none from the env, as terminal", () => {
+    expect(classifyTunnelFailure("https://www.dice.com/jobs", {})).toBe("single_exit");
+    expect(
+      classifyTunnelFailure("https://www.dice.com/jobs", { HYPERCRAWL_PROXIES: "http://a.proxy:1" }),
+    ).toBe("single_exit");
+    // A single HYPERCRAWL_PROXY wins over the pool in nextEnvProxy, so nothing rotates.
+    expect(
+      classifyTunnelFailure("https://www.dice.com/jobs", { ...pool, HYPERCRAWL_PROXY: "http://x.proxy:9" }),
+    ).toBe("single_exit");
+  });
+
+  it("stops treating .gov as terminal once bypassing is disabled", () => {
+    expect(
+      classifyTunnelFailure("https://www.sbir.gov/awards", { ...pool, HYPERCRAWL_PROXY_BYPASS: "" }),
+    ).toBe("rotatable");
   });
 });
