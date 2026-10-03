@@ -788,6 +788,7 @@ async function openBrowserSession(
  * warning at eleven — an unbounded accumulation on a process-global emitter.
  */
 const shutdownStores = new Set<BrowserSessionStore>();
+const sweepTimers = new WeakMap<BrowserSessionStore, ReturnType<typeof setInterval>>();
 let shutdownHookInstalled = false;
 
 function registerForShutdown(store: BrowserSessionStore): void {
@@ -795,7 +796,9 @@ function registerForShutdown(store: BrowserSessionStore): void {
   if (shutdownHookInstalled) return;
   shutdownHookInstalled = true;
   process.once("beforeExit", () => {
-    for (const s of shutdownStores) void s.closeAll();
+    for (const s of shutdownStores) void disposeBrowserSessionStore(s).catch(() => {
+      console.error("HyperCrawl browser shutdown failed");
+    });
   });
 }
 
@@ -812,11 +815,21 @@ export function createBrowserSessionStore(
     maxSessions: Number(env.HYPERCRAWL_MAX_SESSIONS ?? 4),
   });
   const sweepTimer = setInterval(() => {
-    void store.sweep();
+    void store.sweep().catch(() => console.error("HyperCrawl browser sweep failed"));
   }, 60_000);
   sweepTimer.unref();
+  sweepTimers.set(store, sweepTimer);
   registerForShutdown(store);
   return store;
+}
+
+/** Fence opens, clear the process sweep timer, and drain owned pages. */
+export async function disposeBrowserSessionStore(store: BrowserSessionStore): Promise<void> {
+  const timer = sweepTimers.get(store);
+  if (timer) clearInterval(timer);
+  sweepTimers.delete(store);
+  await store.dispose();
+  shutdownStores.delete(store);
 }
 
 /**
