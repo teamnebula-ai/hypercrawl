@@ -12,7 +12,7 @@ vi.mock("node:dns/promises", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:dns/promises")>(), lookup: vi.fn(),
 }));
 
-const settings = { event: "run.succeeded" as const, url: "https://1.1.1.1/hook", secret: "fixture-signing-secret" };
+const settings = { event: "run.succeeded" as const, url: "https://1.1.1.1/hook", secret: "test-secret" };
 const dnsLookup = vi.mocked(lookup as (hostname: string, options: { all: true }) => Promise<LookupAddress[]>);
 describe.skipIf(!hasContainerRuntime())("WebhookStore restricted subscriptions", () => {
   let env: RuntimeTestEnv, store: WebhookStore;
@@ -44,6 +44,15 @@ describe.skipIf(!hasContainerRuntime())("WebhookStore restricted subscriptions",
     expect(row).not.toHaveProperty("secret");
     expect(await store.list("A")).toEqual([row]);
     expect((await store.list("A"))[0]).not.toHaveProperty("secret");
+    expect((await store.forEvent("A", settings.event))[0]?.secret).toBe(settings.secret);
+  });
+
+  it("creates and lists public fields through the app role while workers retain signing access", async () => {
+    const row = await withTenantContext("A", (tx) => new WebhookStore(tx).create("A", settings));
+    expect(row).not.toHaveProperty("secret");
+    expect(await withTenantContext("A", (tx) => new WebhookStore(tx).list("A"))).toEqual([row]);
+    await expect(withTenantContext("A", (tx) => tx.execute(sql`SELECT secret FROM hypercrawl.webhooks`)))
+      .rejects.toMatchObject({ cause: { code: "42501" } });
     expect((await store.forEvent("A", settings.event))[0]?.secret).toBe(settings.secret);
   });
 
@@ -114,7 +123,7 @@ describe.skipIf(!hasContainerRuntime())("WebhookStore restricted subscriptions",
     const input = { ...settings, event: "run.succeeded" as "run.succeeded" | "run.failed", url: "https://public.example.test/hook", enabled: true };
     const pending = store.create("A", input);
     expect(release).toBeTypeOf("function");
-    input.event = "run.failed"; input.secret = "changed-fixture-secret"; input.enabled = false;
+    input.event = "run.failed"; input.secret = "mutated"; input.enabled = false;
     release([{ address: "93.184.216.34", family: 4 }]);
     const row = await pending;
     expect(row).toMatchObject({ event: settings.event, enabled: true });
@@ -124,7 +133,8 @@ describe.skipIf(!hasContainerRuntime())("WebhookStore restricted subscriptions",
   it("enforces app RLS for reads and both create paths while accepting its own tenant", async () => {
     const row = await store.create("B", settings);
     expect(await withTenantContext("A", (tx) => new WebhookStore(tx).list("B"))).toEqual([]);
-    expect(await withTenantContext("A", (tx) => new WebhookStore(tx).forEvent("B", settings.event))).toEqual([]);
+    await expect(withTenantContext("A", (tx) => new WebhookStore(tx).forEvent("B", settings.event)))
+      .rejects.toMatchObject({ cause: { code: "42501" } });
     await expect(withTenantContext("A", (tx) => new WebhookStore(tx).create("B", settings))).rejects.toThrow(/unavailable/);
     await expect(withTenantContext("A", (tx) => new WebhookStore(tx).createValidated("B", { ...settings,
       url: settings.url as ValidatedWebhookUrl }))).rejects.toThrow(/unavailable/);

@@ -2214,3 +2214,21 @@ with `python3 -m unittest discover -s deploy/tests -p test_root_release.py`.
 The MCP server declares `@hypercrawl/db` as a direct workspace dependency. Its
 run-tool wiring imports the database tenant transaction boundary; clean installs
 can now resolve that boundary through the package manifest and matching lockfile.
+
+Webhook signing keys use the same database column restrictions as other stored
+credentials. After migrations, rerun the RLS bootstrap to deny app-role reads of
+`webhooks.secret`, including older explicit column grants. Tenant-scoped create
+and list operations return public subscription fields; delivery workers read the
+signing key through `hypercrawl_service`. The bootstrap command also documents
+restricted runtime-login membership while keeping both shared roles `NOLOGIN`.
+
+The bootstrap summary counts `hc_%` policies in the migrated `hypercrawl` schema.
+With a container runtime available, run the regressions against disposable
+PostgreSQL:
+
+```sh
+npm test -- packages/db/src/__tests__/webhooks-schema.test.ts packages/registry/src/webhooks.test.ts packages/registry/src/webhook-claims.test.ts
+```
+
+These tests cover credential grants, restricted-login subscription operations,
+worker admission and the reported policy count.

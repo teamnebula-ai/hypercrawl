@@ -10,7 +10,7 @@
 --   1. Roles     hypercrawl_service (BYPASSRLS) + hypercrawl_app (RLS-bound)
 --   2. Grants    privileges on existing + future tables / sequences
 --   3. Helper    current_tenant_id() reads app.current_tenant_id session var
---   4. Revokes   column-level: sessions.storage_state_encrypted, api_keys.key_hash
+--   4. Revokes   credential columns on sessions, API keys, platform accounts and webhooks
 --
 -- The ENABLE RLS statements and CREATE POLICY statements live in the Drizzle
 -- schema (src/schema.ts) via pgPolicy() and .enableRLS(); they are emitted by
@@ -118,10 +118,10 @@ GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_
 
 
 -- =============================================================================
--- 4.  ENCRYPTED-CREDENTIAL COLUMN REVOKES
+-- 4.  CREDENTIAL COLUMN REVOKES
 -- =============================================================================
 -- RLS policies let hypercrawl_app see rows belonging to the current tenant —
--- but we don't want the app role to read raw ciphertext or key hashes even
+-- but we don't want the app role to read raw ciphertext, key hashes or signing secrets even
 -- within its own tenant. Decryption / comparison happens in the service layer
 -- (which uses the BYPASSRLS hypercrawl_service role).
 --
@@ -130,8 +130,9 @@ GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_
 -- while the table-level grant stands. To make a single column unreadable, the
 -- role must hold *column-level* SELECT on the other columns and NOT hold
 -- table-level SELECT. So for each sensitive table we:
---   1. REVOKE the broad table-level SELECT granted in section 2, then
---   2. GRANT column-level SELECT on every column EXCEPT the sensitive one.
+--   1. REVOKE the broad table-level SELECT granted in section 2,
+--   2. REVOKE any older explicit SELECT grant on the sensitive column, then
+--   3. GRANT column-level SELECT on every other column.
 -- INSERT/UPDATE/DELETE table grants are left untouched.
 --
 -- fn_grant_select_except() rebuilds the column grant idempotently, so this is
@@ -156,6 +157,7 @@ BEGIN
 
   -- Drop the table-wide SELECT so the column grant becomes authoritative.
   EXECUTE format('REVOKE SELECT ON %I FROM hypercrawl_app', p_table);
+  EXECUTE format('REVOKE SELECT (%I) ON %I FROM hypercrawl_app', p_except, p_table);
 
   -- 'hypercrawl', NOT 'public'. This lookup was missed when the tables moved
   -- schema, and the consequence was silent and total: the REVOKE above still
@@ -184,6 +186,9 @@ SELECT fn_grant_select_except('api_keys', 'key_hash');
 -- platform_accounts.storage_state_encrypted (AES ciphertext — service role only)
 SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
 
+-- webhooks.secret (delivery signing key — service role only)
+SELECT fn_grant_select_except('webhooks', 'secret');
+
 
 -- =============================================================================
 -- 5.  SUMMARY
@@ -200,7 +205,7 @@ BEGIN
 
   SELECT COUNT(*) INTO pol_count
     FROM pg_policies
-   WHERE schemaname = 'public' AND policyname LIKE 'hc_%';
+   WHERE schemaname = 'hypercrawl' AND policyname LIKE 'hc_%';
 
   RAISE NOTICE 'Bootstrap complete. Roles: hypercrawl_service, hypercrawl_app.';
   RAISE NOTICE '  Tables with RLS enabled: %', rls_count;
