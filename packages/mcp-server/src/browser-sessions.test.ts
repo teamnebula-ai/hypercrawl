@@ -141,3 +141,9 @@ describe("BrowserSessionStore", () => {
     expect(store.get(id)).toBeNull();
   });
 });
+
+it.each([0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid browser capacity or TTL %s", (value) => {
+  const open = fakeOpener().open;
+  expect(() => new BrowserSessionStore({ open, maxSessions: value })).toThrow("capacity");
+  expect(() => new BrowserSessionStore({ open, ttlMs: value })).toThrow("TTL");
+});

@@ -55,6 +55,10 @@ export class BrowserSessionStore {
     this.opener = opts.open;
     this.maxSessions = opts.maxSessions ?? 4;
     this.ttlMs = opts.ttlMs ?? 5 * 60_000;
+    if (!Number.isSafeInteger(this.maxSessions) || this.maxSessions < 1)
+      throw new Error("Browser capacity must be a positive safe integer");
+    if (!Number.isSafeInteger(this.ttlMs) || this.ttlMs < 1)
+      throw new Error("Browser TTL must be a positive safe integer");
     this.now = opts.now ?? Date.now;
   }
 
