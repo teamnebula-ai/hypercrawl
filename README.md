@@ -2243,3 +2243,10 @@ memberships, including restricted runtime logins granted the two shared roles.
 
 Run `npm test -- packages/db/src/__tests__/bootstrap-roles.test.ts` with a container
 runtime to check unsafe-role rejection and valid bootstrap reruns in PostgreSQL.
+
+The `@hypercrawl/registry` package root exports `Scheduler` and `SchedulerOptions`,
+along with the webhook URL guards, their result types, resolver type and
+`UnsafeWebhookUrlError`. Consumers can import these contracts from the package
+without depending on internal file paths. Run
+`npm test -- packages/registry/src/public-exports.test.ts` to exercise scheduler
+execution and safe/unsafe webhook destinations through the package-root API.
