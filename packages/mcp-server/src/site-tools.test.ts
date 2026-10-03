@@ -851,6 +851,47 @@ describe("hypercrawl_search block handling", () => {
     expect(out.error).toContain("challenge");
   });
 
+  it("flags an off-topic result set instead of returning it as a real answer", async () => {
+    // Observed on hypercrawl-vm 2026-09-14: a query about ATARC/federal-agency
+    // events returned ten well-formed rows about a distance calculator, and
+    // another returned Chinese-language pizza pages. Every row parsed cleanly,
+    // so count>0 read as success -- the failure a caller cannot detect.
+    const JUNK =
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://calc.test/distance")}">Distance Calculator</a>`;
+    const c = await connect({
+      fetchHtml: async () => JUNK,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const out = parse(
+      await c.callTool({
+        name: "hypercrawl_search",
+        arguments: { query: "ATARC AI working group federal agency events" },
+      }),
+    );
+    expect(out.count).toBe(0);
+    expect(out.blocked).toBe(true);
+    expect(out.error).toMatch(/off-topic/i);
+  });
+
+  it("passes an on-topic result set through untouched", async () => {
+    const ON_TOPIC =
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://atarc.test/wg")}">ATARC AI working group events</a>`;
+    const c = await connect({
+      fetchHtml: async () => ON_TOPIC,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const out = parse(
+      await c.callTool({
+        name: "hypercrawl_search",
+        arguments: { query: "ATARC AI working group federal agency events" },
+      }),
+    );
+    expect(out.count).toBe(1);
+    expect(out.blocked).toBeUndefined();
+  });
+
   it("leaves a genuine zero-hit query unflagged", async () => {
     const c = await connect({
       // Realistically sized. A 38-byte body is not something any engine

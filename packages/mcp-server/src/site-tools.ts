@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, searxngUnresponsiveEngines, serpResultsOffTopic, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -619,6 +619,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       let hits: SerpResult[] = [];
       let blocked = false;
       let blockError: string | undefined;
+      let offTopic = false;
       let attempts = 0;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         attempts = attempt + 1;
@@ -646,15 +647,30 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           break;
         }
         hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
+        // Rows that share NO vocabulary with the query are not an answer to it.
+        // Observed on hypercrawl-vm 2026-09-14: an ATARC/federal-agency query
+        // came back as ten rows about a distance calculator, another as
+        // Chinese-language pizza pages -- all well-formed, all parsing cleanly,
+        // so hits.length > 0 read as success and the caller could not tell it
+        // from a real answer. Same mechanism as the `site:` case documented on
+        // siteOperatorHost: a shared residential exit serving results that are
+        // not answers to the query asked. It is a property of the EXIT, so it
+        // gets the same treatment as a block -- drop the rows and retry from the
+        // next one, rather than hand junk back wearing the shape of data.
+        offTopic = hits.length > 0 && serpResultsOffTopic(s.query, hits);
+        if (offTopic) hits = [];
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.
         // json: a JSON provider's honest empty answer is `{"results":[]}`, far
         // under the size floor serpLooksBlocked applies to HTML engines.
         blocked =
-          hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json }));
+          offTopic ||
+          (hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json })));
         if (!blocked) break;
       }
+      // SearXNG explains its own empty answers; a JSON body is the only place this lives.
+      const upstreamEngines = provider.json ? searxngUnresponsiveEngines(body) : [];
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
       for (const hit of hits) {
         if (!s.scrape) {
@@ -684,11 +700,32 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
                   ? {
                       blocked: true,
                       attempts,
+                      ...(upstreamEngines.length ? { unresponsiveEngines: upstreamEngines } : {}),
                       error: blockError ?? (
-                        `${provider.id} returned a challenge/interstitial instead of results after ` +
-                        `${attempts} attempt(s). Configure a rotation pool ` +
-                        `(HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) ` +
-                        `or try another provider.`),
+                        (offTopic
+                          ? `${provider.id} returned results that are off-topic for this query ` +
+                            `(the exit served results for a different query) after `
+                          : `${provider.id} returned a challenge/interstitial instead of results after `) +
+                        `${attempts} attempt(s). ` +
+                        // Name what SearXNG itself said, when it said anything. It reports
+                        // per-engine failures in `unresponsive_engines`, and that is a far
+                        // better lead than any guess we could make from the outside.
+                        (upstreamEngines.length
+                          ? `Its upstream engines refused the query (${upstreamEngines.join("; ")}), ` +
+                            `which is an egress-reputation problem, not a query problem. `
+                          : "") +
+                        // Do NOT advise configuring a pool that is already configured. That
+                        // advice sent a real investigation down the wrong path on 2026-09-14:
+                        // the operator read "configure a rotation pool", concluded none
+                        // existed, and missed that all four exits were live and simply
+                        // rate-limited. Say which of the two situations this actually is.
+                        (poolSize > 1
+                          ? `A rotation pool of ${poolSize} exits is already configured and all ` +
+                            `attempts were spread across it, so the exits themselves are ` +
+                            `rate-limited or burned — add fresh exits, or try another provider.`
+                          : `No rotation pool is configured, so every attempt left from the same ` +
+                            `IP. Configure one (HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + ` +
+                            `HYPERCRAWL_PROXY_POOL_SIZE) or try another provider.`)),
                     }
                   : {}),
               },
