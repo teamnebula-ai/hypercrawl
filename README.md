@@ -1810,6 +1810,16 @@ current background job and leaves the next queued job unclaimed.
 Run `npm test -- packages/registry/src/executor.test.ts` to check dispatch, billing,
 lease renewal, database-error recovery, and stopping against restricted PostgreSQL.
 
+The standalone MCP run handlers build dependencies for each job inside its claimed
+tenant context. A host supplies a factory that constructs fresh fetch and acquire
+dependencies, including the acquire runner, there. Creating handlers during an
+HTTP request does not bind later jobs to that request's tenant. `crawl` publishes
+one markdown or HTML item; `acquire` preserves records and billed cost, and raises
+a billed attempt failure when acquisition reports a block. These handlers remain
+inert until the process runtime wires them into an executor.
+Run `npm test -- packages/mcp-server/src/run-handlers.test.ts` to check concurrent
+tenant isolation, result normalization, and dependency failures.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
