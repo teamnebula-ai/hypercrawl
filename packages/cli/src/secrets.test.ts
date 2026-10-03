@@ -137,7 +137,7 @@ describe("pushSession", () => {
       });
 
     await expect(attempt).rejects.toThrow(/auth save linkedin\.com/);
-    await expect(attempt).rejects.not.toBeInstanceOf(SessionUnavailableError);
+    await expect(attempt).rejects.toBeInstanceOf(SessionUnavailableError);
   });
 
   it("defaults the tenant to local", async () => {
