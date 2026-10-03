@@ -64,6 +64,13 @@
       "when": 1787394571861,
       "tag": "0008_schedules_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1787394571862,
+      "tag": "0009_webhooks_schema",
+      "breakpoints": true
     }
   ]
 }

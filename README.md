@@ -1674,6 +1674,13 @@ timezone, run input, and the next due time. App-role access uses forced RLS;
 the enabled/due index supports a later service-role scan across live tenants.
 This schema slice does not start a scheduler or enqueue work.
 
+### Webhook subscription schema prerequisite
+
+Migration `0009_webhooks_schema.sql` adds tenant-owned event subscriptions with
+forced RLS and a composite tenant/id key for future delivery associations.
+The store and transport slices will validate public URLs and deliver signed
+events; this migration only creates the storage boundary.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema

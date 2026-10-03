@@ -547,3 +547,26 @@ export const schedules = hypercrawlSchema.table("schedules", {
 
 export type ScheduleRow = typeof schedules.$inferSelect;
 export type NewScheduleRow = typeof schedules.$inferInsert;
+
+/** Run event subscriptions; delivery rows will use the composite tenant key. */
+export const webhooks = hypercrawlSchema.table("webhooks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  event: text("event").notNull(),
+  url: text("url").notNull(),
+  secret: text("secret").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_webhooks_tenant_id").on(table.tenantId, table.id),
+  index("idx_webhooks_tenant_event").on(table.tenantId, table.event),
+  index("idx_webhooks_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  pgPolicy("hc_webhooks", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type WebhookRow = typeof webhooks.$inferSelect;
+export type NewWebhookRow = typeof webhooks.$inferInsert;
