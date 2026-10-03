@@ -18,7 +18,7 @@ import {
   type CaptureablePage,
 } from "@hypercrawl/platforms";
 import type { StorageState } from "@hypercrawl/registry";
-import { withSession } from "./browser-capture.js";
+import { resolveNativeProxy } from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -45,12 +45,11 @@ export async function probeAccount(
 ): Promise<boolean> {
   const url = CANONICAL_URL[platform];
   if (!url) return false;
-  const base = proxyUrl ?? env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  const proxy = base ? withSession(base) : undefined;
 
   let page: unknown;
   let close: () => Promise<void> = async () => {};
   try {
+    const proxy = resolveNativeProxy(env, proxyUrl);
     const opened = await withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState });
     page = opened.page;
     close = opened.close;

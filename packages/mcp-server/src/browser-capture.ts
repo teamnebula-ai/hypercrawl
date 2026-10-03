@@ -16,11 +16,11 @@
  *    endpoint hops IPs per connection, which the platform rejects).
  *
  * Gated on a proxy being configured (`HYPERCRAWL_NATIVE_PROXY`, else
- * `HYPERCRAWL_PROXY`): with none, returns undefined so a native provider falls
+ * `HYPERCRAWL_PROXY`, then the shared pool): with none, returns undefined so a native provider falls
  * back to its bridge/signed path rather than launching a doomed datacenter browser.
  */
 
-import { withDrivablePage } from "@hypercrawl/core";
+import { envProxyPoolUrls, nextEnvProxy, withDrivablePage } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
@@ -36,13 +36,23 @@ export function withSession(proxy: string, rng: () => number = Math.random): str
   return proxy.split("{session}").join(id);
 }
 
+/** Resolve one sticky exit per capture, preserving a pinned account override. */
+export function resolveNativeProxy(env: Env, explicit?: string): string | undefined {
+  const base = explicit?.trim() || env.HYPERCRAWL_NATIVE_PROXY?.trim() || nextEnvProxy(env);
+  return base ? withSession(base) : undefined;
+}
+
+/** Check configuration without consuming the pool cursor or its health state. */
+function hasNativeProxy(env: Env): boolean {
+  return Boolean(env.HYPERCRAWL_NATIVE_PROXY?.trim() || env.HYPERCRAWL_PROXY?.trim() || envProxyPoolUrls(env).length);
+}
+
 export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
 
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
-  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  if (!base) return undefined;
+  if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring) => {
-    const proxy = withSession(base);
+    const proxy = resolveNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureJsonAfterNavigate(
@@ -79,10 +89,9 @@ export type BrowserCaptureAll = (
  * residential IP, and proxy gating; undefined when no proxy is configured.
  */
 export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
-  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  if (!base) return undefined;
+  if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
-    const proxy = withSession(base);
+    const proxy = resolveNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureAllJsonAfterNavigate(
@@ -117,10 +126,9 @@ export type BrowserRenderHtml = (navigateUrl: string) => Promise<string | null>;
  * parses. Same proxy gating as buildBrowserCapture; undefined when no proxy is set.
  */
 export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined {
-  const base = env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  if (!base) return undefined;
+  if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl) => {
-    const proxy = withSession(base);
+    const proxy = resolveNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       const p = page as unknown as {

@@ -1194,6 +1194,18 @@ GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
+Native capture resolves proxy configuration from the supplied server environment
+in this order: a pinned account exit, `HYPERCRAWL_NATIVE_PROXY`,
+`HYPERCRAWL_PROXY`, then the shared `HYPERCRAWL_PROXIES` list or
+`HYPERCRAWL_PROXY_TEMPLATE` pool. Anonymous JSON, multi-page JSON and HTML capture
+all accept pool-only configuration and select an exit for each capture. Account
+capture and verification use the same resolver. A cooling pool prevents browser
+opening; it does not select an unconfigured exit.
+
+Run `npm test -- packages/mcp-server/src/native-proxy-pools.test.ts` to check
+pool and template routing, precedence, pinned accounts and teardown with mocked
+browser/provider I/O.
+
 `referenceUrl` must name an Instagram profile over HTTP or HTTPS, with a username
 of at most 30 characters. The REST handler returns 400 before provider dispatch
 for other platforms, reserved Instagram paths, posts, malformed URLs or URL
