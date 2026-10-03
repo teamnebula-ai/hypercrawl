@@ -761,6 +761,27 @@ the comparison is on path segments, so `/srv/uploads-secrets` does not pass for 
 `/srv/uploads`. A rejected path returns the same message whether or not it exists, so the
 guard cannot be used to probe the host's layout.
 
+For an unattended single-operator host, HyperCrawl can own the Chromium process and
+profile:
+
+```bash
+HYPERCRAWL_BROWSER_PROFILE_DIR=/var/lib/hypercrawl/profile
+HYPERCRAWL_BROWSER_CDP_HOST=127.0.0.1
+HYPERCRAWL_BROWSER_CDP_PORT=9224
+HYPERCRAWL_BROWSER_HEADLESS=0
+HYPERCRAWL_BROWSER_PROXY='http://user:password@proxy.example:8000'
+HYPERCRAWL_BROWSER_PROXY_SESSION=account-name
+npx tsx packages/cli/src/index.ts browser serve
+```
+
+Keep the proxy value in a mode-600 service environment file. The named proxy session
+pins password entry, verification, and later requests to one exit. HyperCrawl rejects a
+proxy without that stable session. It also rejects an external CDP URL in the browser
+daemon's environment, so owned-profile and operator-owned attach modes cannot overlap.
+The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
+the persistent profile before exit. Check the loopback endpoint with
+`curl http://127.0.0.1:9224/json/version`.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
