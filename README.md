@@ -2193,3 +2193,20 @@ It uses synthetic records and opens no browser or social account.
 
 The root `.env.example` also names the optional vision CLI model, acquisition
 event-ring limit and Luma cookie-header settings used by the MCP server.
+
+### Pinned GCP startup source
+
+The GCP startup script resolves one repository commit into a root-owned archive
+in `/run`. Privileged Playwright OS dependency installation and installed unit
+files use that archive. Runtime package installation runs as the service user,
+and the checkout uses the same commit. An existing service stops before its
+checkout changes. Startup rejects local source changes and removes its temporary
+archive on exit.
+
+Set `HYPERCRAWL_RELEASE_COMMIT` to a full commit ID in the root startup environment
+or instance metadata to select an exact reviewed release. Without a pin, startup
+resolves remote HEAD once. Root and the service user need read-only repository
+access through SSH or a credential helper; token-bearing repository URLs are
+rejected. Startup preserves the existing credential files and does not provision
+or migrate a database. Exercise release preparation in disposable Linux as root
+with `python3 -m unittest discover -s deploy/tests -p test_root_release.py`.
