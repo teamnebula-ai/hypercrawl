@@ -2346,3 +2346,9 @@ along with the webhook URL guards, their result types, resolver type and
 without depending on internal file paths. Run
 `npm test -- packages/registry/src/public-exports.test.ts` to exercise scheduler
 execution and safe/unsafe webhook destinations through the package-root API.
+
+## Public-source transport foundation
+
+The source-policy module supplies an anonymous HTTP GET helper for the planned prompt-to-data route. It rejects private or mixed DNS answers, pins the connection to a checked address and repeats validation for redirects. One deadline includes DNS, requests and redirect hops; caller cancellation settles pending work before a delayed lookup can start a request. Redirect responses close without downloading their bodies.
+
+This part adds the helper and its tests. REST analysis wiring follows in separate changes. The helper uses Node HTTP; authenticated browser sessions and protected proxy routes keep their existing entrypoints. Local transport tests exercise loopback fixtures and injected DNS without contacting social sites or a production service.
