@@ -2098,3 +2098,11 @@ or disconnected peers cannot settle another socket's calls. The server binds
 loopback and retains the occupied-port fallback. Process owners can await this bridge drain after active requests and workers
 finish. Tests use actual loopback WebSockets with fake handlers and
 send-failure controls.
+
+## MCP callback drain
+
+The MCP server tracks admitted SDK request callbacks. Its `close()` fences new
+callbacks and waits for existing callbacks before closing the protocol server.
+The drain still waits when a caller disconnects before its tool finishes. Process
+owners await server close before disposing shared browser pages or database
+pools. In-memory SDK tests cover disconnects, rejected callbacks and repeat close.
