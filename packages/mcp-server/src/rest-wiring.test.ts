@@ -389,6 +389,52 @@ describe("search escalation", () => {
     expect(out.blocked).toBeUndefined();
   });
 
+  it("uses high-confidence JEV off-topic judgments as an escalation signal", async () => {
+    const ambiguous =
+      '<html><body><a class="result__a" href="https://atarc.test/news">ATARC news portal</a>' +
+      "<div>general technology updates</div></body></html>";
+    const onTopic =
+      '<html><body><li class="b_algo"><h2><a href="https://atarc.test/wg">ATARC AI working group events</a></h2>' +
+      "<p>federal agency event calendar</p></li></body></html>";
+    const { deps, tried } = serpDeps({ "html.duckduckgo.com": ambiguous, "www.bing.com": onTopic });
+    const judge = {
+      assess: vi.fn(async (_query: string, rows: readonly { title: string }[]) =>
+        rows[0]?.title.includes("working group")
+          ? { verdict: "relevant" as const, confidence: 0.92, probabilities: { relevant: 0.92, off_topic: 0.03, needs_review: 0.05 } }
+          : { verdict: "off_topic" as const, confidence: 0.91, probabilities: { relevant: 0.03, off_topic: 0.91, needs_review: 0.06 } }),
+    };
+    const rest = buildRestFacadeDeps(deps, { serpRelevanceJudge: judge });
+    const out = (await rest.search("ATARC AI working group federal agency events", {})) as {
+      provider: string;
+      results: unknown[];
+    };
+    expect(out.provider).toBe("bing");
+    expect(out.results).toHaveLength(1);
+    expect(judge.assess).toHaveBeenCalledTimes(2);
+    expect(tried).toEqual(["html.duckduckgo.com", "www.bing.com"]);
+  });
+
+  it("keeps a JEV result when the judgment is uncertain", async () => {
+    const { deps, tried } = serpDeps({
+      "html.duckduckgo.com": '<a class="result__a" href="https://ex.test/coffee">Coffee result</a>',
+    });
+    const judge = {
+      assess: vi.fn(async () => ({
+        verdict: "off_topic" as const,
+        confidence: 0.71,
+        probabilities: { relevant: 0.2, off_topic: 0.7, needs_review: 0.1 },
+      })),
+    };
+    const out = (await buildRestFacadeDeps(deps, { serpRelevanceJudge: judge }).search("coffee", {})) as {
+      provider: string;
+      results: unknown[];
+    };
+    expect(out.provider).toBe("duckduckgo");
+    expect(out.results).toHaveLength(1);
+    expect(judge.assess).toHaveBeenCalledTimes(1);
+    expect(tried).toEqual(["html.duckduckgo.com"]);
+  });
+
   it("retries a blocked HTML engine from the next exit when a rotation pool is configured", async () => {
     // Engines rate-limit by exit IP, so a block is a property of the exit, not
     // the query. The MCP search path already retried across the pool; REST asked

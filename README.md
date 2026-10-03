@@ -247,6 +247,28 @@ The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
 so a node that accepted the connection and then hung would have hung the whole
 request with no ceiling at all.
 
+### Optional JEV relevance review
+
+HyperCrawl can ask JEV to review an ambiguous SERP after its deterministic
+checks pass. The REST search façade and `hypercrawl_search` use the same adapter.
+The adapter sends the query and at most ten bounded result summaries to the
+JEV Decisions API. It never sends page screenshots or crawled page content.
+
+Enable it only when the deployment has the dedicated credential and flag:
+
+```sh
+HYPERCRAWL_JEV_RELEVANCE=1
+JEV_OPENROUTER_API_KEY=...
+```
+
+JEV uses `typesafe/jev-1.13` at
+`https://openrouter.ai/api/alpha/decisions`. A high-confidence, well-separated
+`off_topic` result triggers the existing provider retry. A relevant,
+`needs_review`, low-confidence, unavailable, or invalid response keeps the
+deterministically accepted results. HyperCrawl does not use this credential for
+generation, vision, extraction, or crawling, and it never retries an uncertain
+JEV request.
+
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
