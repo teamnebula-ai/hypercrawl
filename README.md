@@ -2115,3 +2115,13 @@ reports cleanup failures. A response disconnect does not discard its cleanup
 promise. Factory and connection failures still close the resources already
 created. The REST facade returns a promise through body collection and handler
 completion so the process can await REST work after a client disconnects.
+
+## Serving process lifetime
+
+`ServeLifetime` gives the CLI one owner for admitted request work and teardown.
+Shutdown fences admission, starts the registered stop operations, waits for both
+requests and workers, then runs resource disposal in order. Cleanup errors do
+not skip later disposal and remain visible to the caller. The shutdown adapter
+handles SIGINT, SIGTERM and stdio EOF, including EOF before installation, and
+keeps repeated signals attached until drain finishes. The CLI connects its
+resources to this owner in the following runtime slice.
