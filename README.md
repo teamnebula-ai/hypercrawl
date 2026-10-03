@@ -272,7 +272,9 @@ JEV_OPENROUTER_API_KEY=...
 ```
 
 JEV uses `typesafe/jev-1.13` at
-`https://openrouter.ai/api/alpha/decisions`. A high-confidence, well-separated
+`https://openrouter.ai/api/alpha/decisions`. The SERP adapter uses the shared
+bounded Decisions client, so its endpoint, credential, response validation, and
+no-retry behavior stay consistent with other JEV judgments. A high-confidence, well-separated
 `off_topic` result triggers the existing provider retry. A relevant,
 `needs_review`, low-confidence, unavailable, or invalid response keeps the
 deterministically accepted results. HyperCrawl does not use this credential for
