@@ -60,6 +60,7 @@ import {
   runVisionLoop as runVisionLoopReal,
   runHermesVisionLoop as runHermesVisionLoopReal,
   useHermesVision,
+  createBrowserCheckpointJudgeFromEnv,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -136,6 +137,11 @@ function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeC
     return { transport: createHermesComputerUseTransport(hermesVisionOpts(process.env)) };
   }
   return {};
+}
+
+function browserCheckpointFromEnv() {
+  const judge = createBrowserCheckpointJudgeFromEnv(process.env);
+  return judge ? { browserCheckpoint: judge } : {};
 }
 
 /**
@@ -660,6 +666,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(headless !== undefined ? { headless } : {}),
         apiKey: process.env.ANTHROPIC_API_KEY,
         ...visionTransportFromEnv(),
+        ...browserCheckpointFromEnv(),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -1468,6 +1475,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(headless !== undefined ? { headless } : {}),
           apiKey: process.env.ANTHROPIC_API_KEY,
           ...visionTransportFromEnv(),
+          ...browserCheckpointFromEnv(),
         };
         // Injected runVisionLoop (tests) takes only config; the real path opens
         // its own headful page. Which model drives it depends on the provider:
