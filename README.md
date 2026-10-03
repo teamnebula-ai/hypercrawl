@@ -658,8 +658,9 @@ on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
 HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
 extension that could never connect. It now fails with a message pointing here.
 
-Use a key for the tenant your crawls run under. The MCP server reached over SSH runs
-as tenant `local`, so a key for any other tenant saves sessions it never reads:
+Use a key for the tenant your crawls run under. An SSH MCP process uses its
+configured `HYPERCRAWL_TENANT_ID`, falling back to `local` when unset. Match the
+key's tenant to that process setting. For the default `local` tenant:
 
     hypercrawl apikey create --tenant local --user <existing user id> --name collector
 
@@ -2039,3 +2040,11 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+## Run consumer webhook transport
+
+The run consumer tree includes the reviewed exact-byte webhook signing and HTTPS
+transport helpers. Delivery pins a vetted DNS address, rejects redirects, shares
+one deadline across request and cleanup, and waits for owned transport disposal.
+The signing and transport source/tests match the reviewed transport integration.
+This slice adds no worker startup or outbound delivery.

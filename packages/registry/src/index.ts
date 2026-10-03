@@ -17,3 +17,5 @@ export * from "./schedules.js";
 export { Scheduler } from "./scheduler.js";
 export { validateWebhookUrl } from "./webhook-url-guard.js";
 export * from "./webhooks.js";
+export * from "./webhook-delivery.js";
+export * from "./webhook-transport.js";
