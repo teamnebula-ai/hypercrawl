@@ -2190,3 +2190,6 @@ HTTP server's captured tenant. Blank callback tenants fail before tool work.
 `packages/mcp-server/src/request-tenant-callbacks.test.ts` exercises concurrent
 session listings and delayed adapters through the MCP client/transport protocol.
 It uses synthetic records and opens no browser or social account.
+
+The root `.env.example` also names the optional vision CLI model, acquisition
+event-ring limit and Luma cookie-header settings used by the MCP server.
