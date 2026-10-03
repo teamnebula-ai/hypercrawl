@@ -761,6 +761,45 @@ the comparison is on path segments, so `/srv/uploads-secrets` does not pass for 
 `/srv/uploads`. A rejected path returns the same message whether or not it exists, so the
 guard cannot be used to probe the host's layout.
 
+For an unattended single-operator host, HyperCrawl can own the Chromium process and
+profile:
+
+```bash
+HYPERCRAWL_BROWSER_PROFILE_DIR=/var/lib/hypercrawl/profile
+HYPERCRAWL_BROWSER_CDP_HOST=127.0.0.1
+HYPERCRAWL_BROWSER_CDP_PORT=9224
+HYPERCRAWL_BROWSER_HEADLESS=0
+HYPERCRAWL_BROWSER_PROXY='http://user:password@proxy.example:8000'
+HYPERCRAWL_BROWSER_PROXY_SESSION=account-name
+npx tsx packages/cli/src/index.ts browser serve
+```
+
+Keep the proxy value in a mode-600 service environment file. The named proxy session
+pins password entry, verification, and later requests to one exit. HyperCrawl rejects a
+proxy without that stable session. It also rejects an external CDP URL in the browser
+daemon's environment, so owned-profile and operator-owned attach modes cannot overlap.
+The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
+the persistent profile before exit. Check the loopback endpoint with
+`curl http://127.0.0.1:9224/json/version`.
+
+Bootstrap a LinkedIn company-admin login against that running profile with credentials
+on process input:
+
+```bash
+HYPERCRAWL_BROWSER_CDP=http://127.0.0.1:9224 \
+  npx tsx packages/cli/src/index.ts linkedin login \
+  --organization 141324024 --company Reddy2help
+```
+
+The command reads newline-delimited username and password values from stdin only. It
+reads one more line when LinkedIn displays its ordinary verification-code form. It does
+not accept those values as flags or environment variables, and it never includes them in
+logs or returned data. An existing authenticated profile consumes no input. CAPTCHA,
+identity-document, password-reset, repeated-code, unfamiliar checkpoint, wrong-company,
+and member-composer states stop with an operator instruction. Success requires the exact
+company-admin URL, company title and actor, editor, and Post control. The command never
+types post content or clicks Post.
+
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
@@ -2364,3 +2403,7 @@ The REST adapter creates a request-scoped abort signal and passes it to crawl, s
 ## Reused browser profiles
 
 CDP-attached profiles keep one browser context alive across captures. Stealth and the eval shim now register their init scripts once per context, so later captures and tabs do not hit duplicate property-definition errors. `auth push` reports the typed `secret_unavailable` condition when neither the encrypted store nor the legacy file has a session, preserving the documented recovery command.
+
+## WebSocket bridge binding
+
+The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_WS_HOST` and reports the address it actually bound. The CLI passes the configured host to the bridge instead of relying on a hardcoded address, so operators can keep the extension listener on loopback or place it behind an intentional network boundary.

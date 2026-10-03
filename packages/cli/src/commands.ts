@@ -307,7 +307,7 @@ export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts
     return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
   }
   // Production path: ephemeral bridge, wait for Collector extension, pull, shut down.
-  const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
+  const bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
   try {
     const deadline = Date.now() + 30_000;
     let lastErr: unknown;

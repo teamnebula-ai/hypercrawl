@@ -4,12 +4,14 @@ import { isBridgeTimeout, RequestSchema, ResponseSchema, type BridgeHandlers, ty
 
 export interface StartedBridgeServer {
   port: number;
+  host: string;
   callExtension<T = unknown>(req: RequestBody, timeoutMs?: number): Promise<T>;
   stop(): Promise<void>;
 }
 
-export async function startBridgeServer(opts: { port: number; handlers: BridgeHandlers }): Promise<StartedBridgeServer> {
-  const wss = new WebSocketServer({ port: opts.port, host: "127.0.0.1" });
+export async function startBridgeServer(opts: { port: number; host?: string; handlers: BridgeHandlers }): Promise<StartedBridgeServer> {
+  const requestedHost = opts.host ?? "127.0.0.1";
+  const wss = new WebSocketServer({ port: opts.port, host: requestedHost });
   let current: WebSocket | null = null;
   let closing = false;
   let stopped: Promise<void> | undefined;
@@ -107,6 +109,7 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
     wss.close();
     return {
       port: opts.port,
+      host: requestedHost,
       callExtension<T>(): Promise<T> {
         return Promise.reject(new Error("bridge_unavailable: port in use by another instance"));
       },
@@ -120,9 +123,11 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
 
   const addr = wss.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
+  const host = typeof addr === "object" && addr ? addr.address : requestedHost;
 
   return {
     port,
+    host,
     callExtension<T>(req: RequestBody, timeoutMs = 10_000): Promise<T> {
       if (!isBridgeTimeout(timeoutMs)) return Promise.reject(new RangeError("bridge timeout must be a positive safe integer <= 2147483647"));
       if (closing) return Promise.reject(new Error("bridge_unavailable: server stopped"));
