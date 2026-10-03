@@ -2048,3 +2048,16 @@ transport helpers. Delivery pins a vetted DNS address, rejects redirects, shares
 one deadline across request and cleanup, and waits for owned transport disposal.
 The signing and transport source/tests match the reviewed transport integration.
 This slice adds no worker startup or outbound delivery.
+
+## Run consumer webhook worker
+
+The run consumer exports the reviewed `WebhookWorker`. Construct it once for the
+process, start it after runtime setup, and await `stopAndWait()` before closing
+database pools. Its scheduled tick claims one delivery per free network slot,
+uses one deadline for URL resolution, HTTPS delivery and response cleanup, and
+persists outcomes through the claim token. An acknowledged response keeps its
+status even if cleanup fails. Invalid HTTP statuses follow the retry path.
+
+Worker tests cover deadline cleanup, fenced outcomes, restricted PostgreSQL
+persistence, and scheduled shutdown drain. This module does not start a worker
+on import; CLI and HTTP process wiring must provide lifecycle ownership.
