@@ -1628,3 +1628,5 @@ export { runWithTenant, currentTenant } from "./tenant-context.js";
 
 export { buildRunStores, buildRunSeams, startRunWorkers } from "./run-wiring.js";
 export type { RunStores, RunWorkers, RunWorkerIntervals } from "./run-wiring.js";
+
+export { buildRunHandlers } from "./run-handlers.js";

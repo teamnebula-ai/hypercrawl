@@ -2124,7 +2124,8 @@ requests and workers, then runs resource disposal in order. Cleanup errors do
 not skip later disposal and remain visible to the caller. The shutdown adapter
 handles SIGINT, SIGTERM and stdio EOF, including EOF before installation, and
 keeps repeated signals attached until drain finishes. The CLI connects its
-resources to this owner in the following runtime slice.
+HTTP and stdio resources to this owner and detaches listeners after programmatic
+shutdown as well.
 
 ### Serving-process HTTP body collection
 
@@ -2133,4 +2134,25 @@ bytes before UTF-8 decoding. It releases incomplete uploads on abort, stream
 failure or process shutdown. Completed bodies leave the collector's ownership;
 the serving lifetime retains ownership of the route's remaining work. Invalid
 limits fail at construction. Oversized uploads remain owned while discarding bytes,
-so shutdown also releases their sockets. CLI route integration follows in a separate slice.
+so shutdown also releases their sockets. The CLI uses this collector for `/crawl`, `/apply` and gated MCP bodies.
+
+### CLI process ownership and opt-in run workers
+
+`hypercrawl serve` owns one browser-session store shared by its HTTP request
+servers or stdio server. Shutdown fences new requests and workers, releases
+incomplete uploads, waits for admitted route work and MCP callbacks, then closes
+browser sessions, the extension bridge, and both database pools. SIGINT, SIGTERM,
+stdio EOF and startup failures use this lifetime. HTTP startup awaits listening
+and reports bind failures through the same cleanup path.
+
+Set `HYPERCRAWL_RUNS_ENABLED=1` to expose run tools and start the executor,
+scheduler and webhook worker once per serving process. This requires both
+`DATABASE_URL` and the RLS-constrained `APP_DATABASE_URL`, with reviewed migrations
+and runtime seeding completed through the opt-in deployment flow. The CLI does
+not create databases or change their provider. Without the flag, workers and run
+tools remain inactive. Claimed jobs build fresh recovery/acquisition dependencies
+inside their tenant context, using the same `buildAcquireRunner` as MCP tools.
+
+Validation includes actual CLI subprocesses on loopback: signal shutdown,
+stdio EOF, stalled bodies, authentication/configuration failure and occupied
+HTTP-port cleanup. These tests do not navigate browsers or perform social actions.
