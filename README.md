@@ -1194,6 +1194,17 @@ GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
+`referenceUrl` must name an Instagram profile over HTTP or HTTPS, with a username
+of at most 30 characters. The REST handler returns 400 before provider dispatch
+for other platforms, reserved Instagram paths, posts, malformed URLs or URL
+credentials. The operation adapter enforces the same boundary when called
+directly, rejects non-string runtime values before URL coercion, and keeps an
+`instagram`-scoped key within Instagram discovery.
+
+Run `npm test -- packages/mcp-server/src/instagram-discovery-scope.test.ts` to
+check rejection through a local HTTP listener and the operation adapter, plus
+parallel tenant contexts and the profile fields EngageMate consumes.
+
 `/v1/instagram/discover` returns a **shape**, not a page. It exists as its own route rather than an
 `acquire` intent because the caller (EngageMate onboarding) scores the result on named fields, and
 the generic ladder would hand it a markdown blob. It drives the Instagram provider, which
