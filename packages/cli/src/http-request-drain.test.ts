@@ -59,14 +59,17 @@ describe("HTTP process drain", () => {
     await expect(f.handler.stopAndWait()).rejects.toThrow("drain failed");
   });
 
-  it("drains an actual disconnected HTTP crawl before disposing its browser owner", async () => {
+  it.each([
+    { json: false, disconnect: true }, { json: true, disconnect: true },
+    { json: false, disconnect: false }, { json: true, disconnect: false },
+  ])("drains actual HTTP crawl json=$json disconnect=$disconnect", async ({ json, disconnect }) => {
     const entered = deferred(), released = deferred(), disconnected = deferred();
     let recorded = false;
     const store = new BrowserSessionStore({ open: async () => ({}) as never });
     const handler = createStatelessHttpMcpHandler(createHttpRequestServerFactory({
       version: "test", tenantId: "tenant-a", registry: { recordRequest: async () => { recorded = true; } } as never,
       fetchHtml: async () => { entered.resolve(); await released.promise; return "<p>fixture</p>"; },
-    }, store), () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }));
+    }, store), () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: json }));
     const http = createHttpServer((req, res) => {
       const chunks: Buffer[] = []; req.on("data", (chunk) => chunks.push(chunk));
       res.once("close", disconnected.resolve);
@@ -81,7 +84,8 @@ describe("HTTP process drain", () => {
       name: "hypercrawl_crawl", arguments: { url: "https://example.com", format: "html" },
     } }));
     try {
-      await entered.promise; client.destroy(); await disconnected.promise;
+      await entered.promise;
+      if (disconnect) { client.destroy(); await disconnected.promise; }
       let stopped = false; const drain = handler.stopAndWait().then(() => { stopped = true; });
       await Promise.resolve(); expect(stopped).toBe(false); expect(recorded).toBe(false);
       released.resolve(); await drain; expect(recorded).toBe(true);

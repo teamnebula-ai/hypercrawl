@@ -29,9 +29,12 @@ export function createStatelessHttpMcpHandler<TTransport extends RequestTranspor
     let connected: Promise<void> | undefined;
     let disposed: Promise<void> | undefined;
     let responseClosed = false;
+    let releaseTransportWait!: () => void;
+    const transportReleased = new Promise<void>((resolve) => { releaseTransportWait = resolve; });
     const close = (): Promise<void> => {
       if (disposed) return disposed;
       responseClosed = true;
+      releaseTransportWait();
       disposed = (async () => {
         await connected?.catch(() => undefined);
         const errors: unknown[] = [];
@@ -50,7 +53,11 @@ export function createStatelessHttpMcpHandler<TTransport extends RequestTranspor
       transport = createTransport();
       connected = Promise.resolve().then(() => server.connect(transport!));
       await connected;
-      if (!responseClosed) await transport.handleRequest(req, res, parsedBody);
+      if (!responseClosed) {
+        // SDK JSON responses can remain pending after close clears their mapping.
+        // Callback work and cleanup remain owned by server.close(), below.
+        await Promise.race([transport.handleRequest(req, res, parsedBody), transportReleased]);
+      }
     } finally {
       try { await close(); }
       finally { owners.delete(close); res.removeListener("close", onClose); }
