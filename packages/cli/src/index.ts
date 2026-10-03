@@ -2,7 +2,7 @@
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
-import { loadConfig } from "@hypercrawl/shared";
+import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
@@ -362,6 +362,10 @@ async function main(): Promise<void> {
     }
     case "serve": {
       const cfg = loadConfig();
+      // Keep capability diagnostics off the JSON-RPC stdout stream.
+      for (const line of formatCapabilities(resolveCapabilities(process.env))) {
+        console.error(`hypercrawl: ${line}`);
+      }
       const lifetime = new ServeLifetime();
       let bridge: Awaited<ReturnType<typeof startBridgeServer>> | undefined;
       let browserStore: ReturnType<typeof createBrowserSessionStore> | undefined;

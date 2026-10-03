@@ -110,6 +110,31 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
 
+
+## Startup capability report
+
+`hypercrawl serve` prints capability configuration to stderr before opening its
+transport. `hypercrawl doctor` includes the same report. The report names armed
+and inert subsystems and configuration keys without printing credentials.
+
+| Capability | Configuration admission |
+| --- | --- |
+| Native capture | Dedicated native proxy, general proxy, then shared list or template pool |
+| Rotation pool | Nonempty list entries, or a template with `{session}` and a finite pool size of at least one |
+| CAPTCHA solver | CAPTCHA API key present |
+| Residential escalation | Residential proxy present |
+| Account pool | Database URL present |
+| Browser sandbox relaxed | Any nonempty sandbox flag, matching Chromium launch behavior |
+
+An explicit proxy list takes precedence over a template. Template pool size defaults
+to 10; invalid or sub-one sizes leave the pool inert. The report follows the runtime
+resolver, including pool-only native capture. It leaves the rotation cursor intact.
+
+“Armed” describes configuration. It does not prove database/schema readiness,
+provider authentication, proxy connectivity or a successful social-site login.
+A retained Chromium sandbox is the default; the report does not advise disabling it.
+
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
