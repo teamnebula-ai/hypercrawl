@@ -1,6 +1,6 @@
-/** Tenant-scoped cron schedules. Background firing follows in the next slice. */
-import { and, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
-import { getDb, schedules, tenants, type Db, type ScheduleRow } from "@hypercrawl/db";
+/** Tenant-scoped cron schedules with atomic background firing. */
+import { and, asc, desc, eq, getTableColumns, isNull, lte, sql } from "drizzle-orm";
+import { getDb, runs, schedules, tenants, type Db, type ScheduleRow } from "@hypercrawl/db";
 import { nextRun } from "./cron.js";
 
 export interface CreateScheduleInput {
@@ -72,6 +72,52 @@ export class ScheduleStore {
       await this.activeTenant(tx as unknown as Db, tenantId);
       await tx.update(schedules).set({ enabled })
         .where(and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)));
+    });
+  }
+
+  private clock(now?: Date) {
+    if (now === undefined) return sql`clock_timestamp()`;
+    if (!(now instanceof Date) || !Number.isFinite(now.getTime()))
+      throw new Error("schedule clock must be a valid date");
+    return sql`${now.toISOString()}::timestamptz`;
+  }
+
+  private limit(limit: number): void {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2_147_483_647)
+      throw new Error("schedule firing limit must be a supported positive integer");
+  }
+
+  /** Diagnostic scan; firing uses a separate locked transaction. */
+  async due(now?: Date, limit = 100): Promise<ScheduleRow[]> {
+    this.limit(limit);
+    return this.db.select(getTableColumns(schedules)).from(schedules)
+      .innerJoin(tenants, eq(tenants.id, schedules.tenantId))
+      .where(and(isNull(tenants.deletedAt), eq(schedules.enabled, true), lte(schedules.nextRunAt, this.clock(now))))
+      .orderBy(asc(schedules.nextRunAt), asc(schedules.id)).limit(limit);
+  }
+
+  /** Tenant SHARE precedes schedule UPDATE; peer schedulers skip locked rows. */
+  async fireDue(now?: Date, limit = 100): Promise<number> {
+    this.limit(limit);
+    const clock = this.clock(now);
+    const instant = now === undefined ? undefined : new Date(now.getTime());
+    return this.db.transaction(async (tx) => {
+      const selected = await tx.execute<{ id: string; tenant_id: string }>(sql`
+        SELECT s.id, s.tenant_id FROM hypercrawl.tenants t
+        JOIN hypercrawl.schedules s ON s.tenant_id=t.id
+        WHERE t.deleted_at IS NULL AND s.enabled AND s.next_run_at <= ${clock}
+        ORDER BY s.next_run_at, s.id LIMIT ${limit}
+        FOR SHARE OF t SKIP LOCKED FOR UPDATE OF s SKIP LOCKED`);
+      for (const ref of selected.rows) {
+        const scope = and(eq(schedules.tenantId, ref.tenant_id), eq(schedules.id, ref.id));
+        const [row] = await tx.select().from(schedules).where(scope);
+        if (!row) throw new Error("locked schedule disappeared");
+        const firedAt = instant ?? new Date((await tx.execute<{ at: string }>(sql`SELECT clock_timestamp()::text AS at`)).rows[0]!.at);
+        const next = nextRun(row.cron, row.timezone, firedAt);
+        await tx.insert(runs).values({ tenantId: ref.tenant_id, kind: row.runKind, input: row.runInput });
+        await tx.update(schedules).set({ lastRunAt: firedAt, nextRunAt: next }).where(scope);
+      }
+      return selected.rows.length;
     });
   }
 
