@@ -11,6 +11,7 @@ import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
+import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
@@ -29,7 +30,6 @@ import { ServeLifetime, installServeShutdown } from "./serve-lifetime.js";
 import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, startRunWorkers, type RunWorkers } from "@hypercrawl/mcp-server";
-
 const VERSION = "0.2.0";
 
 async function main(): Promise<void> {
@@ -364,6 +364,20 @@ async function main(): Promise<void> {
     case "browser": {
       if (arg !== "serve") throw new Error("usage: hypercrawl browser serve");
       await runPersistentBrowser(process.env);
+      return;
+    }
+    case "linkedin": {
+      if (arg !== "login" || !values.organization || !values.company) {
+        throw new Error(
+          "usage: hypercrawl linkedin login --organization <numeric-id> --company <name>",
+        );
+      }
+      const result = await runLinkedInLogin({
+        organizationId: values.organization,
+        companyName: values.company,
+        credentialInput: process.stdin,
+      });
+      console.log(result.message);
       return;
     }
     case "serve": {
