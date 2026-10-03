@@ -56,11 +56,15 @@ import {
   runAgent as runAgentReal,
   runSomRungReal,
   createClaudeCliComputerUseTransport,
+  createClaudeCliSomTransport,
+  createShimComputerUseTransport,
+  createShimSomTransport,
+  createFailoverComputerUseTransport,
+  createFailoverSomTransport,
   createHermesComputerUseTransport,
   createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   runHermesVisionLoop as runHermesVisionLoopReal,
-  useHermesVision,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -74,42 +78,13 @@ import {
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
 
-/**
- * Vision-model transport selection. `HYPERCRAWL_VISION_PROVIDER=claude-cli`
- * backs the Computer-Use loop with the local Claude Code CLI instead of the
- * raw Messages API — the same auth-shape reasoning as the DOM tier's
- * model-claude-cli.ts: this host's CLAUDE_CODE_OAUTH_TOKEN works only through
- * the CLI, and its ANTHROPIC_API_KEY has been invalid for months. Default is
- * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
- * maxUsd never trips under it — maxSteps is the effective guard.
- */
-/**
- * Which backend the two VISION rungs (the computer-use loop and the SoM rung)
- * talk to. Returns `{}` for the Anthropic default, so the call sites spread it
- * and nothing changes when no override is configured.
- *
- * HYPERCRAWL_VISION_PROVIDER pins it explicitly ("claude-cli" | "hermes").
- * When it is UNSET the vision rungs INHERIT the DOM tier's provider — if
- * HYPERCRAWL_LLM_PROVIDER is hermes/auto and HERMES_LLM_URL is set, vision goes
- * to the same shim.
- *
- * That inheritance is the fix, not a convenience. Before it, a deployment could
- * be fully configured for Hermes, run every cheap rung on it, and still fail
- * acquire() at the vision rung with "Could not resolve authentication method"
- * because that one tier read ANTHROPIC_API_KEY directly. A host with a
- * CLAUDE_CODE_OAUTH_TOKEN and no raw API key has no way to satisfy it, so the
- * deepest rung was permanently dead on exactly the hosts the shim exists for.
- * Requiring a second env var to say the same thing twice would have left that
- * trap armed for the next operator.
- *
- * A pinned provider whose backing config is missing (hermes without
- * HERMES_LLM_URL) falls back to `{}` rather than constructing a transport that
- * would fail on every call.
- */
-function resolveVisionProvider(env: NodeJS.ProcessEnv): "anthropic" | "claude-cli" | "hermes" {
+type VisionProvider = "anthropic" | "claude-cli" | "hermes" | "shim";
+
+/** Explicit vision pins win; unset pins inherit DOM Hermes/auto when a URL exists. */
+function resolveVisionProvider(env: NodeJS.ProcessEnv): VisionProvider {
   const pinned = env.HYPERCRAWL_VISION_PROVIDER;
   if (pinned === "claude-cli") return "claude-cli";
-  if (pinned === "hermes") return env.HERMES_LLM_URL ? "hermes" : "anthropic";
+  if (pinned === "hermes" || pinned === "shim") return env.HERMES_LLM_URL ? pinned : "anthropic";
   if (pinned) return "anthropic";
   const dom = env.HYPERCRAWL_LLM_PROVIDER;
   if ((dom === "hermes" || dom === "auto") && env.HERMES_LLM_URL) return "hermes";
@@ -124,29 +99,36 @@ function hermesVisionOpts(env: NodeJS.ProcessEnv) {
   };
 }
 
-function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  const provider = resolveVisionProvider(process.env);
+function visionTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
   if (provider === "claude-cli") {
-    return {
-      transport: createClaudeCliComputerUseTransport({
-        model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
-      }),
-    };
+    return { transport: createClaudeCliComputerUseTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }) };
   }
   if (provider === "hermes") {
-    return { transport: createHermesComputerUseTransport(hermesVisionOpts(process.env)) };
+    return { transport: createHermesComputerUseTransport(hermesVisionOpts(env)) };
+  }
+  if (provider === "shim") {
+    return { transport: createFailoverComputerUseTransport({
+      primary: createShimComputerUseTransport({ ...hermesVisionOpts(env), url: env.HERMES_LLM_URL! }),
+      fallback: createClaudeCliComputerUseTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }),
+    }) };
   }
   return {};
 }
 
-/**
- * The SoM rung's transport. Only Hermes is wired: the local Claude CLI path
- * predates this and speaks the computer-use shape alone, so pinning
- * "claude-cli" leaves SoM on Anthropic exactly as before.
- */
-function somTransportFromEnv(): { transport?: ReturnType<typeof createHermesSomTransport> } {
-  if (resolveVisionProvider(process.env) !== "hermes") return {};
-  return { transport: createHermesSomTransport(hermesVisionOpts(process.env)) };
+function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): { transport?: ReturnType<typeof createHermesSomTransport> } {
+  if (provider === "claude-cli") {
+    return { transport: createClaudeCliSomTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }) };
+  }
+  if (provider === "hermes") {
+    return { transport: createHermesSomTransport(hermesVisionOpts(env)) };
+  }
+  if (provider === "shim") {
+    return { transport: createFailoverSomTransport({
+      primary: createShimSomTransport({ ...hermesVisionOpts(env), url: env.HERMES_LLM_URL! }),
+      fallback: createClaudeCliSomTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }),
+    }) };
+  }
+  return {};
 }
 
 import type { Page as PuppeteerPage } from "puppeteer";
@@ -605,6 +587,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
     const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
+    const visionEnv = { ...process.env };
+    const visionProvider = resolveVisionProvider(visionEnv);
     const captureOpts: FetchOpts = {
       ...(backend ? { backend } : {}),
       ...(headless !== undefined ? { headless } : {}),
@@ -663,8 +647,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
-        apiKey: process.env.ANTHROPIC_API_KEY,
-        ...visionTransportFromEnv(),
+        apiKey: visionEnv.ANTHROPIC_API_KEY,
+        ...visionTransportFromEnv(visionProvider, visionEnv),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -678,8 +662,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         goal: dataGoal,
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
-        ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
-        ...somTransportFromEnv(),
+        ...(visionEnv.ANTHROPIC_API_KEY ? { apiKey: visionEnv.ANTHROPIC_API_KEY } : {}),
+        ...somTransportFromEnv(visionProvider, visionEnv),
       });
       return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
@@ -1472,6 +1456,8 @@ export function createServer(deps: ServerDeps): McpServer {
       // backend/headless still apply (they open the page); headless defaults to FALSE in
       // the loop itself (headful is the vision norm) when omitted.
       if (driver === "vision") {
+        const visionEnv = { ...process.env };
+        const visionProvider = resolveVisionProvider(visionEnv);
         const visionConfig: VisionLoopConfig = {
           goal,
           url,
@@ -1482,24 +1468,21 @@ export function createServer(deps: ServerDeps): McpServer {
           maxUsd: maxUsd ?? 1.0,
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
-          apiKey: process.env.ANTHROPIC_API_KEY,
-          ...visionTransportFromEnv(),
+          apiKey: visionEnv.ANTHROPIC_API_KEY,
+          ...visionTransportFromEnv(visionProvider, visionEnv),
         };
-        // Injected runVisionLoop (tests) takes only config; the real path opens
-        // its own headful page. Which model drives it depends on the provider:
-        // Computer Use where Anthropic is configured, and the Hermes vision
-        // shim where it is not, since Computer Use is not available to an
-        // install with no Anthropic key.
+        // Native Hermes uses its own protocol; CLI and shim use the standard
+        // loop, which consumes config.transport. Injected runners take precedence.
         const visionResult = deps.runVisionLoop
           ? await deps.runVisionLoop(visionConfig)
-          : useHermesVision(process.env)
+          : visionProvider === "hermes"
             ? await runHermesVisionLoopReal({
                 ...visionConfig,
-                hermesUrl: process.env.HERMES_LLM_URL!,
-                ...(process.env.HERMES_LLM_TOKEN
-                  ? { hermesToken: process.env.HERMES_LLM_TOKEN }
+                hermesUrl: visionEnv.HERMES_LLM_URL!,
+                ...(visionEnv.HERMES_LLM_TOKEN
+                  ? { hermesToken: visionEnv.HERMES_LLM_TOKEN }
                   : {}),
-                ...(process.env.HERMES_LLM_MODEL ? { model: process.env.HERMES_LLM_MODEL } : {}),
+                ...(visionEnv.HERMES_LLM_MODEL ? { model: visionEnv.HERMES_LLM_MODEL } : {}),
               })
             : await runVisionLoopReal(visionConfig);
         return { content: [{ type: "text" as const, text: JSON.stringify(visionResult, null, 2) }] };
