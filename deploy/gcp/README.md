@@ -36,8 +36,8 @@ money.
 - A reserved static external IP
 - Firewall rules: `tcp:443` (HTTPS) and `tcp:80` (ACME HTTP-01), from `0.0.0.0/0`
 - A GCE VM (Debian 12, `e2-medium`) that self-configures via `vm-startup.sh`:
-  Node 20, Chromium + Xvfb, Caddy reverse proxy `:443 -> 127.0.0.1:9967`, and a system-level
-  `hypercrawl.service` running the HTTP MCP transport under `xvfb-run`
+  Node 22, Chromium + Xvfb, Caddy reverse proxy `:443 -> 127.0.0.1:9967`, and a system-level
+  `hypercrawl.service` running the HTTP MCP transport through `deploy/serve-xvfb.py` and `xvfb-run`
 
 ## Prerequisites
 
@@ -206,3 +206,20 @@ the vendor dashboard, update `HYPERCRAWL_PROXIES`, `HYPERCRAWL_NATIVE_PROXY` and
 `HYPERCRAWL_RESIDENTIAL_PROXY` in `~/hypercrawl-residential.env`, then restart.
 That was the state of the box on 2026-09-10, when the old constant `/health`
 reported `{"ok":true}` while every browser fetch timed out.
+
+## Serving-process stop contract
+
+The startup unit launches Node through `deploy/serve-xvfb.py`; the matching
+memory-safety drop-in uses `KillMode=mixed`. SIGTERM reaches the supervisor,
+which signals the serving Node process and waits while it drains work. Xvfb
+remains available during drain. systemd removes surviving children after the
+supervisor exits or reaches `TimeoutStopSec=30`.
+
+When updating an existing unit, update its `ExecStart` and this drop-in together
+through the reviewed deployment path. Changing only the kill policy leaves the
+old `xvfb-run` wrapper as the stop recipient. Preserve the existing credential
+environment files and other drop-ins. The generated unit reads optional
+`/etc/hypercrawl/hypercrawl.env` and `~/hypercrawl-residential.env`; neither this
+script nor the launcher writes credentials or selects a new database provider.
+Run workers remain disabled until an operator configures both database URLs and
+sets `HYPERCRAWL_RUNS_ENABLED=1` after setup and tenant seeding.

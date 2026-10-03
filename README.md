@@ -1057,10 +1057,9 @@ Detection reads the process environment, so the test for the headless key clears
 `DBUS_SESSION_BUS_ADDRESS` before it runs. `browser-cookies.test.ts` passes on a
 GNOME or KDE desktop as well as in a bare container.
 
-The CLI loads `node:sqlite` only after a caller selects `--from-browser`, so
-Node 20 can still run every command that does not inspect a Chromium profile.
-Profile capture needs a Node release that provides `node:sqlite` (22.5 or
-newer). After decryption, HyperCrawl rejects non-printable cookie values;
+The supported runtime is Node 22 or newer. The CLI loads `node:sqlite`
+only after a caller selects `--from-browser`; profile capture requires Node
+22.5 or newer. After decryption, HyperCrawl rejects non-printable cookie values;
 this catches a stale or mismatched key before the encrypted session store can
 accept a logged-out session that appears valid.
 
@@ -2156,3 +2155,25 @@ inside their tenant context, using the same `buildAcquireRunner` as MCP tools.
 Validation includes actual CLI subprocesses on loopback: signal shutdown,
 stdio EOF, stalled bodies, authentication/configuration failure and occupied
 HTTP-port cleanup. These tests do not navigate browsers or perform social actions.
+
+### Serving under systemd with Xvfb
+
+The GCP startup script installs Node 22 and launches the serving CLI through
+`deploy/serve-xvfb.py`. The supervisor runs `xvfb-run` and forwards SIGINT or
+SIGTERM to the Node process that owns the CLI. It keeps the virtual display and
+browser children running while Node drains admitted work. Use `KillMode=mixed`
+with this launcher; systemd removes the remaining children after exit or the
+30-second stop deadline. Launching through `npx` or signalling the whole group
+can interrupt browser operations before the drain completes.
+
+The GCP unit reads optional `/etc/hypercrawl/hypercrawl.env` and
+`~/hypercrawl-residential.env` files, in that order. Operators retain ownership of
+these credential files. Startup does not provision or migrate a database, change
+its provider, or enable run workers. Set `HYPERCRAWL_RUNS_ENABLED=1` in an
+operator-owned environment file after the reviewed database setup and tenant
+seed are complete; both `DATABASE_URL` and `APP_DATABASE_URL` must be configured.
+
+Validate the launch contract with `python3 -m unittest discover -s deploy/tests`.
+A Linux integration check should also run the supervisor with real `xvfb-run`
+and confirm the display survives until the child finishes its signal handler.
+These checks do not install a unit or restart a deployed service.

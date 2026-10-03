@@ -3,7 +3,7 @@
 # vm-startup.sh — runs as ROOT on the GCE VM's first boot (passed via
 # --metadata-from-file=startup-script by bootstrap.sh).
 #
-# It self-configures the box: Node 20, git, Chromium OS deps + Xvfb (the engine
+# It self-configures the box: Node 22, git, Chromium OS deps + Xvfb (the engine
 # needs a HEADFUL Chromium, so we give it a virtual display), a dedicated
 # `hypercrawl` system user, the repo, Playwright's Chromium, a Caddy reverse
 # proxy with automatic TLS terminating :443 -> 127.0.0.1:9967, and a system-level
@@ -58,11 +58,11 @@ apt-get install -y --no-install-recommends \
   xvfb xauth
 
 # ----------------------------------------------------------------------------
-# 2) Node 20 via NodeSource.
+# 2) Node 22 via NodeSource.
 # ----------------------------------------------------------------------------
-echo "==> [2/7] Node 20 (NodeSource)"
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 20 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+echo "==> [2/7] Node 22 (NodeSource)"
+if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 22 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
 fi
 node -v
@@ -166,8 +166,11 @@ Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
 # The production MCP exposes page evaluation to authenticated callers.
 Environment=HYPERCRAWL_EVALUATE=1
-# xvfb-run gives headful Chromium a virtual display on a headless VM.
-ExecStart=/usr/bin/xvfb-run -a /usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
+# Optional operator-owned files preserve managed database and proxy credentials.
+EnvironmentFile=-/etc/hypercrawl/hypercrawl.env
+EnvironmentFile=-${HYPERCRAWL_HOME}/hypercrawl-residential.env
+# The supervisor forwards stop signals only to Node while xvfb-run keeps X alive.
+ExecStart=/usr/bin/python3 ${REPO_DIR}/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
 Restart=on-failure
 RestartSec=5
 
