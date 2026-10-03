@@ -52,6 +52,12 @@ describe.skipIf(!RUN)("delivery schema tenancy", () => {
     const index = (await env!.admin.query("SELECT indexdef FROM pg_indexes WHERE schemaname='hypercrawl' AND indexname='idx_webhook_deliveries_expired_claims'")).rows[0].indexdef;
     expect(index).toContain("WHERE (status = 'processing'::text)");
   });
+  it("deduplicates run deliveries and indexes the due scan", async () => {
+    const hook = (await env!.admin.query("SELECT id FROM hypercrawl.webhooks WHERE tenant_id='A'")).rows[0].id;
+    await expect(asTenant(env!, "A", "INSERT INTO hypercrawl.webhook_deliveries(tenant_id,webhook_id,run_id) VALUES ('A',$1,$2)", [hook, runA])).rejects.toMatchObject({ code: "23505", constraint: "uq_webhook_deliveries_webhook_run" });
+    const index = (await env!.admin.query("SELECT indexdef FROM pg_indexes WHERE schemaname='hypercrawl' AND indexname='idx_webhook_deliveries_status_next'")).rows[0].indexdef;
+    expect(index).toContain("USING btree (status, next_attempt_at)");
+  });
   it("forces owner isolation", async () => {
     expect(await readAsOwner(env!, "webhook_deliveries")).toEqual([]);
   });
