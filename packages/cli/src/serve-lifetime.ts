@@ -61,6 +61,7 @@ export function installServeShutdown(
     void owner.stopAndWait().catch(onError).finally(detach);
   };
   const inputError = (error: unknown): void => { onError(error); stop(); };
+  owner.afterDrain(detach);
   signals.on("SIGINT", stop); signals.on("SIGTERM", stop);
   input?.on("end", stop); input?.on("error", inputError);
   if (input?.readableEnded) stop();

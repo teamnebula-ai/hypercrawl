@@ -51,6 +51,13 @@ describe("serving process ownership", () => {
     expect(input.listenerCount("end")).toBe(0);
   });
 
+  it("detaches listeners after programmatic startup or runtime failure drain", async () => {
+    const owner = new ServeLifetime(), signals = new EventEmitter(), input = new EventEmitter();
+    installServeShutdown(owner, signals, input, vi.fn());
+    await owner.stopAndWait();
+    expect(signals.listenerCount("SIGTERM")).toBe(0); expect(input.listenerCount("error")).toBe(0);
+  });
+
   it("handles EOF that arrived before listener installation", async () => {
     const owner = new ServeLifetime(), signals = new EventEmitter(), input = Object.assign(new EventEmitter(), { readableEnded: true });
     const stop = vi.fn(); owner.onStop(stop); installServeShutdown(owner, signals, input, vi.fn());
