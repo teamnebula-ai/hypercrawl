@@ -1820,6 +1820,14 @@ inert until the process runtime wires them into an executor.
 Run `npm test -- packages/mcp-server/src/run-handlers.test.ts` to check concurrent
 tenant isolation, result normalization, and dependency failures.
 
+The run-controller and per-job-handler tree includes the reviewed cron parser and
+tenant-scoped `ScheduleStore` CRUD APIs. Schedule dates use the configured timezone;
+advancement snapshots a supplied date before database waits. App-role calls use
+the tenant transaction, and service-role reads hide schedules of deleted tenants.
+The scheduler and process wiring follow in separate integration slices.
+Run the registry `cron.test.ts` and `schedules.test.ts` suites with the MCP handler
+and controller suites to check this dependency integration.
+
 ### Embedding in a host application's database
 
 HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
