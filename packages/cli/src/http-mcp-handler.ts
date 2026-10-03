@@ -3,47 +3,78 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { GatedHandler } from "./auth-gate.js";
 
 interface RequestTransport extends Transport {
-  handleRequest(
-    req: IncomingMessage,
-    res: ServerResponse,
-    parsedBody?: unknown,
-  ): Promise<void>;
+  handleRequest(req: IncomingMessage, res: ServerResponse, parsedBody?: unknown): Promise<void>;
   close(): Promise<void>;
 }
-
 interface RequestServer {
   connect(transport: Transport): Promise<void>;
   close(): Promise<void>;
 }
+export type DrainingHttpMcpHandler = GatedHandler & { stopAndWait(): Promise<void> };
 
-/**
- * Build a stateless MCP handler with one Protocol server and transport per request.
- *
- * The MCP SDK permits one transport per Protocol instance. Reusing the process-wide
- * stdio server here makes the second HTTP request fail with "Already connected to a
- * transport". The factories keep that lifecycle explicit and unit-testable.
- */
+/** Stateless requests own their protocol objects; the process owns their drain. */
 export function createStatelessHttpMcpHandler<TTransport extends RequestTransport>(
   createRequestServer: () => RequestServer,
   createTransport: () => TTransport,
-): GatedHandler {
-  return async (req, res, parsedBody) => {
-    const requestServer = createRequestServer();
-    const transport = createTransport();
-    let closed = false;
-    const close = (): void => {
-      if (closed) return;
-      closed = true;
-      void Promise.allSettled([transport.close(), requestServer.close()]);
-    };
+): DrainingHttpMcpHandler {
+  let closing = false;
+  let stopped: Promise<void> | undefined;
+  const active = new Set<Promise<void>>();
+  const owners = new Set<() => Promise<void>>();
+  const cleanupErrors: unknown[] = [];
 
-    res.once("close", close);
+  async function serve(req: IncomingMessage, res: ServerResponse, parsedBody: unknown): Promise<void> {
+    const server = createRequestServer();
+    let transport: TTransport | undefined;
+    let connected: Promise<void> | undefined;
+    let disposed: Promise<void> | undefined;
+    let responseClosed = false;
+    const close = (): Promise<void> => {
+      if (disposed) return disposed;
+      responseClosed = true;
+      disposed = (async () => {
+        await connected?.catch(() => undefined);
+        const errors: unknown[] = [];
+        // Server close fences/awaits callbacks before the transport drops replies.
+        try { await server.close(); } catch (error) { errors.push(error); }
+        try { await transport?.close(); } catch (error) { errors.push(error); }
+        if (errors.length) throw new AggregateError(errors, "HTTP MCP cleanup failed");
+      })();
+      void disposed.catch((error) => cleanupErrors.push(error));
+      return disposed;
+    };
+    const onClose = (): void => { void close().catch(() => undefined); };
+    owners.add(close);
+    res.once("close", onClose);
     try {
-      await requestServer.connect(transport);
-      await transport.handleRequest(req, res, parsedBody);
-    } catch (error) {
-      close();
-      throw error;
+      transport = createTransport();
+      connected = Promise.resolve().then(() => server.connect(transport!));
+      await connected;
+      if (!responseClosed) await transport.handleRequest(req, res, parsedBody);
+    } finally {
+      try { await close(); }
+      finally { owners.delete(close); res.removeListener("close", onClose); }
     }
-  };
+  }
+
+  const handler: DrainingHttpMcpHandler = Object.assign(
+    (req: IncomingMessage, res: ServerResponse, parsedBody: unknown): Promise<void> => {
+      if (closing) return Promise.reject(new Error("HTTP MCP is shutting down"));
+      const task = serve(req, res, parsedBody);
+      active.add(task);
+      void task.then(() => active.delete(task), () => active.delete(task));
+      return task;
+    },
+    { stopAndWait: (): Promise<void> => {
+      if (stopped) return stopped;
+      closing = true;
+      const drains = [...owners].map((close) => close());
+      stopped = (async () => {
+        await Promise.allSettled([...active, ...drains]);
+        if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "HTTP MCP drain failed");
+      })();
+      return stopped;
+    } },
+  );
+  return handler;
 }

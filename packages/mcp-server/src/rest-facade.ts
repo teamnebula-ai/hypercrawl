@@ -346,16 +346,21 @@ export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 export function createRestFacade(
   deps: RestFacadeDeps,
   opts: { maxBodyBytes?: number } = {},
-): (req: IncomingMessage, res: ServerResponse) => void {
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  return (req, res) => {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1)
+    throw new RangeError("REST body limit must be a positive safe integer");
+  return (req, res) => new Promise<void>((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false; // guards against acting twice after a 413 / stream error
 
     // A stream error (aborted/reset connection) must not leak the socket.
     req.on("error", () => {
-      done = true;
+      if (!done) { done = true; resolve(); }
+    });
+    req.on("aborted", () => {
+      if (!done) { done = true; resolve(); }
     });
 
     req.on("data", (c: Buffer) => {
@@ -367,6 +372,7 @@ export function createRestFacade(
         done = true;
         writeJson(res, fail(413, "request body too large"));
         req.destroy();
+        resolve();
         return;
       }
       chunks.push(c);
@@ -404,9 +410,11 @@ export function createRestFacade(
           console.error("rest-facade: unhandled error", e);
           writeJson(res, fail(500, "internal error"));
         }
-      })();
+      })().catch(() => {
+        // The request owner still observes completion after a response disconnect.
+      }).finally(resolve);
     });
-  };
+  });
 }
 
 function writeJson(res: ServerResponse, r: RestResponse): void {

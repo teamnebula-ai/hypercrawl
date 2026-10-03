@@ -2106,3 +2106,12 @@ callbacks and waits for existing callbacks before closing the protocol server.
 The drain still waits when a caller disconnects before its tool finishes. Process
 owners await server close before disposing shared browser pages or database
 pools. In-memory SDK tests cover disconnects, rejected callbacks and repeat close.
+
+## Awaited HTTP request cleanup
+
+The stateless MCP handler exposes `stopAndWait()` for its process owner. It fences
+new requests, drains each request's server callbacks, closes transports and
+reports cleanup failures. A response disconnect does not discard its cleanup
+promise. Factory and connection failures still close the resources already
+created. The REST facade returns a promise through body collection and handler
+completion so the process can await REST work after a client disconnects.
