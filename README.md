@@ -2125,3 +2125,12 @@ not skip later disposal and remain visible to the caller. The shutdown adapter
 handles SIGINT, SIGTERM and stdio EOF, including EOF before installation, and
 keeps repeated signals attached until drain finishes. The CLI connects its
 resources to this owner in the following runtime slice.
+
+### Serving-process HTTP body collection
+
+`HttpBodyOwner` bounds buffered request bodies to 1 MiB by default and counts raw
+bytes before UTF-8 decoding. It releases incomplete uploads on abort, stream
+failure or process shutdown. Completed bodies leave the collector's ownership;
+the serving lifetime retains ownership of the route's remaining work. Invalid
+limits fail at construction. Oversized uploads remain owned while discarding bytes,
+so shutdown also releases their sockets. CLI route integration follows in a separate slice.
