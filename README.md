@@ -2360,3 +2360,7 @@ Browser captures accept an `AbortSignal`. HyperCrawl checks cancellation before 
 ## REST cancellation and capacity
 
 The REST adapter creates a request-scoped abort signal and passes it to crawl, search, and acquire work. Request and response disconnects stop queued or in-flight work, while oversized bodies abort before dispatch. The reusable `AsyncSemaphore` removes cancelled waiters, bounds queue depth and wait time, and checks cancellation again after a permit grant so a released permit cannot start cancelled work.
+
+## Reused browser profiles
+
+CDP-attached profiles keep one browser context alive across captures. Stealth and the eval shim now register their init scripts once per context, so later captures and tabs do not hit duplicate property-definition errors. `auth push` reports the typed `secret_unavailable` condition when neither the encrypted store nor the legacy file has a session, preserving the documented recovery command.
