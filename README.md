@@ -1614,26 +1614,28 @@ The server reports `tracking.error` and `saved: false` when tracking has no snap
 authenticated REST routes report an unavailable key store when no database is configured.
 
 For a **fresh dedicated HyperCrawl database**, run these commands from the repository root
-with PostgreSQL's `psql` client installed and an administrator connection that can create
-the bootstrap roles:
+with an administrator connection that can create the bootstrap roles:
 
 ```bash
 export DATABASE_URL='postgresql://.../hypercrawl_db'
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 npm run db:migrate --workspace @hypercrawl/db
-psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
 npm run db:rls-bootstrap --workspace @hypercrawl/db
 ```
 
 The first bootstrap creates roles and `current_tenant_id()` for migration policies. The
-Drizzle journal currently lists 0000 through 0003; `db:migrate` does not apply 0004. The
-explicit `psql` step moves the dedicated database's tables into `hypercrawl`, then the
-second bootstrap applies grants and credential-column restrictions. The DB scripts
-belong to `@hypercrawl/db`; the root package has no `db:*` scripts. Keep the default
+Drizzle journal includes the existing 0004 schema move, so `db:migrate` moves the dedicated
+database's tables into `hypercrawl`. The second bootstrap applies grants and credential-column
+restrictions. The DB scripts belong to `@hypercrawl/db`; the root package has no `db:*` scripts. Keep the default
 search path through the historical migrations, which reference `public.tenants`, then seed
 the configured tenant in `hypercrawl.tenants`. Create the matching user row before minting
-an API key. Current bootstrap SQL requests `BYPASSRLS`; check that your database administrator
-can create that role before using this sequence on a managed provider.
+an API key.
+
+Migration 0004 now has a matching schema snapshot for later Drizzle generation. Its compact
+JSON preserves the generated object; a regression compares it with the runtime schema and
+executes the real journal-driven migrator against an ephemeral Postgres. Historical SQL
+0000 through 0004 stays unchanged. Current bootstrap SQL requests `BYPASSRLS`; check that
+your database administrator can create that role before using this sequence on a managed provider.
 
 ### Embedding in a host application's database
 

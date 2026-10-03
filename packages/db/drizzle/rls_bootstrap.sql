@@ -24,10 +24,9 @@
 -- ORDER for a fresh dedicated HyperCrawl database, from the repo root:
 --   npm run db:rls-bootstrap --workspace @hypercrawl/db
 --   npm run db:migrate --workspace @hypercrawl/db
---   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
 --   npm run db:rls-bootstrap --workspace @hypercrawl/db
 -- First pass supplies roles + helper required by migration policies. Drizzle's
--- journal lists 0000-0003; the explicit 0004 step moves tables into `hypercrawl`.
+-- journal includes 0004, which moves tables into `hypercrawl`.
 -- The second bootstrap supplies grants and credential-column restrictions.
 -- Historical migrations can reuse host public tables; use a dedicated database
 -- for this sequence. See README before integrating with an occupied host DB.
