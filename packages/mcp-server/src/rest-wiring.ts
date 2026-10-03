@@ -10,10 +10,12 @@ import {
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
+  serpResultsOffTopic,
   enforceSiteOperator,
   siteOperatorHost,
   serpOptsFromEnv,
   searchBudgetFromEnv,
+  envProxyPoolUrls,
   unresponsiveEngines,
   SERP_PROVIDERS,
   dataPathHealth,
@@ -272,6 +274,16 @@ export const REST_OPENAPI_SPEC = {
     "/v1/search": {
       post: {
         summary: "Web search via a SERP provider",
+        description:
+          "Returns `{ query, provider, results }`. Omit `provider` to escalate across engines " +
+          "(a configured SearXNG node first, then the public ones); PASS one to PIN that engine — " +
+          "a pinned engine that cannot answer is reported blocked rather than silently answered " +
+          "by another, so the `provider` echoed back always equals the one requested.\n\n" +
+          "A failure is never an empty list. When no engine could answer — blocked by a " +
+          "challenge, unreachable, unconfigured, or serving results with no lexical overlap with " +
+          "the query (a shared exit answering someone else's search) — the response carries " +
+          "`blocked: true` with `attempts` and a human-readable `error`, and `results` is `[]`. " +
+          "An empty `results` WITHOUT `blocked` means the query genuinely had no hits.",
         requestBody: {
           required: true,
           content: {
@@ -281,13 +293,49 @@ export const REST_OPENAPI_SPEC = {
                 required: ["query"],
                 properties: {
                   query: { type: "string" },
-                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  provider: {
+                    type: "string",
+                    enum: ["duckduckgo", "bing", "brave", "searxng"],
+                    description: "Pin the engine. Omit to escalate across all of them.",
+                  },
                 },
               },
             },
           },
         },
-        responses: { "200": { description: "organic results" }, "401": { description: "bad API key" } },
+        responses: {
+          "200": {
+            description: "organic results, or a blocked/off-topic report",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["query", "provider", "results"],
+                  properties: {
+                    query: { type: "string" },
+                    provider: { type: "string" },
+                    results: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["url", "title"],
+                        properties: {
+                          url: { type: "string" },
+                          title: { type: "string" },
+                          snippet: { type: "string" },
+                        },
+                      },
+                    },
+                    blocked: { type: "boolean", description: "present and true only on failure" },
+                    attempts: { type: "integer", description: "engine fetches made before giving up" },
+                    error: { type: "string", description: "why no engine could answer" },
+                  },
+                },
+              },
+            },
+          },
+          "401": { description: "bad API key" },
+        },
       },
     },
   },
@@ -668,42 +716,35 @@ export function buildRestFacadeDeps(
       // from a query that genuinely matched nothing. Observed on hypercrawl-vm:
       // every query, including bare "coffee", came back empty in ~31s.
       //
-      // serp.ts exports serpLooksBlocked for exactly this and nothing was
-      // calling it. The three outcomes are now distinct:
-      //   results found            -> return them
-      //   zero, engine NOT blocked -> genuinely empty, return [] honestly
-      //   zero, engine blocked     -> try the next engine
-      // and if every engine is blocked we THROW, because "" is a lie the caller
-      // cannot detect and would cache as a real answer.
+      // The outcomes are distinct:
+      //   results found, on topic        -> return them
+      //   zero, engine NOT blocked       -> an honest zero; returned only once every engine agrees
+      //   zero or off-topic, blocked     -> retry from another exit, then the next engine
+      // and a search no engine could answer returns `blocked: true` with the diagnosis.
+      //
       // Engine order. A `site:` query goes to Brave first, on evidence rather
       // than preference: measured on hypercrawl-vm 2026-08-27 for
       // "specialty coffee roaster site:instagram.com", DuckDuckGo returned an
       // honest zero (it indexes site: on instagram.com poorly) and Bing ignored
       // the operator outright, answering with ten off-host results. Brave
-      // returned twenty profiles. Walking the default order therefore spent
-      // ~35s on two engines that could not answer before reaching the one that
-      // could, on a request a person is waiting for.
+      // returned twenty profiles. A configured SearXNG instance is tried FIRST:
+      // it is our own metasearch node, so it does not rate-limit a datacenter IP
+      // the way DuckDuckGo, Bing and Brave do.
       //
-      // The others are still tried after Brave, so this is an ordering change
-      // and not a restriction -- if Brave is blocked the query still escalates.
-      // A configured SearXNG instance is tried FIRST, ahead of every public
-      // engine. It is our own metasearch node, so it does not rate-limit a
-      // datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
-      // whole failure this path keeps working around. When it is absent the
-      // order is unchanged: brave-first for a site: query (measured to be the
-      // only public engine that honours the operator), default order otherwise.
+      // A caller that NAMES a provider gets that provider and only that one. The
+      // old `[provider, ...everyone else]` meant `provider: "duckduckgo"` could
+      // come back as Brave's answer with no way to tell -- a request that is not
+      // honoured is worse than one that fails, because the caller cannot see it.
       //
       // AND IT ANSWERS INSIDE A BUDGET. Escalation had no clock: four engines,
       // each a real browser navigation with its own 30s timeout, so a blocked
       // engine set cost ~90s and the caller's read timeout always fired first.
-      // The server had the whole diagnosis -- which engines, blocked how -- and
-      // never got to say it. Every rung below is now bounded, and the ladder
-      // stops climbing when the budget is gone rather than when it runs out of
-      // engines.
+      // Every rung below is bounded, including each retry from a new exit, and
+      // the ladder stops climbing when the budget is gone.
       const serpOpts = serpOptsFromEnv(process.env);
       const budget = searchBudgetFromEnv(process.env);
       const deadline = Date.now() + budget.totalMs;
-      /** Time left for the next engine: never more than its own cap. */
+      /** Time left for the next fetch: never more than one engine's cap. */
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
       const searxngConfigured = Boolean(serpOpts.searxngBaseUrl);
       const all = Object.keys(SERP_PROVIDERS);
@@ -711,15 +752,17 @@ export function buildRestFacadeDeps(
         ? ["brave", ...all.filter((id) => id !== "brave")]
         : all;
       const order = provider
-        ? [provider, ...all.filter((id) => id !== provider)]
+        ? [provider]
         : searxngConfigured
           ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
           : publicOrder.filter((id) => id !== "searxng");
       const blocked: string[] = [];
       const unavailable: string[] = [];
+      const offTopic: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
       let ranOutOfTime = false;
+      let attempts = 0;
       for (const id of order) {
         const p = getSerpProvider(id);
         if (!p) continue;
@@ -733,104 +776,115 @@ export function buildRestFacadeDeps(
         let url: string;
         try {
           // searchUrl THROWS for a provider that needs configuration it does
-          // not have (searxng wants a base URL). Skipping it is right, and it
-          // must not be counted as "blocked" -- an unconfigured engine is an
-          // operator choice, a blocked one is an engine refusing us, and
-          // conflating them would send someone hunting the wrong problem.
+          // not have (searxng wants a base URL). That is "not configured", not
+          // "blocked": an unconfigured engine is an operator choice, a blocked
+          // one is an engine refusing us.
           url = p.searchUrl(query, serpOpts);
         } catch {
           unavailable.push(id);
           continue;
         }
-        let body: string;
-        try {
-          // A JSON provider (searxng) is fetched with a plain GET; an HTML
-          // engine goes through deps.fetchHtml, a real browser on the
-          // residential proxy.
-          //
-          // The signal is p.json, NOT the provider id. deps.fetchHtml is right
-          // for public engines, which block datacenter IPs, and wrong for a
-          // private JSON node two ways: the proxy cannot route its loopback
-          // address, and a browser wraps the JSON in <pre> so the parse fails --
-          // which is why the first SearXNG deploy fell through to Brave. Keying
-          // on p.json rather than `id === "searxng"` means a second JSON
-          // provider gets this right for free, and it matches how the MCP search
-          // path (site-tools.ts) already decides.
-          //
-          // BOTH RUNGS ARE ON A CLOCK. The plain fetch had no timeout at all, so
-          // a SearXNG node that accepted the connection and then hung would hang
-          // the whole request forever -- and it is tried FIRST. The browser rung
-          // gets the remaining budget as its navigation timeout, which cancels
-          // the page load rather than merely abandoning the wait.
+        // Engines rate-limit by exit IP, so a block is usually a property of the
+        // exit, not the query. deps.fetchHtml draws the next rotation-pool member
+        // on every call, so a retry leaves from a different IP. A JSON provider is
+        // our own node reached directly, where another attempt changes nothing.
+        const poolSize = envProxyPoolUrls(process.env).length;
+        const maxAttempts = !p.json && poolSize > 1 ? Math.min(3, poolSize) : 1;
+        let verdict: "blocked" | "empty" | "offTopic" = "blocked";
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
           const ms = engineBudget();
-          body = p.json
-            ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => r.text())
-            : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
-        } catch {
-          // An engine that will not answer is as unusable as one that blocks.
-          blocked.push(id);
-          continue;
+          if (ms <= 0) break;
+          attempts += 1;
+          let body: string;
+          try {
+            // The signal is p.json, NOT the provider id. deps.fetchHtml is right
+            // for public engines, and wrong for a private JSON node: the proxy
+            // cannot route its loopback address, and a browser wraps the JSON in
+            // <pre> so the parse fails. BOTH RUNGS ARE ON A CLOCK: a SearXNG node
+            // that accepts the connection and then hangs must not hang the
+            // request, and the browser gets the remaining budget as its
+            // navigation timeout.
+            body = p.json
+              ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => r.text())
+              : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
+          } catch {
+            // An engine that will not answer is as unusable as one that blocks.
+            verdict = "blocked";
+            continue;
+          }
+          const parsed = p.parse(body, url);
+          // An engine that returned rows but honoured no `site:` in the query did
+          // not answer it. Treat that like a block.
+          const { results, ignored } = enforceSiteOperator(query, parsed);
+          if (ignored) {
+            verdict = "blocked";
+            continue;
+          }
+          if (results.length > 0) {
+            // Rows sharing NO vocabulary with the query are not an answer to it.
+            // Observed on hypercrawl-vm 2026-09-14: shared residential exits
+            // served results for other queries, well-formed and cleanly parsed.
+            // It is a property of the exit, so retry from the next one.
+            if (serpResultsOffTopic(query, results)) {
+              verdict = "offTopic";
+              continue;
+            }
+            recordDataPathResult("search", true);
+            return { query, provider: p.id, results };
+          }
+          // So an honest zero escalates to the next ENGINE, and is only RETURNED
+          // once every engine has agreed. It does NOT retry this engine from
+          // another exit: the answer is the same from every IP.
+          if (!serpLooksBlocked(body, parsed, { json: p.json })) {
+            verdict = "empty";
+            break;
+          }
+          verdict = "blocked";
         }
-        const parsed = p.parse(body, url);
-        // An engine that returned rows but honoured no `site:` in the query did
-        // not answer it. Treat that like a block and move on, rather than hand
-        // the caller ten off-target rows that will filter down to nothing and
-        // read as "no matches".
-        const { results, ignored } = enforceSiteOperator(query, parsed);
-        if (ignored) {
-          blocked.push(id);
-          continue;
-        }
-        if (results.length > 0) {
-          recordDataPathResult("search", true);
-          return { query, provider: p.id, results };
-        }
-        // Zero results, engine not blocked. This USED to return [] immediately,
-        // which was wrong: one engine finding nothing is a much weaker claim
-        // than every engine finding nothing, and the engines disagree in
-        // practice. DuckDuckGo indexes `site:instagram.com` poorly and honestly
-        // returns zero in ~2s, while Brave answers the same query with twenty
-        // profiles -- so returning DDG's empty answer meant reporting "no
-        // matches" for a query that plainly had them.
-        //
-        // So an honest zero now escalates too, and is only RETURNED once every
-        // engine has agreed. That costs a few extra fetches on a genuinely
-        // empty query, which is the rarer case and the cheaper mistake.
-        if (!serpLooksBlocked(body, parsed, { json: p.json })) {
+        if (verdict === "empty") {
           honestlyEmpty.push(id);
           continue;
         }
-        blocked.push(id);
+        if (verdict === "offTopic") offTopic.push(id);
+        else blocked.push(id);
       }
       // The last engine can consume the remaining budget without another loop
       // iteration to notice it. Preserve that timeout diagnosis too.
       ranOutOfTime ||= Date.now() >= deadline;
-      // Every engine that could answer said "nothing". THAT is a real empty
-      // result, and returning it is honest -- unlike returning the first
-      // engine's silence.
-      //
-      // Only when the ladder actually FINISHED, though. An empty answer produced
-      // by running out of clock is not agreement, it is an unfinished search --
-      // returning [] there would be the same lie in a new costume.
+      // Every engine that could answer said "nothing". That is a real empty
+      // result -- but only when the ladder FINISHED. An empty answer produced by
+      // running out of clock is an unfinished search, not agreement.
       if (honestlyEmpty.length > 0 && !ranOutOfTime) {
         recordDataPathResult("search", true);
         return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
+        offTopic.length ? `answered off-topic (exit served results for another query): ${offTopic.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",
       ]
         .filter(Boolean)
         .join("; ");
-      const message = ranOutOfTime
-        ? `search exhausted its ${budget.totalMs}ms budget before the engines agreed (${detail})`
-        : `no SERP provider could answer this query (${detail})`;
       // The health surface learns from real traffic, so a run of failures like
       // this shows up on /v1/health instead of only in the caller's timeout.
       recordDataPathResult("search", false, detail);
-      throw new Error(message);
+      // The documented failure shape, matching hypercrawl_search on the MCP side
+      // so one contract describes both surfaces. This used to throw, which the
+      // facade rendered as a 500 carrying a prose string. `results: []` is present
+      // and empty so a consumer reading `.results` still works; `blocked: true`
+      // is how it learns that empty means failure, not absence.
+      return {
+        query,
+        provider: provider ?? blocked[blocked.length - 1] ?? offTopic[offTopic.length - 1] ?? order[0]!,
+        results: [],
+        blocked: true,
+        attempts,
+        error: ranOutOfTime
+          ? `search exhausted its ${budget.totalMs}ms budget before the engines agreed (${detail})`
+          : `no SERP provider could answer this query (${detail})`,
+      };
     },
   };
 }
