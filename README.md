@@ -1637,6 +1637,20 @@ executes the real journal-driven migrator against an ephemeral Postgres. Histori
 0000 through 0004 stays unchanged. Current bootstrap SQL requests `BYPASSRLS`; check that
 your database administrator can create that role before using this sequence on a managed provider.
 
+### Run schema prerequisite
+
+Migration 0005 adds the `hypercrawl.runs` queue table, including an expiring claim token,
+claim indexes, and a `(tenant_id, id)` key for later same-tenant result references. Its RLS
+policy isolates the app role, and `FORCE ROW LEVEL SECURITY` also constrains table owners.
+Service workers require the privileged service role; the queue tools and workers arrive in
+later parts of the run-primitives stack.
+
+The new migration installs `hypercrawl.current_tenant_id()` and rebinds the existing tenant
+policies to that helper. Historical SQL 0000 through 0004 remains unchanged, and bootstrap
+keeps the public helper that those historical migrations need. The added compact snapshot
+matches the generated ten-table schema. Fresh and existing dedicated database migrations,
+RLS isolation and public-helper shadowing have regression coverage.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
