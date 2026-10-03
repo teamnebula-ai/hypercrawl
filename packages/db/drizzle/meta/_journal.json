@@ -57,6 +57,13 @@
       "when": 1787394571860,
       "tag": "0007_dataset_items_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1787394571861,
+      "tag": "0008_schedules_schema",
+      "breakpoints": true
     }
   ]
 }

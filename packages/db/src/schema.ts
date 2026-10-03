@@ -522,3 +522,28 @@ export const datasetItems = hypercrawlSchema.table("dataset_items", {
 
 export type DatasetItemRow = typeof datasetItems.$inferSelect;
 export type NewDatasetItemRow = typeof datasetItems.$inferInsert;
+
+/** Persisted cron definitions feed the process-owned scheduler in a later slice. */
+export const schedules = hypercrawlSchema.table("schedules", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  cron: text("cron").notNull(),
+  timezone: text("timezone").notNull().default("UTC"),
+  runKind: text("run_kind").notNull(),
+  runInput: jsonb("run_input").notNull().default({}),
+  enabled: boolean("enabled").notNull().default(true),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_schedules_enabled_next").on(table.enabled, table.nextRunAt),
+  index("idx_schedules_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  pgPolicy("hc_schedules", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type ScheduleRow = typeof schedules.$inferSelect;
+export type NewScheduleRow = typeof schedules.$inferInsert;

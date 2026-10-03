@@ -1667,6 +1667,13 @@ cross-tenant attachments and cascades dataset deletion to its items. The app rol
 can read and write its tenant's rows; forced RLS also constrains table owners.
 Pagination and publication APIs follow in later run-primitives slices.
 
+### Schedule schema prerequisite
+
+Migration `0008_schedules_schema.sql` stores tenant-owned cron definitions, the
+timezone, run input, and the next due time. App-role access uses forced RLS;
+the enabled/due index supports a later service-role scan across live tenants.
+This schema slice does not start a scheduler or enqueue work.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
