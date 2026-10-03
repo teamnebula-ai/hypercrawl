@@ -553,15 +553,26 @@ the same backend `HYPERCRAWL_LLM_PROVIDER=hermes` already gives the DOM agent.
 `HERMES_LLM_URL`, `HERMES_LLM_TOKEN` and `HERMES_LLM_MODEL` are shared with that
 tier; nothing else is needed.
 
-**When `HYPERCRAWL_VISION_PROVIDER` is unset, the vision rungs now follow
-`HYPERCRAWL_LLM_PROVIDER`.** A deployment configured for Hermes gets Hermes
-vision without naming it twice. That inheritance is the fix rather than a
-convenience: before it, a service could run every cheap rung on the shim and
-still fail `acquire()` at the vision rung with _"Could not resolve
-authentication method"_, because that one tier read `ANTHROPIC_API_KEY`
-directly and a host whose credential is a `CLAUDE_CODE_OAUTH_TOKEN` has no way
-to satisfy it. The deepest rung was permanently dead on exactly the hosts the
-shim exists for. Pin `HYPERCRAWL_VISION_PROVIDER=anthropic` to opt back out.
+**Vision provider selection applies to both acquisition rungs and direct
+`hypercrawl_agent` calls.** An explicit `HYPERCRAWL_VISION_PROVIDER` pin takes
+precedence over the DOM provider:
+
+| Vision pin | Acquisition vision and SoM | Direct vision loop |
+| --- | --- | --- |
+| `anthropic` | Anthropic API | Computer Use |
+| `claude-cli` | Local Claude CLI | Computer Use with CLI transport |
+| `hermes` | Hermes HTTP transports | Native Hermes vision loop |
+| `shim` | Hermes shim, then local CLI after first failure | Computer Use with the same fallback |
+
+An unset pin inherits DOM `hermes` or `auto` when `HERMES_LLM_URL` is set.
+Otherwise the server uses Anthropic. Explicit `hermes` and `shim` also require
+that URL; without it they use Anthropic. Unknown explicit pins use Anthropic.
+`HERMES_LLM_TOKEN` and `HERMES_LLM_MODEL` apply to remote transports;
+`HYPERCRAWL_VISION_CLI_MODEL` applies to local CLI calls. Each request snapshots
+this selection before asynchronous work. A shim failure keeps later calls in
+that rung's transport on the CLI for the rest of its loop. A new run starts
+with the shim. CLI transports report zero token usage, so `maxSteps` limits
+those loops; acquisition still forwards its remaining dollar budget.
 
 The shim already accepts the screenshot: `POST /llm/generate` takes an
 `imageB64` field, writes the PNG to a server-side temp dir, and invokes the
