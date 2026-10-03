@@ -161,6 +161,11 @@ export interface AuthListEntry {
   savedAt: string;
 }
 
+/** Load a stored host session under the caller's tenant; absence returns null. */
+export async function authLoad(env: Env, domain: string): Promise<StorageState | null> {
+  return getSession(tenantOf(env), domain);
+}
+
 /**
  * List sessions saved for the current tenant. Each entry decrypts to count its
  * cookies (an explicit, tenant-scoped listing command). Ordered by domain.

@@ -59,6 +59,7 @@ export interface BuildServerDepsOptions {
   getCookies?: ServerDeps["getCookies"];
   authSave?: ServerDeps["authSave"];
   authList?: ServerDeps["authList"];
+  authLoad?: ServerDeps["authLoad"];
   authImport?: ServerDeps["authImport"];
   authDelete?: ServerDeps["authDelete"];
   accountSave?: ServerDeps["accountSave"];
@@ -240,6 +241,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.authSave ? { authSave: opts.authSave } : {}),
     ...(opts.resolveStorageState ? { resolveStorageState: opts.resolveStorageState } : {}),
     ...(opts.authList ? { authList: opts.authList } : {}),
+    ...(opts.authLoad ? { authLoad: opts.authLoad } : {}),
     ...(opts.authImport ? { authImport: opts.authImport } : {}),
     ...(opts.authDelete ? { authDelete: opts.authDelete } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
