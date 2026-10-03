@@ -861,7 +861,7 @@ export function createHttpRequestServerFactory(
 
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
-  installRequestDrain(server);
+  installRequestDrain(server, () => deps.tenantId);
   if (deps.runTools) registerRunTools(server, { ...deps.runTools, tenantId: () => deps.tenantId });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const anonCapture = buildBrowserCapture(process.env);

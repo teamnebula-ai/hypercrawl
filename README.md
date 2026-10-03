@@ -2177,3 +2177,19 @@ Validate the launch contract with `python3 -m unittest discover -s deploy/tests`
 A Linux integration check should also run the supervisor with real `xvfb-run`
 and confirm the display survives until the child finishes its signal handler.
 These checks do not install a unit or restart a deployed service.
+
+### Tenant context in delayed MCP callbacks
+
+HTTP authentication captures the verified tenant when it constructs a request
+server. The server restores that tenant around each SDK callback, including
+callbacks that run after authentication returns. Saved-session and account
+adapters, session-backed fetches and registry operations retain the same tenant
+through their awaits. A caller's unrelated ambient context cannot replace the
+HTTP server's captured tenant. Blank callback tenants fail before tool work.
+
+`packages/mcp-server/src/request-tenant-callbacks.test.ts` exercises concurrent
+session listings and delayed adapters through the MCP client/transport protocol.
+It uses synthetic records and opens no browser or social account.
+
+The root `.env.example` also names the optional vision CLI model, acquisition
+event-ring limit and Luma cookie-header settings used by the MCP server.
