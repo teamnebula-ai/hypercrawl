@@ -2077,3 +2077,13 @@ validates polling intervals before starting any loop, drains partial startup on
 failure, and returns a memoized `stopAndWait()`. Shutdown fences all loops before
 awaiting their active work and preserves drain errors. Request-server creation
 does not start workers. The CLI connects these seams in a later lifecycle slice.
+
+## Process browser disposal
+
+The consumer uses terminal browser disposal from the reviewed session store.
+`disposeBrowserSessionStore()` clears its process sweep timer, rejects new opens,
+and awaits pages still opening or closing. Failed closes retain ownership and
+capacity so a later disposal can retry them. The process removes a store from
+shutdown tracking after disposal succeeds. Sweep and fallback shutdown errors
+use fixed messages. HTTP owners inject this shared store into request servers
+and dispose it after requests and workers drain.
