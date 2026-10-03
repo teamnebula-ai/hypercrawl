@@ -17,6 +17,9 @@ import {
   unresponsiveEngines,
   SERP_PROVIDERS,
   dataPathHealth,
+  createSerpRelevanceJudgeFromEnv,
+  shouldRetryForJev,
+  type SerpRelevanceJudge,
   probeProxyEgress,
   recordDataPathResult,
   runHealthChecks,
@@ -38,6 +41,8 @@ export interface BuildRestFacadeOptions {
   authDisabled?: boolean;
   /** Override the readiness reporter (tests, or a deployment with extra probes). */
   health?: () => Promise<HealthReport>;
+  /** Optional advisory JEV judge for ambiguous SERP result sets. */
+  serpRelevanceJudge?: SerpRelevanceJudge;
 }
 
 /** The static OpenAPI 3.1 document for the /v1 surface. */
@@ -470,6 +475,7 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const serpRelevanceJudge = opts.serpRelevanceJudge ?? createSerpRelevanceJudgeFromEnv(process.env);
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
@@ -784,6 +790,13 @@ export function buildRestFacadeDeps(
           continue;
         }
         if (results.length > 0) {
+          if (serpRelevanceJudge) {
+            const relevance = await serpRelevanceJudge.assess(query, results, Math.min(3_000, engineBudget()));
+            if (shouldRetryForJev(relevance)) {
+              blocked.push(id);
+              continue;
+            }
+          }
           recordDataPathResult("search", true);
           return { query, provider: p.id, results };
         }

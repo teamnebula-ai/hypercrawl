@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, createSerpRelevanceJudgeFromEnv, shouldRetryForJev, type SerpResult, type SerpRelevanceJudge, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -48,6 +48,8 @@ export interface SiteToolDeps {
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
   httpFetch?: (url: string) => Promise<string>;
+  /** Optional advisory JEV judge for ambiguous SERP result sets. */
+  serpRelevanceJudge?: SerpRelevanceJudge;
   /** Anonymous public HTTP transport; never the authenticated/session browser path. */
   publicHttpFetch?: (url: string) => Promise<string>;
   /** DB-backed snapshot store for `track` (structural — keeps this module decoupled).
@@ -397,6 +399,7 @@ function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number; con
 
 /** Register the multi-page traversal tools (hypercrawl_map + hypercrawl_crawl_site). */
 export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
+  const serpRelevanceJudge = deps.serpRelevanceJudge ?? createSerpRelevanceJudgeFromEnv(process.env);
   server.registerTool(
     "hypercrawl_map",
     {
@@ -646,6 +649,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           break;
         }
         hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
+        if (hits.length > 0 && serpRelevanceJudge) {
+          const relevance = await serpRelevanceJudge.assess(s.query, hits);
+          if (shouldRetryForJev(relevance)) hits = [];
+        }
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.

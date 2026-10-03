@@ -16,6 +16,7 @@ export * from "./links.js";
 export * from "./traverse.js";
 export * from "./robots.js";
 export * from "./serp.js";
+export * from "./jev-relevance.js";
 export * from "./health.js";
 export * from "./content-hash.js";
 export * from "./observability.js";

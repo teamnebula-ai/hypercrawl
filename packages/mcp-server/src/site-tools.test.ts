@@ -851,6 +851,26 @@ describe("hypercrawl_search block handling", () => {
     expect(out.error).toContain("challenge");
   });
 
+  it("keeps an uncertain JEV result set instead of turning advisory output into a block", async () => {
+    const judge = {
+      assess: vi.fn(async () => ({
+        verdict: "off_topic" as const,
+        confidence: 0.72,
+        probabilities: { relevant: 0.2, off_topic: 0.7, needs_review: 0.1 },
+      })),
+    };
+    const c = await connect({
+      fetchHtml: async () => DDG_HIT,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      serpRelevanceJudge: judge,
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "coffee" } }));
+    expect(out.count).toBe(1);
+    expect(out.blocked).toBeUndefined();
+    expect(judge.assess).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves a genuine zero-hit query unflagged", async () => {
     const c = await connect({
       // Realistically sized. A 38-byte body is not something any engine
