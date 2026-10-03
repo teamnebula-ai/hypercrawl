@@ -27,6 +27,8 @@ import {
   unique,
   pgPolicy,
   customType,
+  foreignKey,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { hypercrawlApp } from "./_roles";
@@ -437,6 +439,7 @@ export const runs = hypercrawlSchema.table("runs", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique("uq_runs_tenant_id").on(table.tenantId, table.id),
+  foreignKey({ name: "runs_tenant_dataset_fk", columns: [table.tenantId, table.datasetId], foreignColumns: datasetTenantKey() }),
   index("idx_runs_status_created").on(table.status, table.createdAt),
   index("idx_runs_expired_claims").on(table.claimExpiresAt, table.createdAt).where(sql`status = 'running'`),
   index("idx_runs_tenant_created").on(table.tenantId, table.createdAt.desc()),
@@ -469,3 +472,31 @@ export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;
 
 export type RunRow = typeof runs.$inferSelect;
 export type NewRunRow = typeof runs.$inferInsert;
+
+/** Explicit return type keeps the two table references out of an inference cycle. */
+function datasetTenantKey(): [AnyPgColumn, AnyPgColumn] {
+  return [datasets.tenantId, datasets.id];
+}
+
+/** One result container per run; both sides of its run association belong to one tenant. */
+export const datasets = hypercrawlSchema.table("datasets", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  runId: uuid("run_id").notNull(),
+  itemCount: integer("item_count").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_datasets_tenant_id").on(table.tenantId, table.id),
+  unique("uq_datasets_run").on(table.runId),
+  index("idx_datasets_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  foreignKey({ name: "datasets_tenant_run_fk", columns: [table.tenantId, table.runId], foreignColumns: [runs.tenantId, runs.id] }).onDelete("cascade"),
+  pgPolicy("hc_datasets", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type DatasetRow = typeof datasets.$inferSelect;
+export type NewDatasetRow = typeof datasets.$inferInsert;
