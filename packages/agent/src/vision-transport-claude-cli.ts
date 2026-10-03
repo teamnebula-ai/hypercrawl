@@ -22,19 +22,14 @@
  * transport. maxSteps is the effective guard.
  */
 
-import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComputerUseTransport } from "./vision-loop.js";
 import { createProtocolComputerUseTransport } from "./vision-transport-protocol.js";
 
-/** Injectable CLI-exec seam (tests pass a fake; prod spawns the real binary). */
-export type ClaudeCliExec = (args: {
-  prompt: string;
-  system: string;
-  imagePath: string | null;
-}) => Promise<string>;
+import { createClaudeCliImageExec, type ClaudeCliExec } from "./claude-cli-image.js";
+export type { ClaudeCliExec } from "./claude-cli-image.js";
 
 export interface CreateClaudeCliComputerUseTransportOptions {
   /** Path or bare name resolved via PATH. Default "claude". */
@@ -49,42 +44,7 @@ export interface CreateClaudeCliComputerUseTransportOptions {
 
 const DEFAULT_MODEL = "claude-sonnet-5";
 const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_BUFFER = 1024 * 1024;
 
-function makeRealExec(bin: string, model: string, timeoutMs: number): ClaudeCliExec {
-  return ({ prompt, system, imagePath }) =>
-    new Promise<string>((resolve, reject) => {
-      const args = ["-p", prompt, "--model", model, "--system-prompt", system];
-      // The image is read by the CLI's own Read tool. A bare "Read" allow is
-      // NOT scoped by cwd — the model could read any host path an on-screen
-      // injection names. The path-scoped rule makes the permission engine deny
-      // reads outside the image's temp dir (verified live: outside read =>
-      // DENIED, inside read => ok).
-      if (imagePath) args.push("--allowed-tools", `Read(${join(imagePath, "..")}/**)`);
-      execFile(
-        bin,
-        args,
-        {
-          timeout: timeoutMs,
-          maxBuffer: MAX_BUFFER,
-          cwd: imagePath ? join(imagePath, "..") : undefined,
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            const tail = (stderr || stdout || "").trim().slice(-400);
-            reject(new Error(`claude CLI (vision) failed: ${err.message}${tail ? ` (${tail})` : ""}`));
-            return;
-          }
-          const out = stdout.trim();
-          if (!out) {
-            reject(new Error("claude CLI (vision) returned empty output"));
-            return;
-          }
-          resolve(out);
-        },
-      );
-    });
-}
 
 /**
  * Build a ComputerUseTransport over the local Claude Code CLI. Display size is
@@ -97,7 +57,7 @@ export function createClaudeCliComputerUseTransport(
 ): ComputerUseTransport {
   const exec =
     opts.exec ??
-    makeRealExec(opts.bin ?? "claude", opts.model ?? DEFAULT_MODEL, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    createClaudeCliImageExec(opts.bin ?? "claude", opts.model ?? DEFAULT_MODEL, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
   return createProtocolComputerUseTransport({
     label: "claude CLI",

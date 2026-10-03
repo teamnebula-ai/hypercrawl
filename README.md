@@ -524,6 +524,14 @@ Two caveats, both by construction:
   sibling adapter): fine as the ladder's last resort, wrong for anything
   chatty. The raw-API path remains the default for a reason.
 
+The agent package also exports `createClaudeCliSomTransport` for the Set-of-Mark
+rung. It accepts the original `{act}` / `{finish}` replies and the Hermes
+`{tool, mark}` / `{tool, data}` envelope, then returns the tool block the rung
+expects. It retries an invalid reply once, cleans up the screenshot on success
+or failure, and uses the same scoped Read permission and timeout as computer use.
+CLI token usage is unavailable, so callers must retain their step limit. Server
+provider selection for this transport is tracked in the next repair of #184.
+
 ### The vision rungs inherit the DOM tier's provider
 
 `HYPERCRAWL_VISION_PROVIDER=hermes` backs BOTH deep rungs — the Computer-Use
