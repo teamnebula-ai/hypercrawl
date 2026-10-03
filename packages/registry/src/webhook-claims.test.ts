@@ -9,7 +9,7 @@ import { startRuntimeTestDb, stopRuntimeTestDb, type RuntimeTestEnv } from "./ru
 describe.skipIf(!hasContainerRuntime())("Webhook delivery restricted claims", () => {
   let env: RuntimeTestEnv, store: WebhookStore;
   const t0 = new Date("2026-06-01T00:00:00Z");
-  const input = { event: "run.succeeded" as const, url: "https://1.1.1.1/hook", secret: "fixture-signing-secret" };
+  const input = { event: "run.succeeded" as const, url: "https://1.1.1.1/hook", secret: "test-secret" };
   beforeAll(async () => { env = await startRuntimeTestDb(); store = new WebhookStore(env.db); }, 180_000);
   beforeEach(async () => {
     await env.admin.query("DELETE FROM hypercrawl.webhook_deliveries; DELETE FROM hypercrawl.webhooks; UPDATE hypercrawl.tenants SET deleted_at=NULL");
@@ -87,10 +87,16 @@ describe.skipIf(!hasContainerRuntime())("Webhook delivery restricted claims", ()
     expect(second!.claimToken).not.toBe(first!.claimToken);
   });
 
-  it("keeps the global worker scan inside an injected app tenant", async () => {
+  it("denies signing-secret worker scans through the app role without claiming deliveries", async () => {
     const foreign = await queue("B"), own = await queue("A");
-    expect((await withTenantContext("A", (tx) => new WebhookStore(tx).claimDue(t0))).map((row) => row.id)).toEqual([own.delivery.id]);
-    expect((await store.getDelivery("B", foreign.delivery.id))?.status).toBe("pending");
+    await expect(withTenantContext("A", (tx) => new WebhookStore(tx).claimDue(t0)))
+      .rejects.toMatchObject({ cause: { code: "42501" } });
+    for (const queued of [foreign, own]) {
+      const row = await store.getDelivery(queued.delivery.tenantId, queued.delivery.id);
+      expect(row).toMatchObject({ status: "pending", attempt: 0, claimToken: null });
+    }
+    expect((await store.claimDue(t0)).map((row) => row.id).sort())
+      .toEqual([own.delivery.id, foreign.delivery.id].sort());
   });
 
   it("validates lease, limit and clock inputs before claiming", async () => {
