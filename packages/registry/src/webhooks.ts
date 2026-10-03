@@ -1,4 +1,5 @@
-/** Tenant-scoped subscriptions and delivery admission; worker claims follow. */
+/** Tenant-scoped subscriptions, leased deliveries and fenced acknowledgments. */
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, getTableColumns, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb, runs, tenants, webhooks, webhookDeliveries, type Db, type WebhookRow, type WebhookDeliveryRow } from "@hypercrawl/db";
 import { validateWebhookUrl, type ValidatedWebhookUrl } from "./webhook-url-guard.js";
@@ -10,6 +11,18 @@ export interface CreateWebhookInput {
   url: string;
   secret: string;
   enabled?: boolean;
+}
+
+export interface PendingDelivery {
+  id: string;
+  tenantId: string;
+  webhookId: string;
+  runId: string | null;
+  attempt: number;
+  claimToken: string;
+  event: string;
+  url: string;
+  secret: string;
 }
 
 const publicColumns = {
@@ -32,6 +45,11 @@ function deliveryClock(now?: Date): SQL {
   if (now === undefined) return sql`clock_timestamp()`;
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new Error("Invalid delivery clock");
   return sql`${now.toISOString()}::timestamptz`;
+}
+
+function validateResponseStatus(value: number): void {
+  if (!Number.isInteger(value) || value < 100 || value > 599)
+    throw new Error("Invalid delivery response status");
 }
 
 export class WebhookStore {
@@ -142,5 +160,107 @@ export class WebhookStore {
       .where(and(eq(webhookDeliveries.tenantId, tenantId), eq(webhookDeliveries.id, deliveryId), isNull(tenants.deletedAt)))
       .limit(1);
     return row ?? null;
+  }
+
+  /** Claim live, enabled subscriptions; workers may scan across tenant scopes. */
+  async claimDue(now?: Date, limit = 50, leaseMs = 30_000): Promise<PendingDelivery[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2_147_483_647)
+      throw new Error("Delivery claim limit must be a supported positive integer");
+    if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0)
+      throw new Error("Delivery lease must be positive integer milliseconds");
+    const clock = deliveryClock(now);
+    return this.db.transaction(async (tx) => {
+      // Row marks follow relation order: tenant SHARE → webhook SHARE → delivery UPDATE.
+      const picked = await tx.execute<{
+        id: string; tenant_id: string; event: string; url: string; secret: string;
+      }>(sql`
+        SELECT d.id,d.tenant_id,w.event,w.url,w.secret FROM hypercrawl.tenants t
+        JOIN hypercrawl.webhooks w ON w.tenant_id=t.id
+        JOIN hypercrawl.webhook_deliveries d ON d.tenant_id=w.tenant_id AND d.webhook_id=w.id
+        WHERE t.deleted_at IS NULL AND w.enabled=true AND
+          ((d.status='pending' AND d.next_attempt_at<=${clock}) OR
+           (d.status='processing' AND d.claim_expires_at<=${clock}))
+        ORDER BY d.next_attempt_at,d.id LIMIT ${limit}
+        FOR SHARE OF t SKIP LOCKED FOR SHARE OF w SKIP LOCKED FOR UPDATE OF d SKIP LOCKED`);
+      const claimed: PendingDelivery[] = [];
+      for (const candidate of picked.rows) {
+        const token = randomUUID();
+        const [row] = await tx.update(webhookDeliveries).set({ status: "processing",
+          claimToken: token, claimExpiresAt: sql`${clock} + ${leaseMs} * interval '1 millisecond'` })
+          .where(and(eq(webhookDeliveries.tenantId, candidate.tenant_id), eq(webhookDeliveries.id, candidate.id),
+            sql`((${webhookDeliveries.status}='pending' AND ${webhookDeliveries.nextAttemptAt}<=${clock}) OR
+              (${webhookDeliveries.status}='processing' AND ${webhookDeliveries.claimExpiresAt}<=${clock}))`))
+          .returning({ id: webhookDeliveries.id, tenantId: webhookDeliveries.tenantId,
+            webhookId: webhookDeliveries.webhookId, runId: webhookDeliveries.runId,
+            attempt: webhookDeliveries.attempt, claimToken: webhookDeliveries.claimToken });
+        if (row) claimed.push({ ...row, claimToken: row.claimToken!,
+          event: candidate.event, url: candidate.url, secret: candidate.secret });
+      }
+      return claimed;
+    });
+  }
+
+  /** Acknowledge only the current, unexpired lease and report an actual write. */
+  async markDelivered(
+    deliveryId: string, claimToken: string, responseStatus: number, now?: Date,
+  ): Promise<boolean> {
+    validateResponseStatus(responseStatus);
+    return this.writeOutcome(deliveryId, claimToken, deliveryClock(now), { status: "delivered", responseStatus });
+  }
+
+  /** Return a live claim to pending without changing counters on a lost claim. */
+  async reschedule(
+    deliveryId: string, claimToken: string, attempt: number, nextAttemptAt: Date,
+    responseStatus?: number, now?: Date,
+  ): Promise<boolean> {
+    if (!Number.isInteger(attempt) || attempt < 0 || attempt > 2_147_483_647)
+      throw new Error("Invalid delivery attempt");
+    if (!(nextAttemptAt instanceof Date)) throw new Error("Invalid delivery retry clock");
+    const retryClock = deliveryClock(nextAttemptAt);
+    if (responseStatus !== undefined) validateResponseStatus(responseStatus);
+    return this.writeOutcome(deliveryId, claimToken, deliveryClock(now), {
+      status: "pending", attempt, nextAttemptAt: retryClock, responseStatus,
+    });
+  }
+
+  /** Fail a live claim; omitted response status preserves the previous result. */
+  async markFailed(
+    deliveryId: string, claimToken: string, responseStatus?: number, now?: Date,
+  ): Promise<boolean> {
+    if (responseStatus !== undefined) validateResponseStatus(responseStatus);
+    return this.writeOutcome(deliveryId, claimToken, deliveryClock(now), { status: "failed", responseStatus });
+  }
+
+  private async writeOutcome(
+    deliveryId: string, claimToken: string, clock: SQL,
+    change: { status: "delivered" | "failed" | "pending"; responseStatus?: number; attempt?: number; nextAttemptAt?: SQL },
+  ): Promise<boolean> {
+    validateDeliveryId(deliveryId);
+    validateDeliveryId(claimToken);
+    return this.db.transaction(async (tx) => {
+      // Derive trusted scope through the injected runtime role before locking.
+      const [candidate] = await tx.select({ tenantId: webhookDeliveries.tenantId, webhookId: webhookDeliveries.webhookId })
+        .from(webhookDeliveries).where(eq(webhookDeliveries.id, deliveryId));
+      if (!candidate) return false;
+      const [tenant] = await tx.select({ id: tenants.id }).from(tenants)
+        .where(and(eq(tenants.id, candidate.tenantId), isNull(tenants.deletedAt))).for("share");
+      if (!tenant) return false;
+      const [hook] = await tx.select({ id: webhooks.id }).from(webhooks)
+        .where(and(eq(webhooks.tenantId, candidate.tenantId), eq(webhooks.id, candidate.webhookId), eq(webhooks.enabled, true)))
+        .for("share");
+      if (!hook) return false;
+      const scopedIdentity = and(eq(webhookDeliveries.tenantId, candidate.tenantId),
+        eq(webhookDeliveries.id, deliveryId), eq(webhookDeliveries.webhookId, candidate.webhookId));
+      const [delivery] = await tx.select({ id: webhookDeliveries.id }).from(webhookDeliveries)
+        .where(scopedIdentity).for("update");
+      if (!delivery) return false;
+      // A separate statement evaluates PostgreSQL time after every lock wait.
+      const [written] = await tx.update(webhookDeliveries)
+        .set({ ...change, claimToken: null, claimExpiresAt: null })
+        .where(and(scopedIdentity, eq(webhookDeliveries.status, "processing"),
+          eq(webhookDeliveries.claimToken, claimToken), sql`${webhookDeliveries.claimExpiresAt}>${clock}`))
+        .returning({ id: webhookDeliveries.id });
+      return written !== undefined;
+    });
   }
 }
