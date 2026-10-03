@@ -11,7 +11,7 @@ export function validateRunCost(costUsd: number): void {
 /** Expiry after result writes rolls back the whole transaction before returning. */
 export async function publishClaim(
   db: Db, runId: string, token: string, now: Date | undefined,
-  write: (tx: RunTransaction, run: RunRow) => Promise<void>,
+  write: (tx: RunTransaction, run: RunRow, now?: Date) => Promise<void>,
 ): Promise<void> {
   try { await withActiveRun(db, runId, token, now, write); }
   catch (error) { if (!(error instanceof RunClaimLost)) throw error; }
@@ -39,6 +39,6 @@ export async function failRun(
   db: Db, runId: string, token: string, error: string, costUsd = 0, now?: Date,
 ): Promise<void> {
   validateRunCost(costUsd);
-  await publishClaim(db, runId, token, now, (tx, run) =>
-    commitRunEvent(tx, run, token, "run.failed", { status: "failed", error }, costUsd, now));
+  await publishClaim(db, runId, token, now, (tx, run, instant) =>
+    commitRunEvent(tx, run, token, "run.failed", { status: "failed", error }, costUsd, instant));
 }

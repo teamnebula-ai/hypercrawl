@@ -1737,9 +1737,20 @@ deliveries in one transaction. Expired or replaced claims and deleted tenants
 cannot publish a failure. Outbox inserts use batches of 1,000; a later batch
 failure rolls back the terminal update and earlier deliveries.
 
+`RunStore.complete` accepts only a dataset owned by the claimed run and tenant.
+`completeWithResults` creates or replaces that run's dataset, ordered JSON items,
+terminal state, cost and webhook outbox in one transaction. Both paths check
+reciprocal ownership. Result writes use batches of 1,000 and retain JSON `null`.
+Both completion paths capture their inputs before database waits; claim writes
+also copy an explicit test clock before waiting. Result publication requires a
+nonempty name and an int32 item count, then snapshots all
+JSON values. Invalid items stop before writes; a later database batch error,
+outbox error, or lease expiry before the terminal update rolls back publication
+and leaves the run pointer unpublished.
+
 ### Embedding in a host application's database
 
-HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema
+HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
 boundary does not make the historical migration sequence safe to run against an occupied
 host database.
 
