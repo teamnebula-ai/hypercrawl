@@ -1,3 +1,4 @@
+import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
 import { z } from "zod";
@@ -200,6 +201,8 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
+  /** Process-built stores, scoped to each verified MCP caller. */
+  runTools?: RunToolsDeps;
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   /**
    * The server's per-host throttle. `fetchHtml` and `fetchPage` already wait on it for
@@ -844,6 +847,7 @@ export function createHttpRequestServerFactory(
 
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
+  if (deps.runTools) registerRunTools(server, { ...deps.runTools, tenantId: () => deps.tenantId });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const anonCapture = buildBrowserCapture(process.env);
   const anonCaptureAll = buildBrowserCaptureAll(process.env);
@@ -1606,3 +1610,6 @@ export function createServer(deps: ServerDeps): McpServer {
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
+
+export { buildRunStores, buildRunSeams, startRunWorkers } from "./run-wiring.js";
+export type { RunStores, RunWorkers, RunWorkerIntervals } from "./run-wiring.js";
