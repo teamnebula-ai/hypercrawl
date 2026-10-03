@@ -1732,6 +1732,11 @@ skip tenants undergoing deletion. Claim renewal and retry require the current
 token and an unexpired lease. Production expiry checks use the database clock
 after connection and row-lock waits; tests can pass an explicit clock.
 
+`RunStore.fail` commits terminal error, attempt cost, and enabled matching webhook
+deliveries in one transaction. Expired or replaced claims and deleted tenants
+cannot publish a failure. Outbox inserts use batches of 1,000; a later batch
+failure rolls back the terminal update and earlier deliveries.
+
 ### Embedding in a host application's database
 
 HyperCrawl's runtime addresses nine tables in the Postgres schema `hypercrawl`. This schema

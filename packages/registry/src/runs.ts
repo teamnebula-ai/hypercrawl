@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { getDb, runs, type Db, type RunRow } from "@hypercrawl/db";
 import { activeRunWhere, lockLiveTenant, runClock, validateLease, withActiveRun } from "./run-claim.js";
+import { failRun } from "./run-publication.js";
 
 export interface EnqueueInput { [key: string]: unknown }
 export interface ListRunsOptions { status?: string; limit?: number }
@@ -60,6 +61,10 @@ export class RunStore {
         claimExpiresAt: null, costUsd: sql`${runs.costUsd} + ${costUsd}` })
         .where(activeRunWhere(run, claimToken, now));
     });
+  }
+
+  async fail(runId: string, claimToken: string, error: string, costUsd = 0, now?: Date): Promise<void> {
+    await failRun(this.db, runId, claimToken, error, costUsd, now);
   }
 
   async get(tenantId: string, runId: string): Promise<RunRow | null> {
