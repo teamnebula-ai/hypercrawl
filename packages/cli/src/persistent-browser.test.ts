@@ -76,6 +76,7 @@ describe("buildPersistentBrowserConfig", () => {
       server: "http://proxy.example:8000",
       username: "groups-RESIDENTIAL,country-US,session-r2h-linkedin",
       password: "pw",
+      bypass: ".gov,.mil",
     });
   });
 
