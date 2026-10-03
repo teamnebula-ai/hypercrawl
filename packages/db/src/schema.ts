@@ -570,3 +570,20 @@ export const webhooks = hypercrawlSchema.table("webhooks", {
 
 export type WebhookRow = typeof webhooks.$inferSelect;
 export type NewWebhookRow = typeof webhooks.$inferInsert;
+
+/** Delivery records attach to a subscription in the same tenant. */
+export const webhookDeliveries = hypercrawlSchema.table("webhook_deliveries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull(),
+  webhookId: uuid("webhook_id").notNull(),
+}, (table) => [
+  foreignKey({ name: "deliveries_tenant_webhook_fk", columns: [table.tenantId, table.webhookId], foreignColumns: [webhooks.tenantId, webhooks.id] }).onDelete("cascade"),
+  pgPolicy("hc_webhook_deliveries", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
+export type NewWebhookDeliveryRow = typeof webhookDeliveries.$inferInsert;
