@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+// Node clamps invalid or overflowing deadlines to 1ms.
+export function isBridgeTimeout(timeoutMs: number): boolean {
+  return Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2_147_483_647;
+}
+
 export const CookieSchema = z.object({
   name: z.string(),
   value: z.string(),

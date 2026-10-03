@@ -2088,3 +2088,13 @@ fractional or nonfinite capacity and TTL settings before opening a page. The pro
 shutdown tracking after disposal succeeds. Sweep and fallback shutdown errors
 use fixed messages. HTTP owners inject this shared store into request servers
 and dispose it after requests and workers drain.
+
+## Process bridge drain
+
+The consumer includes the reviewed bridge lifetime changes. Server `stop()` and
+client `close()` fence new RPCs, reject pending calls, clear deadlines and await
+inbound handlers. Each call belongs to the socket that received it; replacement
+or disconnected peers cannot settle another socket's calls. The server binds
+loopback and retains the occupied-port fallback. Process owners can await this bridge drain after active requests and workers
+finish. Tests use actual loopback WebSockets with fake handlers and
+send-failure controls.
