@@ -2210,3 +2210,7 @@ access through SSH or a credential helper; token-bearing repository URLs are
 rejected. Startup preserves the existing credential files and does not provision
 or migrate a database. Exercise release preparation in disposable Linux as root
 with `python3 -m unittest discover -s deploy/tests -p test_root_release.py`.
+
+The MCP server declares `@hypercrawl/db` as a direct workspace dependency. Its
+run-tool wiring imports the database tenant transaction boundary; clean installs
+can now resolve that boundary through the package manifest and matching lockfile.
