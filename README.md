@@ -7,6 +7,9 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+One-shot CLI browser commands close pooled Chromium instances before exiting; the long-lived
+`serve` command keeps its pools available for subsequent requests and closes them during shutdown.
+
 ## Stdio MCP for Qwen and local clients
 
 The `hypercrawl-mcp` package runs as a local stdio MCP server. Add it to the client's user
