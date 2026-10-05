@@ -29,6 +29,7 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 
 export interface BuildRestFacadeOptions {
@@ -545,6 +546,7 @@ export function buildRestFacadeDeps(
       };
     },
     instagramDiscover: async (referenceUrl, { searchTerms: _searchTerms, limit: _limit }) => {
+      if (!isInstagramProfileUrl(referenceUrl)) throw new Error(INSTAGRAM_PROFILE_URL_ERROR);
       // The provider short-circuits to its own browser + residential proxy on
       // purpose: Instagram authwalls the cheap fetch tiers. deps carries the
       // capture seams already wired for the MCP surface, so the façade reuses

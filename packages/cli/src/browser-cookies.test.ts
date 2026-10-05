@@ -69,6 +69,35 @@ describe("decryptValue", () => {
     expect(decryptValue(Buffer.alloc(0), KEY)).toBe("");
   });
 
+  it.each([
+    ["encrypted", seal("synthetic-session"), "synthetic-session"],
+    ["domain-hash", seal("synthetic-session", { domainHash: true }), "synthetic-session"],
+    ["plaintext", Buffer.from("plain-☃", "utf8"), "plain-☃"],
+    ["empty", Buffer.alloc(0), ""],
+  ] as const)("decodes a SQLite-style Uint8Array %s blob", (_label, bytes, expected) => {
+    expect(decryptValue(new Uint8Array(bytes), KEY)).toBe(expected);
+  });
+
+  it("uses only the selected Uint8Array byte range", () => {
+    const bytes = seal("synthetic-subview");
+    const backing = new Uint8Array(bytes.length + 8).fill(0xab);
+    backing.set(bytes, 4);
+    expect(decryptValue(backing.subarray(4, -4), KEY)).toBe("synthetic-subview");
+  });
+
+  it("decodes a BLOB returned by an in-memory SQLite query", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE cookies (encrypted_value BLOB)");
+      db.prepare("INSERT INTO cookies VALUES (?)").run(seal("synthetic-sqlite"));
+      const row = db.prepare("SELECT encrypted_value FROM cookies").get()!;
+      expect(row.encrypted_value).toBeInstanceOf(Uint8Array);
+      expect(Buffer.isBuffer(row.encrypted_value)).toBe(false);
+      expect(decryptValue(row.encrypted_value as Uint8Array, KEY)).toBe("synthetic-sqlite");
+    } finally { db.close(); }
+  });
+
   it("refuses unreadable output from the wrong encryption key", () => {
     const wrongKey = pbkdf2Sync("wrong-password", "saltysalt", 1003, 16, "sha1");
     expect(() => decryptValue(seal("AQEDATxx-session-token"), wrongKey)).toThrow(/unreadable|encryption key/i);
