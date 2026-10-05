@@ -54,6 +54,31 @@ let _db: Db | null = null;
  */
 let _pool: Pool | null = null;
 
+function serviceConnectionConfig(connectionString: string): { connectionString: string; options: string } {
+  const requiredRole = "-c role=hypercrawl_service";
+  if (!connectionString.includes("?")) return { connectionString, options: requiredRole };
+  let uri: URL;
+  try {
+    uri = new URL(connectionString);
+  } catch {
+    throw new Error("DATABASE_URL contains unsupported startup options");
+  }
+  const values = uri.searchParams.getAll("options");
+  if (values.length === 0) return { connectionString, options: requiredRole };
+  const existing = values[0]!;
+  const trailingEscapes = existing.match(/\\+$/)?.[0].length ?? 0;
+  if (values.length !== 1 || existing.includes("\0") || trailingEscapes % 2 !== 0) {
+    throw new Error("DATABASE_URL contains unsupported startup options");
+  }
+  // pg lets URI options override Pool options. Move them into one explicit
+  // setting and put our role last, retaining provider startup configuration.
+  uri.searchParams.delete("options");
+  return {
+    connectionString: uri.toString(),
+    options: existing ? `${existing} ${requiredRole}` : requiredRole,
+  };
+}
+
 export function getDb(): Db {
   if (_db) return _db;
   const connectionString = process.env.DATABASE_URL;
@@ -61,7 +86,7 @@ export function getDb(): Db {
     throw new Error("DATABASE_URL environment variable is required");
   }
   _pool = new Pool({
-    connectionString,
+    ...serviceConnectionConfig(connectionString),
     ssl: isSupabaseConnectionString(connectionString)
       ? { rejectUnauthorized: false }
       : undefined,

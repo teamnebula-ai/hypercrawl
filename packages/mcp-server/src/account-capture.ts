@@ -24,7 +24,7 @@ import {
   type AccountSessionDeps,
   type SessionOutcome,
 } from "./account-session.js";
-import { withSession, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
+import { resolveNativeProxy, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -73,8 +73,7 @@ function tenantOf(opts: AccountCaptureOpts): string {
 
 /** Proxy for a capture: the account's sticky exit, else the configured native proxy. */
 function proxyFor(session: { proxyUrl?: string }, env: Env): string | undefined {
-  const base = session.proxyUrl ?? env.HYPERCRAWL_NATIVE_PROXY ?? env.HYPERCRAWL_PROXY;
-  return base ? withSession(base) : undefined;
+  return resolveNativeProxy(env, session.proxyUrl);
 }
 
 /** Puppeteer scroll nudge (its mouse.wheel takes an object, unlike Playwright's). */

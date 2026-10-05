@@ -1,5 +1,5 @@
 import { loadConfig } from "@hypercrawl/shared";
-import { getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
+import { deleteSession, getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
@@ -112,7 +112,14 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
         await new Promise((r) => setTimeout(r, 500));
       }
     }
-    throw lastErr ?? new Error("timed out waiting for the Collector extension to connect");
+    // The bridge listens on this machine only. When HyperCrawl runs on a server,
+    // no browser can reach it, so say what does work instead of just "timed out".
+    const reason = lastErr instanceof Error ? lastErr.message : "timed out waiting for the Collector extension to connect";
+    throw new Error(
+      `${reason}. The Collector bridge only reaches a browser on the same machine as HyperCrawl. ` +
+        `For a hosted server, sign in to ${domain} in Chrome and use the Collector's ` +
+        `"Send this site's login" button, which pushes the cookies to POST /v1/sessions.`,
+    );
   } finally {
     await bridge.stop();
   }
@@ -126,17 +133,37 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
  */
 export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}): Promise<AuthSaveResult> {
   const pull = opts.pullCookies ?? ((d: string) => pullViaBridge(env, d));
-  const cookies = await pull(domain);
+  return storeSessionCookies(env, domain, await pull(domain));
+}
+
+/**
+ * Persist cookies captured for `domain`, encrypted, for the current tenant.
+ * Shared by the bridge pull above and by `POST /v1/sessions`, where the
+ * Collector extension pushes a signed-in browser's cookies to a hosted server
+ * that its localhost bridge can never reach. The REST route validates the
+ * cookies before they get here.
+ */
+export async function storeSessionCookies(env: Env, domain: string, cookies: Cookie[]): Promise<AuthSaveResult> {
   const { dropped } = splitOversizedCookies(cookies);
   const state = cookiesToStorageState(cookies);
   await putSession(tenantOf(env), domain, state);
   return { domain, cookieCount: state.cookies.length, droppedOversized: dropped };
 }
 
+/** Delete the current tenant's session for exactly `domain`. Returns rows deleted. */
+export function authDelete(env: Env, domain: string): Promise<number> {
+  return deleteSession(tenantOf(env), domain);
+}
+
 export interface AuthListEntry {
   domain: string;
   cookieCount: number;
   savedAt: string;
+}
+
+/** Load a stored host session under the caller's tenant; absence returns null. */
+export async function authLoad(env: Env, domain: string): Promise<StorageState | null> {
+  return getSession(tenantOf(env), domain);
 }
 
 /**

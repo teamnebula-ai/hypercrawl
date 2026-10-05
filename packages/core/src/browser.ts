@@ -117,6 +117,8 @@ export interface FetchOptions {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /** Cancel navigation/capture and close the owned page context. */
+  signal?: AbortSignal;
 }
 
 /** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
@@ -152,7 +154,23 @@ export async function waitForChallengeResolved(
   page: ChallengePage,
   opts: ChallengeOptions = {},
 ): Promise<ChallengeResult> {
-  let html = await page.content();
+  // A challenge can redirect immediately after DOMContentLoaded. Playwright's
+  // content() rejects during that brief navigation; wait for the new document
+  // rather than treating a normal redirect as a failed browser open.
+  const readContent = async (): Promise<string> => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        return await page.content();
+      } catch (err) {
+        if (!/page is navigating and changing the content/i.test((err as Error).message) || attempt === 49) {
+          throw err;
+        }
+        await page.waitForTimeout(100);
+      }
+    }
+    throw new Error("page content remained unavailable after navigation");
+  };
+  let html = await readContent();
   if (opts.enabled === false) return { solved: !looksBlocked(html), html };
   if (!looksBlocked(html)) return { solved: true, html };
 
@@ -162,7 +180,7 @@ export async function waitForChallengeResolved(
   const start = now();
   while (now() - start < timeoutMs) {
     await page.waitForTimeout(intervalMs);
-    html = await page.content();
+    html = await readContent();
     if (!looksBlocked(html)) return { solved: true, html };
   }
   return { solved: false, html };
@@ -353,6 +371,19 @@ async function runCapturePipeline<T>(
   return capture(page);
 }
 
+function capturedHtml(result: unknown): string | null {
+  if (typeof result === "string") return result;
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    "html" in result &&
+    typeof (result as { html?: unknown }).html === "string"
+  ) {
+    return (result as { html: string }).html;
+  }
+  return null;
+}
+
 /**
  * The injected-Playwright-browser capture path (the test escape hatch). Opens a
  * realistic Playwright context inside the supplied browser (same UA/session/proxy as
@@ -366,6 +397,7 @@ async function withContextPage<T>(
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
+  opts.signal?.throwIfAborted();
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -381,7 +413,13 @@ async function withContextPage<T>(
     proxyUrl,
   });
   const context = await browser.newContext(contextOpts);
+  const abort = () => { void context.close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
   try {
+    // An abort can arrive while newContext() is still opening. EventTarget does
+    // not replay an earlier abort to a listener added later, so recheck after
+    // ownership transfers to us and let finally close the late context.
+    opts.signal?.throwIfAborted();
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
@@ -390,15 +428,18 @@ async function withContextPage<T>(
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
     // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
     // a bad residential exit eventually trips out of rotation; anything else is a success.
-    const blocked = typeof result === "string" && looksBlocked(result);
+    const html = capturedHtml(result);
+    const blocked = html !== null && looksBlocked(html);
     reportEnvProxyResult(proxyUrl, !blocked);
     return result;
   } catch (err) {
     // Navigation/proxy errors (timeout, connection refused/reset) are the strongest
-    // signal a proxy exit is dead — report the failure before propagating.
-    reportEnvProxyResult(proxyUrl, false);
+    // signal a proxy exit is dead. Caller cancellation says nothing about proxy
+    // health, so do not trip the breaker when the request itself stopped.
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
     throw err;
   } finally {
+    opts.signal?.removeEventListener("abort", abort);
     await context.close();
   }
 }
@@ -414,6 +455,7 @@ async function withBackendPage<T>(
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
+  opts.signal?.throwIfAborted();
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -421,27 +463,52 @@ async function withBackendPage<T>(
   const proxyUrl = resolveProxyUrl(opts.proxy);
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
+  const abort = () => { void close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
   try {
+    // backend.open() may complete after the caller has already disconnected.
+    opts.signal?.throwIfAborted();
     await gotoWithFallback(page, url, goto);
     const result = await runCapturePipeline(page, opts, capture);
-    const blocked = typeof result === "string" && looksBlocked(result);
+    const html = capturedHtml(result);
+    const blocked = html !== null && looksBlocked(html);
     reportEnvProxyResult(proxyUrl, !blocked);
     return result;
   } catch (err) {
-    reportEnvProxyResult(proxyUrl, false);
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
     throw err;
   } finally {
+    opts.signal?.removeEventListener("abort", abort);
     await close();
   }
 }
 
-export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
+export interface RenderedDocument {
+  html: string;
+  finalUrl: string;
+}
+
+/** Fetch rendered HTML while preserving the final URL after browser redirects. */
+export async function fetchRenderedDocument(
+  url: string,
+  opts: FetchOptions = {},
+): Promise<RenderedDocument> {
   // Injected-browser escape hatch stays on the Playwright path; otherwise route through
   // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
   if (opts.browser) {
-    return withContextPage(opts.browser, url, opts, (page) => page.content());
+    return withContextPage(opts.browser, url, opts, async (page) => ({
+      html: await page.content(),
+      finalUrl: typeof page.url === "function" ? page.url() : url,
+    }));
   }
-  return withBackendPage(url, opts, (page) => page.content());
+  return withBackendPage(url, opts, async (page) => ({
+    html: await page.content(),
+    finalUrl: typeof page.url === "function" ? page.url() : url,
+  }));
+}
+
+export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
+  return (await fetchRenderedDocument(url, opts)).html;
 }
 
 /**

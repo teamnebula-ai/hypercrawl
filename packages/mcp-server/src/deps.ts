@@ -13,12 +13,17 @@
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  crawlThrottleFromEnv,
+  DEFAULT_CRAWL_DELAY_MS,
+  RobotsDelayCache,
+  robotsTextFetchFromEnv,
+  type RobotsTextFetch,
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
-import { platformFetchHtml } from "@hypercrawl/platforms";
+import { platformFetchHtml, resolveProviderByUrl } from "@hypercrawl/platforms";
 import {
   buildBrowserCapture,
   buildBrowserCaptureAll,
@@ -38,6 +43,9 @@ export interface BuildServerDepsOptions {
   fetchHtml?: ServerDeps["fetchHtml"];
   /** Session-aware browser fetch used inside the normal recovery pipeline. */
   renderHtml?: typeof fetchRenderedHtml;
+  resolveStorageState?: ServerDeps["resolveStorageState"];
+  /** Override how robots.txt is fetched for Crawl-delay (tests). Defaults to a plain HTTP GET. */
+  robotsFetch?: RobotsTextFetch;
   /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
   registry?: Registry;
   /**
@@ -51,6 +59,9 @@ export interface BuildServerDepsOptions {
   getCookies?: ServerDeps["getCookies"];
   authSave?: ServerDeps["authSave"];
   authList?: ServerDeps["authList"];
+  authLoad?: ServerDeps["authLoad"];
+  authImport?: ServerDeps["authImport"];
+  authDelete?: ServerDeps["authDelete"];
   accountSave?: ServerDeps["accountSave"];
   accountList?: ServerDeps["accountList"];
   accountVerify?: ServerDeps["accountVerify"];
@@ -113,16 +124,52 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // page carrying a solvable captcha widget is re-fetched with solving enabled.
   const captchaSolverConfigured = solverFromEnv(env) !== null;
   const renderHtml = opts.renderHtml ?? fetchRenderedHtml;
+  // One throttle for the whole server. Every request the fetch pipeline sends waits on
+  // it: the direct fetch and each escalation rung inside fetchWithEscalation, and the
+  // injected fetch below. Callers such as the site crawl do not wait again. The rungs
+  // must share per-host state, or four rungs each "wait" against an empty map and none
+  // of them actually waits.
+  // Polite by default. Shipping this off unless a deployment remembers an env var
+  // would leave the crawler able to hammer one host. HYPERCRAWL_CRAWL_DELAY_MS=0
+  // turns HyperCrawl's own delay off.
+  // Each host is spaced by the longer of that delay and the site's robots.txt
+  // Crawl-delay, looked up once per origin per hour and capped at 60 seconds.
+  const robotsDelays = new RobotsDelayCache({
+    fetchText: opts.robotsFetch ?? robotsTextFetchFromEnv(env),
+  });
+  const escalationThrottle = crawlThrottleFromEnv(
+    env,
+    undefined,
+    DEFAULT_CRAWL_DELAY_MS,
+    (u) => robotsDelays.delayMs(u),
+  );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
+      ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
+      onRungError: (rung, error) => {
+        // A failing rung is otherwise indistinguishable from an absent one: a
+        // wrong solver key makes every blocked page try, fail and fall through
+        // in silence, so the rung is dead and nothing says so.
+        console.warn(
+          `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      },
       fetchHtml: (uu, proxy) => renderHtml(uu, proxy ? { ...fopts, proxy } : fopts),
       env,
-      specialistFetch: (uu) =>
-        platformFetchHtml(uu, {
-          ...(browserCapture ? { browserCapture } : {}),
-          ...(browserCaptureAll ? { browserCaptureAll } : {}),
-          ...(browserRenderHtml ? { browserRenderHtml } : {}),
-        }),
+      // Wired only for a domain a platform provider handles. For any other domain the
+      // specialist returns null without a request, and its paced rung would still take
+      // a throttle slot, doubling the spacing of every ordinary page.
+      ...(resolveProviderByUrl(u)
+        ? {
+            specialistFetch: (uu: string) =>
+              platformFetchHtml(uu, {
+                ...(browserCapture ? { browserCapture } : {}),
+                ...(browserCaptureAll ? { browserCaptureAll } : {}),
+                ...(browserRenderHtml ? { browserRenderHtml } : {}),
+              }),
+          }
+        : {}),
       unblockerFetch: (uu) =>
         runUnblocker(uu, {
           provider: unblockerProvider,
@@ -132,27 +179,37 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         }),
       ...(captchaSolverConfigured
         ? {
+            // No .catch here: fetchWithEscalation's rung wrapper reports the
+            // failure through onRungError and then falls through, so a dead
+            // solver is visible instead of silent.
             captchaFetch: (uu: string) =>
-              renderHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
+              renderHtml(uu, { ...fopts, solveCaptcha: true }),
           }
         : {}),
     });
     return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
   };
 
-  // An injected fetchHtml (tests, session-seeded fetchers) is used verbatim, and must
+  // An injected fetchHtml (tests, session-seeded fetchers) replaces the ladder, and must
   // also back fetchPage so the two never disagree about what a given URL returns. The
   // injected path has no escalation ladder to report, so its verdict comes from the same
-  // block heuristic the ladder itself gates on.
+  // block heuristic the ladder itself gates on. It waits on the same throttle, since
+  // the ladder's own pacing does not run on this path.
   const injected = opts.fetchHtml;
-  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = injected
+  const pacedInjected: ServerDeps["fetchHtml"] | undefined = injected
     ? async (u, fopts) => {
-        const html = await injected(u, fopts);
+        if (escalationThrottle) await escalationThrottle.wait(u);
+        return injected(u, fopts);
+      }
+    : undefined;
+  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = pacedInjected
+    ? async (u, fopts) => {
+        const html = await pacedInjected(u, fopts);
         return { html, blocked: looksBlocked(html), via: "direct" as const };
       }
     : escalatePage;
   const fetchHtml: ServerDeps["fetchHtml"] =
-    injected ?? (async (u, fopts) => (await fetchPage(u, fopts)).html);
+    pacedInjected ?? (async (u, fopts) => (await fetchPage(u, fopts)).html);
 
   // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
   // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
@@ -164,6 +221,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   return {
     fetchHtml,
     fetchPage,
+    ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     registry,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled
     // platform without building a second browser stack. Spread-conditional
@@ -181,7 +239,11 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
     ...(opts.authSave ? { authSave: opts.authSave } : {}),
+    ...(opts.resolveStorageState ? { resolveStorageState: opts.resolveStorageState } : {}),
     ...(opts.authList ? { authList: opts.authList } : {}),
+    ...(opts.authLoad ? { authLoad: opts.authLoad } : {}),
+    ...(opts.authImport ? { authImport: opts.authImport } : {}),
+    ...(opts.authDelete ? { authDelete: opts.authDelete } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
     ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),

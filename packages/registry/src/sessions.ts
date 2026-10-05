@@ -79,6 +79,18 @@ export class SessionStore {
     return rows;
   }
 
+  /**
+   * Delete the session saved for exactly (tenant, domain). No parent walk: a
+   * delete names one row. Returns rows deleted, 0 when there was none.
+   */
+  async deleteSession(tenantId: string, domain: string): Promise<number> {
+    const rows = await this.db
+      .delete(sessions)
+      .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, normalizeHost(domain))))
+      .returning({ domain: sessions.domain });
+    return rows.length;
+  }
+
   /** Encrypt + upsert the session for (tenant, domain). */
   async putSession(
     tenantId: string,
@@ -127,4 +139,8 @@ export function putSession(
 
 export function listSessions(tenantId: string): Promise<Array<{ domain: string; updatedAt: Date }>> {
   return _defaultStore().listSessions(tenantId);
+}
+
+export function deleteSession(tenantId: string, domain: string): Promise<number> {
+  return _defaultStore().deleteSession(tenantId, domain);
 }

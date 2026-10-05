@@ -46,6 +46,19 @@ describe("BrowserSessionStore", () => {
     expect(f.closed).toHaveLength(1);
   });
 
+  it("does not expose or close another tenant's session", async () => {
+    const f = fakeOpener();
+    const store = new BrowserSessionStore({ open: f.open });
+    const id = await store.open({}, "tenant-a");
+
+    expect(store.get(id, "tenant-b")).toBeNull();
+    expect(store.list("tenant-b")).toEqual([]);
+    expect(await store.close(id, "tenant-b")).toBe(false);
+    expect(f.closed).toHaveLength(0);
+    expect(store.get(id, "tenant-a")).not.toBeNull();
+    expect(await store.close(id, "tenant-a")).toBe(true);
+  });
+
   it("returns false when closing an unknown id", async () => {
     const store = new BrowserSessionStore({ open: fakeOpener().open });
     expect(await store.close("nope")).toBe(false);
@@ -127,4 +140,10 @@ describe("BrowserSessionStore", () => {
     expect(await store.close(id)).toBe(true);
     expect(store.get(id)).toBeNull();
   });
+});
+
+it.each([0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid browser capacity or TTL %s", (value) => {
+  const open = fakeOpener().open;
+  expect(() => new BrowserSessionStore({ open, maxSessions: value })).toThrow("capacity");
+  expect(() => new BrowserSessionStore({ open, ttlMs: value })).toThrow("TTL");
 });

@@ -29,6 +29,17 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
 const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
 
 describe("handleRest", () => {
+  it("forwards the request abort signal into expensive work", async () => {
+    const controller = new AbortController();
+    let received: AbortSignal | undefined;
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com" }, signal: controller.signal },
+      deps({ crawl: async (_url, opts) => { received = opts.signal; return { ok: true }; } }),
+    );
+    expect(res.status).toBe(200);
+    expect(received).toBe(controller.signal);
+  });
+
   it("serves health without auth", async () => {
     const res = await handleRest(
       { method: "GET", path: "/v1/health", headers: {}, body: undefined },
@@ -512,5 +523,82 @@ describe("API key header precedence", () => {
       deps,
     );
     expect(res.status).toBe(401);
+  });
+});
+
+describe("/v1/sessions (the Collector extension's push target)", () => {
+  const cookie = { name: "li_at", value: "secret-token", domain: ".linkedin.com", path: "/" };
+  const sessionsDep = () => {
+    const seen: Array<{ tenant: string | undefined; domain: string; count: number }> = [];
+    return {
+      seen,
+      sessions: {
+        save: async (domain: string, cookies: unknown[]) => {
+          seen.push({ tenant: currentTenant(), domain, count: cookies.length });
+          return { domain, cookieCount: cookies.length, droppedOversized: [] };
+        },
+        list: async () => [{ domain: "linkedin.com", cookieCount: 1, savedAt: "2026-09-26T00:00:00.000Z" }],
+        remove: async (domain: string) => (domain === "linkedin.com" ? 1 : 0),
+      },
+    };
+  };
+  const post = (body: unknown, key = "hc_good") => ({
+    method: "POST",
+    path: "/v1/sessions",
+    headers: auth(key),
+    body,
+  });
+
+  it("stores the pushed cookies under the API key's tenant and never echoes them", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "www.linkedin.com", cookies: [cookie] }), deps({ sessions: d.sessions }));
+    expect(res.status).toBe(200);
+    expect(d.seen).toEqual([{ tenant: "acme", domain: "www.linkedin.com", count: 1 }]);
+    expect(JSON.stringify(res.json)).not.toContain("secret-token");
+  });
+
+  it("answers 400 with the reason for a push it will not store", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "linkedin.com", cookies: [] }), deps({ sessions: d.sessions }));
+    expect(res.status).toBe(400);
+    expect((res.json as { error: string }).error).toContain("sign in");
+    expect(d.seen).toEqual([]);
+  });
+
+  it("fails closed without a key, and for a key scoped away from sessions", async () => {
+    const d = sessionsDep();
+    const noKey = await handleRest(
+      { method: "POST", path: "/v1/sessions", headers: {}, body: { domain: "linkedin.com", cookies: [cookie] } },
+      deps({ sessions: d.sessions }),
+    );
+    expect(noKey.status).toBe(401);
+    const scoped = await handleRest(
+      post({ domain: "linkedin.com", cookies: [cookie] }, "hc_crawl_only"),
+      deps({
+        sessions: d.sessions,
+        resolveTenant: async () => ({ tenantId: "acme", permissions: ["crawl"] }),
+      }),
+    );
+    expect(scoped.status).toBe(403);
+    expect(d.seen).toEqual([]);
+  });
+
+  it("lists and deletes by domain, 404 when there is nothing to delete", async () => {
+    const d = sessionsDep();
+    const list = await handleRest(
+      { method: "GET", path: "/v1/sessions", headers: auth("hc_good"), body: undefined },
+      deps({ sessions: d.sessions }),
+    );
+    expect(list.status).toBe(200);
+    expect(list.json).toEqual({ sessions: [expect.objectContaining({ domain: "linkedin.com" })] });
+    const del = (domain: string) =>
+      handleRest({ method: "DELETE", path: "/v1/sessions", headers: auth("hc_good"), body: { domain } }, deps({ sessions: d.sessions }));
+    expect((await del("linkedin.com")).status).toBe(200);
+    expect((await del("x.com")).status).toBe(404);
+  });
+
+  it("answers 503 when no session store is wired", async () => {
+    const res = await handleRest(post({ domain: "linkedin.com", cookies: [cookie] }), deps());
+    expect(res.status).toBe(503);
   });
 });

@@ -29,6 +29,8 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 
 export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
@@ -151,6 +153,53 @@ export const REST_OPENAPI_SPEC = {
           "403": { description: "key lacks the accounts scope" },
           "503": { description: "no account registry is configured" },
         },
+      },
+    },
+    "/v1/sessions": {
+      post: {
+        summary: "Store a signed-in browser's cookies for a domain",
+        description:
+          "What the Collector extension's \"Send this site's login\" button calls. Later crawls " +
+          "of the domain and its subdomains load these cookies. Every cookie must belong to " +
+          "the domain; an empty list is refused. Encrypted at rest and never returned.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["domain", "cookies"],
+                properties: {
+                  domain: { type: "string", description: "bare host, e.g. linkedin.com" },
+                  cookies: { type: "array", description: "chrome.cookies shape: name, value, domain, path, ..." },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "saved (domain and counts only)" },
+          "400": { description: "empty, malformed, or foreign cookies" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the sessions scope" },
+          "503": { description: "no session store is configured" },
+        },
+      },
+      get: {
+        summary: "List stored sessions (domain, cookie count, saved time; never the cookies)",
+        responses: { "200": { description: "the sessions" }, "401": { description: "bad API key" } },
+      },
+      delete: {
+        summary: "Delete the stored session for one domain",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { type: "object", required: ["domain"], properties: { domain: { type: "string" } } },
+            },
+          },
+        },
+        responses: { "200": { description: "deleted" }, "404": { description: "no session for that domain" } },
       },
     },
     "/v1/crawl": {
@@ -438,18 +487,37 @@ export function buildRestFacadeDeps(
     ...(opts.authDisabled ? { authDisabled: true } : {}),
     health: opts.health ?? buildHealthReporter({ ...(deps.version ? { version: deps.version } : {}) }),
     openApiSpec: REST_OPENAPI_SPEC,
+    // The Collector extension's push target. All three or none: a store that
+    // can write but not list or delete would leave a login nobody can revoke.
+    ...(deps.authImport && deps.authList && deps.authDelete
+      ? { sessions: { save: deps.authImport, list: deps.authList, remove: deps.authDelete } }
+      : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawl: async (url, { format }) => {
+      // TMN-1813: distinguishable failure modes. A raw throw here used to give
+      // the caller a 500 with a stringy body, so a challenge page and a DNS
+      // failure looked the same downstream and the audit could not tell them
+      // apart. Now the handler classifies the failure into one of the codes in
+      // docs/error-codes.md and returns a structured envelope alongside the
+      // usual 200. The success shape ({url, markdown} / {url, html}) is
+      // unchanged. Also runs classifyCrawlBody on a successful fetch so an
+      // interstitial served with 200 is not returned as if it were content.
       let html: string;
       try {
         html = await deps.fetchHtml(url);
       } catch (err) {
-        recordDataPathResult("crawl", false, err instanceof Error ? err.message : String(err));
-        throw err;
+        const envelope = classifyCrawlError(err);
+        recordDataPathResult("crawl", false, envelope.error);
+        return { url, blocked: true, ...envelope };
+      }
+      const bodyProblem = classifyCrawlBody(html);
+      if (bodyProblem) {
+        recordDataPathResult("crawl", false, bodyProblem.error);
+        return { url, blocked: true, ...bodyProblem };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
@@ -460,6 +528,12 @@ export function buildRestFacadeDeps(
       // `blocked` is acquire's own verdict that no rung satisfied the intent, so
       // it is the honest success/failure signal -- not whether the call threw.
       recordDataPathResult("acquire", !o.blocked, o.reason);
+      // TMN-1813 AC 4: add a machine-readable code alongside the existing
+      // string `reason`. `reason` stays for backward compat; code lets a caller
+      // filter without regexing a human message. When acquire has no better
+      // signal (its rungs each fail their own way), map the reason string
+      // through classifyCrawlError to reuse the shared table.
+      const envelope = o.blocked ? classifyCrawlError(o.reason ?? "blocked") : undefined;
       return {
         url,
         ...(o.data !== undefined ? { data: o.data } : {}),
@@ -468,9 +542,11 @@ export function buildRestFacadeDeps(
         costUsd: o.costUsd,
         blocked: o.blocked,
         ...(o.reason ? { reason: o.reason } : {}),
+        ...(envelope ? { code: envelope.code, retryable: envelope.retryable } : {}),
       };
     },
     instagramDiscover: async (referenceUrl, { searchTerms: _searchTerms, limit: _limit }) => {
+      if (!isInstagramProfileUrl(referenceUrl)) throw new Error(INSTAGRAM_PROFILE_URL_ERROR);
       // The provider short-circuits to its own browser + residential proxy on
       // purpose: Instagram authwalls the cheap fetch tiers. deps carries the
       // capture seams already wired for the MCP surface, so the façade reuses

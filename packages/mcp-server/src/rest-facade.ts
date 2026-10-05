@@ -14,8 +14,12 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Cookie } from "@hypercrawl/bridge";
 import type { HealthReport } from "@hypercrawl/core";
+import { normalizeHost } from "@hypercrawl/registry";
+import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 
 export interface RestFacadeDeps {
   /**
@@ -35,9 +39,22 @@ export interface RestFacadeDeps {
   }) => Promise<void>;
   /** Remove an account from the pool. Returns rows deleted (0 = not found). */
   deleteAccount?: (platform: string, label: string) => Promise<number>;
-  crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string }) => Promise<unknown>;
-  acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
+  /**
+   * Per-domain authenticated sessions, written by the Collector extension's
+   * "Send to HyperCrawl" button. Crawls of that domain load them. Absent -> 503.
+   */
+  sessions?: {
+    save: (
+      domain: string,
+      cookies: Cookie[],
+    ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
+    list: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+    /** Rows deleted (0 = not found). */
+    remove: (domain: string) => Promise<number>;
+  };
+  crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
+  search: (query: string, opts: { provider?: string; signal?: AbortSignal }) => Promise<unknown>;
+  acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -72,6 +89,8 @@ export interface RestRequest {
   body: unknown;
   /** Peer address (req.socket.remoteAddress); gates the authDisabled bypass. */
   remoteAddress?: string;
+  /** Aborts queued and in-flight work when the HTTP client disconnects. */
+  signal?: AbortSignal;
 }
 
 export interface RestResponse {
@@ -95,6 +114,9 @@ const ROUTE_SCOPE: Record<string, string> = {
   // authenticate as anyone" -- useful to a caller, and not something a
   // crawl-only key should enumerate.
   "/v1/accounts": "accounts",
+  // Writing a session lets later crawls act as that login, so a crawl-only key
+  // must not be able to plant or read one.
+  "/v1/sessions": "sessions",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -190,6 +212,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   // Run the matched operation under the resolved tenant.
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
     tenantId ? runWithTenant(tenantId, fn) : fn();
+  const signal = req.signal;
 
   if (method === "GET" && path === "/v1/accounts") {
     // Authed and scoped, deliberately: this enumerates which accounts a tenant
@@ -257,25 +280,42 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok({ deleted: { platform: body.platform, label: body.label } });
   }
 
+  if (path === "/v1/sessions" && ["GET", "POST", "DELETE"].includes(method)) {
+    if (!deps.sessions) return fail(503, "session store unavailable");
+    const sessions = deps.sessions;
+    if (method === "GET") return ok({ sessions: await run(() => sessions.list()) });
+    if (method === "POST") {
+      const parsed = parseSessionImport(req.body);
+      if (!parsed.ok) return fail(400, parsed.error);
+      // Report counts only. The cookies are the login; they never leave again.
+      return ok({ saved: await run(() => sessions.save(parsed.domain, parsed.cookies)) });
+    }
+    const domain = (req.body as { domain?: unknown } | undefined)?.domain;
+    if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");
+    const removed = await run(() => sessions.remove(normalizeHost(domain)));
+    if (removed === 0) return fail(404, "no session for that domain");
+    return ok({ deleted: { domain: normalizeHost(domain) } });
+  }
+
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
     const format = (req.body as { format?: "markdown" | "html" }).format;
-    return ok(await run(() => deps.crawl(url, format ? { format } : {})));
+    return ok(await run(() => deps.crawl(url, { ...(format ? { format } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/acquire") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
     const intent = (req.body as { intent?: "markdown" | "data" }).intent;
-    return ok(await run(() => deps.acquire(url, intent ? { intent } : {})));
+    return ok(await run(() => deps.acquire(url, { ...(intent ? { intent } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/search") {
     const query = (req.body as { query?: unknown })?.query;
     if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
     const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+    return ok(await run(() => deps.search(query, { ...(provider ? { provider } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {
@@ -283,6 +323,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof referenceUrl !== "string" || referenceUrl.length === 0) {
       return fail(400, "body requires a 'referenceUrl' string");
     }
+    if (!isInstagramProfileUrl(referenceUrl)) return fail(400, INSTAGRAM_PROFILE_URL_ERROR);
     const rawTerms = (req.body as { searchTerms?: unknown }).searchTerms;
     // Absent is fine and means "profile only" — the caller's first pass asks
     // for exactly that, before it has any terms to search with.
@@ -310,16 +351,30 @@ export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 export function createRestFacade(
   deps: RestFacadeDeps,
   opts: { maxBodyBytes?: number } = {},
-): (req: IncomingMessage, res: ServerResponse) => void {
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  return (req, res) => {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1)
+    throw new RangeError("REST body limit must be a positive safe integer");
+  return (req, res) => new Promise<void>((resolve) => {
+    const requestAbort = new AbortController();
+    const abortRequest = (reason: Error): void => {
+      if (!requestAbort.signal.aborted) requestAbort.abort(reason);
+    };
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false; // guards against acting twice after a 413 / stream error
 
     // A stream error (aborted/reset connection) must not leak the socket.
     req.on("error", () => {
-      done = true;
+      abortRequest(new Error("client request failed"));
+      if (!done) { done = true; resolve(); }
+    });
+    req.on("aborted", () => {
+      abortRequest(new Error("client disconnected"));
+      if (!done) { done = true; resolve(); }
+    });
+    res.once?.("close", () => {
+      if (!res.writableEnded) abortRequest(new Error("client disconnected"));
     });
 
     req.on("data", (c: Buffer) => {
@@ -329,8 +384,10 @@ export function createRestFacade(
         // Reject BEFORE auth — an unauthenticated caller cannot stream unbounded
         // data into the heap. Stop reading and close the connection.
         done = true;
+        abortRequest(new Error("request body too large"));
         writeJson(res, fail(413, "request body too large"));
         req.destroy();
+        resolve();
         return;
       }
       chunks.push(c);
@@ -359,6 +416,7 @@ export function createRestFacade(
               headers: req.headers as Record<string, string | undefined>,
               body,
               ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+              signal: requestAbort.signal,
             },
             deps,
           );
@@ -368,9 +426,11 @@ export function createRestFacade(
           console.error("rest-facade: unhandled error", e);
           writeJson(res, fail(500, "internal error"));
         }
-      })();
+      })().catch(() => {
+        // The request owner still observes completion after a response disconnect.
+      }).finally(resolve);
     });
-  };
+  });
 }
 
 function writeJson(res: ServerResponse, r: RestResponse): void {

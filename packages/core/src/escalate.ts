@@ -43,6 +43,8 @@ const BLOCK_MARKERS = [
  * challenge marker, or the body is a tiny contentless stub (no heading and no embedded
  * structured data — the shape of a challenge page like IMDb's ~2KB stub).
  */
+import { shouldBypassProxy } from "./proxy.js";
+
 export function looksBlocked(html: string, status?: number): boolean {
   if (status === 403 || status === 429 || status === 503) return true;
 
@@ -84,6 +86,21 @@ export interface EscalateDeps {
    * remove a captcha widget. Omit to disable the rung.
    */
   captchaFetch?: (url: string) => Promise<string | null>;
+  /**
+   * Await politeness before EACH request the ladder sends: the direct fetch and every
+   * escalation rung. The ladder can make up to four requests to the same host, and it
+   * only runs past the direct fetch because that host just signalled it is unhappy,
+   * so it is the case pacing exists for. Callers pass one shared throttle and do not
+   * wait again before calling in, or each request would take two slots.
+   */
+  throttle?: { wait: (url: string) => Promise<void> };
+
+  /**
+   * Called when a rung throws. A failing rung is otherwise indistinguishable
+   * from an absent one: a wrong solver key makes every blocked page try, fail,
+   * and fall through silently, so the rung is dead and nothing says so.
+   */
+  onRungError?: (rung: EscalateVia, error: unknown) => void;
   /**
    * Tier-2 general managed unblocker. Returns HTML, or null when unavailable (no
    * provider/key configured, or the request failed). Tried after the residential
@@ -127,9 +144,20 @@ export interface EscalateResult {
  * are exhausted the best (still-blocked) attempt is returned with blocked:true.
  */
 export async function fetchWithEscalation(url: string, deps: EscalateDeps): Promise<EscalateResult> {
+  // Pace, then run a rung, reporting rather than swallowing a failure.
+  const rung = async (name: EscalateVia, run: () => Promise<string | null>): Promise<string | null> => {
+    if (deps.throttle) await deps.throttle.wait(url);
+    try {
+      return await run();
+    } catch (error) {
+      deps.onRungError?.(name, error);
+      return null;
+    }
+  };
+
   // Tier 3: specialist short-circuit (LinkedIn etc.) — no point trying the browser.
   if (deps.specialistFetch) {
-    const viaSpecialist = await deps.specialistFetch(url).catch(() => null);
+    const viaSpecialist = await rung("specialist", () => deps.specialistFetch!(url));
     if (viaSpecialist) {
       return { html: viaSpecialist, escalated: true, blocked: false, via: "specialist" };
     }
@@ -140,6 +168,9 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // unblocker could run, so an intermittent page.goto timeout failed the whole crawl.
   let direct: string | undefined;
   let lastError: unknown;
+  // Paced like every other rung, so every request this ladder sends to a host shares
+  // one per-host schedule, including the site's own robots.txt Crawl-delay.
+  if (deps.throttle) await deps.throttle.wait(url);
   try {
     direct = await deps.fetchHtml(url, undefined);
   } catch (err) {
@@ -159,7 +190,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
   // fires on a plain IP-reputation or JS-challenge block.
   if (direct !== undefined && deps.captchaFetch && detectCaptcha(direct)) {
-    const viaCaptcha = await deps.captchaFetch(url).catch(() => null);
+    const viaCaptcha = await rung("captcha", () => deps.captchaFetch!(url));
     if (viaCaptcha) {
       escalated = true;
       via = "captcha";
@@ -171,19 +202,38 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   }
 
   // Tier 1.5: residential proxy retry.
-  const proxy = deps.residentialProxy ?? (deps.env ?? process.env).HYPERCRAWL_RESIDENTIAL_PROXY;
+  //
+  // Skipped for hosts on the proxy bypass list. The residential vendor answers CONNECT
+  // for .gov/.mil with 403, so this tier cannot reach them however many times it tries —
+  // and trying is not free: it spends ~20-30s per attempt and reports a failure against
+  // the exit, which walks the circuit-breaker through the whole pool and takes the
+  // proxy down for the unrelated sites that do need it. Those hosts are reachable
+  // directly, which the earlier direct tier already attempted.
+  const env = deps.env ?? process.env;
+  const proxy = shouldBypassProxy(url, env)
+    ? undefined
+    : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   if (proxy) {
     escalated = true;
-    try {
-      const viaResidential = await deps.fetchHtml(url, proxy);
+    // Through `rung` like the others, so the retry is paced and a proxy timeout or
+    // auth failure is reported before the ladder falls through to the unblocker.
+    // The error is also kept as `lastError`, so a run where no tier returns HTML
+    // still throws the most recent transport failure.
+    const viaResidential = await rung("residential", async () => {
+      try {
+        return await deps.fetchHtml(url, proxy);
+      } catch (err) {
+        lastError = err;
+        throw err;
+      }
+    });
+    if (viaResidential !== null) {
       hasResult = true;
       via = "residential";
       if (!looksBlocked(viaResidential)) {
         return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
       }
       best = viaResidential;
-    } catch (err) {
-      lastError = err;
     }
   }
 
@@ -195,7 +245,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // `via` must reflect that the unblocker actually ran. `null` means the tier was
   // unavailable (no provider/key or a failed request) — leave the prior best untouched.
   if (deps.unblockerFetch) {
-    const viaUnblocker = await deps.unblockerFetch(url).catch(() => null);
+    const viaUnblocker = await rung("unblocker", () => deps.unblockerFetch!(url));
     if (viaUnblocker) {
       escalated = true;
       via = "unblocker";

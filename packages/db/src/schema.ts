@@ -1,17 +1,17 @@
 /**
  * HyperCrawl Multi-Tenant Schema
  *
- * Seven tables forming the SaaS data foundation. Row-Level Security (RLS) is
+ * Tenant-owned tables form the SaaS data foundation. Row-Level Security (RLS) is
  * enabled on every table; per-tenant isolation is enforced by policies that
- * compare `tenant_id` against `current_tenant_id()` — a SQL helper installed
- * by the RLS bootstrap that reads the `app.current_tenant_id` GUC set inside
+ * compare `tenant_id` against `hypercrawl.current_tenant_id()` — a SQL helper installed
+ * by migrations that reads the `app.current_tenant_id` GUC set inside
  * withTenantContext().
  *
  * Mirrors HyperScale's proven recipe (organizations/api_keys → tenants/
  * api_keys), renamed for HyperCrawl.
  *
  * Column DB names are snake_case (tenant_id, url_pattern, ...) so the RLS
- * predicate `tenant_id = current_tenant_id()` references real columns.
+ * predicate `tenant_id = hypercrawl.current_tenant_id()` references real columns.
  */
 
 import {
@@ -27,6 +27,8 @@ import {
   unique,
   pgPolicy,
   customType,
+  foreignKey,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { hypercrawlApp } from "./_roles";
@@ -85,8 +87,8 @@ export const tenants = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`id = current_tenant_id()`,
-      withCheck: sql`id = current_tenant_id()`,
+      using: sql`id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -149,8 +151,8 @@ export const apiKeys = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -190,8 +192,8 @@ export const registryEntries = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -217,8 +219,8 @@ export const requestLog = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -251,8 +253,8 @@ export const sessions = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -310,8 +312,8 @@ export const capabilityMemory = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -352,8 +354,8 @@ export const crawlSnapshots = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -405,8 +407,8 @@ export const platformAccounts = hypercrawlSchema.table(
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
-      using: sql`tenant_id = current_tenant_id()`,
-      withCheck: sql`tenant_id = current_tenant_id()`,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
     }),
   ]
 ).enableRLS();
@@ -414,6 +416,40 @@ export const platformAccounts = hypercrawlSchema.table(
 // =============================================================================
 // TYPE EXPORTS
 // =============================================================================
+
+// =============================================================================
+// ASYNCHRONOUS RUNS
+// =============================================================================
+
+/** Queue records carry an expiring claim token so later workers can fence stale owners. */
+export const runs = hypercrawlSchema.table("runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  input: jsonb("input").notNull().default({}),
+  status: text("status").notNull().default("queued"),
+  datasetId: uuid("dataset_id"),
+  costUsd: doublePrecision("cost_usd").notNull().default(0),
+  attempt: integer("attempt").notNull().default(0),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  claimToken: uuid("claim_token"),
+  claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  error: text("error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_runs_tenant_id").on(table.tenantId, table.id),
+  foreignKey({ name: "runs_tenant_dataset_fk", columns: [table.tenantId, table.datasetId], foreignColumns: datasetTenantKey() }),
+  index("idx_runs_status_created").on(table.status, table.createdAt),
+  index("idx_runs_expired_claims").on(table.claimExpiresAt, table.createdAt).where(sql`status = 'running'`),
+  index("idx_runs_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  pgPolicy("hc_runs", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
 
 export type TenantRow = typeof tenants.$inferSelect;
 export type NewTenantRow = typeof tenants.$inferInsert;
@@ -433,3 +469,133 @@ export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
 export type PlatformAccountRow = typeof platformAccounts.$inferSelect;
 export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;
+
+export type RunRow = typeof runs.$inferSelect;
+export type NewRunRow = typeof runs.$inferInsert;
+
+/** Explicit return type keeps the two table references out of an inference cycle. */
+function datasetTenantKey(): [AnyPgColumn, AnyPgColumn] {
+  return [datasets.tenantId, datasets.id];
+}
+
+/** One result container per run; both sides of its run association belong to one tenant. */
+export const datasets = hypercrawlSchema.table("datasets", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  runId: uuid("run_id").notNull(),
+  itemCount: integer("item_count").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_datasets_tenant_id").on(table.tenantId, table.id),
+  unique("uq_datasets_run").on(table.runId),
+  index("idx_datasets_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  foreignKey({ name: "datasets_tenant_run_fk", columns: [table.tenantId, table.runId], foreignColumns: [runs.tenantId, runs.id] }).onDelete("cascade"),
+  pgPolicy("hc_datasets", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type DatasetRow = typeof datasets.$inferSelect;
+export type NewDatasetRow = typeof datasets.$inferInsert;
+
+/** Ordered results remain attached to a dataset in the same tenant. */
+export const datasetItems = hypercrawlSchema.table("dataset_items", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  datasetId: uuid("dataset_id").notNull(),
+  seq: integer("seq").notNull(),
+  data: jsonb("data").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_dataset_items_dataset_seq").on(table.datasetId, table.seq),
+  index("idx_dataset_items_dataset_seq").on(table.datasetId, table.seq),
+  foreignKey({ name: "dataset_items_tenant_dataset_fk", columns: [table.tenantId, table.datasetId], foreignColumns: [datasets.tenantId, datasets.id] }).onDelete("cascade"),
+  pgPolicy("hc_dataset_items", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type DatasetItemRow = typeof datasetItems.$inferSelect;
+export type NewDatasetItemRow = typeof datasetItems.$inferInsert;
+
+/** Persisted cron definitions feed the process-owned scheduler in a later slice. */
+export const schedules = hypercrawlSchema.table("schedules", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  cron: text("cron").notNull(),
+  timezone: text("timezone").notNull().default("UTC"),
+  runKind: text("run_kind").notNull(),
+  runInput: jsonb("run_input").notNull().default({}),
+  enabled: boolean("enabled").notNull().default(true),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_schedules_enabled_next").on(table.enabled, table.nextRunAt),
+  index("idx_schedules_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  pgPolicy("hc_schedules", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type ScheduleRow = typeof schedules.$inferSelect;
+export type NewScheduleRow = typeof schedules.$inferInsert;
+
+/** Run event subscriptions; delivery rows will use the composite tenant key. */
+export const webhooks = hypercrawlSchema.table("webhooks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  event: text("event").notNull(),
+  url: text("url").notNull(),
+  secret: text("secret").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_webhooks_tenant_id").on(table.tenantId, table.id),
+  index("idx_webhooks_tenant_event").on(table.tenantId, table.event),
+  index("idx_webhooks_tenant_created").on(table.tenantId, table.createdAt.desc()),
+  pgPolicy("hc_webhooks", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type WebhookRow = typeof webhooks.$inferSelect;
+export type NewWebhookRow = typeof webhooks.$inferInsert;
+
+/** Delivery records attach to a subscription in the same tenant. */
+export const webhookDeliveries = hypercrawlSchema.table("webhook_deliveries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull(),
+  webhookId: uuid("webhook_id").notNull(),
+  runId: uuid("run_id"),
+  status: text("status").notNull().default("pending"),
+  attempt: integer("attempt").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+  responseStatus: integer("response_status"),
+  claimToken: uuid("claim_token"),
+  claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ name: "deliveries_tenant_webhook_fk", columns: [table.tenantId, table.webhookId], foreignColumns: [webhooks.tenantId, webhooks.id] }).onDelete("cascade"),
+  foreignKey({ name: "deliveries_tenant_run_fk", columns: [table.tenantId, table.runId], foreignColumns: [runs.tenantId, runs.id] }).onDelete("cascade"),
+  index("idx_webhook_deliveries_expired_claims").on(table.claimExpiresAt).where(sql`status = 'processing'`),
+  unique("uq_webhook_deliveries_webhook_run").on(table.webhookId, table.runId),
+  index("idx_webhook_deliveries_status_next").on(table.status, table.nextAttemptAt),
+  pgPolicy("hc_webhook_deliveries", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
+export type NewWebhookDeliveryRow = typeof webhookDeliveries.$inferInsert;

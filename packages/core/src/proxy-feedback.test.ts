@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Browser } from "playwright";
 import { fetchRenderedHtml } from "./browser.js";
-import { __resetEnvProxyPool } from "./proxy.js";
+import { __resetEnvProxyPool, DEFAULT_PROXY_BYPASS } from "./proxy.js";
 
 // A fake Browser whose every fetch returns `html`. newContext records the proxy it was
 // seeded with (per call) so we can assert how the rotation pool evolves across fetches.
@@ -45,9 +45,9 @@ describe("withContextPage proxy feedback loop", () => {
       await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
     }
     expect(proxies.slice(0, 3)).toEqual([
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
     ]);
 
     // Exhaustion must stop before a browser context can expose the host IP.
@@ -64,11 +64,11 @@ describe("withContextPage proxy feedback loop", () => {
     }
     // Success never trips the breaker — the proxy is seeded on every fetch.
     expect(proxies).toEqual([
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
-      { server: "http://a:1" },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
+      { server: "http://a:1", bypass: DEFAULT_PROXY_BYPASS },
     ]);
   });
 
@@ -101,4 +101,41 @@ describe("withContextPage proxy feedback loop", () => {
     ).rejects.toThrow("No healthy proxy available");
     expect(proxies).toHaveLength(3);
   });
+  it("does not penalize a proxy when navigation is cancelled", async () => {
+    const controller = new AbortController();
+    let started!: () => void;
+    const page = {
+      goto: vi.fn(async () => {
+        started();
+        await new Promise<never>((_resolve, reject) => {
+          controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+        });
+      }),
+      content: vi.fn(),
+      waitForTimeout: vi.fn(),
+    };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue({
+        newPage: vi.fn().mockResolvedValue(page),
+        addInitScript: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+    const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+    const pending = fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    });
+    await startedPromise;
+    controller.abort(new Error("caller stopped"));
+    await expect(pending).rejects.toThrow("caller stopped");
+
+    const { browser: healthy, proxies } = fakeBrowser("<html>still healthy</html>");
+    await fetchRenderedHtml("https://example.com", { browser: healthy, solveChallenge: false });
+    expect(proxies).toHaveLength(1);
+  });
+
 });
