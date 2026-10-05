@@ -281,6 +281,27 @@ deterministically accepted results. HyperCrawl does not use this credential for
 generation, vision, extraction, or crawling, and it never retries an uncertain
 JEV request.
 
+### Optional JEV browser checkpoint
+
+The visual browser loops can ask JEV for a bounded checkpoint recommendation before
+each visual-model turn. The recommendation helps the visual model choose between
+extracting, scrolling, opening the next item, expanding content, retrying a capture,
+or stopping on a block. The deterministic policy accepts only a recommendation with
+at least 0.80 confidence and a 0.20 probability lead over its strongest alternative.
+
+Enable it separately:
+
+```sh
+HYPERCRAWL_JEV_BROWSER_CHECKPOINT=1
+JEV_OPENROUTER_API_KEY=...
+```
+
+The checkpoint sends only bounded URL path, title, visible body text, headings,
+interactive labels, the crawl goal, and a safe summary of the last action. It never
+sends screenshots, form values, or browser coordinates. JEV cannot click, type,
+submit, change permissions, or authorize an external action. Disable the flag for
+authenticated or confidential pages unless that evidence flow has been approved.
+
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
