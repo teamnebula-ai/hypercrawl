@@ -34,6 +34,10 @@ npx playwright install chromium
 
 The server still starts without it (non-browser tools work) and prints this reminder on stderr.
 
+The optional Puppeteer stealth backend is kept as a runtime dependency rather than bundled into
+the stdio executable. This keeps MCP startup reliable across Node versions; select it per job with
+`backend: "puppeteer"` when a site needs that escalation path.
+
 ### Environment
 
 | Var | Needed for | Notes |

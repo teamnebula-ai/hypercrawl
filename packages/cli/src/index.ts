@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
+import { closeBrowserPools, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
@@ -66,13 +66,17 @@ async function main(): Promise<void> {
             waitMs: numericOption("--page-wait", values["page-wait"]),
           }
         : undefined;
-      console.log(
-        await crawlCmd(process.env, arg, values.format === "html" ? "html" : "markdown", {
-          waitUntil: waitUntilRaw as "load" | "domcontentloaded" | "networkidle" | undefined,
-          actions,
-          paginate,
-        }),
-      );
+      try {
+        console.log(
+          await crawlCmd(process.env, arg, values.format === "html" ? "html" : "markdown", {
+            waitUntil: waitUntilRaw as "load" | "domcontentloaded" | "networkidle" | undefined,
+            actions,
+            paginate,
+          }),
+        );
+      } finally {
+        await closeBrowserPools();
+      }
       return;
     }
     case "tools":
@@ -84,13 +88,21 @@ async function main(): Promise<void> {
       return;
     case "generate":
       if (!arg) throw new Error("usage: hypercrawl generate <url>");
-      console.log(await generateCmd(process.env, arg));
+      try {
+        console.log(await generateCmd(process.env, arg));
+      } finally {
+        await closeBrowserPools();
+      }
       return;
     case "extract":
       if (!arg) throw new Error("usage: hypercrawl extract <url> --domain <d> --tool <t>");
       if (!values.domain) throw new Error("hypercrawl extract: --domain is required");
       if (!values.tool) throw new Error("hypercrawl extract: --tool is required");
-      console.log(await extractCmd(process.env, arg, values.domain, values.tool));
+      try {
+        console.log(await extractCmd(process.env, arg, values.domain, values.tool));
+      } finally {
+        await closeBrowserPools();
+      }
       return;
     case "cookies": {
       if (arg !== "sync") throw new Error("usage: hypercrawl cookies sync <domain>");
@@ -261,17 +273,21 @@ async function main(): Promise<void> {
         if (bad.length) throw new Error(`--allow-actions has unknown tool(s): ${bad.join(", ")}`);
         allowActions = parts.filter(isToolType);
       }
-      console.log(
-        await agentCmd(process.env, arg, {
-          goal: values.goal,
-          schema,
-          allowDomains,
-          allowActions,
-          maxSteps: numericOption("--max-steps", values["max-steps"]),
-          maxUsd: numericOption("--max-usd", values["max-usd"]),
-          model: values.model,
-        }),
-      );
+      try {
+        console.log(
+          await agentCmd(process.env, arg, {
+            goal: values.goal,
+            schema,
+            allowDomains,
+            allowActions,
+            maxSteps: numericOption("--max-steps", values["max-steps"]),
+            maxUsd: numericOption("--max-usd", values["max-usd"]),
+            model: values.model,
+          }),
+        );
+      } finally {
+        await closeBrowserPools();
+      }
       return;
     }
     case "apikey": {

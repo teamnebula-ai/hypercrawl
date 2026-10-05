@@ -7,6 +7,36 @@ LinkedIn to Apify actors and otherwise runs on its own engine.
 
 Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 
+One-shot CLI browser commands close pooled Chromium instances before exiting; the long-lived
+`serve` command keeps its pools available for subsequent requests and closes them during shutdown.
+
+## Stdio MCP for Qwen and local clients
+
+The `hypercrawl-mcp` package runs as a local stdio MCP server. Add it to the client's user
+settings with the built `hypercrawl-mcp` command and allowlist the tools the session needs:
+
+```json
+{
+  "mcpServers": {
+    "hypercrawl": {
+      "command": "<hypercrawl-repo>/node_modules/.bin/hypercrawl-mcp",
+      "cwd": "<hypercrawl-repo>",
+      "includeTools": [
+        "hypercrawl_status",
+        "hypercrawl_crawl",
+        "hypercrawl_extract",
+        "hypercrawl_tools"
+      ]
+    }
+  }
+}
+```
+
+The allowlist keeps browser crawling and registry reads available while keeping agent generation,
+cookie synchronization, and form submission out of a constrained local-model context. The package
+keeps Puppeteer and its stealth plugin as runtime dependencies, so the stdio server completes its
+MCP handshake across supported Node versions.
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -546,10 +576,20 @@ Two backstops sit behind the cap in the systemd unit, for anything that bypasses
 service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
 (not `on-failure`) brings the service back however it died. Because the observed outage
 left the process *running but unanswering* — a state `Restart=` cannot see — a
-`hypercrawl-health.timer` probes `GET /health` every minute and restarts the service after
-two consecutive failures. The probe unit loads the same `~/.config/hypercrawl/env` as the
-service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listens on
-(9967 when unset); a probe stuck on the default port would restart-loop a healthy server.
+`hypercrawl-health.timer` probes `GET /health` every minute and restarts the service only when
+it is truly **hung** — distinguishing that from merely *busy*. The earlier two-strikes rule
+conflated the two: a long `crawl_site` (headful Chromium, up to the tool's 300s deadline) does
+heavy synchronous work that starves this single-process server, so `/health` times out for the
+whole crawl, and restarting on that killed every enterprise crawl at ~60s — the exact request
+`tmn-email-agent`'s ICP verifier depends on. The tell is CPU: a healthy-but-idle server would
+answer `/health` (its loop is free), so a `/health` timeout means the loop is blocked — if the
+service is burning CPU it's a busy crawl (leave it), if CPU is flat nothing is progressing (a
+hang, restart it). It restarts after two consecutive hung readings (~2 min, tracked in
+`/run/hypercrawl-health.failcount`); a single `200` clears the count. So a genuine hang recovers
+in ~2 min while no legitimate crawl is ever killed.
+The probe unit loads the same `~/.config/hypercrawl/env` as the service, so it checks whatever
+`HYPERCRAWL_HTTP_PORT` the server actually listens on (9967 when unset); a probe stuck on the
+default port would restart-loop a healthy server.
 
 ## Browser sessions
 
