@@ -128,13 +128,15 @@ export async function startRegistryTestDb(tenants: string[] = ["local"]): Promis
   // env-gated skip in the Postgres-backed suites.
   const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
   const container = await new PostgreSqlContainer("postgres:16").start();
+  let admin: Client | undefined, pool: Pool | undefined;
+  try {
   const uri = container.getConnectionUri();
 
   // Surface to lazy clients (getDb / withTenantContext) in case anything reads env.
   process.env.DATABASE_URL = uri;
   process.env.APP_DATABASE_URL = uri;
 
-  const admin = new Client({ connectionString: uri });
+  admin = new Client({ connectionString: uri });
   await admin.connect();
 
 
@@ -176,10 +178,17 @@ export async function startRegistryTestDb(tenants: string[] = ["local"]): Promis
   // Own pool so we can end it deterministically at teardown. schema is the
   // @hypercrawl/db namespace (a superset of the table module the Db type is
   // generic over); cast to Db so callers get the repository type.
-  const pool = new Pool({ connectionString: uri });
+  pool = new Pool({ connectionString: uri });
   const db = drizzle({ client: pool, schema }) as unknown as Db;
 
   return { container, db, admin, uri, pool };
+  } catch (error) {
+    // The caller has no env until setup returns, so clean partial setup here.
+    await pool?.end().catch(() => {});
+    await admin?.end().catch(() => {});
+    await container.stop().catch(() => {});
+    throw error;
+  }
 }
 
 export async function stopRegistryTestDb(env: RegistryTestEnv | undefined): Promise<void> {

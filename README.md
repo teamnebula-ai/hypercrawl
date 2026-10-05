@@ -1,17 +1,12 @@
 # HyperCrawl
 
-Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
-(DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
-auth cookies on-demand from a real logged-in browser. Internal NEB tool — today it delegates
-LinkedIn to Apify actors and otherwise runs on its own engine.
+Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
-Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, ProxyPool, and the Apify fallback adapter. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
+The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn specialist and native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
 
-The GCE deployment probes guest networking every minute. Two failed NIC/metadata
-checks restart `systemd-networkd`, with a ten-minute cooldown. The crawler's
-memory ceiling is 2300 MiB on the 3.9 GiB VM, leaving room for the operating
-system after a September 26 global OOM. Team Nebula's external product monitor
-reports a remaining public outage in Slack `#tmn-ops`.
+The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3ab3d9c627de13a78398e821445493ca401356`, covering setup, package boundaries, acquisition, APIs, persistence and operations. Maintainers should refresh the relevant pages and snapshot SHA when those contracts change. The guide records source behavior; verify the running revision and requested data path before claiming deployment or delivery success.
+
+The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
 ## The health probe can fail, and how to verify a deploy
 
@@ -109,6 +104,31 @@ box reports `unknown` for every data path until real traffic arrives:
 curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
+
+
+## Startup capability report
+
+`hypercrawl serve` prints capability configuration to stderr before opening its
+transport. `hypercrawl doctor` includes the same report. The report names armed
+and inert subsystems and configuration keys without printing credentials.
+
+| Capability | Configuration admission |
+| --- | --- |
+| Native capture | Dedicated native proxy, general proxy, then shared list or template pool |
+| Rotation pool | Nonempty list entries, or a template with `{session}` and a finite pool size of at least one |
+| CAPTCHA solver | CAPTCHA API key present |
+| Residential escalation | Residential proxy present |
+| Account pool | Database URL present |
+| Browser sandbox relaxed | Any nonempty sandbox flag, matching Chromium launch behavior |
+
+An explicit proxy list takes precedence over a template. Template pool size defaults
+to 10; invalid or sub-one sizes leave the pool inert. The report follows the runtime
+resolver, including pool-only native capture. It leaves the rotation cursor intact.
+
+“Armed” describes configuration. It does not prove database/schema readiness,
+provider authentication, proxy connectivity or a successful social-site login.
+A retained Chromium sandbox is the default; the report does not advise disabling it.
+
 
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
@@ -281,7 +301,10 @@ own engines:
    browser context (see [Fingerprint rotation](#fingerprint-rotation)). Pinning one profile to
    each pooled account is still open.
 
-Requires Postgres in production, which the current GCP deploy does not provision — see milestone 0.
+Requires a configured Postgres database. The checked-in GCP bootstrap does not provision one;
+operators can supply `DATABASE_URL` through deployment configuration. The
+[Milestone 0 design](docs/superpowers/specs/2026-08-11-hypercrawl-postgres-provisioning-design.md)
+records the original Cloud SQL proposal and the later configuration findings.
 
 ### Implementation plans
 
@@ -496,6 +519,27 @@ Two caveats, both by construction:
   sibling adapter): fine as the ladder's last resort, wrong for anything
   chatty. The raw-API path remains the default for a reason.
 
+The agent package also exports `createClaudeCliSomTransport` for the Set-of-Mark
+rung. It accepts the original `{act}` / `{finish}` replies and the Hermes
+`{tool, mark}` / `{tool, data}` envelope, then returns the tool block the rung
+expects. It retries an invalid reply once, cleans up the screenshot on success
+or failure, and uses the same scoped Read permission and timeout as computer use.
+CLI token usage is unavailable, so callers must retain their step limit. Server
+provider selection for this transport is tracked in the next repair of #184.
+
+The original shim APIs, `createShimComputerUseTransport` and
+`createShimSomTransport`, accept a URL, bearer token, model, timeout and injectable
+fetch. They use the Hermes HTTP path for image forwarding and upstream error
+details. Shim SoM accepts the original act/finish envelope and reprompts once;
+`createHermesSomTransport` retains its single-call malformed-reply fallthrough.
+
+`createFailoverComputerUseTransport` and `createFailoverSomTransport` switch
+later calls to fallback after the first primary failure. If both legs fail on
+that first call, they report the primary error. Later calls report fallback
+errors. A failing diagnostic callback does not prevent the fallback attempt.
+The latch belongs to one transport instance; constructing another starts with
+the primary again. These package APIs do not change server provider selection.
+
 ### The vision rungs inherit the DOM tier's provider
 
 `HYPERCRAWL_VISION_PROVIDER=hermes` backs BOTH deep rungs — the Computer-Use
@@ -504,15 +548,26 @@ the same backend `HYPERCRAWL_LLM_PROVIDER=hermes` already gives the DOM agent.
 `HERMES_LLM_URL`, `HERMES_LLM_TOKEN` and `HERMES_LLM_MODEL` are shared with that
 tier; nothing else is needed.
 
-**When `HYPERCRAWL_VISION_PROVIDER` is unset, the vision rungs now follow
-`HYPERCRAWL_LLM_PROVIDER`.** A deployment configured for Hermes gets Hermes
-vision without naming it twice. That inheritance is the fix rather than a
-convenience: before it, a service could run every cheap rung on the shim and
-still fail `acquire()` at the vision rung with _"Could not resolve
-authentication method"_, because that one tier read `ANTHROPIC_API_KEY`
-directly and a host whose credential is a `CLAUDE_CODE_OAUTH_TOKEN` has no way
-to satisfy it. The deepest rung was permanently dead on exactly the hosts the
-shim exists for. Pin `HYPERCRAWL_VISION_PROVIDER=anthropic` to opt back out.
+**Vision provider selection applies to both acquisition rungs and direct
+`hypercrawl_agent` calls.** An explicit `HYPERCRAWL_VISION_PROVIDER` pin takes
+precedence over the DOM provider:
+
+| Vision pin | Acquisition vision and SoM | Direct vision loop |
+| --- | --- | --- |
+| `anthropic` | Anthropic API | Computer Use |
+| `claude-cli` | Local Claude CLI | Computer Use with CLI transport |
+| `hermes` | Hermes HTTP transports | Native Hermes vision loop |
+| `shim` | Hermes shim, then local CLI after first failure | Computer Use with the same fallback |
+
+An unset pin inherits DOM `hermes` or `auto` when `HERMES_LLM_URL` is set.
+Otherwise the server uses Anthropic. Explicit `hermes` and `shim` also require
+that URL; without it they use Anthropic. Unknown explicit pins use Anthropic.
+`HERMES_LLM_TOKEN` and `HERMES_LLM_MODEL` apply to remote transports;
+`HYPERCRAWL_VISION_CLI_MODEL` applies to local CLI calls. Each request snapshots
+this selection before asynchronous work. A shim failure keeps later calls in
+that rung's transport on the CLI for the rest of its loop. A new run starts
+with the shim. CLI transports report zero token usage, so `maxSteps` limits
+those loops; acquisition still forwards its remaining dollar budget.
 
 The shim already accepts the screenshot: `POST /llm/generate` takes an
 `imageB64` field, writes the PNG to a server-side temp dir, and invokes the
@@ -655,8 +710,9 @@ on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
 HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
 extension that could never connect. It now fails with a message pointing here.
 
-Use a key for the tenant your crawls run under. The MCP server reached over SSH runs
-as tenant `local`, so a key for any other tenant saves sessions it never reads:
+Use a key for the tenant your crawls run under. An SSH MCP process uses its
+configured `HYPERCRAWL_TENANT_ID`, falling back to `local` when unset. Match the
+key's tenant to that process setting. For the default `local` tenant:
 
     hypercrawl apikey create --tenant local --user <existing user id> --name collector
 
@@ -683,8 +739,8 @@ When `hypercrawl serve` has a saved authenticated session for the URL's domain,
 `hypercrawl_browser_open` loads that session's cookies and storage into its new
 browser context before the first navigation. The lookup uses the request tenant and
 the same DB-first, Secret Manager fallback as rendered fetches. Pass the destination
-URL to `browser_open` to seed it; opening a blank browser does not select a saved
-session. Browser session IDs are scoped to their tenant, including list and close.
+URL to `browser_open` to seed it; opening a blank browser without `authDomain` or inline `storageState` does not
+select a saved session. Browser session IDs are scoped to their tenant, including list and close.
 During a login or challenge redirect, the browser waits briefly for the new
 document before reading page content, so that redirect does not fail the open.
 Saved cookies can establish a login, but a site may still block the new browser or
@@ -710,6 +766,45 @@ compared, so a symlink inside the root pointing outside it is refused on where i
 the comparison is on path segments, so `/srv/uploads-secrets` does not pass for root
 `/srv/uploads`. A rejected path returns the same message whether or not it exists, so the
 guard cannot be used to probe the host's layout.
+
+For an unattended single-operator host, HyperCrawl can own the Chromium process and
+profile:
+
+```bash
+HYPERCRAWL_BROWSER_PROFILE_DIR=/var/lib/hypercrawl/profile
+HYPERCRAWL_BROWSER_CDP_HOST=127.0.0.1
+HYPERCRAWL_BROWSER_CDP_PORT=9224
+HYPERCRAWL_BROWSER_HEADLESS=0
+HYPERCRAWL_BROWSER_PROXY='http://user:password@proxy.example:8000'
+HYPERCRAWL_BROWSER_PROXY_SESSION=account-name
+npx tsx packages/cli/src/index.ts browser serve
+```
+
+Keep the proxy value in a mode-600 service environment file. The named proxy session
+pins password entry, verification, and later requests to one exit. HyperCrawl rejects a
+proxy without that stable session. It also rejects an external CDP URL in the browser
+daemon's environment, so owned-profile and operator-owned attach modes cannot overlap.
+The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
+the persistent profile before exit. Check the loopback endpoint with
+`curl http://127.0.0.1:9224/json/version`.
+
+Bootstrap a LinkedIn company-admin login against that running profile with credentials
+on process input:
+
+```bash
+HYPERCRAWL_BROWSER_CDP=http://127.0.0.1:9224 \
+  npx tsx packages/cli/src/index.ts linkedin login \
+  --organization 141324024 --company Reddy2help
+```
+
+The command reads newline-delimited username and password values from stdin only. It
+reads one more line when LinkedIn displays its ordinary verification-code form. It does
+not accept those values as flags or environment variables, and it never includes them in
+logs or returned data. An existing authenticated profile consumes no input. CAPTCHA,
+identity-document, password-reset, repeated-code, unfamiliar checkpoint, wrong-company,
+and member-composer states stop with an operator instruction. Success requires the exact
+company-admin URL, company title and actor, editor, and Post control. The command never
+types post content or clicks Post.
 
 Sessions are a bounded resource: each pins a real Chromium context, so the server caps
 concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past five
@@ -757,6 +852,20 @@ parens, and requiring one sent that spelling down the expression path — return
 function object and handing the caller `{ok:true, text:"null"}`, the same silent false
 success the wrapping exists to prevent. It does not widen the match: `asyncResults` and
 `asyncthing.value` have no arrow and are still passed through untouched.
+
+`hypercrawl_browser_open` accepts `authDomain` for a stored host session and
+`storageState` for inline Playwright cookies/origins. Inline state takes precedence
+and needs no database. Without either input, URL-based session seeding still works.
+An explicit host lookup that is unwired, missing or unavailable refuses to open
+an anonymous context. The CLI resolves stored sessions under the authenticated
+request tenant, and each browser remains owned by that tenant. Failed initial
+navigation closes the newly opened context.
+
+The response's `auth` field reports the selected source (`none`, `inline` or
+`session:<host>`); it does not confirm that the site accepted the login. Run
+`npm test -- packages/mcp-server/src/browser-auth-inputs.test.ts packages/cli/src/auth-load.test.ts`
+for MCP transport, precedence, refusal, tenancy and cleanup controls without a
+real browser or stored credentials.
 
 Alongside them: `hypercrawl_analyze` / `hypercrawl_quality` (page structure, and whether a
 stored template's selectors still resolve against the live page — the signal a redesign
@@ -1059,10 +1168,9 @@ Detection reads the process environment, so the test for the headless key clears
 `DBUS_SESSION_BUS_ADDRESS` before it runs. `browser-cookies.test.ts` passes on a
 GNOME or KDE desktop as well as in a bare container.
 
-The CLI loads `node:sqlite` only after a caller selects `--from-browser`, so
-Node 20 can still run every command that does not inspect a Chromium profile.
-Profile capture needs a Node release that provides `node:sqlite` (22.5 or
-newer). After decryption, HyperCrawl rejects non-printable cookie values;
+The supported runtime is Node 22 or newer. The CLI loads `node:sqlite`
+only after a caller selects `--from-browser`; profile capture requires Node
+22.5 or newer. After decryption, HyperCrawl rejects non-printable cookie values;
 this catches a stale or mismatched key before the encrypted session store can
 accept a logged-out session that appears valid.
 
@@ -1196,6 +1304,36 @@ GET  /v1/health                           -> per-subsystem readiness; 503 when a
 GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
+
+Local Chromium cookie import accepts SQLite BLOBs returned as `Uint8Array` and
+normalizes the selected byte range before plaintext decoding or decryption. It
+preserves the cookie value and Chromium domain-hash handling. Run
+`npm test -- packages/cli/src/browser-cookies.test.ts` for synthetic encrypted,
+plaintext, empty and byte-view controls, including an in-memory SQLite query.
+
+Native capture resolves proxy configuration from the supplied server environment
+in this order: a pinned account exit, `HYPERCRAWL_NATIVE_PROXY`,
+`HYPERCRAWL_PROXY`, then the shared `HYPERCRAWL_PROXIES` list or
+`HYPERCRAWL_PROXY_TEMPLATE` pool. Anonymous JSON, multi-page JSON and HTML capture
+all accept pool-only configuration and select an exit for each capture. Account
+capture and verification use the same resolver. A cooling pool prevents browser
+opening. If the supplied configuration loses its proxy after builder creation,
+the capture rejects before opening a browser.
+
+Run `npm test -- packages/mcp-server/src/native-proxy-pools.test.ts` to check
+pool and template routing, precedence, pinned accounts and teardown with mocked
+browser/provider I/O.
+
+`referenceUrl` must name an Instagram profile over HTTP or HTTPS, with a username
+of at most 30 characters. The REST handler returns 400 before provider dispatch
+for other platforms, reserved Instagram paths, posts, malformed URLs or URL
+credentials. The operation adapter enforces the same boundary when called
+directly, rejects non-string runtime values before URL coercion, and keeps an
+`instagram`-scoped key within Instagram discovery.
+
+Run `npm test -- packages/mcp-server/src/instagram-discovery-scope.test.ts` to
+check rejection through a local HTTP listener and the operation adapter, plus
+parallel tenant contexts and the profile fields EngageMate consumes.
 
 `/v1/instagram/discover` returns a **shape**, not a page. It exists as its own route rather than an
 `acquire` intent because the caller (EngageMate onboarding) scores the result on named fields, and
@@ -1607,42 +1745,302 @@ Verified live against a Cloudflare-protected fortress (g2.com returned full cont
 LinkedIn is intentionally NOT served here — Bright Data gates it. It runs on its own native Voyager
 capture through a logged-in AccountPool account instead (see the platform-providers section).
 
-## Embedding in a host application's database
+## Database-backed capabilities and bootstrap
 
-Every HyperCrawl table lives in a Postgres schema named `hypercrawl`, not in `public`. Point
-`DATABASE_URL` at a database you already run, and HyperCrawl keeps its nine tables to itself.
+The standalone run-data MCP controllers register `hypercrawl_run`,
+`hypercrawl_run_get`, and `hypercrawl_dataset_get` over injected store operations.
+They resolve the tenant for every call, reject missing scope before store access,
+and project the response fields explicitly. Dataset pagination is limited to
+1,000 items and PostgreSQL's integer offset range. An `onError` callback receives
+internal failures; caller responses and default logs omit database query details.
+These controllers remain inactive until the reviewed process wiring registers them.
+The standalone schedule controllers add `hypercrawl_schedule_create` and
+`hypercrawl_schedule_list`. They admit registered run kinds, retain optional
+timezone/input/enabled values, and return the public schedule fields. Scope and
+error handling use the same per-call boundary as the run-data controllers.
+They also remain inactive until process registration.
+The webhook controllers add `hypercrawl_webhook_create` and
+`hypercrawl_webhook_list`. Signing keys require at least 32 UTF-8 bytes, and
+subscription URLs require HTTPS. Both responses select public fields explicitly,
+so extra signing-secret fields returned by a store stay private. `registerRunTools`
+combines all seven standalone controllers with one per-call tenant boundary.
+Registration in the application process follows in the integration slice.
+
+
+Run `npm test -- packages/mcp-server/src/run-data-tools.test.ts` for actual MCP
+transport checks of validation, tenant changes, response fields, and error handling.
+
+
+`DatasetStore` creates or reuses one result container per run, appends consecutive
+item sequences, and replaces retry results in one transaction. Pass the request's
+tenant transaction for app access. Service operations still bind the tenant and
+record IDs, require an active tenant, and reject conflicting reciprocal run links.
+Dataset creation does not set `runs.dataset_id`; claim-fenced RunStore completion
+owns publication.
+Empty writes check ownership; deleted tenants return no reads and reject writes.
+Pagination accepts non-negative PostgreSQL integers and defaults to 100 items.
+Use valid record UUIDs and JSON-serializable item arrays; creation requires a nonempty name.
+Run `npm test -- packages/registry/src/datasets.test.ts` for SQL-seeded runs, restricted
+runtime roles, concurrency, pagination, replacement rollback, and tenant boundaries.
+
+Configure `DATABASE_URL` for learned templates, capability memory, saved login sessions,
+the native account pool, API keys, and stateful `track=true` crawl baselines. Saved sessions
+and platform accounts also require `SESSION_ENC_KEY`. Lazy database clients allow imports
+without a database, but a database-backed operation can still fail when it accesses storage.
+For runtime access, grant the configured login membership in `hypercrawl_app` and
+`hypercrawl_service`; the login should use `NOBYPASSRLS` and `NOINHERIT`.
+`withTenantContext` rejects missing or blank tenant IDs, assumes `hypercrawl_app`
+inside its transaction, and restores the prior connection role and tenant setting on commit
+or rollback. Background `getDb()` connections assume `hypercrawl_service` at startup.
+The service client preserves a single URI `options` value and appends its required
+role after those settings. It rejects duplicate values, null bytes, or an unmatched
+trailing escape before connecting. Test the boundary with
+`npm test -- packages/db/src/__tests__/role-boundary.test.ts`; with Docker available,
+the suite migrates ephemeral Postgres and authenticates as a restricted shared login.
+The server reports `tracking.error` and `saved: false` when tracking has no snapshot store;
+authenticated REST routes report an unavailable key store when no database is configured.
+
+For a **fresh dedicated HyperCrawl database**, run these commands from the repository root
+with an administrator connection that can create the bootstrap roles:
+
+```bash
+export DATABASE_URL='postgresql://.../hypercrawl_db'
+npm run db:rls-bootstrap --workspace @hypercrawl/db
+npm run db:migrate --workspace @hypercrawl/db
+npm run db:rls-bootstrap --workspace @hypercrawl/db
+```
+
+The first bootstrap creates roles and `current_tenant_id()` for migration policies. The
+Drizzle journal includes the existing 0004 schema move, so `db:migrate` moves the dedicated
+database's tables into `hypercrawl`. The second bootstrap applies grants and credential-column
+restrictions. The DB scripts belong to `@hypercrawl/db`; the root package has no `db:*` scripts. Keep the default
+search path through the historical migrations, which reference `public.tenants`, then seed
+the configured tenant in `hypercrawl.tenants`. Create the matching user row before minting
+an API key.
+
+Migration 0004 now has a matching schema snapshot for later Drizzle generation. Its compact
+JSON preserves the generated object; a regression compares it with the runtime schema and
+executes the real journal-driven migrator against an ephemeral Postgres. Historical SQL
+0000 through 0004 stays unchanged. Current bootstrap SQL requests `BYPASSRLS`; check that
+your database administrator can create that role before using this sequence on a managed provider.
+
+### Run schema prerequisite
+
+Migration 0005 adds the `hypercrawl.runs` queue table, including an expiring claim token,
+claim indexes, and a `(tenant_id, id)` key for later same-tenant result references. Its RLS
+policy isolates the app role, and `FORCE ROW LEVEL SECURITY` also constrains table owners.
+Service workers require the privileged service role; the queue tools and workers arrive in
+later parts of the run-primitives stack.
+
+The new migration installs `hypercrawl.current_tenant_id()` and rebinds the existing tenant
+policies to that helper. Historical SQL 0000 through 0004 remains unchanged, and bootstrap
+keeps the public helper that those historical migrations need. The added compact snapshot
+matches the generated ten-table schema. Fresh and existing dedicated database migrations,
+RLS isolation and public-helper shadowing have regression coverage.
+
+### Dataset schema prerequisite
+
+Migration 0006 adds one result dataset per run. Composite foreign keys bind a dataset to
+its tenant's run and a run's result pointer to its tenant's dataset. Knowing another tenant's
+UUID cannot create either association. The `(tenant_id, id)` dataset key supports ordered
+items in the next schema part, and forced RLS isolates dataset access for the app role and
+ordinary owners. Dataset storage APIs and the executor arrive in later parts.
+
+### Dataset item schema prerequisite
+
+Migration `0007_dataset_items_schema.sql` adds ordered JSON results with a unique
+sequence number per dataset. The composite tenant/dataset foreign key rejects
+cross-tenant attachments and cascades dataset deletion to its items. The app role
+can read and write its tenant's rows; forced RLS also constrains table owners.
+Pagination and publication APIs follow in later run-primitives slices.
+
+### Schedule schema prerequisite
+
+Migration `0008_schedules_schema.sql` stores tenant-owned cron definitions, the
+timezone, run input, and the next due time. App-role access uses forced RLS;
+the enabled/due index supports a later service-role scan across live tenants.
+This schema slice does not start a scheduler or enqueue work.
+
+### Webhook subscription schema prerequisite
+
+Migration `0009_webhooks_schema.sql` adds tenant-owned event subscriptions with
+forced RLS and a composite tenant/id key for future delivery associations.
+The store and transport slices will validate public URLs and deliver signed
+events; this migration only creates the storage boundary.
+
+Database schema tests share transaction-local role and tenant setup in
+`packages/db/src/__tests__/schema-test-helpers.ts`. Each assertion rolls back its
+writes; owner checks transfer real table ownership before reading without a
+tenant context, then roll back the role and ownership changes in the same
+transaction. New table slices can reuse these checks alongside compact,
+complete generated snapshots to keep their diffs within the review budget.
+
+### Webhook delivery storage prerequisite
+
+Migration `0010_deliveries_schema.sql` creates tenant-owned delivery records with
+a composite tenant/subscription foreign key, cascade deletion, and forced RLS.
+Run associations, retry claims, and the delivery worker follow in separate slices.
+
+Migration `0011_delivery_run_link.sql` adds an optional run association with a
+composite tenant/run foreign key. Deliveries may omit the run; a linked run must
+belong to the subscription's tenant, and deleting it removes its deliveries.
+
+Migration `0012_delivery_retry_state.sql` adds delivery status, attempt count,
+next retry time, response status, and creation time. New rows start pending with
+zero attempts. Claim leases and queue indexes precede worker integration.
+
+Migration `0013_delivery_claims.sql` adds nullable claim tokens and expiry times
+and indexes processing leases. The later store will fence expired claims before
+renewal or delivery outcomes.
+
+Migration `0014_delivery_outbox_indexes.sql` enforces one delivery per
+subscription/run pair and indexes status plus next attempt time for the global
+due scan. This completes the run-primitives schema; stores and workers follow.
+
+Runtime store tests use `packages/registry/src/runtime-test-helpers.ts`: the
+fixture applies the full migration sequence, creates a restricted login, and
+configures worker access through the service role. Tenant assertions call the
+production app wrapper. Teardown closes the runtime pools and restores the
+prior environment; failed setup also stops its container.
+
+`RunStore.get` and `list` hide retained runs when their tenant is soft-deleted.
+The read query checks both the supplied tenant ID and its current active state;
+app-role reads also use the caller's transaction tenant. Status filters, limits,
+and live-tenant results retain their existing behavior.
+
+`RunStore` enqueues jobs for live tenants and claims queued or expired jobs across
+tenants with PostgreSQL `SKIP LOCKED`. Workers lock the tenant before the run and
+skip tenants undergoing deletion. Claim renewal and retry require the current
+token and an unexpired lease. Production expiry checks use the database clock
+after connection and row-lock waits; tests can pass an explicit clock.
+
+`RunStore.fail` commits terminal error, attempt cost, and enabled matching webhook
+deliveries in one transaction. Expired or replaced claims and deleted tenants
+cannot publish a failure. Outbox inserts use batches of 1,000; a later batch
+failure rolls back the terminal update and earlier deliveries.
+
+`RunStore.complete` accepts only a dataset owned by the claimed run and tenant.
+`completeWithResults` creates or replaces that run's dataset, ordered JSON items,
+terminal state, cost and webhook outbox in one transaction. Both paths check
+reciprocal ownership. Result writes use batches of 1,000 and retain JSON `null`.
+Both completion paths capture their inputs before database waits; claim writes
+also copy an explicit test clock before waiting. Result publication requires a
+nonempty name and an int32 item count, then snapshots all
+JSON values. Invalid items stop before writes; a later database batch error,
+outbox error, or lease expiry before the terminal update rolls back publication
+and leaves the run pointer unpublished.
+
+Run publication and `DatasetStore` share the same tenant and run ownership checks.
+A dataset can hold results before publication; the run's claim-fenced completion
+sets the pointer. Request reads use the app role's tenant transaction, while worker
+publication uses the service role. The integration suite checks both paths against
+real restricted PostgreSQL logins, including reused containers and foreign reads.
+
+`RunExecutor` dispatches queued jobs by their registered kind with the claimed
+tenant and run IDs. The default policy allows three attempts and renews claims
+at one third of the lease. Claims and heartbeats use PostgreSQL time. Failed
+billable attempts retain their cost; successful attempts publish results atomically.
+Explicit lease loss stops publication, and only one renewal can be in flight.
+Polling and heartbeat timers accept at most 2147483647 milliseconds. Longer
+database leases require an explicit heartbeat within that timer limit.
+`onError` observes attempt and heartbeat errors; `onLoopError` observes queue errors.
+Throwing or rejected diagnostic callbacks leave persistence running. Default logs
+identify the phase and run ID without including SQL parameters or crawl input.
+Publication errors use a fixed tenant-visible message. `stop()` finishes the
+current background job and leaves the next queued job unclaimed. Process owners
+await `RunExecutor.stopAndWait()` before closing resources so claim renewal and
+publication finish first. Default logs keep the captured claim ID even if an
+observer changes the diagnostic row.
+Run `npm test -- packages/registry/src/executor.test.ts` to check dispatch, billing,
+lease renewal, database-error recovery, and stopping against restricted PostgreSQL.
+
+The standalone MCP run handlers build dependencies for each job inside its claimed
+tenant context. A host supplies a factory that constructs fresh fetch and acquire
+dependencies, including the acquire runner, there. Creating handlers during an
+HTTP request does not bind later jobs to that request's tenant. `crawl` publishes
+one markdown or HTML item; `acquire` preserves records and billed cost, and raises
+a billed attempt failure when acquisition reports a block. These handlers remain
+inert until the process runtime wires them into an executor.
+Run `npm test -- packages/mcp-server/src/run-handlers.test.ts` to check concurrent
+tenant isolation, result normalization, and dependency failures.
+
+The run-controller and per-job-handler tree includes the reviewed cron parser and
+tenant-scoped `ScheduleStore` CRUD APIs. Schedule dates use the configured timezone;
+advancement snapshots a supplied date before database waits. App-role calls use
+the tenant transaction, and service-role reads hide schedules of deleted tenants.
+Process worker startup follows in a later integration slice.
+Run the registry `cron.test.ts` and `schedules.test.ts` suites with the MCP handler
+and controller suites to check this dependency integration.
+
+The handler runtime dependencies also include the reviewed atomic schedule firing
+and `Scheduler`. Due firing checks live tenants after waits, creates one deduplicated
+run, and advances the schedule in the same transaction. A failed transaction leaves
+the scheduled time available for retry. The scheduler prevents overlapping ticks
+and reports failures through an explicit observer; default logs use fixed text.
+Run `schedules-fire.test.ts` and `scheduler.test.ts` with the preceding integration
+suites to verify these dependencies. Process startup remains a later slice.
+
+The handler dependency tree includes the reviewed executor and scheduler drain
+APIs. `Scheduler.stopAndWait()` stops future ticks and awaits the active interval
+tick, including asynchronous error reporting. Repeated and idle calls are safe.
+Direct manual ticks remain caller-owned. The shutdown suites hold handler work,
+PostgreSQL publication locks and pool waits to check completion before teardown.
+
+Webhook dependency integration begins with the reviewed HTTPS and public-network
+URL guard. The registry exports `validateWebhookUrl` so adapters can validate a
+destination before entering a tenant transaction. Validation checks all DNS
+answers and rejects credentials, local hosts and reserved address ranges.
+Delivery must validate again and pin its connection to the resulting addresses.
+Run `webhook-url-guard.test.ts` with the preceding handler runtime suites; the
+subscription store and delivery worker follow in separate slices.
+
+The handler consumer tree now includes the reviewed webhook subscription and
+admission store. Creation validates runtime inputs and DNS, locks a live tenant
+before persistence and omits signing secrets from public views. Delivery
+admission locks same-tenant references and preserves replay behavior for a
+webhook/run pair. The subscription and admission suites exercise restricted
+Postgres roles, pool waits and concurrent deletion or disabling. Delivery claims,
+fenced outcomes and transport follow in the next integration slices.
+
+The consumer now includes the reviewed leased claim and fenced outcome paths.
+Claims lock live tenant, enabled webhook and due delivery rows with `SKIP LOCKED`
+and receive fresh tokens. Acknowledgments bind the tenant, delivery and webhook,
+check the current token and recheck expiry after database or lock waits. Restricted
+Postgres tests cover concurrent claims, pool waits, deletion, disabling and stale
+outcomes. The source and both suites match the reviewed delivery outcome slice. The executor
+shutdown fixture holds scheduled claims until queue setup finishes, so the test
+does not race its own row locks before checking publication drain.
+
+### Embedding in a host application's database
+
+HyperCrawl stores its runtime tables in the Postgres schema `hypercrawl`. This schema
+boundary does not make the historical migration sequence safe to run against an occupied
+host database.
 
 EngageMate is the first consumer to do this. It runs HyperCrawl as part of the application rather
 than as a service on the far side of the network, so both share one Neon database.
 
-The schema is load-bearing, not tidiness. HyperCrawl names four of its tables `users`, `sessions`,
-`api_keys` and `tenants`, which any host application is likely to have taken. Migrations 0000
-through 0003 create tables with `CREATE TABLE IF NOT EXISTS`, so a collision raises no error. The
-migration would skip the create, and HyperCrawl would then read and write the host's table. You
-would find out from corrupted data, not from a failed deploy.
+HyperCrawl names four tables `users`, `sessions`, `api_keys` and `tenants`, which a host
+application may already use. Migrations 0000 through 0003 create unqualified tables and
+reference `public.tenants`; 0000 uses `CREATE TABLE IF NOT EXISTS` for the collision-prone
+common names. Applying those migrations to
+an occupied host database can reuse host tables before migration 0004 moves them. Use a
+dedicated database for the bootstrap sequence above. A host integration needs a migration
+path that preserves the host's tables before it applies the historical files.
 
-Two changes protect that boundary:
+The existing schema migration and grants have narrower guarantees:
 
-**Migration 0004 moves tables only in databases HyperCrawl owns.** It checks for
-`public.registry_entries` and `public.capability_memory`, two names no host application shares,
-and moves the nine tables only when it finds both. In a host database the check fails and the
-migration leaves `public` alone. It uses `ALTER TABLE ... SET SCHEMA`, which carries rows, indexes,
-constraints and policies across, so hypercrawl-prod keeps its data.
+**Migration 0004 checks two legacy ownership markers.** It moves the nine tables when it
+finds both `public.registry_entries` and `public.capability_memory`. It uses
+`ALTER TABLE ... SET SCHEMA` to retain rows, indexes, constraints and policies. Earlier
+migrations can create both markers in a host database, so this check does not prove that
+the other public tables belong to HyperCrawl.
 
 **The RLS bootstrap grants against `hypercrawl`.** These grants used to target `public`, which was
 safe while HyperCrawl owned its database. Inside a host database, `GRANT ... ON ALL TABLES IN
 SCHEMA public` would give `hypercrawl_service` and `hypercrawl_app` full read and write on every
 table the host owns, and the `ALTER DEFAULT PRIVILEGES` beside it would extend that to every table
 the host creates later. Keep these statements schema-qualified when you edit them.
-
-Order matters, as before:
-
-```bash
-export DATABASE_URL='postgresql://.../host_db'
-npm run db:migrate        # creates the schema and the tables inside it
-npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
-```
-
 
 ### Mac MCP execution on GCP
 
@@ -1782,3 +2180,236 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+## Run consumer webhook transport
+
+The run consumer tree includes the reviewed exact-byte webhook signing and HTTPS
+transport helpers. Delivery pins a vetted DNS address, rejects redirects, shares
+one deadline across request and cleanup, and waits for owned transport disposal.
+The signing and transport source/tests match the reviewed transport integration.
+This slice adds no worker startup or outbound delivery.
+
+## Run consumer webhook worker
+
+The run consumer exports the reviewed `WebhookWorker`. Construct it once for the
+process, start it after runtime setup, and await `stopAndWait()` before closing
+database pools. Its scheduled tick claims one delivery per free network slot,
+uses one deadline for URL resolution, HTTPS delivery and response cleanup, and
+persists outcomes through the claim token. An acknowledged response keeps its
+status even if cleanup fails. Invalid HTTP statuses follow the retry path.
+
+Worker tests cover deadline cleanup, fenced outcomes, restricted PostgreSQL
+persistence, and scheduled shutdown drain. This module does not start a worker
+on import; CLI and HTTP process wiring must provide lifecycle ownership.
+
+## Run runtime wiring
+
+`buildRunSeams` binds the seven async run, dataset, schedule and webhook tools to
+tenant transactions. `createServer` registers them when the process supplies
+`runTools`; it binds each callback to that server's verified tenant. Webhook URL
+validation runs before the tenant transaction opens. The store accepts an opaque,
+tenant-bound preparation receipt and rejects forged receipts or a different
+tenant. Existing `create` and `createValidated` calls still validate their inputs. Returned views omit signing
+secrets and claim tokens.
+
+The serving process can call `startRunWorkers` once after setup. The factory
+validates polling intervals before starting any loop, drains partial startup on
+failure, and returns a memoized `stopAndWait()`. Shutdown fences all loops before
+awaiting their active work and preserves drain errors. Request-server creation
+does not start workers. The CLI connects these seams in a later lifecycle slice.
+
+## Process browser disposal
+
+The consumer uses terminal browser disposal from the reviewed session store.
+`disposeBrowserSessionStore()` clears its process sweep timer, rejects new opens,
+and awaits pages still opening or closing. Failed closes retain ownership and
+capacity so a later disposal can retry them. The store rejects nonpositive,
+fractional or nonfinite capacity and TTL settings before opening a page. The process removes a store from
+shutdown tracking after disposal succeeds. Sweep and fallback shutdown errors
+use fixed messages. HTTP owners inject this shared store into request servers
+and dispose it after requests and workers drain.
+
+## Process bridge drain
+
+The consumer includes the reviewed bridge lifetime changes. Server `stop()` and
+client `close()` fence new RPCs, reject pending calls, clear deadlines and await
+inbound handlers. Each call belongs to the socket that received it; replacement
+or disconnected peers cannot settle another socket's calls. The server binds
+loopback and retains the occupied-port fallback. Process owners can await this bridge drain after active requests and workers
+finish. Tests use actual loopback WebSockets with fake handlers and
+send-failure controls.
+
+## MCP callback drain
+
+The MCP server tracks admitted SDK request callbacks. Its `close()` fences new
+callbacks and waits for existing callbacks before closing the protocol server.
+The drain still waits when a caller disconnects before its tool finishes. Process
+owners await server close before disposing shared browser pages or database
+pools. In-memory SDK tests cover disconnects, rejected callbacks and repeat close.
+
+## Awaited HTTP request cleanup
+
+The stateless MCP handler exposes `stopAndWait()` for its process owner. It fences
+new requests, drains each request's server callbacks, closes transports and
+reports cleanup failures. A response disconnect does not discard its cleanup
+promise. Factory and connection failures still close the resources already
+created. The REST facade returns a promise through body collection and handler
+completion so the process can await REST work after a client disconnects.
+
+## Serving process lifetime
+
+`ServeLifetime` gives the CLI one owner for admitted request work and teardown.
+Shutdown fences admission, starts the registered stop operations, waits for both
+requests and workers, then runs resource disposal in order. Cleanup errors do
+not skip later disposal and remain visible to the caller. The shutdown adapter
+handles SIGINT, SIGTERM and stdio EOF, including EOF before installation, and
+keeps repeated signals attached until drain finishes. The CLI connects its
+HTTP and stdio resources to this owner and detaches listeners after programmatic
+shutdown as well.
+
+### Serving-process HTTP body collection
+
+`HttpBodyOwner` bounds buffered request bodies to 1 MiB by default and counts raw
+bytes before UTF-8 decoding. It releases incomplete uploads on abort, stream
+failure or process shutdown. Completed bodies leave the collector's ownership;
+the serving lifetime retains ownership of the route's remaining work. Invalid
+limits fail at construction. Oversized uploads remain owned while discarding bytes,
+so shutdown also releases their sockets. The CLI uses this collector for `/crawl`, `/apply` and gated MCP bodies.
+
+### CLI process ownership and opt-in run workers
+
+`hypercrawl serve` owns one browser-session store shared by its HTTP request
+servers or stdio server. Shutdown fences new requests and workers, releases
+incomplete uploads, waits for admitted route work and MCP callbacks, then closes
+browser sessions, the extension bridge, and both database pools. SIGINT, SIGTERM,
+stdio EOF and startup failures use this lifetime. HTTP startup awaits listening
+and reports bind failures through the same cleanup path.
+
+Set `HYPERCRAWL_RUNS_ENABLED=1` to expose run tools and start the executor,
+scheduler and webhook worker once per serving process. This requires both
+`DATABASE_URL` and the RLS-constrained `APP_DATABASE_URL`, with reviewed migrations
+and runtime seeding completed through the opt-in deployment flow. The CLI does
+not create databases or change their provider. Without the flag, workers and run
+tools remain inactive. Claimed jobs build fresh recovery/acquisition dependencies
+inside their tenant context, using the same `buildAcquireRunner` as MCP tools.
+
+Validation includes actual CLI subprocesses on loopback: signal shutdown,
+stdio EOF, stalled bodies, authentication/configuration failure and occupied
+HTTP-port cleanup. These tests do not navigate browsers or perform social actions.
+
+### Serving under systemd with Xvfb
+
+The GCP startup script installs Node 22 and launches the serving CLI through
+`deploy/serve-xvfb.py`. The supervisor runs `xvfb-run` and forwards SIGINT or
+SIGTERM to the Node process that owns the CLI. It keeps the virtual display and
+browser children running while Node drains admitted work. Use `KillMode=mixed`
+with this launcher; systemd removes the remaining children after exit or the
+30-second stop deadline. Launching through `npx` or signalling the whole group
+can interrupt browser operations before the drain completes.
+
+The GCP unit reads optional `/etc/hypercrawl/hypercrawl.env` and
+`~/hypercrawl-residential.env` files, in that order. Operators retain ownership of
+these credential files. Startup does not provision or migrate a database, change
+its provider, or enable run workers. Set `HYPERCRAWL_RUNS_ENABLED=1` in an
+operator-owned environment file after the reviewed database setup and tenant
+seed are complete; both `DATABASE_URL` and `APP_DATABASE_URL` must be configured.
+
+Validate the launch contract with `python3 -m unittest discover -s deploy/tests`.
+A Linux integration check should also run the supervisor with real `xvfb-run`
+and confirm the display survives until the child finishes its signal handler.
+These checks do not install a unit or restart a deployed service.
+
+### Tenant context in delayed MCP callbacks
+
+HTTP authentication captures the verified tenant when it constructs a request
+server. The server restores that tenant around each SDK callback, including
+callbacks that run after authentication returns. Saved-session and account
+adapters, session-backed fetches and registry operations retain the same tenant
+through their awaits. A caller's unrelated ambient context cannot replace the
+HTTP server's captured tenant. Blank callback tenants fail before tool work.
+
+`packages/mcp-server/src/request-tenant-callbacks.test.ts` exercises concurrent
+session listings and delayed adapters through the MCP client/transport protocol.
+It uses synthetic records and opens no browser or social account.
+
+The root `.env.example` also names the optional vision CLI model, acquisition
+event-ring limit and Luma cookie-header settings used by the MCP server.
+
+### Pinned GCP startup source
+
+The GCP startup script resolves one repository commit into a root-owned archive
+in `/run`. Privileged Playwright OS dependency installation and installed unit
+files use that archive. Runtime package installation runs as the service user,
+and the checkout uses the same commit. An existing service stops before its
+checkout changes. Startup rejects local source changes and removes its temporary
+archive on exit.
+
+Set `HYPERCRAWL_RELEASE_COMMIT` to a full commit ID in the root startup environment
+or instance metadata to select an exact reviewed release. Without a pin, startup
+resolves remote HEAD once. Root and the service user need read-only repository
+access through SSH or a credential helper; token-bearing repository URLs are
+rejected. Startup preserves the existing credential files and does not provision
+or migrate a database. Exercise release preparation in disposable Linux as root
+with `python3 -m unittest discover -s deploy/tests -p test_root_release.py`.
+
+The MCP server declares `@hypercrawl/db` as a direct workspace dependency. Its
+run-tool wiring imports the database tenant transaction boundary; clean installs
+can now resolve that boundary through the package manifest and matching lockfile.
+
+Webhook signing keys use the same database column restrictions as other stored
+credentials. After migrations, rerun the RLS bootstrap to deny app-role reads of
+`webhooks.secret`, including older explicit column grants. Tenant-scoped create
+and list operations return public subscription fields; delivery workers read the
+signing key through `hypercrawl_service`. The bootstrap command also documents
+restricted runtime-login membership while keeping both shared roles `NOLOGIN`.
+
+The bootstrap summary counts `hc_%` policies in the migrated `hypercrawl` schema.
+With a container runtime available, run the regressions against disposable
+PostgreSQL:
+
+```sh
+npm test -- packages/db/src/__tests__/webhooks-schema.test.ts packages/registry/src/webhooks.test.ts packages/registry/src/webhook-claims.test.ts
+```
+
+These tests cover credential grants, restricted-login subscription operations,
+worker admission and the reported policy count.
+
+The direct RLS bootstrap validates existing `hypercrawl_app` and
+`hypercrawl_service` roles before granting table access. It rejects unexpected
+login, administrative or replication privileges, app-role inheritance or RLS
+bypass, missing service-role bypass, and upstream role memberships. A role with
+unexpected attributes causes the command to fail; an operator must inspect and
+repair that role before rerunning. The bootstrap preserves role attributes and
+memberships, including restricted runtime logins granted the two shared roles.
+
+Run `npm test -- packages/db/src/__tests__/bootstrap-roles.test.ts` with a container
+runtime to check unsafe-role rejection and valid bootstrap reruns in PostgreSQL.
+
+The `@hypercrawl/registry` package root exports `Scheduler` and `SchedulerOptions`,
+along with the webhook URL guards, their result types, resolver type and
+`UnsafeWebhookUrlError`. Consumers can import these contracts from the package
+without depending on internal file paths. Run
+`npm test -- packages/registry/src/public-exports.test.ts` to exercise scheduler
+execution and safe/unsafe webhook destinations through the package-root API.
+
+## Public-source transport foundation
+
+The source-policy module supplies an anonymous HTTP GET helper for the planned prompt-to-data route. It rejects private or mixed DNS answers, pins the connection to a checked address and repeats validation for redirects. One deadline includes DNS, requests and redirect hops; caller cancellation settles pending work before a delayed lookup can start a request. Redirect responses close without downloading their bodies.
+
+This part adds the helper and its tests. REST analysis wiring follows in separate changes. The helper uses Node HTTP; authenticated browser sessions and protected proxy routes keep their existing entrypoints. Local transport tests exercise loopback fixtures and injected DNS without contacting social sites or a production service.
+
+## Browser cancellation
+
+Browser captures accept an `AbortSignal`. HyperCrawl checks cancellation before opening a context, closes a context or backend page when the caller stops waiting, and closes a context that finishes opening after cancellation. Proxy feedback ignores caller cancellation, so a disconnected client does not mark a healthy IPRoyal or other configured exit as failed. `fetchRenderedDocument` also returns the final URL alongside captured HTML while `fetchRenderedHtml` keeps its string API.
+
+## REST cancellation and capacity
+
+The REST adapter creates a request-scoped abort signal and passes it to crawl, search, and acquire work. Request and response disconnects stop queued or in-flight work, while oversized bodies abort before dispatch. The reusable `AsyncSemaphore` removes cancelled waiters, bounds queue depth and wait time, and checks cancellation again after a permit grant so a released permit cannot start cancelled work.
+
+## Reused browser profiles
+
+CDP-attached profiles keep one browser context alive across captures. Stealth and the eval shim now register their init scripts once per context, so later captures and tabs do not hit duplicate property-definition errors. `auth push` reports the typed `secret_unavailable` condition when neither the encrypted store nor the legacy file has a session, preserving the documented recovery command.
+
+## WebSocket bridge binding
+
+The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_WS_HOST` and reports the address it actually bound. The CLI passes the configured host to the bridge instead of relying on a hardcoded address, so operators can keep the extension listener on loopback or place it behind an intentional network boundary.

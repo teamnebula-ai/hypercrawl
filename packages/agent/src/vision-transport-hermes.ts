@@ -56,6 +56,8 @@ export interface HermesVisionOptions {
   maxTokens?: number;
   /** Injected transport for tests; prod omits it to use the HTTP path. */
   generate?: HermesVisionGenerate;
+  /** Injectable HTTP seam; production uses fetch. */
+  fetchImpl?: typeof fetch;
 }
 
 /** Low-level seam: one rendered step in, raw reply text out. */
@@ -80,13 +82,14 @@ const DEFAULT_MAX_TOKENS = 4096;
  * concurrent request that would have succeeded. The rung is the last one in the
  * ladder; failing it promptly and loudly is the better trade.
  */
-function makeHttpGenerate(opts: HermesVisionOptions): HermesVisionGenerate {
+export function createHermesVisionGenerate(opts: HermesVisionOptions): HermesVisionGenerate {
+  const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   return async ({ system, prompt, imageB64 }) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (opts.token) headers.authorization = `Bearer ${opts.token}`;
-    const res = await fetch(`${opts.baseUrl}/llm/generate`, {
+    const res = await fetchImpl(`${opts.baseUrl}/llm/generate`, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -118,7 +121,7 @@ function makeHttpGenerate(opts: HermesVisionOptions): HermesVisionGenerate {
 
 /** ComputerUseTransport for the vision loop, backed by the Hermes shim. */
 export function createHermesComputerUseTransport(opts: HermesVisionOptions): ComputerUseTransport {
-  const generate = opts.generate ?? makeHttpGenerate(opts);
+  const generate = opts.generate ?? createHermesVisionGenerate(opts);
   return createProtocolComputerUseTransport({ label: "hermes", idPrefix: "hcv", generate });
 }
 
@@ -171,7 +174,7 @@ export function parseHermesSomText(raw: string): { name: string; input: Record<s
 
 /** SomVisionTransport backed by the Hermes shim. */
 export function createHermesSomTransport(opts: HermesVisionOptions): SomVisionTransport {
-  const generate = opts.generate ?? makeHttpGenerate(opts);
+  const generate = opts.generate ?? createHermesVisionGenerate(opts);
   return async (params: unknown) => {
     const blocks = (params as SomRequest).messages?.[0]?.content ?? [];
     const prompt = blocks

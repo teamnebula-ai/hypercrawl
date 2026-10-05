@@ -7,7 +7,9 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/hypercrawl
 EnvironmentFile=%h/.config/hypercrawl/env
-ExecStart=/usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
+ExecStart=/usr/bin/env node --import tsx packages/cli/src/index.ts serve --transport http
+KillMode=mixed
+TimeoutStopSec=30
 Restart=on-failure
 RestartSec=5
 
