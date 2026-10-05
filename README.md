@@ -808,6 +808,11 @@ The cap counts leases, not live browsers — gating on the total would deadlock 
 the idle set filled it — and a slot is claimed in the same synchronous turn as the
 decision to admit, so a burst of simultaneous callers cannot slip past it.
 
+For `hypercrawl_crawl_site` with `intent: "data"`, pages without an aggregate budget are
+acquired in bounded waves using the request's `concurrency` value (default 3), while the
+response stays in traversal order. Supplying `maxUsd` or `maxSlotSeconds` keeps extraction
+sequential so the total budget remains exact.
+
 ## Browser sessions
 
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
