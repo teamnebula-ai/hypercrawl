@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
+import { closeBrowserPools, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
@@ -774,7 +774,14 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error(formatCliFailure(err));
-  process.exitCode = 1;
-});
+main()
+  .catch((err) => {
+    console.error(formatCliFailure(err));
+    process.exitCode = 1;
+  })
+  .finally(() =>
+    closeBrowserPools().catch((err: unknown) => {
+      console.error(`HyperCrawl browser shutdown failed: ${formatCliFailure(err)}`);
+      process.exitCode = 1;
+    }),
+  );

@@ -743,17 +743,13 @@ async function crawlData(
   let spentUsd = 0;
   let spentSlot = 0;
   let stoppedReason: string = r.stoppedReason;
-  for (const url of crawled) {
-    if (a.maxUsd !== undefined && spentUsd >= a.maxUsd) { stoppedReason = "max_usd"; break; }
-    if (a.maxSlotSeconds !== undefined && spentSlot >= a.maxSlotSeconds) { stoppedReason = "max_slot_seconds"; break; }
+  const acquirePage = async (url: string, budget?: { usd: number; slotSeconds: number }): Promise<{ page: DataPage; costUsd: number; slotSeconds: number }> => {
     const o = await runAcquire(url, {
       ...(a.needle !== undefined ? { needle: a.needle } : {}),
-      ...(a.maxUsd !== undefined ? { maxUsd: a.maxUsd - spentUsd } : {}),
-      ...(a.maxSlotSeconds !== undefined ? { maxSlotSeconds: a.maxSlotSeconds - spentSlot } : {}),
+      ...(a.maxUsd !== undefined && budget ? { maxUsd: a.maxUsd - budget.usd } : {}),
+      ...(a.maxSlotSeconds !== undefined && budget ? { maxSlotSeconds: a.maxSlotSeconds - budget.slotSeconds } : {}),
       ...fetchOpts,
     });
-    spentUsd += o.costUsd ?? 0;
-    spentSlot += o.slotSeconds ?? 0;
     let hash: string | undefined;
     if (!o.blocked && o.data !== undefined) {
       try {
@@ -763,16 +759,37 @@ async function crawlData(
       }
     }
     const change = hash ? classifyChange(url, hash, baseline) : undefined;
-    pages.push({
-      url,
-      ...(o.data !== undefined ? { data: o.data } : {}),
-      ...(o.markdown !== undefined ? { markdown: o.markdown } : {}),
-      via: o.via ?? "none",
-      ok: !o.blocked,
-      ...(o.blocked && o.reason ? { error: o.reason } : {}),
-      ...(hash ? { dataHash: hash } : {}),
-      ...(change ? { change } : {}),
-    });
+    return {
+      page: {
+        url,
+        ...(o.data !== undefined ? { data: o.data } : {}),
+        ...(o.markdown !== undefined ? { markdown: o.markdown } : {}),
+        via: o.via ?? "none",
+        ok: !o.blocked,
+        ...(o.blocked && o.reason ? { error: o.reason } : {}),
+        ...(hash ? { dataHash: hash } : {}),
+        ...(change ? { change } : {}),
+      },
+      costUsd: o.costUsd ?? 0,
+      slotSeconds: o.slotSeconds ?? 0,
+    };
+  };
+  const hasAggregateBudget = a.maxUsd !== undefined || a.maxSlotSeconds !== undefined;
+  if (hasAggregateBudget) {
+    for (const url of crawled) {
+      if (a.maxUsd !== undefined && spentUsd >= a.maxUsd) { stoppedReason = "max_usd"; break; }
+      if (a.maxSlotSeconds !== undefined && spentSlot >= a.maxSlotSeconds) { stoppedReason = "max_slot_seconds"; break; }
+      const result = await acquirePage(url, { usd: spentUsd, slotSeconds: spentSlot });
+      spentUsd += result.costUsd;
+      spentSlot += result.slotSeconds;
+      pages.push(result.page);
+    }
+  } else {
+    const width = Math.max(1, a.concurrency ?? 3);
+    for (let start = 0; start < crawled.length; start += width) {
+      const batch = await Promise.all(crawled.slice(start, start + width).map((url) => acquirePage(url)));
+      pages.push(...batch.map(({ page }) => page));
+    }
   }
   // Seen = every page TRAVERSAL reached (`crawled`), not just the subset the
   // aggregate budget let us extract. A discovered page whose extraction failed —
