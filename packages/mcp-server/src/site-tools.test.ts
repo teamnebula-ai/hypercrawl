@@ -342,6 +342,40 @@ describe("site tools", () => {
     expect(acquired).toContain("https://x.test/a");
   });
 
+  it("intent=data acquires unbudgeted pages in bounded waves and preserves crawl order", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    const started: string[] = [];
+    let active = 0;
+    let peak = 0;
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      runAcquire: async (url) => {
+        started.push(url);
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => setTimeout(resolve, url === "https://x.test/" ? 20 : 2));
+        active--;
+        return { data: { u: url }, via: "hydration", blocked: false };
+      },
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", intent: "data", concurrency: 2, maxPages: 3 },
+      }));
+      expect(peak).toBe(2);
+      expect(out.pages.map((page: { url: string }) => page.url)).toEqual(started);
+    } finally {
+      await c.close();
+      await server.close();
+    }
+  });
+
   it("hypercrawl_crawl_site intent=data halts on the aggregate USD budget", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     let calls = 0;

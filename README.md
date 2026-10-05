@@ -281,6 +281,32 @@ deterministically accepted results. HyperCrawl does not use this credential for
 generation, vision, extraction, or crawling, and it never retries an uncertain
 JEV request.
 
+### Optional JEV browser checkpoint
+
+The visual browser loops can ask JEV for a bounded checkpoint recommendation before
+each visual-model turn. The recommendation helps the visual model choose between
+extracting, scrolling, opening the next item, expanding content, retrying a capture,
+or stopping on a block. The deterministic policy accepts only a recommendation with
+at least 0.80 confidence and a 0.20 probability lead over its strongest alternative.
+
+Enable it separately:
+
+```sh
+HYPERCRAWL_JEV_BROWSER_CHECKPOINT=1
+JEV_OPENROUTER_API_KEY=...
+```
+
+The checkpoint sends only bounded URL path, title, visible body text, headings,
+interactive labels, the crawl goal, and a safe summary of the last action. It never
+sends screenshots, form values, or browser coordinates. JEV cannot click, type,
+submit, change permissions, or authorize an external action. Disable the flag for
+authenticated or confidential pages unless that evidence flow has been approved.
+
+The checkpoint is wired into both the Anthropic Computer Use loop and the Hermes visual
+loop. `hypercrawl_acquire` and `hypercrawl_agent` pass the same opt-in judge to those
+paths. The loop keeps JEV cost separate in `jevUsdSpent` and includes it in the
+combined visual rung budget.
+
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
@@ -745,6 +771,47 @@ to another site (`.google.com` in a `linkedin.com` push). It answers with counts
 and never returns cookie values. A key with a `permissions` list needs the `sessions`
 scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
 `{"domain": "linkedin.com"}` removes one.
+
+## Concurrency: the browser pool cap
+
+Captures used to call `chromium.launch()` each for themselves, with nothing bounding how
+many ran at once. Measured on `hypercrawl-vm` (e2-medium: 2 vCPU, 3.9 GB), each launch
+costs **6 OS processes and ~460 MB RSS**:
+
+| concurrent captures | processes | browser RSS | free memory after |
+|---|---|---|---|
+| 4  | 24 | ~1.7 GB | 2.17 GB |
+| 10 | 60 | ~4.6 GB | 1.65 GB |
+
+Past roughly a dozen in flight the box is out of memory, and the run fails in a
+characteristic order: individual fetches time out, then a fetch of `example.com` dies with
+`Connection closed` as Chromium is OOM-killed mid-handshake, then the server stops
+answering at all. Nothing leaks — the teardown path was always correct — the machine was
+simply asked to run more browsers than it can hold.
+
+Every capture now takes a lease from a bounded pool:
+
+```bash
+HYPERCRAWL_BROWSER_MAX_CONCURRENCY=3   # default: CPU count, clamped to [2, 6]
+HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
+HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
+```
+
+Over the cap, callers **queue** rather than launch, and fail after
+`queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
+becomes a slow, attributable error instead of an outage. Browsers are reused between
+captures and retired after `HYPERCRAWL_BROWSER_MAX_USES`, on any failed capture, or when
+one disconnects; each capture still gets its **own context**, so reuse never shares
+cookies, storage or proxy state between jobs.
+
+The cap counts leases, not live browsers — gating on the total would deadlock as soon as
+the idle set filled it — and a slot is claimed in the same synchronous turn as the
+decision to admit, so a burst of simultaneous callers cannot slip past it.
+
+For `hypercrawl_crawl_site` with `intent: "data"`, pages without an aggregate budget are
+acquired in bounded waves using the request's `concurrency` value (default 3), while the
+response stays in traversal order. Supplying `maxUsd` or `maxSlotSeconds` keeps extraction
+sequential so the total budget remains exact.
 
 ## Browser sessions
 

@@ -52,6 +52,11 @@ import {
   type VisionStep,
   type VisionStoppedReason,
 } from "./vision-loop.js";
+import {
+  browserCheckpointAdvisory,
+  collectBrowserCheckpointEvidence,
+  type BrowserCheckpointAssessment,
+} from "./browser-checkpoint.js";
 
 /**
  * Transport seam: takes the system prompt, the turn's user text, and a base64
@@ -313,11 +318,12 @@ export async function runHermesVisionLoop(
     config.visionTransport ?? makeVisionTransport(config.hermesUrl!, config.hermesToken);
   const system = buildVisionSystemPrompt(display.width, display.height);
 
-  const { driver, goto, url, close } = await openVisionPage(config, display);
+  const { driver, page, goto, url, close } = await openVisionPage(config, display);
 
   const transcript: VisionStep[] = [];
   let steps = 0;
   let stoppedReason: VisionStoppedReason = "end_turn";
+  let jevUsdSpent = 0;
   const startedAt = Date.now();
   let navigationNote: string | null = null;
   let sawNavigationTrouble = false;
@@ -325,6 +331,25 @@ export async function runHermesVisionLoop(
   let repeated = 0;
   const timeoutMs = config.timeoutMs ?? 300_000;
   const narration: string[] = [];
+  let recentAction = "initial page load";
+
+  const getCheckpoint = async (): Promise<BrowserCheckpointAssessment | undefined> => {
+    if (!config.browserCheckpoint) return undefined;
+    try {
+      const evidence = await collectBrowserCheckpointEvidence(page, {
+        goal: config.goal,
+        recentAction,
+      });
+      const assessment = await config.browserCheckpoint.assess(
+        evidence,
+        config.browserCheckpointTimeoutMs,
+      );
+      jevUsdSpent += assessment.costUsd ?? 0;
+      return assessment;
+    } catch {
+      return { recommendation: "unavailable" };
+    }
+  };
 
   try {
     // A slow first navigation must not end the run. DriverPage.goto carries no
@@ -363,6 +388,14 @@ export async function runHermesVisionLoop(
 
       const shot = await driver.dispatch({ action: "screenshot" });
       const screenshotBase64 = shot.screenshot ?? "";
+      const browserCheckpoint = await getCheckpoint();
+      if (config.browserCheckpoint && jevUsdSpent >= config.maxUsd) {
+        stoppedReason = "max_usd";
+        break;
+      }
+      const checkpointAdvisory = browserCheckpoint
+        ? browserCheckpointAdvisory(browserCheckpoint)
+        : undefined;
 
       // A model that cannot tell it is repeating itself will keep repeating
       // itself. Saying so plainly is cheaper than hoping the screenshot
@@ -375,6 +408,7 @@ export async function runHermesVisionLoop(
         `Goal: ${config.goal}`,
         `Current URL: ${url()}`,
         `Last step: ${lastOutcome}${repeatNote}`,
+        ...(checkpointAdvisory ? [checkpointAdvisory] : []),
         "What is your next action?",
       ].join("\n");
 
@@ -402,6 +436,7 @@ export async function runHermesVisionLoop(
           actions: [],
           stopReason: "unparseable",
           usdCost: 0,
+          ...(browserCheckpoint ? { browserCheckpoint } : {}),
         });
         continue;
       }
@@ -415,12 +450,14 @@ export async function runHermesVisionLoop(
           actions: [],
           stopReason: "done",
           usdCost: 0,
+          ...(browserCheckpoint ? { browserCheckpoint } : {}),
         });
         stoppedReason = "end_turn";
         break;
       }
 
       const action = parsedAction.action!;
+      recentAction = hermesActionSummary(action);
       const signature = JSON.stringify(action);
       repeated = signature === lastSignature ? repeated + 1 : 0;
       lastSignature = signature;
@@ -444,6 +481,7 @@ export async function runHermesVisionLoop(
         actions: [action],
         stopReason: "action",
         usdCost: 0,
+        ...(browserCheckpoint ? { browserCheckpoint } : {}),
       });
     }
 
@@ -451,6 +489,7 @@ export async function runHermesVisionLoop(
       stoppedReason,
       steps,
       usdSpent: 0,
+      jevUsdSpent,
       finalUrl: url(),
       finalText: (sawNavigationTrouble && navigationNote
         ? [navigationNote, ...narration]
@@ -460,6 +499,19 @@ export async function runHermesVisionLoop(
     };
   } finally {
     await close();
+  }
+}
+
+function hermesActionSummary(action: ComputerAction): string {
+  switch (action.action) {
+    case "scroll":
+      return `scroll ${action.scroll_direction}`;
+    case "type":
+      return "type action";
+    case "key":
+      return "key action";
+    default:
+      return action.action;
   }
 }
 

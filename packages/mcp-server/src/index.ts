@@ -23,6 +23,7 @@ import {
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
+  closeBrowserPools,
 } from "@hypercrawl/core";
 // platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
 // (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
@@ -65,6 +66,7 @@ import {
   createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   runHermesVisionLoop as runHermesVisionLoopReal,
+  createBrowserCheckpointJudgeFromEnv,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -129,6 +131,11 @@ function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): 
     }) };
   }
   return {};
+}
+
+function browserCheckpointFromEnv() {
+  const judge = createBrowserCheckpointJudgeFromEnv(process.env);
+  return judge ? { browserCheckpoint: judge } : {};
 }
 
 import type { Page as PuppeteerPage } from "puppeteer";
@@ -649,6 +656,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(headless !== undefined ? { headless } : {}),
         apiKey: visionEnv.ANTHROPIC_API_KEY,
         ...visionTransportFromEnv(visionProvider, visionEnv),
+        ...browserCheckpointFromEnv(),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -786,6 +794,10 @@ function registerForShutdown(store: BrowserSessionStore): void {
     for (const s of shutdownStores) void disposeBrowserSessionStore(s).catch(() => {
       console.error("HyperCrawl browser shutdown failed");
     });
+    // Pooled browsers are reused across captures, so unlike the old launch-per-capture
+    // path they outlive the request that opened them. Without this a clean shutdown
+    // leaves idle Chromium processes behind for the next run to compete with.
+    void closeBrowserPools();
   });
 }
 
@@ -1470,6 +1482,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(headless !== undefined ? { headless } : {}),
           apiKey: visionEnv.ANTHROPIC_API_KEY,
           ...visionTransportFromEnv(visionProvider, visionEnv),
+          ...browserCheckpointFromEnv(),
         };
         // Native Hermes uses its own protocol; CLI and shim use the standard
         // loop, which consumes config.transport. Injected runners take precedence.
