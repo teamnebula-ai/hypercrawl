@@ -3,7 +3,7 @@
 # vm-startup.sh — runs as ROOT on the GCE VM's first boot (passed via
 # --metadata-from-file=startup-script by bootstrap.sh).
 #
-# It self-configures the box: Node 20, git, Chromium OS deps + Xvfb (the engine
+# It self-configures the box: Node 22, git, Chromium OS deps + Xvfb (the engine
 # needs a HEADFUL Chromium, so we give it a virtual display), a dedicated
 # `hypercrawl` system user, the repo, Playwright's Chromium, a Caddy reverse
 # proxy with automatic TLS terminating :443 -> 127.0.0.1:9967, and a system-level
@@ -19,16 +19,57 @@
 #
 set -euo pipefail
 
+# Begin root release preparation. Keep this function before startup side effects.
+prepare_root_release() {
+  local repo_url="$1" requested_commit="$2" staging_base="$3" parent fetched
+  [ "$(id -u)" = 0 ] || { echo "release preparation requires root" >&2; return 1; }
+  if [[ -n "${requested_commit}" && ! "${requested_commit}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    echo "release commit must be a full Git object ID" >&2; return 1
+  fi
+  # The credential helper / SSH agent supplies auth; URLs must contain no token.
+  if [[ "${repo_url}" =~ ^https?://[^/]*@ ]]; then
+    echo "repository URL must not contain credentials" >&2; return 1
+  fi
+  parent="${staging_base}"
+  [ "$(realpath -e -- "${parent}")" = "${parent}" ] \
+    || { echo "release staging path must be canonical" >&2; return 1; }
+  while :; do
+    if [ "$(stat -c '%u' -- "${parent}")" != 0 ] \
+      || [ -n "$(find "${parent}" -maxdepth 0 -perm /022 -print)" ]; then
+      echo "release staging ancestors must be root-owned and non-writable" >&2; return 1
+    fi
+    [ "${parent}" = / ] && break
+    parent="$(dirname -- "${parent}")"
+  done
+  ROOT_RELEASE_STAGE="$(mktemp -d "${staging_base}/hypercrawl-root-release.XXXXXX")"
+  trap 'rm -rf -- "${ROOT_RELEASE_STAGE}"' EXIT
+  git init --bare --quiet "${ROOT_RELEASE_STAGE}/source.git"
+  git -C "${ROOT_RELEASE_STAGE}/source.git" fetch --quiet --depth=1 -- \
+    "${repo_url}" "${requested_commit:-HEAD}"
+  fetched="$(git -C "${ROOT_RELEASE_STAGE}/source.git" rev-parse 'FETCH_HEAD^{commit}')"
+  if [ -n "${requested_commit}" ] && [ "${fetched}" != "${requested_commit}" ]; then
+    echo "fetched release does not match requested commit" >&2; return 1
+  fi
+  HYPERCRAWL_RELEASE_COMMIT="${fetched}"
+  ROOT_RELEASE_DIR="${ROOT_RELEASE_STAGE}/release"
+  mkdir -m 0700 "${ROOT_RELEASE_DIR}"
+  git -C "${ROOT_RELEASE_STAGE}/source.git" archive "${fetched}" \
+    | tar -x -C "${ROOT_RELEASE_DIR}"
+}
+# End root release preparation.
+
+
 # ----------------------------------------------------------------------------
 # Tunables. HYPERCRAWL_DOMAIN MUST be set for Caddy to obtain a real TLS cert.
 # Set it via instance metadata (recommended) or edit the default below.
-# REPO_URL is the private repo — see the DEPLOY KEY note further down.
+# REPO_URL is the private repo; root and the service user need read access.
 # ----------------------------------------------------------------------------
 HYPERCRAWL_USER="hypercrawl"
 HYPERCRAWL_HOME="/home/${HYPERCRAWL_USER}"
 REPO_DIR="${HYPERCRAWL_HOME}/hypercrawl"
 REPO_URL="${REPO_URL:-https://github.com/teamnebula-ai/hypercrawl.git}"
 HTTP_PORT="9967"
+HYPERCRAWL_RELEASE_COMMIT="${HYPERCRAWL_RELEASE_COMMIT:-}"
 
 # Pull config from GCE instance metadata when present (set by bootstrap.sh /
 # `gcloud compute instances add-metadata`). Falls back to env / placeholder.
@@ -41,6 +82,8 @@ HYPERCRAWL_DOMAIN="${HYPERCRAWL_DOMAIN:-$(metadata HYPERCRAWL_DOMAIN)}"
 # Placeholder so Caddy still parses if the operator hasn't set a domain yet.
 # Replace with the real domain (metadata HYPERCRAWL_DOMAIN) before relying on TLS.
 HYPERCRAWL_DOMAIN="${HYPERCRAWL_DOMAIN:-hypercrawl.example.com}"
+
+HYPERCRAWL_RELEASE_COMMIT="${HYPERCRAWL_RELEASE_COMMIT:-$(metadata HYPERCRAWL_RELEASE_COMMIT)}"
 
 echo "==> vm-startup: project=${HYPERCRAWL_GCP_PROJECT} domain=${HYPERCRAWL_DOMAIN}"
 
@@ -58,11 +101,11 @@ apt-get install -y --no-install-recommends \
   xvfb xauth
 
 # ----------------------------------------------------------------------------
-# 2) Node 20 via NodeSource.
+# 2) Node 22 via NodeSource.
 # ----------------------------------------------------------------------------
-echo "==> [2/7] Node 20 (NodeSource)"
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 20 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+echo "==> [2/7] Node 22 (NodeSource)"
+if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 22 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
 fi
 node -v
@@ -76,43 +119,37 @@ if ! id "${HYPERCRAWL_USER}" >/dev/null 2>&1; then
 fi
 
 # ----------------------------------------------------------------------------
-# 4) Clone the repo as the hypercrawl user.
-#
-#    NOTE — PRIVATE REPO: teamnebula-ai/hypercrawl is private, so an unauthed
-#    HTTPS clone WILL fail on a fresh VM. Provision access ONE of these ways
-#    before/at boot:
-#      a) Deploy key (recommended): create a read-only deploy key on the repo,
-#         drop the private half at ${HYPERCRAWL_HOME}/.ssh/id_ed25519 (mode 600,
-#         owned by ${HYPERCRAWL_USER}), and set REPO_URL to the SSH form
-#         git@github.com:teamnebula-ai/hypercrawl.git
-#      b) Fine-grained PAT with `contents:read`, embedded in REPO_URL as
-#         https://x-access-token:<TOKEN>@github.com/teamnebula-ai/hypercrawl.git
-#    Keep any token/key OUT of this script and out of metadata logs — inject it
-#    via a secret-mounted file or a manual scp, then re-run this step.
+# 4) Resolve an authenticated release in root-owned temporary storage. Give root
+#    and the service user read-only repository access through SSH / a credential
+#    helper. A token-bearing URL is rejected before Git can persist it.
 # ----------------------------------------------------------------------------
-echo "==> [4/7] clone repo"
+echo "==> [4/7] prepare pinned release"
+prepare_root_release "${REPO_URL}" "${HYPERCRAWL_RELEASE_COMMIT}" /run
+# Root dependency installation skips lifecycle hooks. Privileged tools below
+# read this archive, never the service-owned source or node_modules.
+( cd "${ROOT_RELEASE_DIR}" && npm ci --ignore-scripts )
+
+# Stop an existing service before changing its checkout or dependencies.
+if systemctl cat hypercrawl.service >/dev/null 2>&1; then
+  systemctl stop hypercrawl.service
+fi
 if [ ! -d "${REPO_DIR}/.git" ]; then
-  sudo -u "${HYPERCRAWL_USER}" git clone "${REPO_URL}" "${REPO_DIR}" \
-    || { echo "clone failed — see PRIVATE REPO note in vm-startup.sh (deploy key / PAT needed)" >&2; exit 1; }
-else
-  echo "    repo already present — pulling latest"
-  sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" pull --ff-only || true
+  sudo -u "${HYPERCRAWL_USER}" git clone "${REPO_URL}" "${REPO_DIR}"
+fi
+sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" fetch --depth=1 origin "${HYPERCRAWL_RELEASE_COMMIT}"
+sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" checkout --detach "${HYPERCRAWL_RELEASE_COMMIT}"
+if [ -n "$(sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" status --porcelain --untracked-files=normal)" ]; then
+  echo "runtime checkout contains local source changes" >&2
+  exit 1
 fi
 
 # ----------------------------------------------------------------------------
-# 5) npm install + Playwright Chromium with its OS deps (headful-capable).
-#    --with-deps installs the system libraries Chromium needs; run as root via
-#    npx so apt can install them, then the browser binary lands in the user's
-#    cache when invoked by the service. We run install as the service user so
-#    node_modules ownership is correct, and the Playwright deps as root.
+# 5) Runtime dependencies and browser binary run as the service user. Root
+#    installs Chromium OS libraries through the pinned archive's Playwright CLI.
 # ----------------------------------------------------------------------------
-echo "==> [5/7] npm install + Playwright Chromium"
-sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm install"
-# Install Chromium + its apt deps. PLAYWRIGHT_BROWSERS_PATH defaults to the
-# invoking user's cache; run the browser download as the service user so the
-# binary is where the service will look for it, and let --with-deps pull OS libs.
-sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npx playwright install chromium"
-( cd "${REPO_DIR}" && npx playwright install-deps chromium )
+echo "==> [5/7] npm ci + Playwright Chromium"
+sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm ci && node node_modules/playwright/cli.js install chromium"
+/usr/bin/node "${ROOT_RELEASE_DIR}/node_modules/playwright/cli.js" install-deps chromium
 
 # ----------------------------------------------------------------------------
 # 6) Caddy (official apt repo) — reverse proxy :443 -> 127.0.0.1:9967 with
@@ -166,8 +203,11 @@ Environment=HYPERCRAWL_HTTP_HOST=127.0.0.1
 Environment=HYPERCRAWL_HTTP_PORT=${HTTP_PORT}
 # The production MCP exposes page evaluation to authenticated callers.
 Environment=HYPERCRAWL_EVALUATE=1
-# xvfb-run gives headful Chromium a virtual display on a headless VM.
-ExecStart=/usr/bin/xvfb-run -a /usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
+# Optional operator-owned files preserve managed database and proxy credentials.
+EnvironmentFile=-/etc/hypercrawl/hypercrawl.env
+EnvironmentFile=-${HYPERCRAWL_HOME}/hypercrawl-residential.env
+# The supervisor forwards stop signals only to Node while xvfb-run keeps X alive.
+ExecStart=/usr/bin/python3 ${REPO_DIR}/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
 Restart=on-failure
 RestartSec=5
 
@@ -176,18 +216,18 @@ WantedBy=multi-user.target
 EOF
 
 install -d -m 0755 /etc/systemd/system/hypercrawl.service.d
-install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-memory-safety.conf" \
+install -m 0644 "${ROOT_RELEASE_DIR}/deploy/gcp/hypercrawl-memory-safety.conf" \
   /etc/systemd/system/hypercrawl.service.d/90-memory-safety.conf
 systemctl daemon-reload
 systemctl enable --now hypercrawl.service
 # Repair a guest NIC that has lost DHCP/metadata reachability. A local HTTP
 # probe cannot see this failure while the service process still answers.
 install -d -m 0755 /usr/local/libexec
-install -m 0755 "${REPO_DIR}/deploy/gcp/network-watchdog.sh" \
+install -m 0755 "${ROOT_RELEASE_DIR}/deploy/gcp/network-watchdog.sh" \
   /usr/local/libexec/hypercrawl-network-watchdog
-install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-network-watchdog.service" \
+install -m 0644 "${ROOT_RELEASE_DIR}/deploy/gcp/hypercrawl-network-watchdog.service" \
   /etc/systemd/system/hypercrawl-network-watchdog.service
-install -m 0644 "${REPO_DIR}/deploy/gcp/hypercrawl-network-watchdog.timer" \
+install -m 0644 "${ROOT_RELEASE_DIR}/deploy/gcp/hypercrawl-network-watchdog.timer" \
   /etc/systemd/system/hypercrawl-network-watchdog.timer
 systemctl daemon-reload
 systemctl enable --now hypercrawl-network-watchdog.timer

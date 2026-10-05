@@ -37,3 +37,6 @@ pnpm-lock.yaml
 # still empty, so the blanket rule keeps them out of the history. Narrow it if
 # someone populates the tree.
 .claude-harness/
+
+# Python deployment supervisor checks
+__pycache__/

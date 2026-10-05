@@ -47,6 +47,8 @@ export const CLI_OPTIONS = {
   platform: { type: "string" },
   label: { type: "string" },
   proxy: { type: "string" },
+  organization: { type: "string" },
+  company: { type: "string" },
   concurrency: { type: "string" },
   json: { type: "boolean", default: false },
 } as const;
@@ -111,6 +113,8 @@ export function usageText(): string {
     "  auth list                               list saved sessions (domain, cookies, mtime)",
     "  auth push <domain>                      upload a saved session to Secret Manager",
     "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
+    "  browser serve                           run an owned persistent Chromium profile + loopback CDP",
+    "  linkedin login --organization N --company NAME   bootstrap a private company session from stdin",
     "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",
     "         [--http-port N] [--http-host H]",
     "  apikey create --tenant <id> --user <id> --name <label>   mint a REST API key (shown once)",

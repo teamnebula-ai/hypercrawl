@@ -175,17 +175,18 @@ export function linuxKeyringPresent(env: NodeJS.ProcessEnv = process.env): boole
  * the real value. We detect that rather than guessing from a version number,
  * because the version that changed differs across the forks in BROWSERS.
  */
-export function decryptValue(encrypted: Buffer, key: Buffer): string {
-  if (encrypted.length === 0) return "";
-  const prefix = encrypted.subarray(0, 3).toString("latin1");
+export function decryptValue(encrypted: Buffer | Uint8Array, key: Buffer): string {
+  const bytes = Buffer.isBuffer(encrypted) ? encrypted : Buffer.from(encrypted);
+  if (bytes.length === 0) return "";
+  const prefix = bytes.subarray(0, 3).toString("latin1");
   if (prefix !== "v10" && prefix !== "v11") {
     // Not encrypted at all: very old profiles stored the value in the clear.
-    return encrypted.toString("utf8");
+    return bytes.toString("utf8");
   }
   const iv = Buffer.alloc(16, " ");
   const decipher = createDecipheriv("aes-128-cbc", key, iv);
   decipher.setAutoPadding(false);
-  let out = Buffer.concat([decipher.update(encrypted.subarray(3)), decipher.final()]);
+  let out = Buffer.concat([decipher.update(bytes.subarray(3)), decipher.final()]);
 
   // Strip PKCS#7 padding by hand, since autoPadding is off: a wrong key
   // otherwise throws deep inside OpenSSL instead of here where we can explain.
@@ -260,7 +261,7 @@ export interface RawCookieRow {
   is_secure: number | bigint;
   is_httponly: number | bigint;
   samesite: number | bigint;
-  encrypted_value: Buffer;
+  encrypted_value: Buffer | Uint8Array;
 }
 
 export function rowToCookie(row: RawCookieRow, key: Buffer): Cookie {

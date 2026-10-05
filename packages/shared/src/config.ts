@@ -7,6 +7,7 @@ export interface HyperCrawlConfig {
   dataDir: string;
   dbPath: string;
   wsPort: number;
+  wsHost: string;
   cookieSyncTtlMs: number;
   hasAnthropicKey: boolean;
   logLevel: string;
@@ -78,6 +79,7 @@ export function loadConfig(env: Env = process.env): HyperCrawlConfig {
     dataDir,
     dbPath: join(dataDir, "registry.db"),
     wsPort: pickPort(env, 9867, "HYPERCRAWL_WS_PORT", "GHOST_WS_PORT"),
+    wsHost: pick(env, "HYPERCRAWL_WS_HOST", "GHOST_WS_HOST") ?? "127.0.0.1",
     cookieSyncTtlMs: pickNum(env, 300000, "HYPERCRAWL_COOKIE_SYNC_TTL", "GHOST_COOKIE_SYNC_TTL"),
     hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
     logLevel: pick(env, "HYPERCRAWL_LOG_LEVEL", "GHOST_LOG_LEVEL") ?? "info",
