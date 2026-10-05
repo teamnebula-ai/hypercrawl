@@ -44,7 +44,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import type { Page as PuppeteerPage } from "puppeteer";
-import { withDrivablePage, type DrivablePage } from "@hypercrawl/core";
+import { withDrivablePage, type DrivablePage, type DriverPage } from "@hypercrawl/core";
 import type { BackendId } from "@hypercrawl/core";
 import {
   createPlaywrightDriverPage,
@@ -60,6 +60,12 @@ import {
   type ScrollDirection,
   type VisionDriver,
 } from "./vision-driver.js";
+import {
+  browserCheckpointAdvisory,
+  collectBrowserCheckpointEvidence,
+  type BrowserCheckpointAssessment,
+  type BrowserCheckpointJudge,
+} from "./browser-checkpoint.js";
 
 // ---------------------------------------------------------------------------
 // Display + model defaults
@@ -164,7 +170,7 @@ export interface VisionLoopConfig {
   // --- MANDATORY guards (spec: "A maxSteps / maxUsd guard is mandatory") ---
   /** Hard cap on model turns; the loop stops with `max_steps` when reached. */
   maxSteps: number;
-  /** Hard cap on accumulated self-reported USD cost; stops with `max_usd` when reached. */
+  /** Hard cap on combined visual-model and JEV advisory USD cost. */
   maxUsd: number;
 
   // --- Page opening (honored by withDrivablePage) ---
@@ -192,6 +198,10 @@ export interface VisionLoopConfig {
 
   /** Injectable timer for the dispatcher's `wait` action (tests pass a no-op). */
   sleep?: (ms: number) => Promise<void>;
+  /** Optional advisory JEV checkpoint. It never dispatches browser actions. */
+  browserCheckpoint?: BrowserCheckpointJudge;
+  /** Per-checkpoint timeout for the optional JEV advisory call. */
+  browserCheckpointTimeoutMs?: number;
 }
 
 /** One transcript step the loop records, for diagnostics / the caller's audit. */
@@ -206,6 +216,8 @@ export interface VisionStep {
   stopReason: string;
   /** Self-reported USD cost of this turn. */
   usdCost: number;
+  /** Optional JEV browser checkpoint used to plan this turn. */
+  browserCheckpoint?: BrowserCheckpointAssessment;
 }
 
 export interface VisionLoopResult {
@@ -213,8 +225,10 @@ export interface VisionLoopResult {
   stoppedReason: VisionStoppedReason;
   /** Number of model turns executed. */
   steps: number;
-  /** Total self-reported USD spent. */
+  /** Visual-model USD spent. */
   usdSpent: number;
+  /** JEV advisory USD spent, kept separate for the caller's ledger. */
+  jevUsdSpent?: number;
   /** Final page URL when the loop ended. */
   finalUrl: string;
   /** Concatenated assistant text across all turns (the model's running narration/answer). */
@@ -396,6 +410,28 @@ function toolResultContent(result: {
   return content;
 }
 
+function actionSummary(action: ComputerAction): string {
+  switch (action.action) {
+    case "scroll":
+      return `scroll ${action.scroll_direction}`;
+    case "left_click":
+    case "right_click":
+    case "middle_click":
+    case "double_click":
+    case "left_click_drag":
+    case "mouse_move":
+    case "screenshot":
+    case "cursor_position":
+      return action.action;
+    case "type":
+      return "type action";
+    case "key":
+      return "key action";
+    case "wait":
+      return "wait action";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The loop
 // ---------------------------------------------------------------------------
@@ -429,6 +465,7 @@ export async function openVisionPage(
   display: { width: number; height: number },
 ): Promise<{
   driver: VisionDriver;
+  page: DriverPage;
   /** Navigate the page (the dispatcher is mouse/keyboard-only, so the loop goes through here). */
   goto: (url: string) => Promise<void>;
   url: () => string;
@@ -445,6 +482,7 @@ export async function openVisionPage(
     const driver = createVisionDriver(driverPage, sleepOpt);
     return {
       driver,
+      page: driverPage,
       goto: (target: string) => driverPage.goto(target, { waitUntil: "domcontentloaded" }),
       url: () => driverPage.url(),
       close: async () => {
@@ -480,6 +518,7 @@ export async function openVisionPage(
   const driver = createVisionDriver(driverPage, sleepOpt);
   return {
     driver,
+    page: driverPage,
     goto: (target: string) => driverPage.goto(target, { waitUntil: "domcontentloaded" }),
     url: () => driverPage.url(),
     close: () => drivable.close(),
@@ -522,13 +561,35 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
   const transport = resolveTransport(config);
   const tool = computerToolDef(display);
 
-  const { driver, goto, url, close } = await openVisionPage(config, display);
+  const { driver, page, goto, url, close } = await openVisionPage(config, display);
 
   const transcript: VisionStep[] = [];
   const finalTextParts: string[] = [];
   let usdSpent = 0;
+  let jevUsdSpent = 0;
   let steps = 0;
   let stoppedReason: VisionStoppedReason = "end_turn";
+  let recentAction = "initial page load";
+
+  const getCheckpoint = async (): Promise<BrowserCheckpointAssessment | undefined> => {
+    if (!config.browserCheckpoint) return undefined;
+    try {
+      const evidence = await collectBrowserCheckpointEvidence(page, {
+        goal: config.goal,
+        recentAction,
+      });
+      const assessment = await config.browserCheckpoint.assess(
+        evidence,
+        config.browserCheckpointTimeoutMs,
+      );
+      jevUsdSpent += assessment.costUsd ?? 0;
+      return assessment;
+    } catch {
+      // JEV is advisory. A page that cannot be inspected or a provider failure must never
+      // change the deterministic visual-loop behavior.
+      return { recommendation: "unavailable" };
+    }
+  };
 
   try {
     // Navigate to the start URL FIRST (the dispatcher is browser-scoped mouse/keyboard
@@ -556,6 +617,9 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       ],
     });
 
+    let checkpointForTurn: BrowserCheckpointAssessment | undefined;
+    let initialCheckpointPending = true;
+
     // Main loop.
     for (;;) {
       // Guard: step cap.
@@ -564,9 +628,24 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
         break;
       }
       // Guard: cost cap (checked BEFORE the next paid model call).
-      if (usdSpent >= config.maxUsd) {
+      if (usdSpent + jevUsdSpent >= config.maxUsd) {
         stoppedReason = "max_usd";
         break;
+      }
+
+      if (initialCheckpointPending) {
+        checkpointForTurn = await getCheckpoint();
+        initialCheckpointPending = false;
+        if (usdSpent + jevUsdSpent >= config.maxUsd) {
+          stoppedReason = "max_usd";
+          break;
+        }
+        const advisory = checkpointForTurn
+          ? browserCheckpointAdvisory(checkpointForTurn)
+          : undefined;
+        if (advisory) {
+          (messages[0]!.content as unknown[]).push({ type: "text", text: advisory });
+        }
       }
 
       const req = {
@@ -594,7 +673,9 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
         actions: parsed.toolUses.map((t) => t.action),
         stopReason: parsed.stopReason,
         usdCost: parsed.usdCost,
+        ...(checkpointForTurn ? { browserCheckpoint: checkpointForTurn } : {}),
       });
+      checkpointForTurn = undefined;
 
       // Append the assistant turn verbatim so tool_use ids line up with our tool_results.
       messages.push({ role: "assistant", content: parsed.rawAssistantContent });
@@ -620,6 +701,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       }
 
       for (const { id, action } of parsed.toolUses) {
+        recentAction = actionSummary(action);
         try {
           const result = await driver.dispatch(action);
           toolResults.push({
@@ -640,14 +722,26 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
         }
       }
 
+      const canContinue = steps < config.maxSteps && usdSpent + jevUsdSpent < config.maxUsd;
+      checkpointForTurn = canContinue ? await getCheckpoint() : undefined;
+      const advisory = checkpointForTurn
+        ? browserCheckpointAdvisory(checkpointForTurn)
+        : undefined;
       // Next user turn carries all tool_results (one user message per assistant turn).
-      messages.push({ role: "user", content: toolResults });
+      messages.push({
+        role: "user",
+        content: [
+          ...(advisory ? [{ type: "text", text: advisory }] : []),
+          ...toolResults,
+        ],
+      });
     }
 
     return {
       stoppedReason,
       steps,
       usdSpent,
+      jevUsdSpent,
       finalUrl: url(),
       finalText: finalTextParts.join(""),
       transcript,

@@ -302,6 +302,11 @@ sends screenshots, form values, or browser coordinates. JEV cannot click, type,
 submit, change permissions, or authorize an external action. Disable the flag for
 authenticated or confidential pages unless that evidence flow has been approved.
 
+The checkpoint is wired into both the Anthropic Computer Use loop and the Hermes visual
+loop. `hypercrawl_acquire` and `hypercrawl_agent` pass the same opt-in judge to those
+paths. The loop keeps JEV cost separate in `jevUsdSpent` and includes it in the
+combined visual rung budget.
+
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
 filtering on the target host matched nothing.
