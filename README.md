@@ -2070,6 +2070,22 @@ hermes mcp login hypercrawl
 hermes mcp test hypercrawl
 ```
 
+The gateway's systemd unit loads `$HERMES_HOME/mcp.env`. A standalone `hermes`
+command does not load that file by itself, so source it before testing a server
+whose header uses an environment variable:
+
+```bash
+set -a
+. "$HERMES_HOME/mcp.env"
+set +a
+hermes mcp test nebos
+```
+
+Without that source step, `hermes mcp test nebos` can send an empty or stale
+`NEBOS_MCP_TOKEN` and return `401` even while the running gateway is healthy.
+The successful test should show transport connection and tool discovery. Keep
+the file mode `0600` and do not copy its values into chat or shell history.
+
 On a remote VM, forward the callback port printed by `mcp login` before opening
 the authorization URL. Keep the login process alive until authorization finishes.
 Hermes stores the client registration and refreshable OAuth credentials under
