@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, serpResultsOffTopic, enforceSiteOperator, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -645,14 +645,18 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           blockError = err.message;
           break;
         }
-        hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
+        const parsed = provider.parse(body, searchUrl);
+        const scoped = enforceSiteOperator(s.query, parsed);
+        hits = scoped.results.slice(0, s.maxResults ?? 10);
+        const rejectedRelevance = scoped.ignored || serpResultsOffTopic(s.query, hits);
+        if (rejectedRelevance) blockError = `${provider.id} returned off-topic results for this query`;
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.
         // json: a JSON provider's honest empty answer is `{"results":[]}`, far
         // under the size floor serpLooksBlocked applies to HTML engines.
-        blocked =
-          hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json }));
+        blocked = rejectedRelevance || fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json });
+        if (blocked) hits = [];
         if (!blocked) break;
       }
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];

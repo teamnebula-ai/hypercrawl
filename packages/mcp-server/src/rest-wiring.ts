@@ -10,6 +10,7 @@ import {
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
+  serpResultsOffTopic,
   enforceSiteOperator,
   siteOperatorHost,
   serpOptsFromEnv,
@@ -712,12 +713,12 @@ export function buildRestFacadeDeps(
       const publicOrder = siteOperatorHost(query)
         ? ["brave", ...all.filter((id) => id !== "brave")]
         : all;
-      const order = provider
-        ? [provider, ...all.filter((id) => id !== provider)]
-        : searxngConfigured
-          ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
-          : publicOrder.filter((id) => id !== "searxng");
+      const fallbackOrder = searxngConfigured
+        ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
+        : publicOrder.filter((id) => id !== "searxng");
+      const order = provider ? [provider, ...fallbackOrder.filter(id => id !== provider)] : fallbackOrder;
       const blocked: string[] = [];
+      const offTopic: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
@@ -783,6 +784,11 @@ export function buildRestFacadeDeps(
           blocked.push(id);
           continue;
         }
+        if (serpResultsOffTopic(query, results)) {
+          blocked.push(id);
+          offTopic.push(id);
+          continue;
+        }
         if (results.length > 0) {
           recordDataPathResult("search", true);
           return { query, provider: p.id, results };
@@ -814,12 +820,13 @@ export function buildRestFacadeDeps(
       // Only when the ladder actually FINISHED, though. An empty answer produced
       // by running out of clock is not agreement, it is an unfinished search --
       // returning [] there would be the same lie in a new costume.
-      if (honestlyEmpty.length > 0 && !ranOutOfTime) {
+      if (honestlyEmpty.length > 0 && blocked.length === 0 && !ranOutOfTime) {
         recordDataPathResult("search", true);
         return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
+        offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",
