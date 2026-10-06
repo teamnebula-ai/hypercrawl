@@ -1822,3 +1822,11 @@ the existing database connection and runtime role contract. Deploy this reviewed
 maintenance release with its exact commit pinned, then verify topical searches
 and a paragraph-only crawl through the connected agents. Newer main requires
 separate database role provisioning before it can replace this release.
+
+The maintenance deployment carries the existing pinned GCP startup script and
+display launcher. Set `HYPERCRAWL_RELEASE_COMMIT` to the verified maintenance
+merge commit in VM metadata. Startup fetches privileged installation sources
+into root-owned temporary storage and checks the runtime checkout before
+starting it. The launcher keeps Xvfb alive while the crawler drains on shutdown.
+Run deployment checks with `python3 -m unittest discover -s deploy/tests`;
+the root release checks require disposable Linux root.
