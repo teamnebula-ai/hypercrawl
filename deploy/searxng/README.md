@@ -1,9 +1,10 @@
 # Private SearXNG for HyperCrawl search
 
 HyperCrawl's `/v1/search` and the `hypercrawl_search` MCP tool escalate across
-public engines (DuckDuckGo, Bing, Brave), all of which rate-limit datacenter
-IPs. A private SearXNG node removes that dependency: it is tried FIRST when
-`HYPERCRAWL_SEARXNG_URL` is set, and it does not throttle us.
+public engines (DuckDuckGo, Bing, Brave). The private node uses SearXNG's Google
+CSE engine after Bing returned unrelated or first-word-only answers in live
+research. HyperCrawl tries this node first when `HYPERCRAWL_SEARXNG_URL` is set,
+or after a requested public provider fails. Upstream rate limits still apply.
 
 ## Install
 
@@ -45,3 +46,12 @@ curl -s 'http://127.0.0.1:8888/search?q=coffee+site:instagram.com&format=json' |
 - HyperCrawl fetches SearXNG with a plain HTTP request, not its
   browser-through-proxy path — the proxy cannot route loopback and a browser
   breaks the JSON. See `packages/mcp-server/src/rest-wiring.ts`.
+
+The service reads `/etc/hypercrawl/hypercrawl.env` and the HyperCrawl service
+user's `hypercrawl-residential.env`. The entrypoint selects the proxy pool from
+`HYPERCRAWL_SEARXNG_PROXIES`, then `HYPERCRAWL_PROXIES`, then
+`HYPERCRAWL_RESIDENTIAL_PROXY`. It applies credentials in memory before engine
+initialization. Existing settings stay on disk; rerunning the installer updates
+the entrypoint and restarts the service.
+
+Test this wiring with `python3 -m unittest discover -s deploy/searxng -p 'test_*.py'`.
