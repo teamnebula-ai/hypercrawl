@@ -91,3 +91,11 @@ describe("individual result relevance", () => {
     expect(rankRelevantSerpResults(query, [])).toEqual([]);
   });
 });
+
+
+it("rejects an explicitly different hardware variant while keeping translations and comparisons", () => {
+  const unrelated = {title: "Resources", snippet: "M5 Ultra review. loveholidays uses Codex", url: "https://resources.test"};
+  const translation = {title: "와이파이 없는 10시간", snippet: "M5 Max loveholidays", url: "https://translation.test"};
+  const comparison = {title: "M5 Max flight compared with M5 Ultra", url: "https://comparison.test"};
+  expect(rankRelevantSerpResults("loveholidays 35B M5 Max flight", [unrelated, translation, comparison])).toEqual([translation, comparison]);
+});

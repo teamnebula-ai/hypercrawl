@@ -15,6 +15,7 @@ import {
   siteOperatorHost,
   serpOptsFromEnv,
   searchBudgetFromEnv,
+  searchResultLimit,
   unresponsiveEngines,
   SERP_PROVIDERS,
   dataPathHealth,
@@ -284,12 +285,14 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   query: { type: "string" },
                   provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  maxResults: { type: "integer", minimum: 1, maximum: 50, default: 5, description: "Cap after relevance filtering and ranking" },
+                  limit: { type: "integer", minimum: 1, maximum: 50, description: "Alias for maxResults; both must agree" },
                 },
               },
             },
           },
         },
-        responses: { "200": { description: "organic results" }, "401": { description: "bad API key" } },
+        responses: { "200": { description: "organic results" }, "400": { description: "invalid search options" }, "401": { description: "bad API key" } },
       },
     },
   },
@@ -661,7 +664,8 @@ export function buildRestFacadeDeps(
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider }) => {
+    search: async (query, { provider, maxResults }) => {
+      const limit = searchResultLimit({ maxResults });
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -793,7 +797,7 @@ export function buildRestFacadeDeps(
         }
         if (results.length > 0) {
           recordDataPathResult("search", true);
-          return { query, provider: p.id, results };
+          return { query, provider: p.id, results: results.slice(0, limit) };
         }
         // Zero results, engine not blocked. This USED to return [] immediately,
         // which was wrong: one engine finding nothing is a much weaker claim

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, enforceSiteOperator, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS, enforceSiteOperator, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -562,7 +562,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "({url,title,snippet?}). `provider` selects the engine (default duckduckgo; also bing, " +
         "brave, and searxng — searxng needs `searxngBaseUrl` or HYPERCRAWL_SEARXNG_URL). Pass " +
         "scrape=true to also render each result page to LLM-ready markdown (per-result failures " +
-        "isolated as {error}). maxResults caps the count (default 10). Self-hosted — no search API " +
+        "isolated as {error}). maxResults caps the count (default 5, maximum 50). Self-hosted — no search API " +
         "key (HTML engines scrape via our own fetch; searxng calls its JSON API). Engines rate-limit " +
         "by exit IP: when a rotation pool is configured (HYPERCRAWL_PROXIES, or " +
         "HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) a blocked SERP is retried from the " +
@@ -574,7 +574,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         query: z.string().min(1),
         provider: z.enum(["duckduckgo", "bing", "brave", "searxng"]).optional(),
         searxngBaseUrl: z.string().url().optional(),
-        maxResults: z.number().int().positive().optional(),
+        maxResults: z.number().int().positive().max(MAX_SEARCH_RESULTS).optional(),
         maxAttempts: z.number().int().positive().optional(),
         scrape: z.boolean().optional(),
         backend: z.enum(["playwright", "puppeteer"]).optional(),
@@ -648,7 +648,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         const parsed = provider.parse(body, searchUrl);
         const scoped = enforceSiteOperator(s.query, parsed);
         const relevant = rankRelevantSerpResults(s.query, scoped.results);
-        hits = relevant.slice(0, s.maxResults ?? 10);
+        hits = relevant.slice(0, s.maxResults ?? DEFAULT_SEARCH_RESULTS);
         const rejectedRelevance = scoped.ignored || (scoped.results.length > 0 && relevant.length === 0);
         if (rejectedRelevance) blockError = `${provider.id} returned off-topic results for this query`;
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
