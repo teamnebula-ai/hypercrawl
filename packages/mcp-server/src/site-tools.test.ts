@@ -867,6 +867,23 @@ describe("hypercrawl_search block handling", () => {
     expect(statuses).toEqual(["blocked"]);
   });
 
+  it("filters and ranks the full response before applying maxResults", async () => {
+    const c = await connect({
+      fetchHtml: async () => "",
+      httpFetch: async () => JSON.stringify({ results: [
+        { title: "loveholidays VP", url: "https://linkedin.com/profile" },
+        { title: "M5 flight", url: "https://other.test" },
+        { title: "35B M5 flight", content: "loveholidays engineer", url: "https://deploy.live/post" },
+      ] }),
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+      query: "loveholidays 35B M5 Max flight", provider: "searxng", searxngBaseUrl: "https://sx.test", maxResults: 1,
+    } }));
+    expect(out).toMatchObject({ count: 1, results: [{ url: "https://deploy.live/post" }] });
+    expect(out.blocked).toBeUndefined();
+  });
+
   it("enforces site restrictions before returning MCP search results", async () => {
     const c = await connect({
       fetchHtml: async () => DDG_HIT,
