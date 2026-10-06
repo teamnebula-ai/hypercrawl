@@ -622,3 +622,9 @@ describe("search result limits", () => {
     }
   });
 });
+
+it("rejects a whitespace-only search before dispatch", async () => {
+  const search=vi.fn(async()=>({}));
+  expect((await handleRest({method:"POST",path:"/v1/search",headers:auth("hc_good"),body:{query:"   \n "}},deps({search}))).status).toBe(400);
+  expect(search).not.toHaveBeenCalled();
+});

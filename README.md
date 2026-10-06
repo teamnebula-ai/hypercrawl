@@ -234,6 +234,22 @@ to report as "no matches", each of which it used to:
   body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
   the field, and a JSON zero that names failed upstreams counts as blocked.
 
+### Public search cache
+
+REST search keeps successful, nonempty public SearXNG answers for at most 30
+seconds in a process-local cache. Keys include the tenant, exact query, provider
+preference, result cap and current search/proxy configuration. Authentication
+and route permissions run before each lookup; an empty resolved tenant fails
+authentication. Browser answers, failures and
+empty responses remain uncached. The cache holds at most 256 entries and 8 MiB
+of serialized data; individual entries cannot exceed 64 KiB. It copies stored
+and returned results so callers cannot change another response.
+
+Send `"cache": false` for a fresh search; this bypasses and invalidates the
+matching entry. Search responses include `cache.status` (`hit`, `miss`, `bypass`
+or `uncached`), plus `ageMs` and `maxAgeMs` for stored answers. Hits do not extend
+the 30-second lifetime. Native MCP search remains uncached.
+
 ### Search answers inside a budget
 
 REST and MCP search filter each result before returning it. One relevant row
