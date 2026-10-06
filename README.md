@@ -10,6 +10,14 @@ The GCE deployment configuration includes guest-network recovery and a 2300 MiB 
 
 ## The health probe can fail, and how to verify a deploy
 
+Small HTML pages with readable paragraph content do not require a heading to
+pass the anti-bot detector. This avoids challenge polling and proxy escalation
+for paragraph-only notices such as `example.com`, keeping ordinary crawls within
+short connector read windows. Explicit challenge markers and blocking HTTP
+statuses retain their priority; empty, hidden, and short placeholder paragraphs
+still count as contentless stubs. Run `npm test -- packages/core/src/paragraph-page.test.ts`
+to check the detector, challenge waiter, and escalation path.
+
 `GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
 held a listening socket. Nothing else.
 
