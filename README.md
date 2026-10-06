@@ -15,6 +15,14 @@ reports a remaining public outage in Slack `#tmn-ops`.
 
 ## The health probe can fail, and how to verify a deploy
 
+Small HTML pages with readable paragraph content do not require a heading to
+pass the anti-bot detector. This avoids challenge polling and proxy escalation
+for paragraph-only notices such as `example.com`, keeping ordinary crawls within
+short connector read windows. Explicit challenge markers and blocking HTTP
+statuses retain their priority; empty, hidden, and short placeholder paragraphs
+still count as contentless stubs. Run `npm test -- packages/core/src/paragraph-page.test.ts`
+to check the detector, challenge waiter, and escalation path.
+
 `GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
 held a listening socket. Nothing else.
 
@@ -1776,3 +1784,41 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.test.ts"
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
+
+## Search result validation
+
+REST and MCP searches reject a result set when a query has at least three
+useful words and none appears in any title, snippet, or destination URL.
+Queries with five useful words require two matches in at least one result, so
+a booking page matching only “loveholidays” cannot satisfy a longer query.
+Queries naming several device or model identifiers, such as M5 and 35B, also
+require one identifier to appear in a result.
+Both paths also enforce `site:` restrictions. Rejected results trigger the
+existing provider or proxy retries; they are never returned as research evidence.
+A REST search with failed providers and an empty answer from another provider
+reports failure, because the providers have not agreed on an empty result.
+Short or ambiguous queries are preserved because word overlap alone cannot
+establish their relevance.
+
+Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
+packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
+
+The private SearXNG installer uses its Google CSE engine, which returned the
+requested flight article in VM probes where Bing returned unrelated pages.
+Its WSGI entrypoint reads the existing HyperCrawl env files and applies the proxy
+pool in memory. It does not copy proxy credentials into SearXNG's settings file.
+An explicitly requested provider runs first; on failure, a configured private
+SearXNG node runs next, before the remaining public browser engines.
+
+After installing a reviewed release, run `sudo bash deploy/searxng/install.sh`
+on the host to update the entrypoint and restart SearXNG. Check actual result
+content through the caller's connection after deployment.
+
+## Production search and crawl maintenance release
+
+This maintenance branch carries the reviewed search relevance and paragraph-page
+crawl fixes from PRs #395 and #396 onto the deployed `889c49b` baseline. It keeps
+the existing database connection and runtime role contract. Deploy this reviewed
+maintenance release with its exact commit pinned, then verify topical searches
+and a paragraph-only crawl through the connected agents. Newer main requires
+separate database role provisioning before it can replace this release.

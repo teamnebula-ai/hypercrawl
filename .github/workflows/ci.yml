@@ -49,3 +49,8 @@ jobs:
         run: npx vitest run
         env:
           HYPERCRAWL_BROWSER_NOSANDBOX: "1"
+
+      - name: SearXNG runtime configuration
+        run: |
+          python3 -m unittest discover -s deploy/searxng -p 'test_*.py'
+          bash -n deploy/searxng/install.sh

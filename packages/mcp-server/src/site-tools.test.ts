@@ -851,6 +851,52 @@ describe("hypercrawl_search block handling", () => {
     expect(out.error).toContain("challenge");
   });
 
+  it("rejects junk JSON and records the failed search", async () => {
+    const statuses: string[] = [];
+    const c = await connect({
+      fetchHtml: async () => "",
+      httpFetch: async () => JSON.stringify({ results: [{ title: "Pokémon Type Calculator", url: "https://pkmn.help/" }] }),
+      registry: { recordRequest: async (_t, _h, status) => { statuses.push(status); } },
+      tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+      query: "loveholidays 35B M5 Max flight", provider: "searxng", searxngBaseUrl: "https://sx.test",
+    } }));
+    expect(out).toMatchObject({ results: [], count: 0, blocked: true });
+    expect(out.error).toContain("off-topic");
+    expect(statuses).toEqual(["blocked"]);
+  });
+
+  it("enforces site restrictions before returning MCP search results", async () => {
+    const c = await connect({
+      fetchHtml: async () => DDG_HIT,
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "site:iana.org domains" } }));
+    expect(out).toMatchObject({ results: [], count: 0, blocked: true });
+  });
+
+  it("retries off-topic HTML on another exit and returns useful evidence", async () => {
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    process.env.HYPERCRAWL_PROXIES = "http://x:1,http://y:2";
+    try {
+      let calls = 0;
+      const c = await connect({
+        fetchHtml: async () => ++calls === 1
+          ? '<a class="result__a" href="https://pkmn.help/">Pokémon Type Calculator</a>'
+          : '<a class="result__a" href="https://deploy.live/post">Local LLMs on an M5 flight</a>',
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "loveholidays 35B M5 Max flight" } }));
+      expect(calls).toBe(2);
+      expect(out.blocked).toBeUndefined();
+      expect(out.results[0].url).toBe("https://deploy.live/post");
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+      else process.env.HYPERCRAWL_PROXIES = prev;
+    }
+  });
+
   it("leaves a genuine zero-hit query unflagged", async () => {
     const c = await connect({
       // Realistically sized. A 38-byte body is not something any engine

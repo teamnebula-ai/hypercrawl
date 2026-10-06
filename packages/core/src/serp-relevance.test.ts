@@ -1,0 +1,60 @@
+import { describe, it, expect } from "vitest";
+import { serpResultsOffTopic } from "./serp-relevance.js";
+
+const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
+describe("SERP topic validation", () => {
+  it("rejects the unrelated results returned for Instinct's flight research", () => {
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", junk)).toBe(true);
+  });
+  it.each([
+    [{ title: "Running local LLMs on an M5 ten-hour flight", url: "https://deploy.live/post" }],
+    [{ title: "A journey", snippet: "The loveholidays engineer used an M5 laptop", url: "https://example.org/" }],
+    [{ title: "A journey", url: "https://example.org/m5/flight" }],
+  ])("keeps title, snippet and URL evidence", result => {
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [result])).toBe(false);
+  });
+  it("rejects the first-word-only results from Instinct's live Bing probe", () => {
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
+      { title: "loveholidays", url: "https://loveholidays.com/holidays" },
+      { title: "Holidays", snippet: "Easy flight and hotel packages", url: "https://loveholidays.ie/" },
+    ])).toBe(true);
+    expect(serpResultsOffTopic("founder post running local models offline Ollama on a flight", [
+      { title: "Founder definition", url: "https://dictionary.test/founder" },
+      { title: "Founders Federal Credit Union", url: "https://credit.test/" },
+    ])).toBe(true);
+  });
+  it("requires a named device or model when the query names several", () => {
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
+      { title: "loveholidays flight and hotel packages", url: "https://loveholidays.ie" },
+    ])).toBe(true);
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
+      { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
+    ])).toBe(false);
+  });
+  it("does not combine one-word matches from unrelated rows", () => {
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
+      { title: "Holiday booking", url: "https://loveholidays.com/" },
+      { title: "Flight booking", url: "https://travel.test/" },
+    ])).toBe(true);
+  });
+  it("does not count a requested site as topic evidence", () => {
+    expect(serpResultsOffTopic("site:pkmn.help local models flight", junk)).toBe(true);
+  });
+  it("keeps short, repeated and stopword-only queries", () => {
+    for (const q of ["hypercrawl", "foo bar", "flight flight flight", "what are the"])
+      expect(serpResultsOffTopic(q, junk)).toBe(false);
+  });
+  it("does not turn empty results into a relevance failure", () => {
+    expect(serpResultsOffTopic("loveholidays models flight", [])).toBe(false);
+  });
+  it("allows singular and plural variants", () => {
+    expect(serpResultsOffTopic("federal agency events", [{ title: "An event", url: "https://example.org" }])).toBe(false);
+  });
+  it("does not mistake substring overlap for evidence", () => {
+    expect(serpResultsOffTopic("local models max", [{ title: "Maxwell", url: "https://example.org/" }])).toBe(true);
+  });
+  it("keeps non-English vocabulary and fullwidth normalization", () => {
+    expect(serpResultsOffTopic("avion modèle voyage", [{ title: "Un modèle", url: "https://ex.org" }])).toBe(false);
+    expect(serpResultsOffTopic("ＦＬＩＧＨＴ local models", [{ title: "flight", url: "https://ex.org" }])).toBe(false);
+  });
+});
