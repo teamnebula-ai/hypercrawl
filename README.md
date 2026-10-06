@@ -1299,6 +1299,19 @@ GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
 
+### Cloud callers use the hosted MCP surface
+
+Codex Cloud tasks should use the `cloud-hypercrawl` hosted OAuth MCP registration for crawl and
+research work. EngageMate operations should use `cloud-engagemate`, or the governed NebOS route
+when the workflow already runs inside NebOS. The Docker hostname `http://hypercrawl:9967` exists
+only inside the production Compose network and cannot work from a cloud task.
+
+Direct `/v1/*` calls are for configured service callers. They require a database-backed `hc_` API
+key and, on Cloud Run, a Google OIDC token in `X-Serverless-Authorization`; the legacy
+`HYPERCRAWL_REST_TOKEN` gates only the `/crawl` and `/apply` shims. A cloud task must not construct
+the EngageMate REST client with the Docker hostname or copy a HyperCrawl credential into its
+checkout. Use the hosted OAuth MCP connector or the NebOS proxy instead.
+
 Local Chromium cookie import accepts SQLite BLOBs returned as `Uint8Array` and
 normalizes the selected byte range before plaintext decoding or decryption. It
 preserves the cookie value and Chromium domain-hash handling. Run
