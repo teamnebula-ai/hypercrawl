@@ -418,5 +418,6 @@ export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng } satisfies Rec
 
 /** Look up a provider by id (undefined when unknown). */
 export function getSerpProvider(id: string): SerpProvider | undefined {
-  return (SERP_PROVIDERS as Record<string, SerpProvider>)[id];
+  return Object.hasOwn(SERP_PROVIDERS, id)
+    ? (SERP_PROVIDERS as Record<string, SerpProvider>)[id] : undefined;
 }

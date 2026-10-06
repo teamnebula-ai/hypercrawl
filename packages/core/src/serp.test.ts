@@ -349,3 +349,7 @@ describe("searchBudgetFromEnv", () => {
     expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(45_000);
   });
 });
+
+it.each(["constructor", "toString", "__proto__"])("does not resolve inherited provider names: %s", id => {
+  expect(getSerpProvider(id)).toBeUndefined();
+});
