@@ -786,6 +786,20 @@ describe("search rejects unrelated research", () => {
     expect(out).toMatchObject({ provider: "duckduckgo", results: [{ title: "Local LLMs on an M5 flight" }] });
   });
 
+  it("tries the configured private engine after a requested provider returns junk", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    const fetchJson = vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "Local LLMs on an M5 flight", url: "https://deploy.live/post" },
+    ] })));
+    vi.stubGlobal("fetch", fetchJson);
+    const fetchBrowser = vi.fn(async () => junk);
+    const deps = fakeDeps(""); deps.fetchHtml = fetchBrowser;
+    const out = await buildRestFacadeDeps(deps, {}).search(query, { provider: "bing" });
+    expect(out).toMatchObject({ provider: "searxng" });
+    expect(fetchBrowser).toHaveBeenCalledTimes(1);
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects junk instead of returning it or treating a mixed ladder as empty", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
     const deps = fakeDeps("");

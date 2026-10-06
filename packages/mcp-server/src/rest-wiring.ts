@@ -713,11 +713,10 @@ export function buildRestFacadeDeps(
       const publicOrder = siteOperatorHost(query)
         ? ["brave", ...all.filter((id) => id !== "brave")]
         : all;
-      const order = provider
-        ? [provider, ...all.filter((id) => id !== provider)]
-        : searxngConfigured
-          ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
-          : publicOrder.filter((id) => id !== "searxng");
+      const fallbackOrder = searxngConfigured
+        ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
+        : publicOrder.filter((id) => id !== "searxng");
+      const order = provider ? [provider, ...fallbackOrder.filter(id => id !== provider)] : fallbackOrder;
       const blocked: string[] = [];
       const offTopic: string[] = [];
       const unavailable: string[] = [];

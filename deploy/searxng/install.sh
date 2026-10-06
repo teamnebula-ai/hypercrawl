@@ -54,6 +54,11 @@ YML
   chmod 600 "$BASE/settings.yml"
 fi
 
+# Keep proxy credentials in the existing HyperCrawl env file. The WSGI entrypoint
+# applies them in memory before SearXNG initializes its engine/network clients.
+install -o root -g root -m 644 "$(dirname "$0")/hypercrawl_searxng.py" "$BASE/hypercrawl_searxng.py"
+HYPERCRAWL_SERVICE_HOME=$(getent passwd hypercrawl | cut -d: -f6)
+
 cat > /etc/systemd/system/searxng.service <<UNIT
 [Unit]
 Description=SearXNG (private metasearch for HyperCrawl) — loopback only
@@ -65,8 +70,11 @@ Type=simple
 User=searxng
 Group=searxng
 Environment=SEARXNG_SETTINGS_PATH=$BASE/settings.yml
+Environment=PYTHONPATH=$BASE
+EnvironmentFile=-/etc/hypercrawl/hypercrawl.env
+EnvironmentFile=-$HYPERCRAWL_SERVICE_HOME/hypercrawl-residential.env
 WorkingDirectory=$SRC
-ExecStart=$VENV/bin/granian --interface wsgi --host 127.0.0.1 --port 8888 --workers 1 searx.webapp:application
+ExecStart=$VENV/bin/granian --interface wsgi --host 127.0.0.1 --port 8888 --workers 1 hypercrawl_searxng:application
 Restart=on-failure
 RestartSec=5
 MemoryMax=600M
@@ -81,6 +89,7 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-systemctl enable --now searxng
+systemctl enable searxng
+systemctl restart searxng
 sleep 6
 systemctl is-active searxng

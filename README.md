@@ -2423,3 +2423,14 @@ establish their relevance.
 
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
+
+The private SearXNG installer uses its Google CSE engine, which returned the
+requested flight article in VM probes where Bing returned unrelated pages.
+Its WSGI entrypoint reads the existing HyperCrawl env files and applies the proxy
+pool in memory. It does not copy proxy credentials into SearXNG's settings file.
+An explicitly requested provider runs first; on failure, a configured private
+SearXNG node runs next, before the remaining public browser engines.
+
+After installing a reviewed release, run `sudo bash deploy/searxng/install.sh`
+on the host to update the entrypoint and restart SearXNG. Check actual result
+content through the caller's connection after deployment.
