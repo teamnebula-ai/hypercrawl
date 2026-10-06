@@ -52,7 +52,7 @@ export interface RestFacadeDeps {
     remove: (domain: string) => Promise<number>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string; maxResults?: number }) => Promise<unknown>;
+  search: (query: string, opts: { provider?: string; maxResults?: number; cache?: boolean }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
@@ -195,7 +195,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const key = bearer(req.headers);
     if (!key) return fail(401, "missing API key");
     const resolved = await deps.resolveTenant(key);
-    if (!resolved) return fail(401, "invalid API key");
+    if (!resolved || typeof resolved.tenantId !== "string" || !resolved.tenantId.trim()) return fail(401, "invalid API key");
     tenantId = resolved.tenantId;
     permissions = resolved.permissions;
   }
@@ -309,16 +309,17 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
 
   if (method === "POST" && path === "/v1/search") {
     const query = (req.body as { query?: unknown })?.query;
-    if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
-    const body = req.body as { provider?: unknown; maxResults?: unknown; limit?: unknown };
+    if (typeof query !== "string" || query.trim().length === 0) return fail(400, "body requires a 'query' string");
+    const body = req.body as { provider?: unknown; maxResults?: unknown; limit?: unknown; cache?: unknown };
     const provider = body.provider;
     if (provider !== undefined && (typeof provider !== "string" || !getSerpProvider(provider))) {
       return fail(400, "provider must be duckduckgo, bing, brave or searxng");
     }
+    if (body.cache !== undefined && typeof body.cache !== "boolean") return fail(400, "cache must be a boolean");
     let maxResults: number;
     try { maxResults = searchResultLimit(body); }
     catch (error) { return fail(400, (error as Error).message); }
-    return ok(await run(() => deps.search(query, { ...(provider ? { provider: provider as string } : {}), maxResults })));
+    return ok(await run(() => deps.search(query, { ...(provider ? { provider: provider as string } : {}), maxResults, ...(body.cache !== undefined ? { cache: body.cache as boolean } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {

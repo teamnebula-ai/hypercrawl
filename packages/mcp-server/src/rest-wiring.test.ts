@@ -425,7 +425,7 @@ describe("search prefers a configured SearXNG instance", () => {
       tried.push(host);
       const body = byHost[host];
       if (body === undefined) throw new Error(`no fetch stub for ${host}`);
-      return { text: async () => body } as Response;
+      return new Response(body);
     }) as typeof fetch;
     const deps = {
       fetchHtml: async (url: string) => {
@@ -851,4 +851,8 @@ it("documents search limits and validation in OpenAPI", () => {
   expect(fields.maxResults).toMatchObject({type: "integer", minimum: 1, maximum: 50, default: 5});
   expect(fields.limit).toMatchObject({type: "integer", minimum: 1, maximum: 50});
   expect(post.responses).toHaveProperty("400");
+});
+
+it("documents the public cache bypass", () => {
+  expect(REST_OPENAPI_SPEC.paths["/v1/search"].post.requestBody.content["application/json"].schema.properties.cache).toMatchObject({type:"boolean",default:true});
 });
