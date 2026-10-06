@@ -382,7 +382,7 @@ describe("search engine ordering", () => {
 
   it("keeps the default order for a query with no site: operator", async () => {
     const { deps, tried } = orderDeps({
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("plain coffee query", {});
@@ -484,7 +484,7 @@ describe("search prefers a configured SearXNG instance", () => {
     // No HYPERCRAWL_SEARXNG_URL. An unconfigured searxng must not be walked and
     // counted 'unavailable' on every search.
     const { deps, tried } = serpDeps({
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("plain query", {});
@@ -766,5 +766,35 @@ describe("buildRestFacadeDeps sessions", () => {
 
   it("leaves sessions unwired when the server has no session store", () => {
     expect(buildRestFacadeDeps(fakeDeps(""), {}).sessions).toBeUndefined();
+  });
+});
+
+
+describe("search rejects unrelated research", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+  const query = "loveholidays 35B M5 Max flight";
+  const junk = '<li class="b_algo"><h2><a href="https://pkmn.help/">Pokémon Type Calculator</a></h2></li>';
+  const empty = `<html><body>${"No results. ".repeat(200)}</body></html>`;
+
+  it("falls through from junk SearXNG results to useful browser results", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "Pokémon Type Calculator", url: "https://pkmn.help/" },
+    ] }))));
+    const deps = fakeDeps('<a class="result__a" href="https://deploy.live/post">Local LLMs on an M5 flight</a>');
+    const out = await buildRestFacadeDeps(deps, {}).search(query, {});
+    expect(out).toMatchObject({ provider: "duckduckgo", results: [{ title: "Local LLMs on an M5 flight" }] });
+  });
+
+  it("rejects junk instead of returning it or treating a mixed ladder as empty", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const deps = fakeDeps("");
+    deps.fetchHtml = async url => new URL(url).hostname === "www.bing.com" ? junk : empty;
+    await expect(buildRestFacadeDeps(deps, {}).search(query, {})).rejects.toThrow(/off-topic results: bing/);
+  });
+
+  it("keeps an empty result when every configured provider returns no hits", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    expect(await buildRestFacadeDeps(fakeDeps(empty), {}).search(query, {})).toMatchObject({ results: [] });
   });
 });
