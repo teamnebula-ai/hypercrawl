@@ -776,6 +776,20 @@ describe("search rejects unrelated research", () => {
   const junk = '<li class="b_algo"><h2><a href="https://pkmn.help/">Pokémon Type Calculator</a></h2></li>';
   const empty = `<html><body>${"No results. ".repeat(200)}</body></html>`;
 
+  it("filters individual rows from a mixed private-engine response", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "loveholidays VP", url: "https://linkedin.com/profile" },
+      { title: "M5 flight", url: "https://other.test" },
+      { title: "35B M5 flight", content: "loveholidays engineer", url: "https://deploy.live/post" },
+      { title: "M5 Max LED recipe", url: "https://recipes.test" },
+    ] }))));
+    const out = await buildRestFacadeDeps(fakeDeps(""), {}).search(query, {});
+    expect(out).toMatchObject({ provider: "searxng", results: [
+      { url: "https://deploy.live/post" }, { url: "https://other.test" },
+    ] });
+  });
+
   it("falls through from junk SearXNG results to useful browser results", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [

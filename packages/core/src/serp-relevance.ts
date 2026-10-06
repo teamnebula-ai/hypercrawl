@@ -13,6 +13,28 @@ function tokens(text: string): string[] {
     .match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+/** Keep useful individual rows and rank stronger query evidence first.
+ * Short queries remain unfiltered because lexical evidence cannot reject
+ * synonyms safely. Multiple model/device identifiers require both an exact
+ * identifier and a topic term, beyond hardware qualifiers such as "Max".
+ */
+export function rankRelevantSerpResults<T extends SerpResult>(query: string, results: readonly T[]): T[] {
+  const terms = [...new Set(tokens(query).filter(t => (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t)))];
+  if (terms.length < 3) return [...results];
+  const minimum = terms.length >= 5 ? 2 : 1;
+  const identifiers = new Set(terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t)));
+  const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
+  return results.map((result, index) => {
+    const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${result.url}`));
+    const matches = terms.filter(t => words.has(t) || words.has(`${t}s`) ||
+      (t.endsWith("s") && words.has(t.slice(0, -1))));
+    const accepted = matches.length >= minimum && (identifiers.size < 2 ||
+      (matches.some(t => identifiers.has(t) && words.has(t)) &&
+       matches.some(t => !identifiers.has(t) && !qualifiers.has(t))));
+    return { result, index, accepted, score: matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0) };
+  }).filter(r => r.accepted).sort((a, b) => b.score - a.score || a.index - b.index).map(r => r.result);
+}
+
 /** Reject only clear topic mismatches: three distinct useful query words,
  * with no overlap in result titles, snippets or destination URLs. Queries with
  * five useful words require two matches in at least one result.

@@ -10,7 +10,7 @@ import {
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
-  serpResultsOffTopic,
+  rankRelevantSerpResults,
   enforceSiteOperator,
   siteOperatorHost,
   serpOptsFromEnv,
@@ -777,12 +777,14 @@ export function buildRestFacadeDeps(
         // not answer it. Treat that like a block and move on, rather than hand
         // the caller ten off-target rows that will filter down to nothing and
         // read as "no matches".
-        const { results, ignored } = enforceSiteOperator(query, parsed);
+        const scoped = enforceSiteOperator(query, parsed);
+        const results = rankRelevantSerpResults(query, scoped.results);
+        const ignored = scoped.ignored;
         if (ignored) {
           blocked.push(id);
           continue;
         }
-        if (serpResultsOffTopic(query, results)) {
+        if (scoped.results.length > 0 && results.length === 0) {
           blocked.push(id);
           offTopic.push(id);
           continue;
