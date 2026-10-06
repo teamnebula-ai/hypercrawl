@@ -77,7 +77,7 @@ class DisplaySupervisorTest(unittest.TestCase):
                 self.wait_file("ready")
                 process.send_signal(sig)
                 self.assertEqual(process.wait(timeout=4), 0)
-                self.assertEqual(self.root.joinpath("signal").read_text(), str(sig))
+                self.assertEqual(self.root.joinpath("signal").read_text(), str(int(sig)))
                 self.assertEqual(self.root.joinpath("display-during-drain").read_text(), "True")
                 self.assertFalse(self.root.joinpath("display").exists())
 
