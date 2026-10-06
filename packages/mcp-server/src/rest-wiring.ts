@@ -31,6 +31,8 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { currentTenant } from "./tenant-context.js";
+import { PublicSearchCache, searchStateKey, SEARCH_CACHE_MAX_AGE_MS, type PublicSearchAnswer } from "./public-search-cache.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 
 export interface BuildRestFacadeOptions {
@@ -284,6 +286,7 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   query: { type: "string" },
                   provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  cache: { type: "boolean", default: true, description: "Reuse successful public SearXNG results for at most 30 seconds; false bypasses and invalidates this entry" },
                   maxResults: { type: "integer", minimum: 1, maximum: 50, default: 5, description: "Cap after relevance filtering and ranking" },
                   limit: { type: "integer", minimum: 1, maximum: 50, description: "Alias for maxResults; both must agree" },
                 },
@@ -473,6 +476,7 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const searchCache = new PublicSearchCache();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
@@ -662,7 +666,7 @@ export function buildRestFacadeDeps(
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider, maxResults }) => {
+    search: async (query, { provider, maxResults, cache }) => {
       const limit = searchResultLimit({ maxResults });
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
@@ -706,6 +710,21 @@ export function buildRestFacadeDeps(
       // stops climbing when the budget is gone rather than when it runs out of
       // engines.
       const serpOpts = serpOptsFromEnv(process.env);
+      const configuration = JSON.stringify([serpOpts, process.env.HYPERCRAWL_PROXIES, process.env.HYPERCRAWL_PROXY_TEMPLATE, process.env.HYPERCRAWL_PROXY_POOL_SIZE]);
+      const key = searchStateKey(currentTenant() ?? deps.tenantId, query, provider, limit, configuration);
+      if (cache === false) searchCache.delete(key);
+      else {
+        const hit = searchCache.get(key);
+        if (hit) {
+          recordDataPathResult("search", true);
+          return { ...hit.answer, cache: { status: "hit", ageMs: hit.ageMs, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } };
+        }
+      }
+      const finish = (answer: PublicSearchAnswer, cacheable: boolean) => {
+        const stored = cache !== false && cacheable && searchCache.put(key, answer);
+        return { ...answer, cache: { status: cache === false ? "bypass" : stored ? "miss" : "uncached",
+          ...(stored ? { ageMs: 0, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } : {}) } };
+      };
       const budget = searchBudgetFromEnv(process.env);
       const deadline = Date.now() + budget.totalMs;
       /** Time left for the next engine: never more than its own cap. */
@@ -769,7 +788,10 @@ export function buildRestFacadeDeps(
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
           body = p.json
-            ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => r.text())
+            ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
+              if (!r.ok) throw new Error(`SERP HTTP ${r.status}`);
+              return r.text();
+            })
             : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
@@ -795,7 +817,7 @@ export function buildRestFacadeDeps(
         }
         if (results.length > 0) {
           recordDataPathResult("search", true);
-          return { query, provider: p.id, results: results.slice(0, limit) };
+          return finish({ query, provider: p.id, results: results.slice(0, limit) }, p.id === "searxng" && p.json === true);
         }
         // Zero results, engine not blocked. This USED to return [] immediately,
         // which was wrong: one engine finding nothing is a much weaker claim
@@ -826,7 +848,7 @@ export function buildRestFacadeDeps(
       // returning [] there would be the same lie in a new costume.
       if (honestlyEmpty.length > 0 && blocked.length === 0 && !ranOutOfTime) {
         recordDataPathResult("search", true);
-        return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
+        return finish({ query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] }, false);
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
