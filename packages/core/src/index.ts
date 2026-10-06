@@ -37,3 +37,4 @@ export * from "./throttle.js";
 export * from "./robots-delay.js";
 export * from "./ats.js";
 export * from "./ats-sweep.js";
+export * from "./search-options.js";

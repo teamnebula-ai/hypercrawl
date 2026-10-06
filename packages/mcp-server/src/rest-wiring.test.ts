@@ -826,3 +826,29 @@ describe("search rejects unrelated research", () => {
     expect(await buildRestFacadeDeps(fakeDeps(empty), {}).search(query, {})).toMatchObject({ results: [] });
   });
 });
+
+
+describe("REST search caps after relevance filtering", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("uses five by default and supports explicit larger limits", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const html = Array.from({ length: 8 }, (_, i) => `<a class="result__a" href="https://example.org/${i}">Coffee ${i}</a>`).join("");
+    const rest = buildRestFacadeDeps(fakeDeps(html), {});
+    expect((await rest.search("coffee", {}) as {results: unknown[]}).results).toHaveLength(5);
+    expect((await rest.search("coffee", {maxResults: 7}) as {results: unknown[]}).results).toHaveLength(7);
+  });
+  it("does not truncate a valid late result before filtering", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const html = `<a class="result__a" href="https://junk.test">Company profile</a><a class="result__a" href="https://good.test">M5 flight</a>`;
+    const out = await buildRestFacadeDeps(fakeDeps(html), {}).search("loveholidays 35B M5 Max flight", {maxResults: 1}) as {results: {url:string}[]};
+    expect(out.results.map(r => r.url)).toEqual(["https://good.test/"]);
+  });
+});
+
+it("documents search limits and validation in OpenAPI", () => {
+  const post = REST_OPENAPI_SPEC.paths["/v1/search"].post;
+  const fields = post.requestBody.content["application/json"].schema.properties;
+  expect(fields.maxResults).toMatchObject({type: "integer", minimum: 1, maximum: 50, default: 5});
+  expect(fields.limit).toMatchObject({type: "integer", minimum: 1, maximum: 50});
+  expect(post.responses).toHaveProperty("400");
+});

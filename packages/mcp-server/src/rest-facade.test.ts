@@ -591,3 +591,23 @@ describe("/v1/sessions (the Collector extension's push target)", () => {
     expect(res.status).toBe(503);
   });
 });
+
+
+describe("search result limits", () => {
+  const searchRequest = (body: unknown) => ({ method: "POST", path: "/v1/search", headers: auth("hc_good"), body });
+  it.each([[{}, 5], [{ maxResults: 1 }, 1], [{ limit: 50 }, 50], [{ maxResults: 2, limit: 2 }, 2]])("forwards validated result caps: %j", async (fields, expected) => {
+    const search = vi.fn(async () => ({}));
+    expect((await handleRest(searchRequest({ query: "coffee", ...fields }), deps({ search }))).status).toBe(200);
+    expect(search).toHaveBeenCalledWith("coffee", { maxResults: expected });
+  });
+  it.each([0, -1, 1.5, 51, "5", null, NaN, Infinity])("rejects invalid caps before dispatch: %s", async (maxResults) => {
+    const search = vi.fn(async () => ({}));
+    expect((await handleRest(searchRequest({ query: "coffee", maxResults }), deps({ search }))).status).toBe(400);
+    expect(search).not.toHaveBeenCalled();
+  });
+  it("rejects conflicting aliases and unknown providers", async () => {
+    for (const fields of [{ maxResults: 2, limit: 3 }, { provider: "unknown" }, { provider: "constructor" }, { provider: "__proto__" }, { provider: 2 }]) {
+      expect((await handleRest(searchRequest({ query: "coffee", ...fields }), deps())).status).toBe(400);
+    }
+  });
+});
