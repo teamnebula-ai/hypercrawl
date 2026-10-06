@@ -136,7 +136,7 @@ fi
 if [ ! -d "${REPO_DIR}/.git" ]; then
   sudo -u "${HYPERCRAWL_USER}" git clone "${REPO_URL}" "${REPO_DIR}"
 fi
-sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" fetch --depth=1 origin "${HYPERCRAWL_RELEASE_COMMIT}"
+sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" fetch --depth=1 "${REPO_URL}" "${HYPERCRAWL_RELEASE_COMMIT}"
 sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" checkout --detach "${HYPERCRAWL_RELEASE_COMMIT}"
 if [ -n "$(sudo -u "${HYPERCRAWL_USER}" git -C "${REPO_DIR}" status --porcelain --untracked-files=normal)" ]; then
   echo "runtime checkout contains local source changes" >&2

@@ -48,6 +48,15 @@ class RootReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, self.commit)
 
+    def test_complete_bundle_supplies_the_pinned_release(self):
+        bundle = self.base / "release.bundle"
+        self.git("bundle", "create", str(bundle), "HEAD")
+        result = self.prepare(url=str(bundle), after='printf "%s" "$HYPERCRAWL_RELEASE_COMMIT"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.commit)
+        startup = STARTUP.read_text()
+        self.assertIn('fetch --depth=1 "${REPO_URL}" "${HYPERCRAWL_RELEASE_COMMIT}"', startup)
+
     def test_runtime_tamper_cannot_replace_privileged_source(self):
         runtime = self.base / "runtime"
         runtime.mkdir()

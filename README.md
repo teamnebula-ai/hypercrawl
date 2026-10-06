@@ -1830,3 +1830,11 @@ into root-owned temporary storage and checks the runtime checkout before
 starting it. The launcher keeps Xvfb alive while the crawler drains on shutdown.
 Run deployment checks with `python3 -m unittest discover -s deploy/tests`;
 the root release checks require disposable Linux root.
+
+For an existing VM without a working private GitHub login, `REPO_URL` may point
+to a complete Git bundle of the verified release. Keep the bundle in a
+root-owned directory with read access for the service user, preserve the
+canonical GitHub origin, and set the same bundle path in the metadata startup
+script. Both privileged staging and runtime fetch use that source and the
+exact metadata commit, including after a reboot. Bundles contain source code;
+credentials stay in the existing operator-owned environment files.
