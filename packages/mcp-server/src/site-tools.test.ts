@@ -1059,3 +1059,22 @@ describe("hypercrawl_search block handling", () => {
     expect(statuses).toEqual(["blocked"]);
   });
 });
+
+
+describe("native search result bounds", () => {
+  it("caps five by default, accepts 50, and rejects 51 before fetching", async () => {
+    const server = new McpServer({ name: "cap-test", version: "0" });
+    const fetchHtml = vi.fn(async () => Array.from({length: 8}, (_, i) => `<a class="result__a" href="https://example.org/${i}">Coffee ${i}</a>`).join(""));
+    registerSiteTools(server, {fetchHtml, registry: {recordRequest: async () => undefined}, tenantId: "t"});
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({name: "c", version: "0"});
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      expect(parse(await client.callTool({name: "hypercrawl_search", arguments: {query: "coffee"}})).count).toBe(5);
+      expect(parse(await client.callTool({name: "hypercrawl_search", arguments: {query: "coffee", maxResults: 50}})).count).toBe(8);
+      fetchHtml.mockClear();
+      expect((await client.callTool({name: "hypercrawl_search", arguments: {query: "coffee", maxResults: 51}})).isError).toBe(true);
+      expect(fetchHtml).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
+});

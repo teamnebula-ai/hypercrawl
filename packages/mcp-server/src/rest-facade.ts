@@ -15,7 +15,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
-import type { HealthReport } from "@hypercrawl/core";
+import { searchResultLimit, getSerpProvider, type HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
@@ -52,7 +52,7 @@ export interface RestFacadeDeps {
     remove: (domain: string) => Promise<number>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string }) => Promise<unknown>;
+  search: (query: string, opts: { provider?: string; maxResults?: number }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
@@ -310,8 +310,15 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (method === "POST" && path === "/v1/search") {
     const query = (req.body as { query?: unknown })?.query;
     if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
-    const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+    const body = req.body as { provider?: unknown; maxResults?: unknown; limit?: unknown };
+    const provider = body.provider;
+    if (provider !== undefined && (typeof provider !== "string" || !getSerpProvider(provider))) {
+      return fail(400, "provider must be duckduckgo, bing, brave or searxng");
+    }
+    let maxResults: number;
+    try { maxResults = searchResultLimit(body); }
+    catch (error) { return fail(400, (error as Error).message); }
+    return ok(await run(() => deps.search(query, { ...(provider ? { provider: provider as string } : {}), maxResults })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {

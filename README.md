@@ -220,9 +220,14 @@ REST and MCP search filter each result before returning it. One relevant row
 does not admit unrelated rows from the same response. Results with more query
 evidence rank first; ties keep the provider's order. Queries naming several
 models or devices require an exact identifier and a topic match, so an "M5 Max"
-deal or recipe cannot satisfy a flight query on hardware words alone. Short
+deal or recipe cannot satisfy a flight query on hardware words alone. A row that
+explicitly names another hardware variant, such as M5 Ultra for an M5 Max query,
+is rejected unless it also names the requested variant. Short
 queries keep their provider order, and Unicode normalization preserves non-English
-evidence. MCP applies `maxResults` after filtering and ranking. When a provider
+evidence. REST and MCP apply `maxResults` after filtering and ranking. Search returns up to
+five rows by default; request an integer from 1 to 50 for a different cap. REST
+also accepts `limit` as an alias. If both fields appear, they must agree; invalid
+counts or unknown providers return HTTP 400 before a search starts. When a provider
 returns only mismatched rows, search keeps its existing blocked/fallback behavior.
 
 The ladder now carries a clock. It walks up to four engines and each public one

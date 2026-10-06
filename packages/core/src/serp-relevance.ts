@@ -19,16 +19,27 @@ function tokens(text: string): string[] {
  * identifier and a topic term, beyond hardware qualifiers such as "Max".
  */
 export function rankRelevantSerpResults<T extends SerpResult>(query: string, results: readonly T[]): T[] {
-  const terms = [...new Set(tokens(query).filter(t => (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t)))];
+  const queryWords = tokens(query);
+  const terms = [...new Set(queryWords.filter(t => (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t)))];
   if (terms.length < 3) return [...results];
   const minimum = terms.length >= 5 ? 2 : 1;
   const identifiers = new Set(terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t)));
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
+  const variants = queryWords.flatMap((word, i) => identifiers.has(word) && qualifiers.has(queryWords[i + 1] ?? "")
+    ? [[word, queryWords[i + 1]!] as const] : []);
   return results.map((result, index) => {
-    const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${result.url}`));
+    const rowWords = tokens(`${result.title} ${result.snippet ?? ""} ${result.url}`);
+    const words = new Set(rowWords);
+    // A stated alternative variant contradicts the requested device. Omitted
+    // qualifiers remain uncertain; comparisons mentioning both remain eligible.
+    const conflictingVariant = variants.some(([identifier, qualifier]) => {
+      const stated = rowWords.flatMap((word, i) => word === identifier && qualifiers.has(rowWords[i + 1] ?? "")
+        ? [rowWords[i + 1]!] : []);
+      return stated.length > 0 && !stated.includes(qualifier);
+    });
     const matches = terms.filter(t => words.has(t) || words.has(`${t}s`) ||
       (t.endsWith("s") && words.has(t.slice(0, -1))));
-    const accepted = matches.length >= minimum && (identifiers.size < 2 ||
+    const accepted = !conflictingVariant && matches.length >= minimum && (identifiers.size < 2 ||
       (matches.some(t => identifiers.has(t) && words.has(t)) &&
        matches.some(t => !identifiers.has(t) && !qualifiers.has(t))));
     return { result, index, accepted, score: matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0) };
