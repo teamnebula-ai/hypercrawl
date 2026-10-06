@@ -617,7 +617,7 @@ describe("search result limits", () => {
     expect(search).not.toHaveBeenCalled();
   });
   it("rejects conflicting aliases and unknown providers", async () => {
-    for (const fields of [{ maxResults: 2, limit: 3 }, { provider: "unknown" }, { provider: 2 }]) {
+    for (const fields of [{ maxResults: 2, limit: 3 }, { provider: "unknown" }, { provider: "constructor" }, { provider: "__proto__" }, { provider: 2 }]) {
       expect((await handleRest(searchRequest({ query: "coffee", ...fields }), deps())).status).toBe(400);
     }
   });
