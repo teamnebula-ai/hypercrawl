@@ -57,7 +57,8 @@ fi
 # Keep proxy credentials in the existing HyperCrawl env file. The WSGI entrypoint
 # applies them in memory before SearXNG initializes its engine/network clients.
 install -o root -g root -m 644 "$(dirname "$0")/hypercrawl_searxng.py" "$BASE/hypercrawl_searxng.py"
-HYPERCRAWL_SERVICE_HOME=$(getent passwd hypercrawl | cut -d: -f6)
+HYPERCRAWL_SERVICE_HOME=$(getent passwd hypercrawl | cut -d: -f6 || true)
+HYPERCRAWL_SERVICE_HOME=${HYPERCRAWL_SERVICE_HOME:-/home/hypercrawl}
 
 cat > /etc/systemd/system/searxng.service <<UNIT
 [Unit]

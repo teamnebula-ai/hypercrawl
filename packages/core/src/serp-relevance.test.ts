@@ -16,12 +16,20 @@ describe("SERP topic validation", () => {
   it("rejects the first-word-only results from Instinct's live Bing probe", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
       { title: "loveholidays", url: "https://loveholidays.com/holidays" },
-      { title: "Holidays", url: "https://loveholidays.ie/" },
+      { title: "Holidays", snippet: "Easy flight and hotel packages", url: "https://loveholidays.ie/" },
     ])).toBe(true);
     expect(serpResultsOffTopic("founder post running local models offline Ollama on a flight", [
       { title: "Founder definition", url: "https://dictionary.test/founder" },
       { title: "Founders Federal Credit Union", url: "https://credit.test/" },
     ])).toBe(true);
+  });
+  it("requires a named device or model when the query names several", () => {
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
+      { title: "loveholidays flight and hotel packages", url: "https://loveholidays.ie" },
+    ])).toBe(true);
+    expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
+      { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
+    ])).toBe(false);
   });
   it("does not combine one-word matches from unrelated rows", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [

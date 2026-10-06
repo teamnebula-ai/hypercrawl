@@ -2413,7 +2413,9 @@ The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_W
 REST and MCP searches reject a result set when a query has at least three
 useful words and none appears in any title, snippet, or destination URL.
 Queries with five useful words require two matches in at least one result, so
-a booking page matching only “loveholidays” cannot satisfy a flight-and-model query.
+a booking page matching only “loveholidays” cannot satisfy a longer query.
+Queries naming several device or model identifiers, such as M5 and 35B, also
+require one identifier to appear in a result.
 Both paths also enforce `site:` restrictions. Rejected results trigger the
 existing provider or proxy retries; they are never returned as research evidence.
 A REST search with failed providers and an empty answer from another provider
