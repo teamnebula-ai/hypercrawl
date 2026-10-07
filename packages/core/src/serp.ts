@@ -367,11 +367,11 @@ export interface SearchBudget {
 export function searchBudgetFromEnv(env: Record<string, string | undefined>): SearchBudget {
   const num = (raw: string | undefined, fallback: number): number => {
     const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
   };
   return {
-    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 45_000),
-    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 20_000),
+    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 20_000),
+    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 5_000),
   };
 }
 

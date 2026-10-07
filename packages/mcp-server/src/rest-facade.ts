@@ -52,7 +52,7 @@ export interface RestFacadeDeps {
     remove: (domain: string) => Promise<number>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string; maxResults?: number; cache?: boolean }) => Promise<unknown>;
+  search: (query: string, opts: { provider?: string; maxResults?: number; cache?: boolean; signal?: AbortSignal }) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.

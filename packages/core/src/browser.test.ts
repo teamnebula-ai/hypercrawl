@@ -302,3 +302,58 @@ describe("collectPages", () => {
     expect(advance).toHaveBeenCalledTimes(2); // capture,advance,capture,advance,capture
   });
 });
+
+  it("does not open a browser for an already-aborted request", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("caller stopped"));
+    const browser = {
+      newContext: vi.fn(),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+
+    await expect(fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    })).rejects.toThrow("caller stopped");
+    expect((browser.newContext as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+  it("closes a context acquired after cancellation while it was opening", async () => {
+    const controller = new AbortController();
+    let releaseContext!: () => void;
+    const contextReady = new Promise<void>((resolve) => { releaseContext = resolve; });
+    const close = vi.fn().mockResolvedValue(undefined);
+    const context = {
+      newPage: vi.fn(),
+      close,
+    };
+    const browser = {
+      newContext: vi.fn(async () => { await contextReady; return context; }),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+    const pending = fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    });
+    controller.abort(new Error("caller stopped"));
+    releaseContext();
+
+    await expect(pending).rejects.toThrow("caller stopped");
+    expect(close).toHaveBeenCalled();
+    expect((context.newPage as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+
+it("closes an owned context when navigation is cancelled",async()=>{
+ const controller=new AbortController();let fail!:(error:Error)=>void;let started!:()=>void;
+ const navigating=new Promise<void>(resolve=>{started=resolve;});
+ const page={goto:vi.fn(()=>new Promise<void>((_resolve,reject)=>{fail=reject;started();})),content:vi.fn()};
+ const close=vi.fn(async()=>{fail?.(new Error("closed"));});const context={newPage:async()=>page,close};
+ const browser={newContext:async()=>context} as unknown as Browser;
+ const pending=fetchRenderedHtml("https://example.com",{browser,solveChallenge:false,signal:controller.signal});
+ const verdict=expect(pending).rejects.toThrow();await navigating;controller.abort();await verdict;expect(close).toHaveBeenCalled();
+});

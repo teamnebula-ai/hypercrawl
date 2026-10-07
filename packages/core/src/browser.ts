@@ -117,6 +117,8 @@ export interface FetchOptions {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /** Cancel navigation/capture and close the owned page context. */
+  signal?: AbortSignal;
 }
 
 /** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
@@ -382,6 +384,7 @@ async function withContextPage<T>(
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
+  opts.signal?.throwIfAborted();
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -397,7 +400,10 @@ async function withContextPage<T>(
     proxyUrl,
   });
   const context = await browser.newContext(contextOpts);
+  const abort = () => { void context.close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, {once:true});
   try {
+    opts.signal?.throwIfAborted();
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
@@ -412,9 +418,10 @@ async function withContextPage<T>(
   } catch (err) {
     // Navigation/proxy errors (timeout, connection refused/reset) are the strongest
     // signal a proxy exit is dead — report the failure before propagating.
-    reportEnvProxyResult(proxyUrl, false);
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
     throw err;
   } finally {
+    opts.signal?.removeEventListener("abort", abort);
     await context.close();
   }
 }
@@ -430,6 +437,7 @@ async function withBackendPage<T>(
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
+  opts.signal?.throwIfAborted();
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -437,16 +445,20 @@ async function withBackendPage<T>(
   const proxyUrl = resolveProxyUrl(opts.proxy);
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
+  const abort = () => { void close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, {once:true});
   try {
+    opts.signal?.throwIfAborted();
     await gotoWithFallback(page, url, goto);
     const result = await runCapturePipeline(page, opts, capture);
     const blocked = typeof result === "string" && looksBlocked(result);
     reportEnvProxyResult(proxyUrl, !blocked);
     return result;
   } catch (err) {
-    reportEnvProxyResult(proxyUrl, false);
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
     throw err;
   } finally {
+    opts.signal?.removeEventListener("abort", abort);
     await close();
   }
 }

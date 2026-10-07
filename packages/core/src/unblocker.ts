@@ -36,6 +36,7 @@ export interface UnblockerOptions {
   renderJs?: boolean;
   /** Injected fetch (tests). */
   fetch?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 interface ProviderRequest {
@@ -57,7 +58,7 @@ export async function unblockerFetch(url: string, opts: UnblockerOptions): Promi
   if (!req) return null;
   const f = opts.fetch ?? fetch;
   try {
-    const res = await f(req.url, req.init);
+    const res = await f(req.url, { ...req.init, ...(opts.signal ? { signal: opts.signal } : {}) });
     if (!res.ok) return null;
     const body = await res.text();
     const html = req.unwrap ? req.unwrap(body) : body;
