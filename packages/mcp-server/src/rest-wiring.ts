@@ -791,7 +791,7 @@ export function buildRestFacadeDeps(
             : deps.fetchHtml(url, { timeoutMs: ms, signal: attemptSignal }), signal);
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
-          lease.finish(false);
+          lease.finish(signal?.aborted ? undefined : false);
           blocked.push(id);
           continue;
         }
