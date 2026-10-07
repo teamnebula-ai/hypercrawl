@@ -42,3 +42,8 @@ it("honors parent cancellation without waiting for the timer",async()=>{
 it("does not invoke transport after an already cancelled parent",async()=>{
  const c=new AbortController();c.abort();const run=vi.fn();await expect(searchAttempt(50,"bing",run,c.signal)).rejects.toThrow();expect(run).not.toHaveBeenCalled();
 });
+it("releases cancelled probes without poisoning provider health",()=>{
+ let now=0;const r=new SearchProviderRecovery(()=>now),begin=()=>r.begin("a","bing","cfg");
+ begin()!.finish();begin()!.finish(false);expect(begin()).toBeDefined();begin()!.finish(false);
+ now=30_000;begin()!.finish();const next=begin()!;expect(next).toBeDefined();next.finish(true);expect(begin()).toBeDefined();
+});
