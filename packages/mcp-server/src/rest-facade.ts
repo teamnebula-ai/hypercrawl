@@ -1,3 +1,4 @@
+import { SearchFailure } from "./search-measurement.js";
 /**
  * REST façade — a small tenant-aware HTTP surface so non-MCP callers (NEBOS,
  * Trigger.dev, scripts) can drive HyperCrawl without speaking MCP JSON-RPC.
@@ -410,7 +411,7 @@ export function createRestFacade(
         } catch (e) {
           // Never leak internals past the edge — log the real error, return generic.
           console.error("rest-facade: unhandled error", e);
-          writeJson(res, fail(500, "internal error"));
+          writeJson(res, e instanceof SearchFailure ? {status:500,json:{error:"internal error",...e.diagnostics}} : fail(500,"internal error"));
         }
       })();
     });

@@ -31,6 +31,7 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { SearchMeasurement, SearchFailure, elapsedMilliseconds } from "./search-measurement.js";
 import { SearchProviderRecovery, searchAttempt } from "./search-runtime.js";
 import { currentTenant } from "./tenant-context.js";
 import { PublicSearchCache, searchStateKey, SEARCH_CACHE_MAX_AGE_MS, type PublicSearchAnswer } from "./public-search-cache.js";
@@ -295,7 +296,12 @@ export const REST_OPENAPI_SPEC = {
             },
           },
         },
-        responses: { "200": { description: "organic results" }, "400": { description: "invalid search options" }, "401": { description: "bad API key" } },
+        responses: {
+          "200": { description: "Organic results with cache status, operation timings and providerAttempts diagnostics" },
+          "400": { description: "invalid search options" },
+          "401": { description: "bad API key" },
+          "500": { description: "Search could not complete; generic error with operation timings and providerAttempts diagnostics" },
+        },
       },
     },
   },
@@ -498,6 +504,8 @@ export function buildRestFacadeDeps(
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawl: async (url, { format }) => {
+      const started = performance.now(); let fetchMs = 0, convertMs = 0;
+      const timings = () => ({totalMs:elapsedMilliseconds(started,performance.now()),fetchMs,convertMs});
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
       // failure looked the same downstream and the audit could not tell them
@@ -508,20 +516,23 @@ export function buildRestFacadeDeps(
       // interstitial served with 200 is not returned as if it were content.
       let html: string;
       try {
-        html = await deps.fetchHtml(url);
+        try { html = await deps.fetchHtml(url); } finally { fetchMs = elapsedMilliseconds(started,performance.now()); }
       } catch (err) {
         const envelope = classifyCrawlError(err);
         recordDataPathResult("crawl", false, envelope.error);
-        return { url, blocked: true, ...envelope };
+        return { url, blocked: true, ...envelope, timings:timings() };
       }
       const bodyProblem = classifyCrawlBody(html);
       if (bodyProblem) {
         recordDataPathResult("crawl", false, bodyProblem.error);
-        return { url, blocked: true, ...bodyProblem };
+        return { url, blocked: true, ...bodyProblem, timings:timings() };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
-      return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      const conversionStarted=performance.now();
+      const content = format === "html" ? {html} : {markdown:htmlToMarkdown(html)};
+      convertMs=format === "html" ? 0 : elapsedMilliseconds(conversionStarted,performance.now());
+      return {url,...content,timings:timings()};
     },
     acquire: async (url, { intent }) => {
       const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
@@ -660,6 +671,7 @@ export function buildRestFacadeDeps(
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
     search: async (query, { provider, maxResults, cache, signal }) => {
+      const measurement = new SearchMeasurement();
       const limit = searchResultLimit({ maxResults });
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
@@ -705,17 +717,17 @@ export function buildRestFacadeDeps(
       const serpOpts = serpOptsFromEnv(process.env);
       const configuration = JSON.stringify([serpOpts, process.env.HYPERCRAWL_PROXIES, process.env.HYPERCRAWL_PROXY_TEMPLATE, process.env.HYPERCRAWL_PROXY_POOL_SIZE]);
       const key = searchStateKey(currentTenant() ?? deps.tenantId, query, provider, limit, configuration);
-      if (cache === false) searchCache.delete(key);
+      if (cache === false) measurement.measureSync("cache", () => searchCache.delete(key));
       else {
-        const hit = searchCache.get(key);
+        const hit = measurement.measureSync("cache", () => searchCache.get(key));
         if (hit) {
           recordDataPathResult("search", true);
-          return { ...hit.answer, cache: { status: "hit", ageMs: hit.ageMs, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } };
+          return { ...hit.answer, ...measurement.snapshot(), cache: { status: "hit", ageMs: hit.ageMs, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } };
         }
       }
       const finish = (answer: PublicSearchAnswer, cacheable: boolean) => {
-        const stored = cache !== false && cacheable && searchCache.put(key, answer);
-        return { ...answer, cache: { status: cache === false ? "bypass" : stored ? "miss" : "uncached",
+        const stored = cache !== false && cacheable && measurement.measureSync("cache", () => searchCache.put(key, answer));
+        return { ...answer, ...measurement.snapshot(), cache: { status: cache === false ? "bypass" : stored ? "miss" : "uncached",
           ...(stored ? { ageMs: 0, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } : {}) } };
       };
       const budget = searchBudgetFromEnv(process.env);
@@ -745,6 +757,7 @@ export function buildRestFacadeDeps(
           // Out of clock. Record what we never got to, so the error names the
           // difference between "we tried it and it failed" and "we never asked".
           ranOutOfTime = true;
+          measurement.attempt(id, "untried");
           untried.push(id);
           continue;
         }
@@ -757,11 +770,13 @@ export function buildRestFacadeDeps(
           // conflating them would send someone hunting the wrong problem.
           url = p.searchUrl(query, serpOpts);
         } catch {
+          measurement.attempt(id, "unconfigured");
           unavailable.push(id);
           continue;
         }
         const lease = recovery.begin(currentTenant() ?? deps.tenantId, id, configuration);
-        if (!lease) { cooling.push(id); continue; }
+        if (!lease) { measurement.attempt(id, "cooldown"); cooling.push(id); continue; }
+        const attemptStarted = performance.now();
         let body: string;
         try {
           // A JSON provider (searxng) is fetched with a plain GET; an HTML
@@ -783,40 +798,43 @@ export function buildRestFacadeDeps(
           // gets the remaining budget as its navigation timeout, which cancels
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
-          body = await searchAttempt(ms, id, async attemptSignal => p.json
+          body = await measurement.measure("provider", () => searchAttempt(ms, id, async attemptSignal => p.json
             ? fetch(url, { signal: attemptSignal }).then(r => {
                 if (!r.ok) throw new Error(`SERP HTTP ${r.status}`);
                 return r.text();
               })
-            : deps.fetchHtml(url, { timeoutMs: ms, signal: attemptSignal }), signal);
+            : deps.fetchHtml(url, { timeoutMs: ms, signal: attemptSignal }), signal));
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
+          measurement.attempt(id, "transport_error", attemptStarted);
           lease.finish(signal?.aborted ? undefined : false);
           blocked.push(id);
           continue;
         }
         let parsed: ReturnType<typeof p.parse>;
-        try { parsed = p.parse(body, url); }
-        catch { lease.finish(false); blocked.push(id); continue; }
-        // An engine that returned rows but honoured no `site:` in the query did
-        // not answer it. Treat that like a block and move on, rather than hand
-        // the caller ten off-target rows that will filter down to nothing and
-        // read as "no matches".
-        const scoped = enforceSiteOperator(query, parsed);
-        const results = rankRelevantSerpResults(query, scoped.results);
+        let scoped: ReturnType<typeof enforceSiteOperator>;
+        let results: ReturnType<typeof rankRelevantSerpResults>;
+        try { ({parsed,scoped,results} = measurement.measureSync("filter", () => {
+          const parsed = p.parse(body, url), scoped = enforceSiteOperator(query, parsed);
+          return {parsed,scoped,results:rankRelevantSerpResults(query,scoped.results)};
+        })); }
+        catch { measurement.attempt(id,"transport_error",attemptStarted); lease.finish(false); blocked.push(id); continue; }
         const ignored = scoped.ignored;
         // A response that ignores this query still proves transport is healthy.
         lease.finish(ignored || (scoped.results.length > 0 && results.length === 0) || !serpLooksBlocked(body, parsed, { json: p.json }));
         if (ignored) {
+          measurement.attempt(id,"off_topic",attemptStarted,parsed.length,results.length);
           blocked.push(id);
           continue;
         }
         if (scoped.results.length > 0 && results.length === 0) {
+          measurement.attempt(id,"off_topic",attemptStarted,parsed.length,0);
           blocked.push(id);
           offTopic.push(id);
           continue;
         }
         if (results.length > 0) {
+          measurement.attempt(id,"results",attemptStarted,parsed.length,results.length);
           recordDataPathResult("search", true);
           return finish({ query, provider: p.id, results: results.slice(0, limit) }, p.id === "searxng" && p.json === true);
         }
@@ -832,9 +850,11 @@ export function buildRestFacadeDeps(
         // engine has agreed. That costs a few extra fetches on a genuinely
         // empty query, which is the rarer case and the cheaper mistake.
         if (!serpLooksBlocked(body, parsed, { json: p.json })) {
+          measurement.attempt(id,"empty",attemptStarted,parsed.length,0);
           honestlyEmpty.push(id);
           continue;
         }
+        measurement.attempt(id,"blocked",attemptStarted,parsed.length,0);
         blocked.push(id);
       }
       // The last engine can consume the remaining budget without another loop
@@ -867,7 +887,7 @@ export function buildRestFacadeDeps(
       // The health surface learns from real traffic, so a run of failures like
       // this shows up on /v1/health instead of only in the caller's timeout.
       recordDataPathResult("search", false, detail);
-      throw new Error(message);
+      throw new SearchFailure(message, measurement.snapshot());
     },
   };
 }
