@@ -443,3 +443,9 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
     expect(r.blocked).toBe(false);
   });
 });
+
+it("stops escalation after caller cancellation without starting later rungs",async()=>{
+ const c=new AbortController();const unblockerFetch=vi.fn(async()=>"ok");
+ await expect(fetchWithEscalation("https://coffee.test",{signal:c.signal,fetchHtml:async()=>{c.abort();throw Error("closed");},residentialProxy:"http://proxy.test",unblockerFetch})).rejects.toThrow();
+ expect(unblockerFetch).not.toHaveBeenCalled();
+});

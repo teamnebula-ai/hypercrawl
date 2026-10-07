@@ -144,6 +144,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
+      ...(fopts?.signal ? { signal: fopts.signal } : {}),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
       onRungError: (rung, error) => {
         // A failing rung is otherwise indistinguishable from an absent one: a
@@ -175,6 +176,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
           apiKey: unblockerApiKey,
           endpoint: unblockerEndpoint,
           zone: unblockerZone,
+          ...(fopts?.signal ? { signal: fopts.signal } : {}),
         }),
       ...(captchaSolverConfigured
         ? {
@@ -198,6 +200,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const pacedInjected: ServerDeps["fetchHtml"] | undefined = injected
     ? async (u, fopts) => {
         if (escalationThrottle) await escalationThrottle.wait(u);
+        fopts?.signal?.throwIfAborted();
         return injected(u, fopts);
       }
     : undefined;

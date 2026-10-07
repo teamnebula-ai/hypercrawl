@@ -104,6 +104,7 @@ export interface EscalateDeps {
    * wait again before calling in, or each request would take two slots.
    */
   throttle?: { wait: (url: string) => Promise<void> };
+  signal?: AbortSignal;
 
   /**
    * Called when a rung throws. A failing rung is otherwise indistinguishable
@@ -157,9 +158,11 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // Pace, then run a rung, reporting rather than swallowing a failure.
   const rung = async (name: EscalateVia, run: () => Promise<string | null>): Promise<string | null> => {
     if (deps.throttle) await deps.throttle.wait(url);
+    deps.signal?.throwIfAborted();
     try {
       return await run();
     } catch (error) {
+      deps.signal?.throwIfAborted();
       deps.onRungError?.(name, error);
       return null;
     }
@@ -181,9 +184,11 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // Paced like every other rung, so every request this ladder sends to a host shares
   // one per-host schedule, including the site's own robots.txt Crawl-delay.
   if (deps.throttle) await deps.throttle.wait(url);
+  deps.signal?.throwIfAborted();
   try {
     direct = await deps.fetchHtml(url, undefined);
   } catch (err) {
+    deps.signal?.throwIfAborted();
     lastError = err;
   }
   if (direct !== undefined && !looksBlocked(direct)) {
