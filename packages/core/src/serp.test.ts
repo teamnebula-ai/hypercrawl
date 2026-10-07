@@ -333,7 +333,7 @@ describe("searchBudgetFromEnv", () => {
     // Measured worst case with the egress proxy dead: ddg 22.8s + brave 30.6s +
     // bing 30.7s = ~84s, which every caller timed out on before the server could
     // report what was wrong.
-    expect(searchBudgetFromEnv({})).toEqual({ totalMs: 45_000, perEngineMs: 20_000 });
+    expect(searchBudgetFromEnv({})).toEqual({ totalMs: 20_000, perEngineMs: 5_000 });
   });
 
   it("takes an operator override", () => {
@@ -345,8 +345,8 @@ describe("searchBudgetFromEnv", () => {
   it("ignores junk and zero rather than disabling the budget", () => {
     // A budget of 0 would make every search fail before it started; "unset it by
     // typing nonsense" is not a feature.
-    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "0" }).totalMs).toBe(45_000);
-    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(45_000);
+    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "0" }).totalMs).toBe(20_000);
+    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(20_000);
   });
 });
 

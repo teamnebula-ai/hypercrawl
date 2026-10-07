@@ -161,6 +161,8 @@ export interface FetchOpts {
    * single page load instead of racing it and leaving the browser running.
    */
   timeoutMs?: number;
+  /** Cancel the owned transport when its search slice ends. */
+  signal?: AbortSignal;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the

@@ -273,8 +273,8 @@ nothing for ~85s. Every caller's read timeout fired first, so the failure reache
 them as a bare `ReadTimeout`. The server knew which engines it had tried and why
 each one failed, and never got to say so.
 
-`HYPERCRAWL_SEARCH_BUDGET_MS` (default 45000) bounds the whole escalation and
-`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` (default 20000) bounds any single engine.
+`HYPERCRAWL_SEARCH_BUDGET_MS` (default 20000) bounds the whole escalation and
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` (default 5000) bounds any single engine.
 The per-engine value does two jobs, because one engine is not one page load:
 `deps.fetchHtml` is `fetchWithEscalation`, which climbs direct, then captcha,
 then residential proxy, then managed unblocker. It goes to the browser as a
@@ -283,7 +283,7 @@ waiting after the same interval so four tiers cannot spend four times the cap.
 Run out of clock and you get an error naming what happened:
 
 ```
-search exhausted its 45000ms budget before the engines agreed
+search exhausted its 20000ms budget before the engines agreed
 (blocked or unreachable: brave, duckduckgo; out of time before: bing)
 ```
 
@@ -2474,3 +2474,19 @@ SearXNG node runs next, before the remaining public browser engines.
 After installing a reviewed release, run `sudo bash deploy/searxng/install.sh`
 on the host to update the entrypoint and restart SearXNG. Check actual result
 content through the caller's connection after deployment.
+
+
+REST search recovery uses a 20-second total budget and a five-second slice per
+provider unless the existing budget environment variables override them. Each
+slice cancels its owned JSON/browser transport and stops later escalation tiers.
+Native MCP search uses its existing provider and retry behavior; its shared
+deadline support follows in a separate change.
+
+Each REST facade keeps a bounded, process-local provider health table, isolated
+by verified tenant, provider and configuration. Two failed requests open a
+30-second cooldown; one caller can probe recovery afterwards. Query-specific
+off-topic answers and genuine empty results do not open a circuit. REST skips a
+cooling provider and tries the remaining ladder, and reports cooling providers
+if no provider can answer. Cooling plus an empty response never becomes a genuine
+empty answer. Stale concurrent completions cannot reopen a recovered state.
+No query or credential values enter health keys or diagnostics.

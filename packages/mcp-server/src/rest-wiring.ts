@@ -31,6 +31,7 @@ import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { SearchProviderRecovery, searchAttempt } from "./search-runtime.js";
 import { currentTenant } from "./tenant-context.js";
 import { PublicSearchCache, searchStateKey, SEARCH_CACHE_MAX_AGE_MS, type PublicSearchAnswer } from "./public-search-cache.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
@@ -361,15 +362,6 @@ const CRITICAL_SUBSYSTEMS = ["egress", "search", "crawl", "acquire"] as const;
  * timeout stays because it actually cancels the page; this only stops the search
  * ladder waiting on it.
  */
-function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const bell = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} exceeded its ${ms}ms slice`)), ms);
-  });
-  return Promise.race([p, bell]).finally(() => {
-    if (timer) clearTimeout(timer);
-  }) as Promise<T>;
-}
 
 /**
  * Ask a configured SearXNG node whether it can still answer.
@@ -478,6 +470,7 @@ export function buildRestFacadeDeps(
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
   const searchCache = new PublicSearchCache();
+  const recovery = new SearchProviderRecovery();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
@@ -668,7 +661,7 @@ export function buildRestFacadeDeps(
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider, maxResults, cache }) => {
+    search: async (query, { provider, maxResults, cache, signal }) => {
       const limit = searchResultLimit({ maxResults });
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
@@ -742,6 +735,7 @@ export function buildRestFacadeDeps(
       const order = provider ? [provider, ...fallbackOrder.filter(id => id !== provider)] : fallbackOrder;
       const blocked: string[] = [];
       const offTopic: string[] = [];
+      const cooling: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
@@ -768,6 +762,8 @@ export function buildRestFacadeDeps(
           unavailable.push(id);
           continue;
         }
+        const lease = recovery.begin(currentTenant() ?? deps.tenantId, id, configuration);
+        if (!lease) { cooling.push(id); continue; }
         let body: string;
         try {
           // A JSON provider (searxng) is fetched with a plain GET; an HTML
@@ -789,18 +785,21 @@ export function buildRestFacadeDeps(
           // gets the remaining budget as its navigation timeout, which cancels
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
-          body = p.json
-            ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
-              if (!r.ok) throw new Error(`SERP HTTP ${r.status}`);
-              return r.text();
-            })
-            : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
+          body = await searchAttempt(ms, id, async attemptSignal => p.json
+            ? fetch(url, { signal: attemptSignal }).then(r => {
+                if (!r.ok) throw new Error(`SERP HTTP ${r.status}`);
+                return r.text();
+              })
+            : deps.fetchHtml(url, { timeoutMs: ms, signal: attemptSignal }), signal);
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
+          lease.finish(false);
           blocked.push(id);
           continue;
         }
-        const parsed = p.parse(body, url);
+        let parsed: ReturnType<typeof p.parse>;
+        try { parsed = p.parse(body, url); }
+        catch { lease.finish(false); blocked.push(id); continue; }
         // An engine that returned rows but honoured no `site:` in the query did
         // not answer it. Treat that like a block and move on, rather than hand
         // the caller ten off-target rows that will filter down to nothing and
@@ -808,6 +807,8 @@ export function buildRestFacadeDeps(
         const scoped = enforceSiteOperator(query, parsed);
         const results = rankRelevantSerpResults(query, scoped.results);
         const ignored = scoped.ignored;
+        // A response that ignores this query still proves transport is healthy.
+        lease.finish(ignored || (scoped.results.length > 0 && results.length === 0) || !serpLooksBlocked(body, parsed, { json: p.json }));
         if (ignored) {
           blocked.push(id);
           continue;
@@ -848,12 +849,13 @@ export function buildRestFacadeDeps(
       // Only when the ladder actually FINISHED, though. An empty answer produced
       // by running out of clock is not agreement, it is an unfinished search --
       // returning [] there would be the same lie in a new costume.
-      if (honestlyEmpty.length > 0 && blocked.length === 0 && !ranOutOfTime) {
+      if (honestlyEmpty.length > 0 && blocked.length === 0 && cooling.length === 0 && !ranOutOfTime) {
         recordDataPathResult("search", true);
         return finish({ query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] }, false);
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
+        cooling.length ? `provider cooling down: ${cooling.join(", ")}` : "",
         offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
