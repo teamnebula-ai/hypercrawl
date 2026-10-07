@@ -2,7 +2,7 @@ import { searchStateKey } from "./public-search-cache.js";
 
 export const PROVIDER_COOLDOWN_MS = 30_000;
 interface State { failures: number; until: number; probing: boolean; epoch: number }
-export interface ProviderLease { finish(healthy: boolean): void }
+export interface ProviderLease { finish(healthy?: boolean): void }
 
 /** Per-server, tenant/provider/config health; never query-specific. */
 export class SearchProviderRecovery {
@@ -30,6 +30,7 @@ export class SearchProviderRecovery {
       finished = true;
       if (this.states.get(key) !== owned || owned.epoch !== epoch) return;
       owned.probing = false;
+      if (healthy === undefined) return;
       if (healthy) { owned.failures = 0; owned.until = 0; owned.epoch++; }
       else {
         owned.failures++;

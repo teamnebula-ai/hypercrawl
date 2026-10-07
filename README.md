@@ -2479,8 +2479,8 @@ content through the caller's connection after deployment.
 REST search recovery uses a 20-second total budget and a five-second slice per
 provider unless the existing budget environment variables override them. Each
 slice cancels its owned JSON/browser transport and stops later escalation tiers.
-Native MCP search uses its existing provider and retry behavior; its shared
-deadline support follows in a separate change.
+Native MCP search shares these limits while preserving its default provider and
+proxy-rotation retry behavior.
 
 Each REST facade keeps a bounded, process-local provider health table, isolated
 by verified tenant, provider and configuration. Two failed requests open a
@@ -2490,3 +2490,16 @@ cooling provider and tries the remaining ladder, and reports cooling providers
 if no provider can answer. Cooling plus an empty response never becomes a genuine
 empty answer. Stale concurrent completions cannot reopen a recovered state.
 No query or credential values enter health keys or diagnostics.
+
+
+Native `hypercrawl_search` uses the shared search budget for provider attempts,
+optional `scrape:true` captures and request recording. A cancelled or timed-out
+attempt returns the existing blocked envelope; a capture failure stays isolated
+as that result's `error`. An unfinished registry write adds `recordingError`.
+Provider cooldown is scoped by tenant, provider and configuration, with one
+recovery probe after 30 seconds. The default provider remains DuckDuckGo.
+Server wiring preserves the live tenant getter and passes the fetch-page verdict
+through to native search, so request recording and provider health use the
+verified caller's context rather than a tenant captured at registration.
+
+Caller cancellation releases the recovery lease without counting a provider failure.

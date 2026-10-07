@@ -37,3 +37,36 @@ it("bounds a JSON transport even if an injected fetch ignores its signal",async(
  const rest=buildRestFacadeDeps(deps(async()=>bing("Coffee")),{});
  expect(await rest.search("coffee",{cache:false})).toMatchObject({provider:"bing"});
 });
+
+import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
+import {registerSiteTools, type SiteToolDeps} from "./site-tools.js";
+async function native(overrides:Partial<SiteToolDeps>) {
+ const server=new McpServer({name:"native-test",version:"0"});
+ registerSiteTools(server,{fetchHtml:async()=>"",registry:{recordRequest:async()=>undefined},tenantId:"a",...overrides});
+ const [a,b]=InMemoryTransport.createLinkedPair();const client=new Client({name:"test",version:"0"});
+ await Promise.all([server.connect(a),client.connect(b)]);return client;
+}
+const nativeBody=(r:Awaited<ReturnType<Client["callTool"]>>)=>JSON.parse((r.content as {text:string}[])[0]!.text);
+it("bounds native JSON hangs, cancels transport and preserves blocked envelopes",async()=>{
+ vi.stubEnv("HYPERCRAWL_SEARCH_BUDGET_MS","40");vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS","10");let signal:AbortSignal|undefined;
+ const c=await native({httpFetch:async(_url,opts)=>{signal=opts?.signal;return await new Promise<string>(()=>{});}});
+ try {const body=nativeBody(await c.callTool({name:"hypercrawl_search",arguments:{query:"coffee",provider:"searxng"}}));
+ expect(body).toMatchObject({blocked:true,count:0,attempts:1});expect(signal!.aborted).toBe(true);
+ } finally {await c.close();}
+});
+it("rejects native HTTP errors before parsing and cools after two requests",async()=>{
+ const fetch=vi.fn(async()=>new Response('{"results":[{"url":"https://coffee.test","title":"Coffee"}]}',{status:503}));vi.stubGlobal("fetch",fetch);
+ const c=await native({});try {
+ for(let i=0;i<2;i++)expect(nativeBody(await c.callTool({name:"hypercrawl_search",arguments:{query:"coffee",provider:"searxng"}}))).toMatchObject({blocked:true,count:0,attempts:1});
+ expect(nativeBody(await c.callTool({name:"hypercrawl_search",arguments:{query:"coffee",provider:"searxng"}}))).toMatchObject({blocked:true,count:0,attempts:0});expect(fetch).toHaveBeenCalledTimes(2);
+ } finally {await c.close();}
+});
+it("keeps native scrape captures inside the same deadline",async()=>{
+ vi.stubEnv("HYPERCRAWL_SEARCH_BUDGET_MS","30");vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS","10");const signals:AbortSignal[]=[];
+ const c=await native({httpFetch:async()=>'{"results":[{"url":"https://coffee.test/1","title":"Coffee"},{"url":"https://coffee.test/2","title":"Coffee"}]}',fetchHtml:async(_url,opts)=>{signals.push(opts!.signal!);return await new Promise<string>(()=>{});}});
+ try {const body=nativeBody(await c.callTool({name:"hypercrawl_search",arguments:{query:"coffee",provider:"searxng",scrape:true}}));
+ expect(body.count).toBe(2);expect(body.results.every((r:{error?:string})=>Boolean(r.error))).toBe(true);expect(signals.every(s=>s.aborted)).toBe(true);
+ } finally {await c.close();}
+});

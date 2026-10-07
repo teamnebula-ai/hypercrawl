@@ -1043,7 +1043,8 @@ export function createServer(deps: ServerDeps): McpServer {
   registerSiteTools(server, {
     fetchHtml: deps.fetchHtml,
     registry: deps.registry,
-    tenantId: deps.tenantId,
+    get tenantId() { return deps.tenantId; },
+    ...(deps.fetchPage ? {fetchPage:deps.fetchPage} : {}),
     runAcquire: acquireRunner,
     ...(snapshotStore
       ? {
