@@ -2503,3 +2503,19 @@ through to native search, so request recording and provider health use the
 verified caller's context rather than a tenant captured at registration.
 
 Caller cancellation releases the recovery lease without counting a provider failure.
+
+Search responses include `timings` in milliseconds and a `providerAttempts` array.
+`totalMs` measures this server operation; `cacheMs`, `providerMs` and `filterMs`
+measure lookup/storage, transport waits, and parsing/site/relevance filtering.
+Native `captureMs` and `recordMs` measure optional result fetches and registry
+recording. A cache hit reports fresh timings, zero provider/filter work and no
+provider attempts. Each attempt includes the provider, outcome, duration and,
+when parsing succeeds, raw and accepted counts before the result cap.
+
+Search errors retain their existing status/envelope and include these diagnostics
+when the provider ladder finishes without an answer. Diagnostics contain no
+query, URL, tenant, configuration or credential values. REST crawl responses add
+fetch, markdown conversion and total operation durations. HTML capture has zero
+conversion time. Operation totals include overhead but exclude authentication,
+HTTP serialization, gateway transit and agent reasoning; compare gateway-inclusive
+times using actual tool receipts. Small sample medians do not establish tail latency.

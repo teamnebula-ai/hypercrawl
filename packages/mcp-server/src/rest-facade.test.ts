@@ -8,6 +8,7 @@
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
 import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
+import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
 import { currentTenant } from "./tenant-context.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
@@ -211,6 +212,34 @@ describe("createRestFacade (node adapter)", () => {
       end(_b: string) { this.headersSent = true; },
     };
   }
+
+  it("exposes safe search timing diagnostics through the HTTP error boundary", async () => {
+    const measurement = new SearchMeasurement(() => 10);
+    measurement.attempt("searxng", "transport_error");
+    const handler = createRestFacade(deps({
+      search: async () => { throw new SearchFailure("private query and transport details", measurement.snapshot()); },
+    }));
+    const req = fakeReq("127.0.0.1");
+    req.url = "/v1/search";
+    req.headers = { authorization: "Bearer hc_good" };
+    const res = fakeRes();
+    let body = "";
+    res.end = (value: string) => { body = value; res.headersSent = true; };
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      handler(req as never, res as never);
+      req.emit("data", Buffer.from(JSON.stringify({ query: "private query" })));
+      req.emit("end");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(res.statusCode).toBe(500);
+      expect(JSON.parse(body)).toMatchObject({
+        error: "internal error", timings: { totalMs: 0, providerMs: 0 },
+        providerAttempts: [{ provider: "searxng", outcome: "transport_error", durationMs: 0 }],
+      });
+      expect(body).not.toContain("private query");
+      expect(body).not.toContain("transport details");
+    } finally { log.mockRestore(); }
+  });
 
   it("caps the request body and 413s BEFORE auth (unauthenticated caller cannot exhaust memory)", () => {
     const handler = createRestFacade(deps(), { maxBodyBytes: 8 });

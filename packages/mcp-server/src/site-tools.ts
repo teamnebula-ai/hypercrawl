@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SearchMeasurement } from "./search-measurement.js";
 import { currentTenant } from "./tenant-context.js";
 import { SearchProviderRecovery, searchAttempt } from "./search-runtime.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -594,6 +595,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       backend?: "playwright" | "puppeteer";
       headless?: boolean;
     }, extra: {signal?:AbortSignal}) => {
+      const measurement = new SearchMeasurement();
       const provider = getSerpProvider(s.provider ?? "duckduckgo")!; // enum-constrained -> always defined
       const fetchOpts = {
         ...(s.backend ? { backend: s.backend } : {}),
@@ -609,7 +611,8 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         });
       } catch (err) {
         // e.g. searxng with no configured base URL
-        return { content: [{ type: "text" as const, text: JSON.stringify({ results: [], count: 0, error: err instanceof Error ? err.message : String(err) }, null, 2) }] };
+        measurement.attempt(provider.id,"unconfigured");
+        return { content: [{ type: "text" as const, text: JSON.stringify({ results: [], count: 0, ...measurement.snapshot(), error: err instanceof Error ? err.message : String(err) }, null, 2) }] };
       }
       // Engines rate-limit by exit IP, so a block is usually not a property of the query —
       // the same query succeeds from a different exit. Each retry re-enters fetchRenderedHtml,
@@ -623,7 +626,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const remaining = () => Math.min(budget.perEngineMs, deadline - Date.now());
       const configuration = JSON.stringify([serpOptsFromEnv(process.env), s.searxngBaseUrl, process.env.HYPERCRAWL_PROXIES, process.env.HYPERCRAWL_PROXY_TEMPLATE, process.env.HYPERCRAWL_PROXY_POOL_SIZE, fetchOpts, budget]);
       const lease = recovery.begin(currentTenant() ?? deps.tenantId, provider.id, configuration);
-      if (!lease) return {content:[{type:"text" as const,text:JSON.stringify({results:[],count:0,blocked:true,attempts:0,error:`${provider.id} provider cooling down`})}]};
+      if (!lease) { measurement.attempt(provider.id,"cooldown"); return {content:[{type:"text" as const,text:JSON.stringify({results:[],count:0,blocked:true,attempts:0,...measurement.snapshot(),error:`${provider.id} provider cooling down`})}]}; }
       let healthy = false;
       try {
       let body = "";
@@ -632,13 +635,14 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       let blockError: string | undefined;
       let attempts = 0;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        if (remaining() <= 0) { blocked = true; hits = []; blockError = "search budget exhausted"; break; }
+        if (remaining() <= 0) { measurement.attempt(provider.id,"untried"); blocked = true; hits = []; blockError = "search budget exhausted"; break; }
         attempts = attempt + 1;
         // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
         let fetchBlocked = false;
+        const attemptStarted = performance.now();
         try {
           const ms = remaining();
-          body = await searchAttempt(ms, provider.id, async signal => {
+          body = await measurement.measure("provider", () => searchAttempt(ms, provider.id, async signal => {
             const boundedOpts = {...fetchOpts, timeoutMs:ms, signal};
             if (provider.json) {
               if (deps.httpFetch) return deps.httpFetch(searchUrl, {signal});
@@ -648,19 +652,21 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
             }
             if (deps.fetchPage) { const page = await deps.fetchPage(searchUrl, boundedOpts); fetchBlocked = page.blocked; return page.html; }
             return deps.fetchHtml(searchUrl, boundedOpts);
-          }, extra.signal);
+          }, extra.signal));
         } catch (err) {
+          measurement.attempt(provider.id,"transport_error",attemptStarted);
           healthy = false; blocked = true; hits = [];
           blockError = err instanceof Error ? err.message : "search transport failed";
           if (blockError.includes("proxy pool is cooling down")) break;
           continue;
         }
-        const parsed = provider.parse(body, searchUrl);
+        const {parsed, scoped, relevant, rejectedRelevance} = measurement.measureSync("filter", () => {
+          const parsed = provider.parse(body, searchUrl), scoped = enforceSiteOperator(s.query, parsed);
+          const relevant = rankRelevantSerpResults(s.query, scoped.results);
+          return {parsed,scoped,relevant,rejectedRelevance:scoped.ignored || (scoped.results.length > 0 && relevant.length === 0)};
+        });
         healthy = !fetchBlocked && !serpLooksBlocked(body, parsed, {json:provider.json});
-        const scoped = enforceSiteOperator(s.query, parsed);
-        const relevant = rankRelevantSerpResults(s.query, scoped.results);
         hits = relevant.slice(0, s.maxResults ?? DEFAULT_SEARCH_RESULTS);
-        const rejectedRelevance = scoped.ignored || (scoped.results.length > 0 && relevant.length === 0);
         if (rejectedRelevance) blockError = `${provider.id} returned off-topic results for this query`;
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
@@ -668,6 +674,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         // json: a JSON provider's honest empty answer is `{"results":[]}`, far
         // under the size floor serpLooksBlocked applies to HTML engines.
         blocked = rejectedRelevance || fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json });
+        measurement.attempt(provider.id,rejectedRelevance ? "off_topic" : blocked ? "blocked" : hits.length ? "results" : "empty",attemptStarted,parsed.length,relevant.length);
         if (blocked) hits = [];
         if (!blocked) break;
       }
@@ -679,14 +686,14 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         }
         try {
           const ms = remaining();
-          const html = await searchAttempt(ms, "result capture", signal => deps.fetchHtml(hit.url, {...fetchOpts,timeoutMs:ms,signal}), extra.signal);
+          const html = await measurement.measure("capture", () => searchAttempt(ms, "result capture", signal => deps.fetchHtml(hit.url, {...fetchOpts,timeoutMs:ms,signal}), extra.signal));
           results.push({ ...hit, markdown: htmlToMarkdown(html) });
         } catch (err) {
           results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
         }
       }
       let recordingError: string | undefined;
-      try { await searchAttempt(deadline - Date.now(), "search recording", () => deps.registry.recordRequest(currentTenant() ?? deps.tenantId, new URL(searchUrl).hostname, blocked ? "blocked" : "ok"), extra.signal); }
+      try { await measurement.measure("record", () => searchAttempt(deadline - Date.now(), "search recording", () => deps.registry.recordRequest(currentTenant() ?? deps.tenantId, new URL(searchUrl).hostname, blocked ? "blocked" : "ok"), extra.signal)); }
       catch { recordingError = "search recording did not complete within budget"; }
       // Surface the block instead of returning a bare empty list: an interstitial and a
       // zero-hit query are the same `{results: [], count: 0}` to a caller, and silently
@@ -699,6 +706,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               {
                 results,
                 count: results.length,
+                ...measurement.snapshot(),
                 ...(recordingError ? {recordingError} : {}),
                 ...(blocked
                   ? {

@@ -420,6 +420,11 @@ describe("site tools", () => {
     expect(all.count).toBe(3);
     const capped = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar", maxResults: 1 } }));
     expect(capped.count).toBe(1);
+    expect(capped.providerAttempts).toEqual([{
+      provider: "duckduckgo", outcome: "results", durationMs: expect.any(Number), rawCount: 3, acceptedCount: 3,
+    }]);
+    expect(capped.timings).toMatchObject({ totalMs: expect.any(Number), providerMs: expect.any(Number), filterMs: expect.any(Number), recordMs: expect.any(Number) });
+
   });
 
   it("hypercrawl_search scrape=true renders each result to markdown", async () => {
