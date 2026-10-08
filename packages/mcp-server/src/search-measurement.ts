@@ -5,7 +5,7 @@
  * labels. It never records the query, tenant, URLs, headers, or provider
  * configuration, so it is safe to return alongside a generic HTTP error.
  */
-export type SearchStage = "cache" | "provider" | "filter";
+export type SearchStage = "cache" | "provider" | "filter" | "capture" | "record";
 
 export type SearchOutcome =
   | "results"
@@ -13,6 +13,7 @@ export type SearchOutcome =
   | "off_topic"
   | "blocked"
   | "transport_error"
+  | "cooldown"
   | "unconfigured"
   | "untried";
 
@@ -34,13 +35,21 @@ export interface SearchDiagnostics {
     cacheMs: number;
     providerMs: number;
     filterMs: number;
+    captureMs: number;
+    recordMs: number;
   };
   providerAttempts: ProviderAttempt[];
 }
 
 export class SearchMeasurement {
   private readonly started: number;
-  private readonly stages: Record<SearchStage, number> = { cache: 0, provider: 0, filter: 0 };
+  private readonly stages: Record<SearchStage, number> = {
+    cache: 0,
+    provider: 0,
+    filter: 0,
+    capture: 0,
+    record: 0,
+  };
   private readonly attempts: ProviderAttempt[] = [];
 
   constructor(private readonly now: () => number = () => performance.now()) {
@@ -88,6 +97,8 @@ export class SearchMeasurement {
         cacheMs: elapsedMilliseconds(0, this.stages.cache),
         providerMs: elapsedMilliseconds(0, this.stages.provider),
         filterMs: elapsedMilliseconds(0, this.stages.filter),
+        captureMs: elapsedMilliseconds(0, this.stages.capture),
+        recordMs: elapsedMilliseconds(0, this.stages.record),
       },
       providerAttempts: this.attempts.map((attempt) => ({ ...attempt })),
     };
