@@ -59,4 +59,24 @@ describe("REST search timings", () => {
       expect(JSON.stringify((error as { diagnostics: unknown }).diagnostics)).not.toContain("secret.test");
     }
   });
+
+  it("reports crawl fetch and conversion timings on success and failure", async () => {
+    const rest = buildRestFacadeDeps({
+      ...deps(),
+      fetchHtml: async () => "<h1>Coffee</h1>",
+    }, {});
+    expect(await rest.crawl("https://coffee.test", {})).toMatchObject({
+      markdown: "# Coffee",
+      timings: { totalMs: expect.any(Number), fetchMs: expect.any(Number), convertMs: expect.any(Number) },
+    });
+
+    const failed = buildRestFacadeDeps({
+      ...deps(),
+      fetchHtml: async () => { throw new Error("offline"); },
+    }, {});
+    expect(await failed.crawl("https://coffee.test", {})).toMatchObject({
+      blocked: true,
+      timings: { totalMs: expect.any(Number), fetchMs: expect.any(Number), convertMs: 0 },
+    });
+  });
 });

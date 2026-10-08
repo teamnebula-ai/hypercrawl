@@ -42,7 +42,7 @@ import {
   searchStateKey,
   type PublicSearchAnswer,
 } from "./public-search-cache.js";
-import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
+import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 
@@ -239,7 +239,7 @@ export const REST_OPENAPI_SPEC = {
             },
           },
         },
-        responses: { "200": { description: "the page content" }, "401": { description: "bad API key" } },
+        responses: { "200": { description: "the page content with fetch and conversion timings" }, "401": { description: "bad API key" } },
       },
     },
     "/v1/acquire": {
@@ -543,22 +543,28 @@ export function buildRestFacadeDeps(
       // usual 200. The success shape ({url, markdown} / {url, html}) is
       // unchanged. Also runs classifyCrawlBody on a successful fetch so an
       // interstitial served with 200 is not returned as if it were content.
+      const started = performance.now();
       let html: string;
+      let fetchMs = 0;
       try {
+        const fetchStarted = performance.now();
         html = await deps.fetchHtml(url);
+        fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);
         recordDataPathResult("crawl", false, envelope.error);
-        return { url, blocked: true, ...envelope };
+        return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       const bodyProblem = classifyCrawlBody(html);
       if (bodyProblem) {
         recordDataPathResult("crawl", false, bodyProblem.error);
-        return { url, blocked: true, ...bodyProblem };
+        return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
-      return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      const convertStarted = performance.now();
+      const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
     },
     acquire: async (url, { intent }) => {
       const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
