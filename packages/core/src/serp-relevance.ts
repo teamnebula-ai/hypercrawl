@@ -32,10 +32,30 @@ function hasAnchorEvidence(terms: readonly string[], matches: readonly string[])
   return anchors.length === 0 || matches.some(t => anchors.includes(t));
 }
 
+/**
+ * A model/device identifier is a strong constraint when a query also names a
+ * topic. Require both pieces in one row so a brand page that happens to match
+ * the first word cannot satisfy a hardware-and-topic search. Identifier-only
+ * comparisons such as "M5 Pro vs M4 Pro" stay valid.
+ */
+function hasIdentifierTopicEvidence(
+  identifiers: ReadonlySet<string>,
+  topicTerms: readonly string[],
+  matches: readonly string[],
+  words: ReadonlySet<string>,
+): boolean {
+  const constrained = identifiers.size >= 2 || (identifiers.size === 1 && topicTerms.length > 0);
+  if (!constrained) return true;
+  const identifierMatch = matches.some(t => identifiers.has(t) && words.has(t));
+  const topicMatch = topicTerms.length === 0 || matches.some(t => topicTerms.includes(t));
+  return identifierMatch && topicMatch;
+}
+
 /** Keep useful individual rows and rank stronger query evidence first.
  * Short queries remain unfiltered because lexical evidence cannot reject
- * synonyms safely. Multiple model/device identifiers require both an exact
- * identifier and a topic term, beyond hardware qualifiers such as "Max".
+ * synonyms safely. Model/device identifiers paired with topic terms require
+ * an exact identifier and a topic match, beyond hardware qualifiers such as
+ * "Max"; identifier-only comparisons remain valid.
  */
 export function rankRelevantSerpResults<T extends SerpResult>(query: string, results: readonly T[]): T[] {
   const terms = [...new Set(tokens(query).filter(t => (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t)))];
@@ -47,9 +67,8 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   return results.map((result, index) => {
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${result.url}`));
     const matches = matchedTerms(terms, words);
-    const accepted = matches.length >= minimum && hasAnchorEvidence(terms, matches) && (identifiers.size < 2 ||
-      (matches.some(t => identifiers.has(t) && words.has(t)) &&
-       (topicTerms.length === 0 || matches.some(t => topicTerms.includes(t)))));
+    const accepted = matches.length >= minimum && hasAnchorEvidence(terms, matches) &&
+      hasIdentifierTopicEvidence(identifiers, topicTerms, matches, words);
     return { result, index, accepted, score: matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0) };
   }).filter(r => r.accepted).sort((a, b) => b.score - a.score || a.index - b.index).map(r => r.result);
 }
@@ -74,7 +93,6 @@ export function serpResultsOffTopic(query: string, results: readonly SerpResult[
     // Keep singular/plural variations without matching unrelated substrings.
     const matches = matchedTerms(terms, words);
     return matches.length >= minimum && hasAnchorEvidence(terms, matches) &&
-      (identifiers.length < 2 || (identifiers.some(t => words.has(t)) &&
-        (topicTerms.length === 0 || matches.some(t => topicTerms.includes(t)))));
+      hasIdentifierTopicEvidence(new Set(identifiers), topicTerms, matches, words);
   });
 }

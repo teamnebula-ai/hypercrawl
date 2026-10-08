@@ -40,6 +40,20 @@ describe("SERP topic validation", () => {
       { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
     ])).toBe(false);
   });
+  it("requires a single model identifier and a topic match", () => {
+    const query = "loveholidays M5 Max flight";
+    const generic = [{ title: "loveholidays holidays", url: "https://loveholidays.com/" }];
+    const topical = [{
+      title: "M5 Max flight",
+      snippet: "A loveholidays engineer ran a local model offline",
+      url: "https://deploy.live/article",
+    }];
+    expect(serpResultsOffTopic(query, generic)).toBe(true);
+    expect(rankRelevantSerpResults(query, generic)).toEqual([]);
+    expect(serpResultsOffTopic("M5 Max flight", [{ title: "Buy MacBook Pro M5 Max", url: "https://apple.test" }])).toBe(true);
+    expect(serpResultsOffTopic(query, topical)).toBe(false);
+    expect(rankRelevantSerpResults(query, topical)).toEqual(topical);
+  });
   it("accepts identifier-only comparisons without inventing a topic term", () => {
     expect(serpResultsOffTopic("M5 Pro vs M4 Pro", [
       { title: "M5 Pro vs M4 Pro benchmark", url: "https://example.org/compare" },

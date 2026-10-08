@@ -21,6 +21,10 @@ import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 
+/** REST search returns a small, predictable page unless the caller opts in to more. */
+export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
+export const REST_SEARCH_MAX_RESULTS = 20;
+
 export interface RestFacadeDeps {
   /**
    * Resolve a raw API key to its tenant (+ optional scoped permissions), or null
@@ -53,7 +57,10 @@ export interface RestFacadeDeps {
     remove: (domain: string) => Promise<number>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string; signal?: AbortSignal }) => Promise<unknown>;
+  search: (
+    query: string,
+    opts: { provider?: string; maxResults?: number; signal?: AbortSignal },
+  ) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
@@ -312,10 +319,29 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   if (method === "POST" && path === "/v1/search") {
-    const query = (req.body as { query?: unknown })?.query;
-    if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
-    const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, { ...(provider ? { provider } : {}), ...(signal ? { signal } : {}) })));
+    const body = (req.body ?? {}) as { query?: unknown; provider?: unknown; maxResults?: unknown };
+    const query = body.query;
+    if (typeof query !== "string" || query.trim().length === 0) {
+      return fail(400, "body requires a non-empty 'query' string");
+    }
+    if (body.provider !== undefined && typeof body.provider !== "string") {
+      return fail(400, "'provider' must be a string");
+    }
+    const provider = body.provider as string | undefined;
+    const maxResults = body.maxResults === undefined ? REST_SEARCH_DEFAULT_MAX_RESULTS : body.maxResults;
+    if (
+      typeof maxResults !== "number" ||
+      !Number.isInteger(maxResults) ||
+      maxResults < 1 ||
+      maxResults > REST_SEARCH_MAX_RESULTS
+    ) {
+      return fail(400, `'maxResults' must be a positive integer no greater than ${REST_SEARCH_MAX_RESULTS}`);
+    }
+    return ok(await run(() => deps.search(query, {
+      ...(provider ? { provider } : {}),
+      maxResults,
+      ...(signal ? { signal } : {}),
+    })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {
