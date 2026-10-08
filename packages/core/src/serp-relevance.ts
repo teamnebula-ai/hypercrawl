@@ -60,6 +60,12 @@ function identifierFamily(identifier: string): string {
   return identifier.replace(/\d+/g, "#").replace(/[^a-z#]/g, "");
 }
 
+/** Keep provider retrieval from inheriting a second site restriction from context. */
+export function normalizeSerpContext(context?: string): string | undefined {
+  const normalized = context?.trim().replace(/(?:^|\s)site:[^\s]+/gi, " ").replace(/\s+/g, " ").trim();
+  return normalized || undefined;
+}
+
 /**
  * Contextual fallback for an otherwise ambiguous SERP response.
  *
@@ -69,9 +75,14 @@ function identifierFamily(identifier: string): string {
  * the best article when the search engine splits the evidence between its
  * title, snippet, and URL. This ranker keeps that guard as the first choice
  * and only admits a row when its evidence is distributed across the result's
- * context. Rows with an explicit competing identifier are never admitted.
+ * context and matches the caller's bounded context hint. Rows with an explicit
+ * competing identifier are never admitted.
  */
-export function rankContextualSerpResults<T extends SerpResult>(query: string, results: readonly T[]): T[] {
+export function rankContextualSerpResults<T extends SerpResult>(
+  query: string,
+  results: readonly T[],
+  context?: string,
+): T[] {
   const terms = [...new Set(tokens(query).filter(t =>
     (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t),
   ))];
@@ -80,12 +91,25 @@ export function rankContextualSerpResults<T extends SerpResult>(query: string, r
   const identifiers = terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t));
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
   const topicTerms = terms.filter(t => !identifiers.includes(t) && !qualifiers.has(t));
+  const contextTerms = [...new Set(tokens(normalizeSerpContext(context) ?? "").filter(t =>
+    (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t),
+  ))].filter(t => !terms.includes(t));
+  // Context is an explicit caller signal. Without it, the strict ranker is
+  // the only authority; lexical overlap alone is too weak to rescue a row.
+  if (contextTerms.length === 0) return [];
 
   return results
     .map((result, index) => {
       const title = fieldMatches(terms, result.title);
       const snippet = fieldMatches(terms, result.snippet);
       const url = fieldMatches(terms, result.url);
+      const contextMatches = [
+        ...new Set([
+          ...fieldMatches(contextTerms, result.title),
+          ...fieldMatches(contextTerms, result.snippet),
+          ...fieldMatches(contextTerms, result.url),
+        ]),
+      ];
       const allMatches = [...new Set([...title, ...snippet, ...url])];
       const resultIdentifiers = [...new Set([
         ...tokens(result.title),
@@ -95,9 +119,8 @@ export function rankContextualSerpResults<T extends SerpResult>(query: string, r
       const exactIdentifier = resultIdentifiers.some(t => identifiers.includes(t));
       const competingIdentifier = identifiers.some(queryIdentifier => {
         const family = identifierFamily(queryIdentifier);
-        return resultIdentifiers.some(match =>
-          identifierFamily(match) === family && match !== queryIdentifier,
-        );
+        const familyMatches = resultIdentifiers.filter(match => identifierFamily(match) === family);
+        return familyMatches.some(match => match !== queryIdentifier) && !familyMatches.includes(queryIdentifier);
       });
       if (competingIdentifier && !exactIdentifier) {
         return { result, index, score: -1, accepted: false };
@@ -108,24 +131,25 @@ export function rankContextualSerpResults<T extends SerpResult>(query: string, r
       const titleScore = title.length * 4;
       const snippetScore = snippet.length * 2;
       const urlScore = url.length;
-      const identifierScore = resultIdentifiers.length * 6;
+      const identifierScore = resultIdentifiers.filter(t => identifiers.includes(t)).length * 6;
       const topicScore = topicMatches.length * 2;
+      const contextScore = contextMatches.length * 3;
       const phraseBonus = topicTerms.length > 1 &&
         topicTerms.every(t => allMatches.includes(t)) ? 3 : 0;
-      const score = titleScore + snippetScore + urlScore + identifierScore + topicScore + phraseBonus;
+      const score = titleScore + snippetScore + urlScore + identifierScore + topicScore + contextScore + phraseBonus;
 
       // If the exact identifier is present, one contextual topic match is
       // enough. Without it, require topic evidence in both human-readable
       // fields; a title or URL that merely repeats a brand name must not win
       // the fallback.
       const accepted = topicTerms.length === 0
-        ? exactIdentifier && fieldCount >= 2
+        ? exactIdentifier && contextMatches.length > 0 && fieldCount >= 2
         : exactIdentifier
-          ? topicMatches.length > 0 && fieldCount >= 2
+          ? contextMatches.length > 0 && (topicMatches.length > 0 || contextMatches.length >= 2) && fieldCount >= 2
           // Without the named identifier, require the topic to be present in
           // both human-readable fields. A brand repeated in a title and URL
           // is not enough context to answer an ambiguous query.
-          : topicMatches.length >= 2 && title.length > 0 && snippet.length > 0;
+          : contextMatches.length > 0 && topicMatches.length >= 2 && title.length > 0 && snippet.length > 0;
       return { result, index, score, accepted };
     })
     .filter(row => row.accepted)

@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
+import { normalizeSerpContext, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
 
 const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
 describe("SERP topic validation", () => {
+  it("does not let context add a second site restriction", () => {
+    expect(normalizeSerpContext("local models site:other.example flight")).toBe("local models flight");
+  });
   it("rejects the unrelated results returned for Instinct's flight research", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", junk)).toBe(true);
   });
@@ -147,7 +150,7 @@ describe("contextual relevance fallback", () => {
       snippet: "A loveholidays engineer used a laptop for the trip",
       url: "https://deploy.live/article",
     };
-    expect(rankContextualSerpResults(query, [...generic, contextual])).toEqual([contextual]);
+    expect(rankContextualSerpResults(query, [...generic, contextual], "local models offline loveholidays engineer laptop")).toEqual([contextual]);
   });
 
   it("does not relax an explicit model mismatch", () => {
@@ -157,7 +160,7 @@ describe("contextual relevance fallback", () => {
         snippet: "A loveholidays engineer used the laptop on a flight",
         url: "https://example.org/report",
       },
-    ])).toEqual([]);
+    ], "local models offline loveholidays engineer laptop")).toEqual([]);
   });
 
   it("keeps provider order for equal contextual evidence", () => {
@@ -167,6 +170,12 @@ describe("contextual relevance fallback", () => {
       url: "https://one.example/report",
     };
     const second = { ...first, url: "https://two.example/report" };
-    expect(rankContextualSerpResults(query, [first, second])).toEqual([first, second]);
+    expect(rankContextualSerpResults(query, [first, second], "local models offline loveholidays engineer")).toEqual([first, second]);
+  });
+
+  it("does not turn lexical overlap into a fallback without context", () => {
+    const generic = { title: "loveholidays flight and hotel packages", snippet: "Book your next flight with loveholidays today", url: "https://loveholidays.com/" };
+    expect(rankContextualSerpResults(query, [generic])).toEqual([]);
+    expect(rankContextualSerpResults(query, [generic], "local models offline laptop engineer")).toEqual([]);
   });
 });

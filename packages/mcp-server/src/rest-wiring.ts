@@ -12,6 +12,7 @@ import {
   serpLooksBlocked,
   rankRelevantSerpResults,
   rankContextualSerpResults,
+  normalizeSerpContext,
   serpResultsOffTopic,
   enforceSiteOperator,
   siteOperatorHost,
@@ -289,6 +290,11 @@ export const REST_OPENAPI_SPEC = {
                   query: { type: "string" },
                   provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
                   maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
+                  context: {
+                    type: "string",
+                    maxLength: 2000,
+                    description: "Brief task context used to rank ambiguous results; never changes site scope",
+                  },
                 },
               },
             },
@@ -670,7 +676,7 @@ export function buildRestFacadeDeps(
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider, maxResults = REST_SEARCH_DEFAULT_MAX_RESULTS }) => {
+    search: async (query, { provider, maxResults = REST_SEARCH_DEFAULT_MAX_RESULTS, context }) => {
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -713,6 +719,10 @@ export function buildRestFacadeDeps(
       // stops climbing when the budget is gone rather than when it runs out of
       // engines.
       const serpOpts = serpOptsFromEnv(process.env);
+      const contextHint = normalizeSerpContext(context);
+      // The original query remains the relevance and site-scope authority.
+      // Context only helps the provider retrieve and rank the user's task.
+      const providerQuery = contextHint ? `${query} ${contextHint}` : query;
       const budget = searchBudgetFromEnv(process.env);
       const deadline = Date.now() + budget.totalMs;
       /** Time left for the next engine: never more than its own cap. */
@@ -750,7 +760,7 @@ export function buildRestFacadeDeps(
           // must not be counted as "blocked" -- an unconfigured engine is an
           // operator choice, a blocked one is an engine refusing us, and
           // conflating them would send someone hunting the wrong problem.
-          url = p.searchUrl(query, serpOpts);
+          url = p.searchUrl(providerQuery, serpOpts);
         } catch {
           unavailable.push(id);
           continue;
@@ -849,6 +859,7 @@ export function buildRestFacadeDeps(
         query,
         [...new Map(contextualCandidates.map(candidate => [candidate.result.url, candidate])).values()]
           .map(candidate => ({ ...candidate.result, provider: candidate.provider, candidateIndex: candidate.index })),
+        contextHint,
       );
       if (contextual.length > 0) {
         recordDataPathResult("search", true);

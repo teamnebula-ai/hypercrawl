@@ -816,7 +816,7 @@ describe("search rejects unrelated research", () => {
 
   it("tries the configured private engine after a requested provider returns junk", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
-    const fetchJson = vi.fn(async () => new Response(JSON.stringify({ results: [
+    const fetchJson = vi.fn(async (_input: string) => new Response(JSON.stringify({ results: [
       { title: "Local LLMs on an M5 flight", url: "https://deploy.live/post" },
     ] })));
     vi.stubGlobal("fetch", fetchJson);
@@ -830,19 +830,29 @@ describe("search rejects unrelated research", () => {
 
   it("uses contextual evidence when every provider misses one query token", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+    let fetchedUrl = "";
+    const fetchJson = vi.fn(async (input: string) => {
+      fetchedUrl = input;
+      return new Response(JSON.stringify({ results: [
       { title: "loveholidays", url: "https://loveholidays.com/holidays" },
       {
         title: "Running local models on a flight",
         content: "A loveholidays engineer used a laptop for the trip",
         url: "https://deploy.live/article",
       },
-    ] }))));
-    const out = await buildRestFacadeDeps(fakeDeps(empty), {}).search(query.replace("35B ", ""), {});
+      ] }));
+    });
+    vi.stubGlobal("fetch", fetchJson);
+    const out = await buildRestFacadeDeps(fakeDeps(empty), {}).search(query.replace("35B ", ""), {
+      context: "local models offline loveholidays engineer laptop",
+    });
     expect(out).toMatchObject({
       provider: "searxng",
       results: [{ url: "https://deploy.live/article" }],
     });
+    const providerQuery = new URL(fetchedUrl).searchParams.get("q");
+    expect(providerQuery).toContain("loveholidays M5 Max flight");
+    expect(providerQuery).toContain("local models offline");
   });
 
   it("rejects junk instead of returning it or treating a mixed ladder as empty", async () => {

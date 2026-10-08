@@ -186,18 +186,18 @@ describe("handleRest", () => {
   });
 
   it("validates and forwards the bounded REST search result count", async () => {
-    let seen: { provider?: string; maxResults?: number } | undefined;
+    let seen: { provider?: string; maxResults?: number; context?: string } | undefined;
     const search: RestFacadeDeps["search"] = async (_query, opts) => {
       seen = opts;
       return { results: [] };
     };
     const scoped = deps({ search });
     const explicit = await handleRest(
-      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", provider: "bing", maxResults: 3 } },
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", provider: "bing", maxResults: 3, context: "a bounded task hint" } },
       scoped,
     );
     expect(explicit.status).toBe(200);
-    expect(seen).toMatchObject({ provider: "bing", maxResults: 3 });
+    expect(seen).toMatchObject({ provider: "bing", maxResults: 3, context: "a bounded task hint" });
 
     const defaulted = await handleRest(
       { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee" } },
@@ -212,6 +212,13 @@ describe("handleRest", () => {
         scoped,
       );
       expect(bad.status, `maxResults=${String(maxResults)}`).toBe(400);
+    }
+    for (const context of [123, "x".repeat(2001)]) {
+      const bad = await handleRest(
+        { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", context } },
+        scoped,
+      );
+      expect(bad.status, `context=${String(context).slice(0, 12)}`).toBe(400);
     }
     expect((await handleRest(
       { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "   " } },
