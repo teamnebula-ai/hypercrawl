@@ -42,6 +42,7 @@ import {
   searchStateKey,
   type PublicSearchAnswer,
 } from "./public-search-cache.js";
+import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 
@@ -238,7 +239,7 @@ export const REST_OPENAPI_SPEC = {
             },
           },
         },
-        responses: { "200": { description: "the page content" }, "401": { description: "bad API key" } },
+        responses: { "200": { description: "the page content with fetch and conversion timings" }, "401": { description: "bad API key" } },
       },
     },
     "/v1/acquire": {
@@ -321,6 +322,7 @@ export const REST_OPENAPI_SPEC = {
           "200": { description: "organic results, ranked and capped after relevance filtering" },
           "400": { description: "malformed query, provider, or maxResults" },
           "401": { description: "bad API key" },
+          "500": { description: "no provider answered; includes safe timings and provider attempt outcomes" },
         },
       },
     },
@@ -541,22 +543,28 @@ export function buildRestFacadeDeps(
       // usual 200. The success shape ({url, markdown} / {url, html}) is
       // unchanged. Also runs classifyCrawlBody on a successful fetch so an
       // interstitial served with 200 is not returned as if it were content.
+      const started = performance.now();
       let html: string;
+      let fetchMs = 0;
       try {
+        const fetchStarted = performance.now();
         html = await deps.fetchHtml(url);
+        fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);
         recordDataPathResult("crawl", false, envelope.error);
-        return { url, blocked: true, ...envelope };
+        return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       const bodyProblem = classifyCrawlBody(html);
       if (bodyProblem) {
         recordDataPathResult("crawl", false, bodyProblem.error);
-        return { url, blocked: true, ...bodyProblem };
+        return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
-      return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      const convertStarted = performance.now();
+      const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
     },
     acquire: async (url, { intent }) => {
       const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
@@ -696,6 +704,7 @@ export function buildRestFacadeDeps(
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
     search: async (query, { provider, maxResults = REST_SEARCH_DEFAULT_MAX_RESULTS, context, cache }) => {
+      const measurement = new SearchMeasurement();
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -754,25 +763,27 @@ export function buildRestFacadeDeps(
         configuration,
       );
       if (cache === false) {
-        searchCache.delete(key);
+        measurement.measureSync("cache", () => searchCache.delete(key));
       } else {
-        const hit = searchCache.get(key);
+        const hit = measurement.measureSync("cache", () => searchCache.get(key));
         if (hit) {
           recordDataPathResult("search", true);
           return {
             ...hit.answer,
             cache: { status: "hit", ageMs: hit.ageMs, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS },
+            ...measurement.snapshot(),
           };
         }
       }
       const finish = (answer: PublicSearchAnswer, cacheable: boolean) => {
-        const stored = cache !== false && cacheable && searchCache.put(key, answer);
+        const stored = cache !== false && cacheable && measurement.measureSync("cache", () => searchCache.put(key, answer));
         return {
           ...answer,
           cache: {
             status: cache === false ? "bypass" : stored ? "miss" : "uncached",
             ...(stored ? { ageMs: 0, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } : {}),
           },
+          ...measurement.snapshot(),
         };
       };
       const flightKey = `${key}:${cache === false ? "bypass" : "cached"}`;
@@ -810,8 +821,10 @@ export function buildRestFacadeDeps(
           // difference between "we tried it and it failed" and "we never asked".
           ranOutOfTime = true;
           untried.push(id);
+          measurement.attempt(id, "untried");
           continue;
         }
+        const attemptStarted = performance.now();
         let url: string;
         try {
           // searchUrl THROWS for a provider that needs configuration it does
@@ -822,6 +835,7 @@ export function buildRestFacadeDeps(
           url = p.searchUrl(providerQuery, serpOpts);
         } catch {
           unavailable.push(id);
+          measurement.attempt(id, "unconfigured", attemptStarted);
           continue;
         }
         let body: string;
@@ -845,8 +859,8 @@ export function buildRestFacadeDeps(
           // gets the remaining budget as its navigation timeout, which cancels
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
-          body = p.json
-            ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
+          body = await measurement.measure("provider", () => p.json
+            ? fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
               // A provider error page can contain rows; never treat those rows
               // as a successful cache candidate. Keep compatibility with the
               // tiny response doubles used by older callers by rejecting only
@@ -854,38 +868,42 @@ export function buildRestFacadeDeps(
               if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
               return r.text();
             })
-            : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
+            : withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id));
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);
+          measurement.attempt(id, "transport_error", attemptStarted);
           continue;
         }
-        const parsed = p.parse(body, url);
+        const parsed = measurement.measureSync("filter", () => p.parse(body, url));
         // An engine that returned rows but honoured no `site:` in the query did
         // not answer it. Treat that like a block and move on, rather than hand
         // the caller ten off-target rows that will filter down to nothing and
         // read as "no matches".
-        const scoped = enforceSiteOperator(query, parsed);
+        const scoped = measurement.measureSync("filter", () => enforceSiteOperator(query, parsed));
         // Apply the same deterministic provider-row guard used by MCP before
         // returning anything. Ranking also removes weaker/off-topic rows from
         // mixed responses; the explicit aggregate check keeps a provider that
         // returned only junk on the fallback ladder instead of treating junk as
         // a successful answer.
-        const providerOffTopic = serpResultsOffTopic(query, scoped.results);
-        const results = rankRelevantSerpResults(query, scoped.results);
+        const providerOffTopic = measurement.measureSync("filter", () => serpResultsOffTopic(query, scoped.results));
+        const results = measurement.measureSync("filter", () => rankRelevantSerpResults(query, scoped.results));
         const ignored = scoped.ignored;
         if (ignored) {
           blocked.push(id);
+          measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
           continue;
         }
         if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
           contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
           blocked.push(id);
           offTopic.push(id);
+          measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
           continue;
         }
         if (results.length > 0) {
           recordDataPathResult("search", true);
+          measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
           return finish(
             { query, provider: p.id, results: results.slice(0, maxResults) },
             p.id === "searxng" && p.json === true,
@@ -904,9 +922,11 @@ export function buildRestFacadeDeps(
         // empty query, which is the rarer case and the cheaper mistake.
         if (!serpLooksBlocked(body, parsed, { json: p.json })) {
           honestlyEmpty.push(id);
+          measurement.attempt(id, "empty", attemptStarted, parsed.length, 0);
           continue;
         }
         blocked.push(id);
+        measurement.attempt(id, "blocked", attemptStarted, parsed.length, 0);
       }
       // The last engine can consume the remaining budget without another loop
       // iteration to notice it. Preserve that timeout diagnosis too.
@@ -963,7 +983,7 @@ export function buildRestFacadeDeps(
       // The health surface learns from real traffic, so a run of failures like
       // this shows up on /v1/health instead of only in the caller's timeout.
       recordDataPathResult("search", false, detail);
-      throw new Error(message);
+      throw new SearchFailure(message, measurement.snapshot());
       })();
       searchInFlight.set(flightKey, pending);
       try {

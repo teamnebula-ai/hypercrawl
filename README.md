@@ -278,6 +278,13 @@ Authentication and route permissions still run on every request. Send
 request. Browser answers, provider failures, empty responses, and contextual
 fallback answers are never cached; native MCP search remains uncached.
 
+REST search responses include request-local `timings` and `providerAttempts`.
+Timings cover cache lookup/storage, provider transport, and result filtering.
+Each attempt reports only a provider name, outcome, duration, and row counts.
+When the provider ladder cannot answer, the HTTP 500 response keeps the generic
+`error` message and includes the same safe diagnostics. Query, tenant, URL,
+credential, and provider-configuration values never enter this receipt.
+
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
 single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned
