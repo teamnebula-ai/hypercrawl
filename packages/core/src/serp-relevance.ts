@@ -43,12 +43,13 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const minimum = terms.length >= 5 ? 2 : 1;
   const identifiers = new Set(terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t)));
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
+  const topicTerms = terms.filter(t => !identifiers.has(t) && !qualifiers.has(t));
   return results.map((result, index) => {
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${result.url}`));
     const matches = matchedTerms(terms, words);
     const accepted = matches.length >= minimum && hasAnchorEvidence(terms, matches) && (identifiers.size < 2 ||
       (matches.some(t => identifiers.has(t) && words.has(t)) &&
-       matches.some(t => !identifiers.has(t) && !qualifiers.has(t))));
+       (topicTerms.length === 0 || matches.some(t => topicTerms.includes(t)))));
     return { result, index, accepted, score: matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0) };
   }).filter(r => r.accepted).sort((a, b) => b.score - a.score || a.index - b.index).map(r => r.result);
 }
@@ -66,11 +67,14 @@ export function serpResultsOffTopic(query: string, results: readonly SerpResult[
   // Multiple device/model identifiers are strong constraints. Generic pages
   // matching only a brand plus "flight" do not answer an M5/35B query.
   const identifiers = terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t));
+  const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
+  const topicTerms = terms.filter(t => !identifiers.includes(t) && !qualifiers.has(t));
   return !results.some(r => {
     const words = new Set(tokens(`${r.title} ${r.snippet ?? ""} ${r.url}`));
     // Keep singular/plural variations without matching unrelated substrings.
     const matches = matchedTerms(terms, words);
     return matches.length >= minimum && hasAnchorEvidence(terms, matches) &&
-      (identifiers.length < 2 || identifiers.some(t => words.has(t)));
+      (identifiers.length < 2 || (identifiers.some(t => words.has(t)) &&
+        (topicTerms.length === 0 || matches.some(t => topicTerms.includes(t)))));
   });
 }

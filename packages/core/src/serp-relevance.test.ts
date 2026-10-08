@@ -40,6 +40,11 @@ describe("SERP topic validation", () => {
       { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
     ])).toBe(false);
   });
+  it("accepts identifier-only comparisons without inventing a topic term", () => {
+    expect(serpResultsOffTopic("M5 Pro vs M4 Pro", [
+      { title: "M5 Pro vs M4 Pro benchmark", url: "https://example.org/compare" },
+    ])).toBe(false);
+  });
   it("does not combine one-word matches from unrelated rows", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
       { title: "Holiday booking", url: "https://loveholidays.com/" },
@@ -98,6 +103,10 @@ describe("individual result relevance", () => {
     expect(rankRelevantSerpResults("foo bar", junk)).toEqual(junk);
     expect(rankRelevantSerpResults("avion modèle voyage", [{ title: "Un modèle", url: "https://ex.org" }])).toHaveLength(1);
     expect(rankRelevantSerpResults("local models max", [{ title: "Maxwell", url: "https://ex.org" }])).toEqual([]);
+  });
+  it("keeps identifier-only comparison rows", () => {
+    const row = { title: "M5 Pro vs M4 Pro benchmark", url: "https://example.org/compare" };
+    expect(rankRelevantSerpResults("M5 Pro vs M4 Pro", [row])).toEqual([row]);
   });
   it("preserves multilingual hardware evidence and normalizes fullwidth tokens", () => {
     const translated = { title: "와이파이 없는 10시간", snippet: "M5 Max loveholidays", url: "https://ai.test" };
