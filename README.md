@@ -267,6 +267,17 @@ searches such as `loveholidays M5 Max flight` useful when an engine places the
 model and topic in different parts of its result, while preserving the normal
 result cap. REST and MCP reject context hints longer than 2,000 characters.
 
+### Public search cache
+
+REST search reuses successful, nonempty SearXNG answers for up to 30 seconds in
+a bounded process-local LRU. The cache key includes the tenant, exact query,
+context hint, provider preference, result cap, and active provider configuration,
+so one caller's answer cannot leak into another tenant or ambiguous search.
+Authentication and route permissions still run on every request. Send
+`"cache": false` to invalidate the matching entry and force a fresh provider
+request. Browser answers, provider failures, empty responses, and contextual
+fallback answers are never cached; native MCP search remains uncached.
+
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
 single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned
