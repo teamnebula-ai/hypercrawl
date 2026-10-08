@@ -828,6 +828,23 @@ describe("search rejects unrelated research", () => {
     expect(fetchJson).toHaveBeenCalledTimes(1);
   });
 
+  it("uses contextual evidence when every provider misses one query token", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "loveholidays", url: "https://loveholidays.com/holidays" },
+      {
+        title: "Running local models on a flight",
+        content: "A loveholidays engineer used a laptop for the trip",
+        url: "https://deploy.live/article",
+      },
+    ] }))));
+    const out = await buildRestFacadeDeps(fakeDeps(empty), {}).search(query.replace("35B ", ""), {});
+    expect(out).toMatchObject({
+      provider: "searxng",
+      results: [{ url: "https://deploy.live/article" }],
+    });
+  });
+
   it("rejects junk instead of returning it or treating a mixed ladder as empty", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
     const deps = fakeDeps("");

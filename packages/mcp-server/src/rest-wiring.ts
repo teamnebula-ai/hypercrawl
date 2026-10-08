@@ -11,6 +11,7 @@ import {
   getSerpProvider,
   serpLooksBlocked,
   rankRelevantSerpResults,
+  rankContextualSerpResults,
   serpResultsOffTopic,
   enforceSiteOperator,
   siteOperatorHost,
@@ -25,6 +26,7 @@ import {
   summarizeHealth,
   type HealthReport,
   type SubsystemHealth,
+  type SerpResult,
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore } from "@hypercrawl/registry";
@@ -729,6 +731,7 @@ export function buildRestFacadeDeps(
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
+      const contextualCandidates: Array<{ provider: string; result: SerpResult; index: number }> = [];
       let ranOutOfTime = false;
       for (const id of order) {
         const p = getSerpProvider(id);
@@ -800,6 +803,7 @@ export function buildRestFacadeDeps(
           continue;
         }
         if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
+          contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
           blocked.push(id);
           offTopic.push(id);
           continue;
@@ -835,6 +839,28 @@ export function buildRestFacadeDeps(
       // Only when the ladder actually FINISHED, though. An empty answer produced
       // by running out of clock is not agreement, it is an unfinished search --
       // returning [] there would be the same lie in a new costume.
+      //
+      // An engine can have useful context without carrying every query token in
+      // one field. Before reporting a hard failure, rank those rejected rows
+      // across the ladder. The contextual ranker still rejects explicit model
+      // mismatches and generic brand pages, so this is a narrow ambiguity
+      // fallback rather than a relaxation of the normal relevance guard.
+      const contextual = rankContextualSerpResults(
+        query,
+        [...new Map(contextualCandidates.map(candidate => [candidate.result.url, candidate])).values()]
+          .map(candidate => ({ ...candidate.result, provider: candidate.provider, candidateIndex: candidate.index })),
+      );
+      if (contextual.length > 0) {
+        recordDataPathResult("search", true);
+        const first = contextual[0]!;
+        return {
+          query,
+          provider: first.provider,
+          results: contextual
+            .map(({ provider: _provider, candidateIndex: _candidateIndex, ...result }) => result)
+            .slice(0, maxResults),
+        };
+      }
       if (honestlyEmpty.length > 0 && blocked.length === 0 && !ranOutOfTime) {
         recordDataPathResult("search", true);
         return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
