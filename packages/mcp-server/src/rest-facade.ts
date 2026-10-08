@@ -61,7 +61,7 @@ export interface RestFacadeDeps {
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
   search: (
     query: string,
-    opts: { provider?: string; maxResults?: number; context?: string; signal?: AbortSignal },
+    opts: { provider?: string; maxResults?: number; context?: string; cache?: boolean; signal?: AbortSignal },
   ) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
   /**
@@ -321,7 +321,13 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   if (method === "POST" && path === "/v1/search") {
-    const body = (req.body ?? {}) as { query?: unknown; provider?: unknown; maxResults?: unknown; context?: unknown };
+    const body = (req.body ?? {}) as {
+      query?: unknown;
+      provider?: unknown;
+      maxResults?: unknown;
+      context?: unknown;
+      cache?: unknown;
+    };
     const query = body.query;
     if (typeof query !== "string" || query.trim().length === 0) {
       return fail(400, "body requires a non-empty 'query' string");
@@ -332,6 +338,9 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (body.context !== undefined &&
       (typeof body.context !== "string" || body.context.trim().length > REST_SEARCH_MAX_CONTEXT)) {
       return fail(400, `'context' must be a string no longer than ${REST_SEARCH_MAX_CONTEXT} characters`);
+    }
+    if (body.cache !== undefined && typeof body.cache !== "boolean") {
+      return fail(400, "'cache' must be a boolean");
     }
     const provider = body.provider as string | undefined;
     const maxResults = body.maxResults === undefined ? REST_SEARCH_DEFAULT_MAX_RESULTS : body.maxResults;
@@ -347,6 +356,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
       ...(provider ? { provider } : {}),
       maxResults,
       ...(typeof body.context === "string" && body.context.trim() ? { context: body.context.trim() } : {}),
+      ...(body.cache !== undefined ? { cache: body.cache as boolean } : {}),
       ...(signal ? { signal } : {}),
     })));
   }
