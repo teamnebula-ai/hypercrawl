@@ -20,6 +20,7 @@ import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { SearchFailure } from "./search-measurement.js";
 
 /** REST search returns a small, predictable page unless the caller opts in to more. */
 export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
@@ -467,7 +468,11 @@ export function createRestFacade(
         } catch (e) {
           // Never leak internals past the edge — log the real error, return generic.
           console.error("rest-facade: unhandled error", e);
-          writeJson(res, fail(500, "internal error"));
+          if (e instanceof SearchFailure) {
+            writeJson(res, { status: 500, json: { error: "internal error", ...e.diagnostics } });
+          } else {
+            writeJson(res, fail(500, "internal error"));
+          }
         }
       })().catch(() => {
         // The request owner still observes completion after a response disconnect.
