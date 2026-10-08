@@ -8,9 +8,9 @@ def configure(settings, env):
     # HyperCrawl applies its deterministic per-row relevance gate after this
     # ladder, so Bing and DuckDuckGo remain safe fallbacks for broad queries.
     settings['engines'] = [
-        {'name': 'google', 'engine': 'google', 'shortcut': 'go', 'disabled': False},
-        {'name': 'bing', 'engine': 'bing', 'shortcut': 'bi', 'disabled': False},
-        {'name': 'duckduckgo', 'engine': 'duckduckgo_web', 'shortcut': 'ddg', 'disabled': False},
+        {'name': 'google', 'engine': 'google', 'shortcut': 'go', 'language_support': True, 'disabled': False},
+        {'name': 'bing', 'engine': 'bing', 'shortcut': 'bi', 'language_support': True, 'disabled': False},
+        {'name': 'duckduckgo', 'engine': 'duckduckgo_web', 'shortcut': 'ddg', 'language_support': True, 'disabled': False},
     ]
     raw = (env.get('HYPERCRAWL_SEARXNG_PROXIES') or env.get('HYPERCRAWL_PROXIES')
            or env.get('HYPERCRAWL_RESIDENTIAL_PROXY') or '')
