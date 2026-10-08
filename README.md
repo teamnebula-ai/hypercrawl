@@ -244,6 +244,11 @@ deal or recipe cannot satisfy a flight query on hardware words alone. Short
 queries keep their provider order, and Unicode normalization preserves non-English
 evidence. MCP applies `maxResults` after filtering and ranking. When a provider
 returns only mismatched rows, search keeps its existing blocked/fallback behavior.
+For queries with five or more useful words, at least one non-generic query term
+must also appear in each accepted row. Broad overlap such as `running` and
+`local` therefore cannot make an unrelated directory answer a query about local
+LLMs, while a row containing a specific anchor such as `LLMs`, `offline`, or a
+named device remains eligible.
 
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a

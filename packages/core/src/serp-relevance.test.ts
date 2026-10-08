@@ -23,6 +23,15 @@ describe("SERP topic validation", () => {
       { title: "Founders Federal Credit Union", url: "https://credit.test/" },
     ])).toBe(true);
   });
+  it("rejects generic overlap from an unrelated topical page", () => {
+    expect(serpResultsOffTopic("Running local LLMs offline on a ten-hour flight", [
+      {
+        title: "Running Clubs Near Me | Find Local Group Runs",
+        snippet: "Find a local running group near you with weekly coaching and runs.",
+        url: "https://www.runninggroups.org/",
+      },
+    ])).toBe(true);
+  });
   it("requires a named device or model when the query names several", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
       { title: "loveholidays flight and hotel packages", url: "https://loveholidays.ie" },
@@ -69,6 +78,16 @@ describe("individual result relevance", () => {
       article,
       { title: "Yearbook", snippet: "M5 in Max Arnold", url: "https://yearbooks.test" },
     ])).toEqual([article]);
+  });
+  it("keeps a topical flight result when it includes a specific anchor", () => {
+    expect(rankRelevantSerpResults("Running local LLMs offline on a ten-hour flight", [
+      { title: "Running local LLMs on an M5 ten-hour flight", url: "https://deploy.live/post" },
+      {
+        title: "Running Clubs Near Me | Find Local Group Runs",
+        snippet: "Find a local running group near you with weekly coaching and runs.",
+        url: "https://www.runninggroups.org/",
+      },
+    ])).toEqual([{ title: "Running local LLMs on an M5 ten-hour flight", url: "https://deploy.live/post" }]);
   });
   it("ranks stronger query evidence first and keeps equal-score order", () => {
     const weaker = { title: "M5 flight", url: "https://other.test" };

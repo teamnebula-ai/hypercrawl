@@ -7,10 +7,29 @@ const STOPWORDS = new Set([
   "when", "where", "which", "your", "about", "into", "than", "then", "them", "these", "some",
 ]);
 
+// Long natural-language queries contain broad words that are useful for
+// ranking but are weak evidence on their own. Keep them in the minimum-match
+// score, but require one non-generic query term before accepting a result.
+const GENERIC_RELEVANCE_TERMS = new Set([
+  "best", "find", "guide", "hour", "hours", "local", "model", "models", "near", "one",
+  "running", "search", "time", "times", "use", "used", "using", "way", "work", "working",
+]);
+
 function tokens(text: string): string[] {
   return text.normalize("NFKC").toLowerCase()
     .replace(/(?:^|\s)site:[^\s]+/g, " ")
     .match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+function matchedTerms(terms: readonly string[], words: ReadonlySet<string>): string[] {
+  return terms.filter(t => words.has(t) || words.has(`${t}s`) ||
+    (t.endsWith("s") && words.has(t.slice(0, -1))));
+}
+
+function hasAnchorEvidence(terms: readonly string[], matches: readonly string[]): boolean {
+  if (terms.length < 5) return true;
+  const anchors = terms.filter(t => /\d/.test(t) || !GENERIC_RELEVANCE_TERMS.has(t));
+  return anchors.length === 0 || matches.some(t => anchors.includes(t));
 }
 
 /** Keep useful individual rows and rank stronger query evidence first.
@@ -26,9 +45,8 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
   return results.map((result, index) => {
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${result.url}`));
-    const matches = terms.filter(t => words.has(t) || words.has(`${t}s`) ||
-      (t.endsWith("s") && words.has(t.slice(0, -1))));
-    const accepted = matches.length >= minimum && (identifiers.size < 2 ||
+    const matches = matchedTerms(terms, words);
+    const accepted = matches.length >= minimum && hasAnchorEvidence(terms, matches) && (identifiers.size < 2 ||
       (matches.some(t => identifiers.has(t) && words.has(t)) &&
        matches.some(t => !identifiers.has(t) && !qualifiers.has(t))));
     return { result, index, accepted, score: matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0) };
@@ -51,9 +69,8 @@ export function serpResultsOffTopic(query: string, results: readonly SerpResult[
   return !results.some(r => {
     const words = new Set(tokens(`${r.title} ${r.snippet ?? ""} ${r.url}`));
     // Keep singular/plural variations without matching unrelated substrings.
-    const matches = terms.filter(t => words.has(t) || words.has(`${t}s`) ||
-      (t.endsWith("s") && words.has(t.slice(0, -1))));
-    return matches.length >= minimum &&
+    const matches = matchedTerms(terms, words);
+    return matches.length >= minimum && hasAnchorEvidence(terms, matches) &&
       (identifiers.length < 2 || identifiers.some(t => words.has(t)));
   });
 }
