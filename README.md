@@ -258,13 +258,14 @@ must also appear in each accepted row. Broad overlap such as `running` and
 LLMs, while a row containing a specific anchor such as `LLMs`, `offline`, or a
 named device remains eligible.
 
-When every provider returns only partial evidence for an ambiguous query, the
-search ladder makes one contextual pass across those rows before failing. It
-uses title, snippet, and destination context to select the strongest candidate;
-an explicit competing model/device identifier is still rejected, and generic
-brand pages need more than a repeated name to qualify. This keeps searches such
-as `loveholidays M5 Max flight` useful when an engine places the model and the
-topic in different parts of its result, while preserving the normal result cap.
+Callers can pass a bounded `context` hint when a query is ambiguous. The search
+ladder appends that hint only to provider retrieval, then uses title, snippet,
+and destination context to select the strongest candidate. The original query
+still controls site scope and hard model/device identifiers; generic brand pages
+need more than a repeated name and a context match to qualify. This keeps
+searches such as `loveholidays M5 Max flight` useful when an engine places the
+model and topic in different parts of its result, while preserving the normal
+result cap. REST and MCP reject context hints longer than 2,000 characters.
 
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, enforceSiteOperator, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -567,11 +567,13 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "by exit IP: when a rotation pool is configured (HYPERCRAWL_PROXIES, or " +
         "HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) a blocked SERP is retried from the " +
         "next exit, up to maxAttempts (default 3, capped at the pool size). Returns " +
-        "{ results, count }, plus { blocked, attempts, error } when the engine served a challenge " +
+        "Pass a brief context hint when the query is ambiguous; it is bounded to 2000 characters and " +
+        "does not change a query's site scope. Return { results, count }, plus { blocked, attempts, error } when the engine served a challenge " +
         "instead of results — an empty `results` with no `blocked` flag means the query genuinely " +
         "had no hits.",
       inputSchema: {
         query: z.string().min(1),
+        context: z.string().max(2000).optional(),
         provider: z.enum(["duckduckgo", "bing", "brave", "searxng"]).optional(),
         searxngBaseUrl: z.string().url().optional(),
         maxResults: z.number().int().positive().optional(),
@@ -583,6 +585,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     },
     async (s: {
       query: string;
+      context?: string;
       provider?: "duckduckgo" | "bing" | "brave" | "searxng";
       searxngBaseUrl?: string;
       maxResults?: number;
@@ -592,6 +595,8 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       headless?: boolean;
     }) => {
       const provider = getSerpProvider(s.provider ?? "duckduckgo")!; // enum-constrained -> always defined
+      const contextHint = normalizeSerpContext(s.context);
+      const providerQuery = contextHint ? `${s.query} ${contextHint}` : s.query;
       const fetchOpts = {
         ...(s.backend ? { backend: s.backend } : {}),
         ...(s.headless !== undefined ? { headless: s.headless } : {}),
@@ -600,7 +605,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       try {
         // Shared resolver, so the REST facade and this MCP path read the
         // SearXNG base URL identically. An explicit per-call override still wins.
-        searchUrl = provider.searchUrl(s.query, {
+        searchUrl = provider.searchUrl(providerQuery, {
           ...serpOptsFromEnv(process.env),
           ...(s.searxngBaseUrl ? { searxngBaseUrl: s.searxngBaseUrl } : {}),
         });
@@ -649,7 +654,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         const scoped = enforceSiteOperator(s.query, parsed);
         const relevant = rankRelevantSerpResults(s.query, scoped.results);
         const contextual = relevant.length === 0 && !scoped.ignored
-          ? rankContextualSerpResults(s.query, scoped.results)
+          ? rankContextualSerpResults(s.query, scoped.results, contextHint)
           : [];
         hits = (relevant.length > 0 ? relevant : contextual).slice(0, s.maxResults ?? 10);
         const rejectedRelevance = scoped.ignored ||

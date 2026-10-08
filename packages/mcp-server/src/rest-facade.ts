@@ -24,6 +24,8 @@ import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-
 /** REST search returns a small, predictable page unless the caller opts in to more. */
 export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
 export const REST_SEARCH_MAX_RESULTS = 20;
+/** Caller-supplied task context is bounded and request-scoped. */
+export const REST_SEARCH_MAX_CONTEXT = 2_000;
 
 export interface RestFacadeDeps {
   /**
@@ -59,7 +61,7 @@ export interface RestFacadeDeps {
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
   search: (
     query: string,
-    opts: { provider?: string; maxResults?: number; signal?: AbortSignal },
+    opts: { provider?: string; maxResults?: number; context?: string; signal?: AbortSignal },
   ) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
   /**
@@ -319,13 +321,17 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   if (method === "POST" && path === "/v1/search") {
-    const body = (req.body ?? {}) as { query?: unknown; provider?: unknown; maxResults?: unknown };
+    const body = (req.body ?? {}) as { query?: unknown; provider?: unknown; maxResults?: unknown; context?: unknown };
     const query = body.query;
     if (typeof query !== "string" || query.trim().length === 0) {
       return fail(400, "body requires a non-empty 'query' string");
     }
     if (body.provider !== undefined && typeof body.provider !== "string") {
       return fail(400, "'provider' must be a string");
+    }
+    if (body.context !== undefined &&
+      (typeof body.context !== "string" || body.context.trim().length > REST_SEARCH_MAX_CONTEXT)) {
+      return fail(400, `'context' must be a string no longer than ${REST_SEARCH_MAX_CONTEXT} characters`);
     }
     const provider = body.provider as string | undefined;
     const maxResults = body.maxResults === undefined ? REST_SEARCH_DEFAULT_MAX_RESULTS : body.maxResults;
@@ -340,6 +346,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok(await run(() => deps.search(query, {
       ...(provider ? { provider } : {}),
       maxResults,
+      ...(typeof body.context === "string" && body.context.trim() ? { context: body.context.trim() } : {}),
       ...(signal ? { signal } : {}),
     })));
   }
