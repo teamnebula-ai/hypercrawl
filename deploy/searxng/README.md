@@ -1,10 +1,12 @@
 # Private SearXNG for HyperCrawl search
 
 HyperCrawl's `/v1/search` and the `hypercrawl_search` MCP tool escalate across
-public engines (DuckDuckGo, Bing, Brave). The private node uses SearXNG's Google
-CSE engine after Bing returned unrelated or first-word-only answers in live
-research. HyperCrawl tries this node first when `HYPERCRAWL_SEARXNG_URL` is set,
-or after a requested public provider fails. Upstream rate limits still apply.
+public engines (DuckDuckGo, Bing, Brave). The private node uses SearXNG's
+Google, Bing, and DuckDuckGo web engines. Multiple rungs keep Google CSE quota
+suspension from making the whole private path unavailable. HyperCrawl tries
+this node first when `HYPERCRAWL_SEARXNG_URL` is set, or after a requested
+public provider fails; its per-result relevance gate rejects off-topic fallback
+rows. Upstream rate limits still apply.
 
 ## Install
 

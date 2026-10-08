@@ -3,11 +3,15 @@ import os
 
 
 def configure(settings, env):
-    # Bing returned first-word-only and unrelated pages for real research queries.
-    # Google CSE is an existing SearXNG engine and preserves those queries.
-    settings['engines'] = [{
-        'name': 'google cse', 'engine': 'google_cse', 'shortcut': 'gcse', 'disabled': False,
-    }]
+    # Keep more than one public engine in the private node. Google CSE was the
+    # only configured rung, but its quota can suspend the whole node for minutes.
+    # HyperCrawl applies its deterministic per-row relevance gate after this
+    # ladder, so Bing and DuckDuckGo remain safe fallbacks for broad queries.
+    settings['engines'] = [
+        {'name': 'google', 'engine': 'google', 'shortcut': 'go', 'disabled': False},
+        {'name': 'bing', 'engine': 'bing', 'shortcut': 'bi', 'disabled': False},
+        {'name': 'duckduckgo', 'engine': 'duckduckgo_web', 'shortcut': 'ddg', 'disabled': False},
+    ]
     raw = (env.get('HYPERCRAWL_SEARXNG_PROXIES') or env.get('HYPERCRAWL_PROXIES')
            or env.get('HYPERCRAWL_RESIDENTIAL_PROXY') or '')
     proxies = [url.strip() for url in raw.split(',') if url.strip()]
