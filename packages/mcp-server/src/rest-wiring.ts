@@ -11,6 +11,7 @@ import {
   getSerpProvider,
   serpLooksBlocked,
   rankRelevantSerpResults,
+  serpResultsOffTopic,
   enforceSiteOperator,
   siteOperatorHost,
   serpOptsFromEnv,
@@ -29,6 +30,7 @@ import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore } from "@hypercrawl/registry";
 import { platformFetch } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
+import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
@@ -284,12 +286,17 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   query: { type: "string" },
                   provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
                 },
               },
             },
           },
         },
-        responses: { "200": { description: "organic results" }, "401": { description: "bad API key" } },
+        responses: {
+          "200": { description: "organic results, ranked and capped after relevance filtering" },
+          "400": { description: "malformed query, provider, or maxResults" },
+          "401": { description: "bad API key" },
+        },
       },
     },
   },
@@ -661,7 +668,7 @@ export function buildRestFacadeDeps(
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider }) => {
+    search: async (query, { provider, maxResults = REST_SEARCH_DEFAULT_MAX_RESULTS }) => {
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -780,20 +787,26 @@ export function buildRestFacadeDeps(
         // the caller ten off-target rows that will filter down to nothing and
         // read as "no matches".
         const scoped = enforceSiteOperator(query, parsed);
+        // Apply the same deterministic provider-row guard used by MCP before
+        // returning anything. Ranking also removes weaker/off-topic rows from
+        // mixed responses; the explicit aggregate check keeps a provider that
+        // returned only junk on the fallback ladder instead of treating junk as
+        // a successful answer.
+        const providerOffTopic = serpResultsOffTopic(query, scoped.results);
         const results = rankRelevantSerpResults(query, scoped.results);
         const ignored = scoped.ignored;
         if (ignored) {
           blocked.push(id);
           continue;
         }
-        if (scoped.results.length > 0 && results.length === 0) {
+        if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
           blocked.push(id);
           offTopic.push(id);
           continue;
         }
         if (results.length > 0) {
           recordDataPathResult("search", true);
-          return { query, provider: p.id, results };
+          return { query, provider: p.id, results: results.slice(0, maxResults) };
         }
         // Zero results, engine not blocked. This USED to return [] immediately,
         // which was wrong: one engine finding nothing is a much weaker claim

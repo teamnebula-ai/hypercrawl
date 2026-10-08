@@ -61,6 +61,20 @@ describe("buildRestFacadeDeps", () => {
     expect(out.results[0]!.url).toContain("ex.com");
   });
 
+  it("filters single-identifier junk and caps after relevance ranking", async () => {
+    const generic = `<div class="result"><a class="result__a" href="https://loveholidays.com/">loveholidays holidays</a></div>`;
+    const topical = Array.from({ length: 3 }, (_, i) =>
+      `<div class="result"><a class="result__a" href="https://deploy.live/article-${i}">M5 Max flight ${i}</a>` +
+      `<a class="result__snippet">A loveholidays engineer ran a local model offline</a></div>`,
+    ).join("");
+    const rest = buildRestFacadeDeps(fakeDeps(generic + topical), {});
+    const out = await rest.search("loveholidays M5 Max flight", { provider: "duckduckgo", maxResults: 2 }) as {
+      results: Array<{ url: string }>;
+    };
+    expect(out.results).toHaveLength(2);
+    expect(out.results.every((row) => row.url.startsWith("https://deploy.live/"))).toBe(true);
+  });
+
   it("exposes the OpenAPI spec as the façade's openApiSpec", () => {
     const rest = buildRestFacadeDeps(fakeDeps(""), {});
     expect(rest.openApiSpec).toBe(REST_OPENAPI_SPEC);

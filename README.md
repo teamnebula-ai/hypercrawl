@@ -243,12 +243,15 @@ to report as "no matches", each of which it used to:
 
 REST and MCP search filter each result before returning it. One relevant row
 does not admit unrelated rows from the same response. Results with more query
-evidence rank first; ties keep the provider's order. Queries naming several
-models or devices require an exact identifier and a topic match, so an "M5 Max"
-deal or recipe cannot satisfy a flight query on hardware words alone. Short
-queries keep their provider order, and Unicode normalization preserves non-English
-evidence. MCP applies `maxResults` after filtering and ranking. When a provider
-returns only mismatched rows, search keeps its existing blocked/fallback behavior.
+evidence rank first; ties keep the provider's order. Queries naming one or more
+models or devices require an exact identifier and a topic match when topic terms
+are present, so an "M5 Max" deal or recipe cannot satisfy a flight query on
+hardware words alone. Identifier-only comparisons such as "M5 Pro vs M4 Pro"
+remain valid. Short queries keep their provider order, and Unicode normalization
+preserves non-English evidence. MCP applies its requested `maxResults` after
+filtering and ranking; REST defaults to five results and accepts positive integer
+`maxResults` values up to twenty. When a provider returns only mismatched rows,
+search keeps its existing blocked/fallback behavior.
 For queries with five or more useful words, at least one non-generic query term
 must also appear in each accepted row. Broad overlap such as `running` and
 `local` therefore cannot make an unrelated directory answer a query about local

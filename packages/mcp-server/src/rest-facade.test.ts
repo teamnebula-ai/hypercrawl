@@ -185,6 +185,40 @@ describe("handleRest", () => {
     expect(search.status).toBe(200);
   });
 
+  it("validates and forwards the bounded REST search result count", async () => {
+    let seen: { provider?: string; maxResults?: number } | undefined;
+    const search: RestFacadeDeps["search"] = async (_query, opts) => {
+      seen = opts;
+      return { results: [] };
+    };
+    const scoped = deps({ search });
+    const explicit = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", provider: "bing", maxResults: 3 } },
+      scoped,
+    );
+    expect(explicit.status).toBe(200);
+    expect(seen).toMatchObject({ provider: "bing", maxResults: 3 });
+
+    const defaulted = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee" } },
+      scoped,
+    );
+    expect(defaulted.status).toBe(200);
+    expect(seen?.maxResults).toBe(5);
+
+    for (const maxResults of [0, -1, 1.5, 21, "5", null]) {
+      const bad = await handleRest(
+        { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", maxResults } },
+        scoped,
+      );
+      expect(bad.status, `maxResults=${String(maxResults)}`).toBe(400);
+    }
+    expect((await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "   " } },
+      scoped,
+    )).status).toBe(400);
+  });
+
   it("does not resolve a tenant for the unauth routes", async () => {
     let called = false;
     const d = deps({ resolveTenant: async () => { called = true; return null; } });
