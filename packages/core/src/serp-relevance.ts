@@ -51,6 +51,88 @@ function hasIdentifierTopicEvidence(
   return identifierMatch && topicMatch;
 }
 
+function fieldMatches(terms: readonly string[], text: string | undefined): string[] {
+  if (!text) return [];
+  return matchedTerms(terms, new Set(tokens(text)));
+}
+
+function identifierFamily(identifier: string): string {
+  return identifier.replace(/\d+/g, "#").replace(/[^a-z#]/g, "");
+}
+
+/**
+ * Contextual fallback for an otherwise ambiguous SERP response.
+ *
+ * The strict ranker above is deliberately conservative: a result must carry a
+ * model/device identifier and a topic term in the same row. That prevents a
+ * generic brand page from answering a hardware question, but it can also drop
+ * the best article when the search engine splits the evidence between its
+ * title, snippet, and URL. This ranker keeps that guard as the first choice
+ * and only admits a row when its evidence is distributed across the result's
+ * context. Rows with an explicit competing identifier are never admitted.
+ */
+export function rankContextualSerpResults<T extends SerpResult>(query: string, results: readonly T[]): T[] {
+  const terms = [...new Set(tokens(query).filter(t =>
+    (t.length >= 3 || /^[a-z]\d$/i.test(t)) && !STOPWORDS.has(t),
+  ))];
+  if (terms.length < 3 || results.length === 0) return [];
+
+  const identifiers = terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t));
+  const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
+  const topicTerms = terms.filter(t => !identifiers.includes(t) && !qualifiers.has(t));
+
+  return results
+    .map((result, index) => {
+      const title = fieldMatches(terms, result.title);
+      const snippet = fieldMatches(terms, result.snippet);
+      const url = fieldMatches(terms, result.url);
+      const allMatches = [...new Set([...title, ...snippet, ...url])];
+      const resultIdentifiers = [...new Set([
+        ...tokens(result.title),
+        ...tokens(result.snippet ?? ""),
+        ...tokens(result.url),
+      ])].filter(t => /[a-z]/i.test(t) && /\d/.test(t));
+      const exactIdentifier = resultIdentifiers.some(t => identifiers.includes(t));
+      const competingIdentifier = identifiers.some(queryIdentifier => {
+        const family = identifierFamily(queryIdentifier);
+        return resultIdentifiers.some(match =>
+          identifierFamily(match) === family && match !== queryIdentifier,
+        );
+      });
+      if (competingIdentifier && !exactIdentifier) {
+        return { result, index, score: -1, accepted: false };
+      }
+
+      const topicMatches = allMatches.filter(t => topicTerms.includes(t));
+      const fieldCount = [title, snippet, url].filter(matches => matches.length > 0).length;
+      const titleScore = title.length * 4;
+      const snippetScore = snippet.length * 2;
+      const urlScore = url.length;
+      const identifierScore = resultIdentifiers.length * 6;
+      const topicScore = topicMatches.length * 2;
+      const phraseBonus = topicTerms.length > 1 &&
+        topicTerms.every(t => allMatches.includes(t)) ? 3 : 0;
+      const score = titleScore + snippetScore + urlScore + identifierScore + topicScore + phraseBonus;
+
+      // If the exact identifier is present, one contextual topic match is
+      // enough. Without it, require topic evidence in both human-readable
+      // fields; a title or URL that merely repeats a brand name must not win
+      // the fallback.
+      const accepted = topicTerms.length === 0
+        ? exactIdentifier && fieldCount >= 2
+        : exactIdentifier
+          ? topicMatches.length > 0 && fieldCount >= 2
+          // Without the named identifier, require the topic to be present in
+          // both human-readable fields. A brand repeated in a title and URL
+          // is not enough context to answer an ambiguous query.
+          : topicMatches.length >= 2 && title.length > 0 && snippet.length > 0;
+      return { result, index, score, accepted };
+    })
+    .filter(row => row.accepted)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(row => row.result);
+}
+
 /** Keep useful individual rows and rank stronger query evidence first.
  * Short queries remain unfiltered because lexical evidence cannot reject
  * synonyms safely. Model/device identifiers paired with topic terms require

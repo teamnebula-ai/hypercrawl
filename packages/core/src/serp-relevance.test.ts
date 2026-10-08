@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { serpResultsOffTopic, rankRelevantSerpResults } from "./serp-relevance.js";
+import { serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
 
 const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
 describe("SERP topic validation", () => {
@@ -131,5 +131,42 @@ describe("individual result relevance", () => {
     const rows = Object.freeze([Object.freeze({ title: "M5 Max deal", url: "https://shop.test" })]);
     expect(rankRelevantSerpResults(query, rows)).toEqual([]);
     expect(rankRelevantSerpResults(query, [])).toEqual([]);
+  });
+});
+
+describe("contextual relevance fallback", () => {
+  const query = "loveholidays M5 Max flight";
+  const generic = [
+    { title: "loveholidays", url: "https://loveholidays.com/holidays" },
+    { title: "Holidays", snippet: "Easy flight and hotel packages", url: "https://loveholidays.ie/" },
+  ];
+
+  it("ranks a result whose topic context spans title and snippet", () => {
+    const contextual = {
+      title: "Running local models on a flight",
+      snippet: "A loveholidays engineer used a laptop for the trip",
+      url: "https://deploy.live/article",
+    };
+    expect(rankContextualSerpResults(query, [...generic, contextual])).toEqual([contextual]);
+  });
+
+  it("does not relax an explicit model mismatch", () => {
+    expect(rankContextualSerpResults(query, [
+      {
+        title: "M4 Max flight report",
+        snippet: "A loveholidays engineer used the laptop on a flight",
+        url: "https://example.org/report",
+      },
+    ])).toEqual([]);
+  });
+
+  it("keeps provider order for equal contextual evidence", () => {
+    const first = {
+      title: "M5 Max flight report",
+      snippet: "A loveholidays engineer wrote about the trip",
+      url: "https://one.example/report",
+    };
+    const second = { ...first, url: "https://two.example/report" };
+    expect(rankContextualSerpResults(query, [first, second])).toEqual([first, second]);
   });
 });
