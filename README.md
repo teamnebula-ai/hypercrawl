@@ -4,6 +4,11 @@ Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools.
 
 The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn specialist and native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
 
+The service-role database client detects Neon pooler URLs and uses the matching
+direct endpoint because Neon rejects startup `options` on pooled connections.
+The app client remains pooled and applies its tenant role inside each request
+transaction.
+
 The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3ab3d9c627de13a78398e821445493ca401356`, covering setup, package boundaries, acquisition, APIs, persistence and operations. Maintainers should refresh the relevant pages and snapshot SHA when those contracts change. The guide records source behavior; verify the running revision and requested data path before claiming deployment or delivery success.
 
 The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
