@@ -2450,6 +2450,10 @@ The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_W
 
 REST and MCP searches reject a result set when a query has at least three
 useful words and none appears in any title, snippet, or destination URL.
+Queries that include a model or device identifier also require that identifier
+and a non-qualifier topic word in the same result, even when the query names
+only one identifier. This keeps brand-only pages out of topical searches such
+as `loveholidays M5 Max flight` while preserving short identifier-only queries.
 Queries with five useful words require two matches in at least one result, so
 a booking page matching only “loveholidays” cannot satisfy a longer query.
 Queries naming several device or model identifiers, such as M5 and 35B, also

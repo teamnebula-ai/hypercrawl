@@ -31,6 +31,14 @@ describe("SERP topic validation", () => {
       { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
     ])).toBe(false);
   });
+  it("requires a named device or model when the query names one", () => {
+    expect(serpResultsOffTopic("loveholidays M5 Max flight", [
+      { title: "loveholidays flight and hotel packages", url: "https://loveholidays.ie" },
+    ])).toBe(true);
+    expect(serpResultsOffTopic("loveholidays M5 Max flight", [
+      { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
+    ])).toBe(false);
+  });
   it("does not combine one-word matches from unrelated rows", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
       { title: "Holiday booking", url: "https://loveholidays.com/" },
@@ -89,6 +97,12 @@ describe("individual result relevance", () => {
     const rows = Object.freeze([Object.freeze({ title: "M5 Max deal", url: "https://shop.test" })]);
     expect(rankRelevantSerpResults(query, rows)).toEqual([]);
     expect(rankRelevantSerpResults(query, [])).toEqual([]);
+  });
+  it("filters generic brand pages when a query has one model identifier", () => {
+    const query = "loveholidays M5 Max flight";
+    const booking = { title: "loveholidays flight and hotel packages", url: "https://loveholidays.ie" };
+    const article = { title: "Local models on an M5 flight", url: "https://deploy.live/article" };
+    expect(rankRelevantSerpResults(query, [booking, article])).toEqual([article]);
   });
 });
 
