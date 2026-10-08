@@ -6,11 +6,11 @@ configure = runpy.run_path(str(pathlib.Path(__file__).with_name('hypercrawl_sear
 
 
 class RuntimeConfigTests(unittest.TestCase):
-    def test_replaces_bing_only_with_existing_cse_engine(self):
+    def test_configures_public_fallback_engines(self):
         settings = {'engines': [{'name': 'bing'}], 'server': {'secret_key': 'fixture'}}
         configure(settings, {})
-        self.assertEqual(settings['engines'][0]['engine'], 'google_cse')
-        self.assertFalse(settings['engines'][0]['disabled'])
+        self.assertEqual([engine['engine'] for engine in settings['engines']], ['google', 'bing', 'duckduckgo_web'])
+        self.assertTrue(all(not engine['disabled'] for engine in settings['engines']))
         self.assertEqual(settings['server']['secret_key'], 'fixture')
 
     def test_proxy_precedence_and_rotation(self):
