@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { serpResultsOffTopic } from "./serp-relevance.js";
+import { serpResultsOffTopic, rankRelevantSerpResults } from "./serp-relevance.js";
 
 const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
 describe("SERP topic validation", () => {
@@ -23,12 +23,26 @@ describe("SERP topic validation", () => {
       { title: "Founders Federal Credit Union", url: "https://credit.test/" },
     ])).toBe(true);
   });
+  it("rejects generic overlap from an unrelated topical page", () => {
+    expect(serpResultsOffTopic("Running local LLMs offline on a ten-hour flight", [
+      {
+        title: "Running Clubs Near Me | Find Local Group Runs",
+        snippet: "Find a local running group near you with weekly coaching and runs.",
+        url: "https://www.runninggroups.org/",
+      },
+    ])).toBe(true);
+  });
   it("requires a named device or model when the query names several", () => {
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
       { title: "loveholidays flight and hotel packages", url: "https://loveholidays.ie" },
     ])).toBe(true);
     expect(serpResultsOffTopic("loveholidays 35B M5 Max flight", [
       { title: "Ten-hour flight", snippet: "I used an M5 Max laptop", url: "https://deploy.live/post" },
+    ])).toBe(false);
+  });
+  it("accepts identifier-only comparisons without inventing a topic term", () => {
+    expect(serpResultsOffTopic("M5 Pro vs M4 Pro", [
+      { title: "M5 Pro vs M4 Pro benchmark", url: "https://example.org/compare" },
     ])).toBe(false);
   });
   it("does not combine one-word matches from unrelated rows", () => {
@@ -56,5 +70,52 @@ describe("SERP topic validation", () => {
   it("keeps non-English vocabulary and fullwidth normalization", () => {
     expect(serpResultsOffTopic("avion modèle voyage", [{ title: "Un modèle", url: "https://ex.org" }])).toBe(false);
     expect(serpResultsOffTopic("ＦＬＩＧＨＴ local models", [{ title: "flight", url: "https://ex.org" }])).toBe(false);
+  });
+});
+
+describe("individual result relevance", () => {
+  const query = "loveholidays 35B M5 Max flight";
+  const article = { title: "Local models on an M5 flight", snippet: "A loveholidays engineer used a 35B model", url: "https://deploy.live/article" };
+  it("removes company profiles and coincidental model matches from a mixed set", () => {
+    expect(rankRelevantSerpResults(query, [
+      { title: "loveholidays VP", url: "https://linkedin.com/profile" },
+      { title: "Coffee shop salad", snippet: "M5 Max LED bulbs", url: "https://recipes.test" },
+      article,
+      { title: "Yearbook", snippet: "M5 in Max Arnold", url: "https://yearbooks.test" },
+    ])).toEqual([article]);
+  });
+  it("keeps a topical flight result when it includes a specific anchor", () => {
+    expect(rankRelevantSerpResults("Running local LLMs offline on a ten-hour flight", [
+      { title: "Running local LLMs on an M5 ten-hour flight", url: "https://deploy.live/post" },
+      {
+        title: "Running Clubs Near Me | Find Local Group Runs",
+        snippet: "Find a local running group near you with weekly coaching and runs.",
+        url: "https://www.runninggroups.org/",
+      },
+    ])).toEqual([{ title: "Running local LLMs on an M5 ten-hour flight", url: "https://deploy.live/post" }]);
+  });
+  it("ranks stronger query evidence first and keeps equal-score order", () => {
+    const weaker = { title: "M5 flight", url: "https://other.test" };
+    expect(rankRelevantSerpResults(query, [weaker, article, { ...article, url: "https://copy.test" }]))
+      .toEqual([article, { ...article, url: "https://copy.test" }, weaker]);
+  });
+  it("keeps short and multilingual evidence without substring matches", () => {
+    expect(rankRelevantSerpResults("foo bar", junk)).toEqual(junk);
+    expect(rankRelevantSerpResults("avion modèle voyage", [{ title: "Un modèle", url: "https://ex.org" }])).toHaveLength(1);
+    expect(rankRelevantSerpResults("local models max", [{ title: "Maxwell", url: "https://ex.org" }])).toEqual([]);
+  });
+  it("keeps identifier-only comparison rows", () => {
+    const row = { title: "M5 Pro vs M4 Pro benchmark", url: "https://example.org/compare" };
+    expect(rankRelevantSerpResults("M5 Pro vs M4 Pro", [row])).toEqual([row]);
+  });
+  it("preserves multilingual hardware evidence and normalizes fullwidth tokens", () => {
+    const translated = { title: "와이파이 없는 10시간", snippet: "M5 Max loveholidays", url: "https://ai.test" };
+    expect(rankRelevantSerpResults(query, [translated])).toEqual([translated]);
+    expect(rankRelevantSerpResults("ＦＬＩＧＨＴ local models", [{ title: "flight", url: "https://ex.org" }])).toHaveLength(1);
+  });
+  it("returns no relevant rows for a mismatched set without mutating the input", () => {
+    const rows = Object.freeze([Object.freeze({ title: "M5 Max deal", url: "https://shop.test" })]);
+    expect(rankRelevantSerpResults(query, rows)).toEqual([]);
+    expect(rankRelevantSerpResults(query, [])).toEqual([]);
   });
 });
