@@ -8,6 +8,9 @@ this node first when `HYPERCRAWL_SEARXNG_URL` is set, or after a requested
 public provider fails; its per-result relevance gate rejects off-topic fallback
 rows. Upstream rate limits still apply.
 
+Each configured web engine explicitly enables `language_support`, which the
+installed SearXNG engine registry requires when loading its language traits.
+
 ## Install
 
 Run on the HyperCrawl host (idempotent):

@@ -11,6 +11,7 @@ class RuntimeConfigTests(unittest.TestCase):
         configure(settings, {})
         self.assertEqual([engine['engine'] for engine in settings['engines']], ['google', 'bing', 'duckduckgo_web'])
         self.assertTrue(all(not engine['disabled'] for engine in settings['engines']))
+        self.assertTrue(all(engine['language_support'] for engine in settings['engines']))
         self.assertEqual(settings['server']['secret_key'], 'fixture')
 
     def test_proxy_precedence_and_rotation(self):
