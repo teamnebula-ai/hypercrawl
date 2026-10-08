@@ -418,6 +418,21 @@ describe("site tools", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect(all.results.map((r: any) => r.url)).toEqual(["https://hit.test/1", "https://hit.test/2", "https://hit.test/3"]);
     expect(all.count).toBe(3);
+    expect(all.timings).toEqual(expect.objectContaining({
+      totalMs: expect.any(Number),
+      providerMs: expect.any(Number),
+      filterMs: expect.any(Number),
+      captureMs: 0,
+      recordMs: expect.any(Number),
+    }));
+    expect(all.providerAttempts).toEqual([
+      expect.objectContaining({
+        provider: "duckduckgo",
+        outcome: "results",
+        rawCount: 3,
+        acceptedCount: 3,
+      }),
+    ]);
     const capped = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar", maxResults: 1 } }));
     expect(capped.count).toBe(1);
   });
@@ -436,6 +451,8 @@ describe("site tools", () => {
     await Promise.all([server.connect(a), c.connect(b)]);
     const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo", scrape: true } }));
     expect(out.results[0].markdown).toContain("Page One Body");
+    expect(out.timings.captureMs).toEqual(expect.any(Number));
+    expect(out.timings.recordMs).toEqual(expect.any(Number));
   });
 
   it("hypercrawl_search provider=bing hits the bing endpoint and parses b_algo results", async () => {
@@ -475,6 +492,44 @@ describe("site tools", () => {
     const err = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "x", provider: "searxng" } }));
     expect(err.error).toMatch(/base URL/i);
     expect(err.count).toBe(0);
+    expect(err.providerAttempts).toEqual([
+      expect.objectContaining({ provider: "searxng", outcome: "unconfigured", durationMs: 0 }),
+    ]);
+  });
+
+  it("hypercrawl_search preserves contextual fallback while recording provider diagnostics", async () => {
+    let searchUrl = "";
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async () => "",
+      httpFetch: async (url) => {
+        searchUrl = url;
+        return JSON.stringify({ results: [
+          { title: "loveholidays", url: "https://loveholidays.com/holidays" },
+          {
+            title: "Running local models on a flight",
+            content: "A loveholidays engineer used a laptop for the trip",
+            url: "https://deploy.live/article",
+          },
+        ] });
+      },
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+      query: "loveholidays M5 Max flight",
+      context: "local models offline loveholidays engineer laptop",
+      provider: "searxng",
+      searxngBaseUrl: "https://sx.test",
+    } }));
+    expect(out.results).toEqual([{ title: "Running local models on a flight", snippet: "A loveholidays engineer used a laptop for the trip", url: "https://deploy.live/article" }]);
+    expect(new URL(searchUrl).searchParams.get("q")).toContain("local models offline");
+    expect(out.providerAttempts).toEqual([
+      expect.objectContaining({ provider: "searxng", outcome: "results", rawCount: 2, acceptedCount: 1 }),
+    ]);
   });
 
   it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
@@ -849,6 +904,16 @@ describe("hypercrawl_search block handling", () => {
     expect(out.count).toBe(0);
     expect(out.blocked).toBe(true);
     expect(out.error).toContain("challenge");
+    expect(out.timings).toEqual(expect.objectContaining({
+      totalMs: expect.any(Number),
+      providerMs: expect.any(Number),
+      filterMs: expect.any(Number),
+      captureMs: 0,
+      recordMs: expect.any(Number),
+    }));
+    expect(out.providerAttempts).toEqual([
+      expect.objectContaining({ provider: "duckduckgo", outcome: "blocked", rawCount: 0, acceptedCount: 0 }),
+    ]);
   });
 
   it("rejects junk JSON and records the failed search", async () => {

@@ -285,6 +285,13 @@ When the provider ladder cannot answer, the HTTP 500 response keeps the generic
 `error` message and includes the same safe diagnostics. Query, tenant, URL,
 credential, and provider-configuration values never enter this receipt.
 
+The native `hypercrawl_search` MCP tool now returns the same safe receipt on
+successful, blocked, empty, and configuration-error responses. Its timings also
+cover optional result capture and request recording, so a slow scrape is
+distinguishable from a slow provider. Provider attempts identify retries and
+off-topic or cooldown outcomes without including the query, tenant, URLs,
+credentials, or provider configuration.
+
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
 single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned
