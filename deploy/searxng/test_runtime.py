@@ -9,7 +9,8 @@ class RuntimeConfigTests(unittest.TestCase):
     def test_configures_public_fallback_engines(self):
         settings = {'engines': [{'name': 'bing'}], 'server': {'secret_key': 'fixture'}}
         configure(settings, {})
-        self.assertEqual([engine['engine'] for engine in settings['engines']], ['google', 'bing', 'duckduckgo_web'])
+        self.assertEqual([engine['engine'] for engine in settings['engines']], ['bing', 'duckduckgo_web'])
+        self.assertNotIn('google', [engine['engine'] for engine in settings['engines']])
         self.assertTrue(all(not engine['disabled'] for engine in settings['engines']))
         self.assertTrue(all(engine['language_support'] for engine in settings['engines']))
         self.assertEqual(settings['server']['secret_key'], 'fixture')

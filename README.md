@@ -2490,10 +2490,12 @@ establish their relevance.
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
 
-The private SearXNG installer uses its Google CSE engine, which returned the
-requested flight article in VM probes where Bing returned unrelated pages.
-Its WSGI entrypoint reads the existing HyperCrawl env files and applies the proxy
-pool in memory. It does not copy proxy credentials into SearXNG's settings file.
+The private SearXNG installer uses Bing and DuckDuckGo as its independent
+fallback engines. The generic Google engine is excluded because the production
+egress is denied upstream; leaving it enabled only adds a suspended-engine
+warning without improving results. Its WSGI entrypoint reads the existing
+HyperCrawl env files and applies the proxy pool in memory. It does not copy
+proxy credentials into SearXNG's settings file.
 An explicitly requested provider runs first; on failure, a configured private
 SearXNG node runs next, before the remaining public browser engines.
 
