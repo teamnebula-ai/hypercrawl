@@ -69,8 +69,11 @@ import {
   type AgentResult,
   type CreatorProfile,
   type ExecuteApplicationConfig,
+  type DryRunOutcome,
   type ExecuteApplicationResult,
   type ExecuteApplicationRuntime,
+  type SubmissionPlan,
+  type SubmittedOutcome,
   type PageDriver,
   type ToolType,
   type VisionLoopConfig,
@@ -429,6 +432,22 @@ async function defaultRunAgent(
   } finally {
     await drivable.close();
   }
+}
+
+/**
+ * The apply result as returned to callers. A dry-run preview carried the same base64
+ * PNG twice (top-level `screenshot` and `plan.screenshot`), doubling a payload that is
+ * mostly image. The dry-run keeps the advertised top-level copy and drops the plan's;
+ * a submitted result is untouched because its plan copy is the only filled-form image.
+ */
+export type ApplyResultPayload =
+  | (Omit<DryRunOutcome, "plan"> & { plan: Omit<SubmissionPlan, "screenshot"> })
+  | SubmittedOutcome;
+
+export function compactApplyResult(result: ExecuteApplicationResult): ApplyResultPayload {
+  if (result.mode !== "dry-run") return result;
+  const { screenshot: _duplicate, ...plan } = result.plan;
+  return { ...result, plan };
 }
 
 /**
@@ -1600,7 +1619,9 @@ export function createServer(deps: ServerDeps): McpServer {
       const result = deps.executeApplication
         ? await deps.executeApplication(applyConfig)
         : await defaultExecuteApplication(applyConfig);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(compactApplyResult(result), null, 2) }],
+      };
     },
   );
 

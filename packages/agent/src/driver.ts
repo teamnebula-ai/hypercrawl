@@ -431,7 +431,9 @@ export function createDriver(initialPage: DriverPage): PageDriver {
         el.dispatchEvent(new Event('change', { bubbles: true }));
         return true;
       }`;
-      const ok = await page.evaluate<boolean>(SET_SELECT, { selector, value });
+      // asExpression, not (string, arg): a string is evaluated as an expression and
+      // the arg is dropped, so the bare function never ran and every select failed.
+      const ok = await page.evaluate<boolean>(asExpression(SET_SELECT, { selector, value }));
       return ok
         ? { ok: true, detail: `selected ${value} in ${selector}` }
         : { ok: false, error: `select: no element matched ${selector}` };
@@ -489,9 +491,12 @@ export function createDriver(initialPage: DriverPage): PageDriver {
         const buf = await res.arrayBuffer();
         return { ok: true, bytes: buf.byteLength };
       }`;
+      // Same trap as select: passing (string, arg) returned the function itself,
+      // which serialises to undefined, and `out.ok` threw a TypeError.
       const out = await page.evaluate<
-        { ok: true; bytes: number } | { ok: false; status: number }
-      >(FETCH_BYTES, { url });
+        { ok: true; bytes: number } | { ok: false; status: number } | undefined
+      >(asExpression(FETCH_BYTES, { url }));
+      if (!out) return { ok: false, error: "download failed: the page returned no result" };
       if (!out.ok) return { ok: false, error: `download failed: HTTP ${out.status}` };
       const name = filename ?? url.split("/").pop() ?? "download";
       return { ok: true, detail: `downloaded ${name} (${out.bytes} bytes)` };

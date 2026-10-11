@@ -911,6 +911,23 @@ verification steps.
 The capability itself is not new. `select` and `download` are both built on
 `page.evaluate`; what was missing was a way for a caller to reach it.
 
+`select` and `download` fell into the expression trap described below. Each passed a
+function-shaped string plus a separate argument, so the page returned the function
+itself and dropped the argument. `hypercrawl_browser_download` then failed with
+`Cannot read properties of undefined (reading 'ok')`, and every `browser_select`
+reported a missing element. Both now wrap their script the same way `evaluate` does.
+A download returns `{ok: true, detail: "downloaded <name> (<n> bytes)"}` on success,
+`download failed: HTTP <status>` when the fetch fails, and `download failed: the page
+returned no result` when the page returns nothing.
+
+**`hypercrawl_apply` returns its dry-run screenshot once.** The preview used to carry
+the same base64 PNG at the top level and again in `plan.screenshot`, which made a
+typical dry-run about 76 KB. The dry-run response now keeps the documented top-level
+`screenshot` and omits `plan.screenshot`. A submitted result is unchanged: its
+`plan.screenshot` is the only image of the filled form. The REST `POST /apply` route
+uses the same compact shape. Verify with
+`npm test -- packages/mcp-server/src/apply-result.test.ts packages/agent/src/driver-new-methods.test.ts`.
+
 A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
 `(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
 function is not serialisable, so the caller used to get `{ok: true}` carrying nothing. A
