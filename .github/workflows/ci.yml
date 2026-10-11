@@ -41,7 +41,9 @@ jobs:
         run: npx tsc -p tsconfig.json
 
       - name: Python operator checks
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
 
       # Chromium cannot use its sandbox on a GitHub runner and dies with
       # signal 6 without this. backend/puppeteer.ts feeds process.env through
