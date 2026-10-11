@@ -113,6 +113,23 @@ export function redditUser(url: string | undefined): string | null {
   }
 }
 
+/**
+ * Why Reddit refused a request, for ctx.onUnavailable. Names the path only, not
+ * the query string. A 403 is Reddit blocking unauthenticated `.json` from the
+ * calling IP (measured 2026-10-10 from hypercrawl-vm on both search.json and a
+ * subreddit listing); this provider has no OAuth credential to send instead.
+ */
+export function redditRefusal(status: number, endpoint: string): string {
+  const path = new URL(endpoint).pathname;
+  const why =
+    status === 403
+      ? "Reddit blocks unauthenticated .json requests from this server's IP, and the reddit provider has no Reddit credential (OAuth app) or proxy route to use instead"
+      : status === 429
+        ? "Reddit rate-limited this server's IP"
+        : "Reddit did not return a listing";
+  return `reddit answered HTTP ${status} for ${path}: ${why}`;
+}
+
 function hostOf(url: string): string | null {
   try {
     return new URL(url).hostname.toLowerCase();
@@ -143,10 +160,14 @@ export const redditProvider: PlatformProvider = {
       const username =
         redditUser(req.url) ?? (typeof req.input?.username === "string" ? req.input.username : undefined);
       if (!username) return null;
-      const res = await f(`https://www.reddit.com/user/${encodeURIComponent(username)}/about.json`, {
+      const about = `https://www.reddit.com/user/${encodeURIComponent(username)}/about.json`;
+      const res = await f(about, {
         headers: { "user-agent": UA, accept: "application/json" },
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        ctx.onUnavailable?.(redditRefusal(res.status, about));
+        return null;
+      }
       const records = mapUserAbout(await res.json());
       if (records.length === 0) return null;
       return { kind: "profile", records, costUsd: 0, engine: "native" };
@@ -176,7 +197,10 @@ export const redditProvider: PlatformProvider = {
     const res = await f(endpoint, {
       headers: { "user-agent": UA, accept: "application/json" },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      ctx.onUnavailable?.(redditRefusal(res.status, endpoint));
+      return null;
+    }
 
     const records = mapListing(await res.json(), req.capability);
     return { kind: req.capability, records, costUsd: 0, engine: "native" };

@@ -213,6 +213,25 @@ private path the LLM shim on `:8646` uses — and closed to the internet. Its
 which is bot protection meant for a public instance and would otherwise
 throttle our own caller for looking like automation.
 
+## Site mapping: path scope and the page cap
+
+`hypercrawl_map` and `hypercrawl_crawl_site` share one discovery step. Two rules
+govern what it returns:
+
+- **`includePaths` / `excludePaths` match the URL pathname.** A pattern without `*`
+  matches that path and everything beneath it: `"/3/tutorial/"` keeps
+  `/3/tutorial/appetite.html`, and `"/blog/2"` drops `/blog/2/c` but keeps
+  `/blog/20`. A pattern with `*` is a glob anchored to the whole pathname
+  (`"/blog/*.html"`). Exclude wins over include. Until this fix a pattern without
+  `*` had to match the pathname exactly, so `"/3/tutorial/"` returned only the seed.
+- **`maxPages` caps the returned `urls` as well as the pages fetched.** Discovery
+  admits every in-scope link and sitemap entry it sees, which can be far more than
+  it fetches. The map keeps the first `maxPages` URLs in breadth-first order, so
+  `count` never exceeds `maxPages`, and `stoppedReason` is `max_pages` whenever
+  anything was cut (or `time` if the clock ran out first).
+
+Tests: `npx vitest run packages/core/src/links.test.ts packages/core/src/traverse.test.ts packages/mcp-server/src/site-tools.test.ts`.
+
 ## Search escalates, and will not pass off a non-answer as an empty result
 
 `/v1/search` walks the engines rather than trusting one. Three things it refuses
@@ -409,6 +428,16 @@ different from scraping private member lists — it's for consented/public-facin
 
 Two entry points: URL-addressed through the `acquire()` ladder, and directly-addressed through the
 `hypercrawl_platform` MCP tool — needed because "search Reddit for X" has no URL to match on.
+
+**Reddit refuses the server's IP.** On 2026-10-10, `search.json` and `/r/<sub>.json` both
+answered HTTP 403 from hypercrawl-vm. Reddit blocks unauthenticated `.json` from datacenter IPs,
+and the reddit provider has no OAuth credential or proxy route to use instead. The provider used
+to turn that 403 into a bare `null`, which `hypercrawl_platform` reported as "inapplicable input
+or unavailable credential". A provider can now explain a `null` through `ctx.onUnavailable`, and
+the tool reports the status and path, for example `reddit answered HTTP 403 for
+/r/webscraping.json`. The acquire ladder still treats the `null` as "try the next rung". Making
+Reddit work from the server needs a Reddit OAuth app credential or a residential route for
+these requests. Neither exists yet.
 
 `shortCircuits` is load-bearing. It marks a domain that WALLS normal crawling, which cold-starts the
 ladder at rung 6. Setting it on a publicly-fetchable provider makes a single provider miss a hard
@@ -669,6 +698,17 @@ challenge marker appears **and** nothing parsed (a results page may legitimately
 the next exit in the rotation pool, and a run that stays blocked returns
 `{blocked: true, attempts, error}` instead of a bare empty list.
 
+The MCP `hypercrawl_search` tool now walks the same engine ladder as REST search
+(`serpProviderOrder` in `packages/core/src/serp.ts`). With `HYPERCRAWL_SEARXNG_URL` set its
+default engine is `searxng`: on 2026-10-10 DuckDuckGo and Brave were challenged on every exit of
+hypercrawl-vm's 4-exit pool, while SearXNG answered in 1.3 s and Bing in 2.3 s. An explicit
+`provider` is tried first, and a challenged, off-topic, or dead engine falls back to the next one.
+The reply names the answering engine in `provider` and every engine tried in `providerAttempts`.
+Only the first engine is retried across exits. Each attempt is bounded by
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` and the search by `HYPERCRAWL_SEARCH_BUDGET_MS`. The blocked
+error states the real pool state ("3 of the pool's 4 exits were challenged") and suggests a pool
+only when none is configured.
+
 Configure a pool one of two ways:
 
 ```bash
@@ -911,6 +951,23 @@ verification steps.
 The capability itself is not new. `select` and `download` are both built on
 `page.evaluate`; what was missing was a way for a caller to reach it.
 
+`select` and `download` fell into the expression trap described below. Each passed a
+function-shaped string plus a separate argument, so the page returned the function
+itself and dropped the argument. `hypercrawl_browser_download` then failed with
+`Cannot read properties of undefined (reading 'ok')`, and every `browser_select`
+reported a missing element. Both now wrap their script the same way `evaluate` does.
+A download returns `{ok: true, detail: "downloaded <name> (<n> bytes)"}` on success,
+`download failed: HTTP <status>` when the fetch fails, and `download failed: the page
+returned no result` when the page returns nothing.
+
+**`hypercrawl_apply` returns its dry-run screenshot once.** The preview used to carry
+the same base64 PNG at the top level and again in `plan.screenshot`, which made a
+typical dry-run about 76 KB. The dry-run response now keeps the documented top-level
+`screenshot` and omits `plan.screenshot`. A submitted result is unchanged: its
+`plan.screenshot` is the only image of the filled form. The REST `POST /apply` route
+uses the same compact shape. Verify with
+`npm test -- packages/mcp-server/src/apply-result.test.ts packages/agent/src/driver-new-methods.test.ts`.
+
 A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
 `(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
 function is not serialisable, so the caller used to get `{ok: true}` carrying nothing. A
@@ -982,6 +1039,28 @@ plainly has some.
 
 A saved session still meets the target's bot detection on use. That is what the stealth and
 proxy layers are for; this only gets a real session in.
+
+### Guided login: log in through HyperCrawl and save the session
+
+`hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
+browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
+by clicking and typing in the page, including any code or captcha. When the platform sets
+its login cookie (`auth_token` on X, `li_at` on LinkedIn, `sessionid` on Instagram and
+TikTok, `c_user` on Facebook), HyperCrawl saves the session to the account pool as
+`healthy` under `(platform, label)` and closes the browser. No Collector extension.
+`hypercrawl_auth_login_status {loginId}` reports `waiting`, `saved`, `failed` (with the
+reason) or `expired`. Run `hypercrawl_account_verify` afterwards to prove it can read.
+
+The login uses the same sticky residential exit the account is then pinned to, so the
+platform sees one IP for the login and every later read. The browser is puppeteer-stealth,
+like the native providers, and runs on the server's `xvfb-run` display.
+
+The token in `/live/<token>` is the only credential: 32 random bytes, one login, gone when
+the login saves, fails or passes its 10-minute limit. At most two logins are open at once.
+The view polls a screenshot every 400 ms and forwards clicks, typing, paste, scrolling and
+a short list of keys (Enter, Backspace, Tab, Escape, arrows, Delete). Set
+`HYPERCRAWL_PUBLIC_URL` (or `HYPERCRAWL_DOMAIN`) so the returned link is absolute. The live
+route exists only on the HTTP `serve` process, so the stdio bridge cannot run a guided login.
 
 ### Persistent browser profiles
 
@@ -1096,6 +1175,17 @@ overlay-heavy application UI is a harder visual problem, and the Anthropic loop 
 stronger driver where a key exists. `usdSpent` is always 0 on the Hermes path, so `maxUsd` cannot
 end a run — `maxSteps` and the wall clock are what bound it.
 
+**The wall clock is a hard bound, and `hypercrawl_acquire` passes `maxSlotSeconds` into it.**
+The DOM loop races each model call against the time left in `timeoutMs` and stops with
+`stoppedReason: "timeout"` when the clock runs out, even mid-call. It used to check the clock
+only between steps, so one slow model call could run long past the budget. The acquire ladder's
+agent rung sets `timeoutMs` to the slot-seconds still left (capped at 300 s), so
+`maxSlotSeconds: 60` stops the agent near 60 s instead of returning 188 s later. A failed rung
+attempt now carries the underlying message in `detail` (for example the model's timeout error)
+next to the short `reason`, which stays `"error"` or `"timeout"` so flake detection still works.
+The SoM and vision rungs do not take a time budget yet; the climb stops before them once the
+slot budget is spent.
+
 ### Typing into a rich-text editor
 
 `hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
@@ -1132,6 +1222,15 @@ message out when `stoppedReason` is `"error"`. The loop used to swallow it, so a
 `ANTHROPIC_API_KEY`, a blocked endpoint and a malformed request all produced the same
 `{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
 itself.
+
+**A text answer ends a DOM agent run.** When the model ends its turn with text and no tool
+calls, the loop treats that text as the final answer. Without a `schema` the run stops with
+`stoppedReason: "finished"`, and the text lands in both `data` and `finalText`. With a
+`schema` the loop asks once for a `finish` call with matching data; a second text-only reply
+stops with `"schema_invalid"` and keeps the text in `finalText`. The loop used to re-prompt
+after every text answer, so a model that answered on step 1 repeated itself until
+`max_steps` and returned no data. A turn with no tool calls and no answer gets a short user
+nudge, so the next request never ends on an assistant turn.
 
 ## Testing
 
@@ -1566,6 +1665,22 @@ traffic. A session opened in one request was also gone by the next, because the 
 new, empty store. `createServer` now uses one store for the whole process, built on first use, unless
 the caller injects `browserSessions`. `browser-session-store-lifetime.test.ts` builds five servers
 and asserts one store and one sweep timer.
+
+**Acquisition telemetry is per process and per tenant, not per request.** `hypercrawl_metrics`,
+`hypercrawl_events` and `hypercrawl_speed` read a ring of recent acquisition records. That ring
+used to be created inside `createServer`, so on the HTTP transport each request got an empty one:
+`hypercrawl_acquire` wrote its record into a ring that disappeared with the request, and the next
+call to `hypercrawl_events` returned `[]`, `hypercrawl_metrics` a total of 0 and
+`hypercrawl_speed` a count of 0. The ring now lives for the whole process, one per tenant, so a
+tenant only ever sees its own URLs. `HYPERCRAWL_EVENT_RING` still sets how many records each
+tenant keeps (default 500). The records stay in memory, so a restart clears them.
+
+`hypercrawl_data` now records its runs as well. It runs only the cheap waterfall, so its rows are
+tier 1 with zero cost and zero slot-seconds. A markdown floor counts as unsuccessful, the same rule
+`hypercrawl_acquire` applies to a data request. The REST `/v1` acquire route still logs records to
+stderr without feeding these tools. Verify with
+`npm test -- packages/mcp-server/src/acquire-telemetry.test.ts`, which drives each call through its
+own request-scoped server, exactly as the HTTP transport does.
 
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
