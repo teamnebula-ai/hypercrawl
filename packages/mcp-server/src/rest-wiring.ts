@@ -45,6 +45,7 @@ import {
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
+import { tryPublicSerp } from "./public-serp.js";
 
 /** Each concurrent caller receives its own mutable response object. */
 function cloneSearchResult<T>(value: T): T {
@@ -699,23 +700,10 @@ export function buildRestFacadeDeps(
       //   zero, engine blocked     -> try the next engine
       // and if every engine is blocked we THROW, because "" is a lie the caller
       // cannot detect and would cache as a real answer.
-      // Engine order. A `site:` query goes to Brave first, on evidence rather
-      // than preference: measured on hypercrawl-vm 2026-08-27 for
-      // "specialty coffee roaster site:instagram.com", DuckDuckGo returned an
-      // honest zero (it indexes site: on instagram.com poorly) and Bing ignored
-      // the operator outright, answering with ten off-host results. Brave
-      // returned twenty profiles. Walking the default order therefore spent
-      // ~35s on two engines that could not answer before reaching the one that
-      // could, on a request a person is waiting for.
-      //
-      // The others are still tried after Brave, so this is an ordering change
-      // and not a restriction -- if Brave is blocked the query still escalates.
-      // A configured SearXNG instance is tried FIRST, ahead of every public
-      // engine. It is our own metasearch node, so it does not rate-limit a
-      // datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
-      // whole failure this path keeps working around. When it is absent the
-      // order is unchanged: brave-first for a site: query (measured to be the
-      // only public engine that honours the operator), default order otherwise.
+      // A configured SearXNG node leads unless the caller selects a provider.
+      // Site queries then try Bing RSS and DuckDuckGo Lite before
+      // browser-backed providers. Keep the original query and validate each
+      // returned host: an engine echoing `site:` is not evidence it obeyed it.
       //
       // AND IT ANSWERS INSIDE A BUDGET. Escalation had no clock: four engines,
       // each a real browser navigation with its own 30s timeout, so a blocked
@@ -813,9 +801,9 @@ export function buildRestFacadeDeps(
         }
         let body: string;
         try {
-          // A JSON provider (searxng) is fetched with a plain GET; an HTML
-          // engine goes through deps.fetchHtml, a real browser on the
-          // residential proxy.
+          // JSON providers use a plain GET. HTML providers first try their
+          // guarded anonymous endpoint, when available, then the existing
+          // browser path within the same engine budget.
           //
           // The signal is p.json, NOT the provider id. deps.fetchHtml is right
           // for public engines, which block datacenter IPs, and wrong for a
@@ -841,7 +829,12 @@ export function buildRestFacadeDeps(
               if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
               return r.text();
             })
-            : withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id));
+            : withDeadline((async () => {
+              const anonymous = await tryPublicSerp(p, providerQuery, ms);
+              if (anonymous !== undefined) return anonymous;
+              const remaining = Math.max(1, ms - (performance.now() - attemptStarted));
+              return deps.fetchHtml(url, { timeoutMs: remaining });
+            })(), ms, id));
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);

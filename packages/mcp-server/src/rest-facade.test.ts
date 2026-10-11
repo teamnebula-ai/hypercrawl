@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
 import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
+import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
   return {
@@ -273,6 +274,32 @@ describe("createRestFacade (node adapter)", () => {
     req.emit("end");
     await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
     expect(res.statusCode).toBe(200);
+  });
+
+  it("returns a typed unavailable response for exhausted search without exposing provider internals", async () => {
+    const receipt = new SearchMeasurement();
+    receipt.attempt("bing", "off_topic", undefined, 10, 0);
+    const handler = createRestFacade(deps({ search: async () => {
+      throw new SearchFailure("private-query https://secret.test upstream failure", receipt.snapshot());
+    } }));
+    const req = fakeReq("127.0.0.1");
+    req.url = "/v1/search";
+    req.headers = auth("hc_good");
+    const res = fakeRes();
+    const end = vi.spyOn(res, "end");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const done = handler(req as never, res as never);
+      req.emit("data", Buffer.from(JSON.stringify({ query: "private-query" })));
+      req.emit("end");
+      await done;
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({
+        code: "SEARCH_UNAVAILABLE", blocked: true,
+        providerAttempts: [{ provider: "bing", outcome: "off_topic", acceptedCount: 0 }],
+      });
+      expect(end.mock.calls[0]![0]).not.toMatch(/private-query|secret\.test/);
+    } finally { log.mockRestore(); }
   });
 });
 
