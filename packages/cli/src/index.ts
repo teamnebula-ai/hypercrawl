@@ -4,7 +4,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
-import { ApiKeyStore } from "@hypercrawl/registry";
+import { ApiKeyStore, OAuthTokenStore } from "@hypercrawl/registry";
+import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
@@ -494,6 +495,9 @@ async function main(): Promise<void> {
         // start a deployment whose only intended caller is a service.
         const mcpSharedToken = process.env.HYPERCRAWL_MCP_TOKEN ?? "";
         const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        // Opt-in MCP OAuth for claude.ai connectors. Throws at startup when enabled but incomplete.
+        const oauthConfig = loadOAuthConfig(process.env);
+        const oauthStore = oauthConfig ? new OAuthTokenStore() : undefined;
         if (!authDisabled && !gcpProject && !mcpSharedToken && !apiKeyStore) {
           throw new Error(
             "HTTP transport requires DATABASE_URL (for per-user API keys), HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
@@ -516,6 +520,12 @@ async function main(): Promise<void> {
             sharedToken: mcpSharedToken,
             resolveApiKey: apiKeyStore ? (key) => apiKeyStore.resolveTenant(key) : undefined,
             resolveUserTenant: apiKeyStore ? (uid) => apiKeyStore.resolveUserTenant(uid) : undefined,
+            ...(oauthConfig && oauthStore
+              ? {
+                  resolveOAuthToken: (token: string) => oauthStore.resolveAccess(token, oauthResource(oauthConfig)),
+                  resourceMetadataUrl: resourceMetadataUrl(oauthConfig),
+                }
+              : {}),
           },
           mcpHandler,
         );
@@ -558,6 +568,13 @@ async function main(): Promise<void> {
         assertBrokerAuthConfiguration();
         const credentialHandler = createNebosCredentialHandler();
         const bodies = new HttpBodyOwner();
+        const oauthHandler = oauthConfig && oauthStore && apiKeyStore
+          ? createOAuthHandler(oauthConfig, {
+              store: oauthStore,
+              resolveApiKey: (key) => apiKeyStore.resolveTenant(key),
+              readBody: (req) => bodies.read(req),
+            })
+          : undefined;
         const requests = new Set<IncomingMessage>();
         lifetime.onStop(() => {
           bodies.stop();
@@ -571,6 +588,8 @@ async function main(): Promise<void> {
             await credentialHandler(req, res);
             return;
           }
+          // OAuth discovery and sign-in endpoints, unauthenticated by design.
+          if (oauthHandler && (await oauthHandler(req, res))) return;
           // Tenant-aware REST façade — API-key auth, per-request tenant.
           if ((req.url ?? "").split("?")[0]?.startsWith("/v1/")) {
             await restFacade(req, res);
