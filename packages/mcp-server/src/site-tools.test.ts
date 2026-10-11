@@ -293,6 +293,38 @@ describe("site tools", () => {
   it("hypercrawl_map honors maxPages with a stopped reason", async () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
     expect(out.stoppedReason).toBe("max_pages");
+    // The inventory itself is bounded: sitemap + on-page links must not overflow maxPages.
+    expect(out.urls).toEqual(["https://x.test/"]);
+    expect(out.count).toBe(1);
+  });
+
+  it("hypercrawl_map includePaths without a wildcard keeps pages under that path", async () => {
+    const DOCS: Record<string, string> = {
+      "https://d.test/3/tutorial/": `<a href="appetite.html">a</a><a href="interpreter.html">i</a><a href="../library/">lib</a>`,
+      "https://d.test/3/tutorial/appetite.html": `<h1>A</h1>`,
+      "https://d.test/3/tutorial/interpreter.html": `<h1>I</h1>`,
+      "https://d.test/3/library/": `<h1>L</h1>`,
+    };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => DOCS[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(
+      await c.callTool({
+        name: "hypercrawl_map",
+        arguments: { url: "https://d.test/3/tutorial/", maxPages: 15, maxDepth: 1, includePaths: ["/3/tutorial/"] },
+      }),
+    );
+    expect(out.urls).toEqual([
+      "https://d.test/3/tutorial/",
+      "https://d.test/3/tutorial/appetite.html",
+      "https://d.test/3/tutorial/interpreter.html",
+    ]);
   });
 
   it("hypercrawl_crawl_site tracks changes against previousHashes (new/unchanged/changed/removed)", async () => {

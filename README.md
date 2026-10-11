@@ -213,6 +213,25 @@ private path the LLM shim on `:8646` uses — and closed to the internet. Its
 which is bot protection meant for a public instance and would otherwise
 throttle our own caller for looking like automation.
 
+## Site mapping: path scope and the page cap
+
+`hypercrawl_map` and `hypercrawl_crawl_site` share one discovery step. Two rules
+govern what it returns:
+
+- **`includePaths` / `excludePaths` match the URL pathname.** A pattern without `*`
+  matches that path and everything beneath it: `"/3/tutorial/"` keeps
+  `/3/tutorial/appetite.html`, and `"/blog/2"` drops `/blog/2/c` but keeps
+  `/blog/20`. A pattern with `*` is a glob anchored to the whole pathname
+  (`"/blog/*.html"`). Exclude wins over include. Until this fix a pattern without
+  `*` had to match the pathname exactly, so `"/3/tutorial/"` returned only the seed.
+- **`maxPages` caps the returned `urls` as well as the pages fetched.** Discovery
+  admits every in-scope link and sitemap entry it sees, which can be far more than
+  it fetches. The map keeps the first `maxPages` URLs in breadth-first order, so
+  `count` never exceeds `maxPages`, and `stoppedReason` is `max_pages` whenever
+  anything was cut (or `time` if the clock ran out first).
+
+Tests: `npx vitest run packages/core/src/links.test.ts packages/core/src/traverse.test.ts packages/mcp-server/src/site-tools.test.ts`.
+
 ## Search escalates, and will not pass off a non-answer as an empty result
 
 `/v1/search` walks the engines rather than trusting one. Three things it refuses
