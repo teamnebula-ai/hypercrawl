@@ -62,11 +62,14 @@ export interface SiteToolDeps {
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
 const scopeShape = {
   url: z.string().url(),
-  maxPages: z.number().int().positive().optional(),
+  maxPages: z.number().int().positive().optional().describe("Max pages fetched; also caps the returned URL list. Default 50."),
   maxDepth: z.number().int().min(0).optional(),
   sameOrigin: z.boolean().optional(),
-  includePaths: z.array(z.string()).optional(),
-  excludePaths: z.array(z.string()).optional(),
+  includePaths: z
+    .array(z.string())
+    .optional()
+    .describe("Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\")."),
+  excludePaths: z.array(z.string()).optional().describe("Pathname patterns to drop, same syntax as includePaths; exclude wins."),
   respectRobots: z.boolean().optional(),
   concurrency: z.number().int().positive().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
