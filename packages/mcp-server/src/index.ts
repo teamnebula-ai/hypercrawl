@@ -2,12 +2,11 @@ import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { registerSiteTools, classifyCrawlBody, type CrawlSnapshotLike } from "./site-tools.js";
-import { fetchPublicText } from "./public-fetch.js";
+import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
+import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
-  looksBlocked,
   runExtractTool,
   extractPageData,
   withDrivablePage,
@@ -1258,18 +1257,10 @@ export function createServer(deps: ServerDeps): McpServer {
         "Read one anonymous public HTTP(S) page as markdown. Uses bounded HTTP GET only: " +
         "no browser, saved sessions, scripts, actions, or fallback. Private destinations " +
         "and cross-host redirects are refused; empty or challenge pages return an error.",
-      inputSchema: z.object({ url: z.string().url().max(2048) }).strict(),
+      inputSchema: publicCrawlInput,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
-    async ({ url }) => {
-      // Keep this separate from fetchHtml: that path can seed saved sessions,
-      // execute page scripts, and escalate into authenticated browser providers.
-      const html = await fetchPublicText(url);
-      const invalid = classifyCrawlBody(html);
-      if (invalid) throw new Error(`Public crawl ${invalid.code}: ${invalid.error}`);
-      if (looksBlocked(html)) throw new Error("Public crawl BLOCKED: upstream did not return readable page content");
-      return { content: [{ type: "text" as const, text: htmlToMarkdown(html) }] };
-    },
+    async ({ url }) => ({ content: [{ type: "text" as const, text: await readPublicMarkdown(url) }] }),
   );
 
   server.registerTool(

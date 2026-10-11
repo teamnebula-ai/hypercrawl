@@ -4,6 +4,8 @@ import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "./index.js";
+import { handleRest, type RestFacadeDeps } from "./rest-facade.js";
+import { buildRestFacadeDeps, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 
 const network = vi.hoisted(() => ({
   requests: vi.fn(), body: "", status: 200,
@@ -29,6 +31,7 @@ function publicGet(url: URL, options: Record<string, any>, callback: (response: 
 
 let client: Client;
 let server: ReturnType<typeof createServer>;
+let rest: RestFacadeDeps;
 const browser = vi.fn(async () => "<h1>Saved session</h1>");
 const session = vi.fn();
 const recordRequest = vi.fn();
@@ -37,11 +40,59 @@ beforeEach(async () => {
   network.requests.mockClear(); network.status = 200;
   network.body = "<main><h1>Public docs</h1><p>Read these instructions.</p></main>";
   browser.mockClear(); session.mockClear(); recordRequest.mockClear();
-  server = createServer({ version: "test", tenantId: "test", fetchHtml: browser,
-    resolveStorageState: session, registry: { recordRequest } as never });
+  const deps = { version: "test", tenantId: "test", fetchHtml: browser,
+    resolveStorageState: session, registry: { recordRequest } as never };
+  server = createServer(deps);
+  rest = buildRestFacadeDeps(deps, { resolveTenant: async (key) =>
+    key === "hc_crawl" ? { tenantId: "test", permissions: ["crawl"] }
+      : key === "hc_search" ? { tenantId: "test", permissions: ["search"] } : null });
   client = new Client({ name: "public-read-test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
+});
+
+describe("anonymous public crawl REST operation", () => {
+  const post = (body: unknown, key: string = "hc_crawl") => handleRest({
+    method: "POST", path: "/v1/crawl/public", headers: key ? { authorization: `Bearer ${key}` } : {}, body,
+  }, rest);
+
+  it("advertises a strict body and stable bridge operationId, then returns public markdown", async () => {
+    const operation = (REST_OPENAPI_SPEC.paths as Record<string, any>)["/v1/crawl/public"]?.post;
+    expect(operation?.operationId).toBe("post_v1_crawl_public");
+    expect(operation.requestBody.content["application/json"].schema).toMatchObject({
+      required: ["url"], additionalProperties: false, properties: { url: { maxLength: 2048 } },
+    });
+    expect(await post({ url: "https://public.test/docs" })).toEqual({ status: 200, json: {
+      url: "https://public.test/docs", markdown: "# Public docs\n\nRead these instructions.",
+    } });
+  });
+
+  it.each([["", 401], ["hc_bad", 401], ["hc_search", 403]] as const)("enforces auth and crawl permission for %s", async (key, status) => {
+    expect((await post({ url: "https://public.test" }, key)).status).toBe(status);
+    expect(network.requests).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, null, { url: "invalid" }, { url: "https://public.test", format: "html" },
+    { url: "https://public.test", actions: [] }, { url: `https://public.test/${"x".repeat(2048)}` },
+  ])("rejects invalid or extra body fields before a request", async (body) => {
+    expect((await post(body)).status).toBe(400);
+    expect(network.requests).not.toHaveBeenCalled();
+  });
+
+  it("rejects private destinations and reports challenge pages without fallback", async () => {
+    expect((await post({ url: "http://127.0.0.1/" })).status).toBe(400);
+    expect(network.requests).not.toHaveBeenCalled();
+    network.body = "<h1>Access denied</h1>";
+    const denied = await post({ url: "https://public.test" });
+    expect(denied.status).toBe(502);
+    expect(denied.json).toMatchObject({ error: expect.stringContaining("BLOCKED") });
+  });
+
+  it("fails closed when the public handler is not wired", async () => {
+    rest.crawlPublic = undefined;
+    expect((await post({ url: "https://public.test" })).status).toBe(503);
+    expect(network.requests).not.toHaveBeenCalled();
+  });
 });
 afterEach(async () => {
   await Promise.all([client.close(), server.close()]);

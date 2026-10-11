@@ -26,6 +26,11 @@ its recovery providers, or records crawl/cache state. It uses the existing MCP
 authentication. Callers requiring public read-only access should detect this tool
 in `tools/list`; its absence must not fall back to `hypercrawl_crawl`.
 
+REST clients use `POST /v1/crawl/public` with exactly `{"url":"https://example.com/"}`.
+The existing `crawl` key permission applies, and the OpenAPI operation ID is
+`post_v1_crawl_public`. It uses the same reader and returns `{url, markdown}`;
+invalid/unsafe input returns 400 and unusable upstream content returns 502.
+
 ## The health probe can fail, and how to verify a deploy
 
 Small HTML pages with readable paragraph content do not require a heading to
