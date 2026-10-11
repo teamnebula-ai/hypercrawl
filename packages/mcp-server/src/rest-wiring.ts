@@ -830,7 +830,7 @@ export function buildRestFacadeDeps(
               return r.text();
             })
             : withDeadline((async () => {
-              const anonymous = await tryPublicSerp(p, providerQuery, ms);
+              const anonymous = await tryPublicSerp(p, providerQuery, ms, query);
               if (anonymous !== undefined) return anonymous;
               const remaining = Math.max(1, ms - (performance.now() - attemptStarted));
               return deps.fetchHtml(url, { timeoutMs: remaining });

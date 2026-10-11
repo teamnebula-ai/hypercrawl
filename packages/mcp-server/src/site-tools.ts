@@ -682,7 +682,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               return (deps.httpFetch ?? ((u: string) =>
                 fetch(u, { signal: AbortSignal.timeout(sliceMs) }).then((r) => r.text())))(searchUrl);
             }
-            const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs);
+            const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs, s.query);
             if (anonymous !== undefined) return anonymous;
             if (poolCoolingDown) throw new Error("No healthy proxy available; configured proxy pool is cooling down");
             const remaining = Math.max(1, sliceMs - (performance.now() - attemptStarted));

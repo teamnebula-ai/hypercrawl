@@ -902,7 +902,7 @@ describe("search rejects unrelated research", () => {
 
 describe("anonymous search retrieval", () => {
   it("keeps the exact site query and returns readable Lite results", async () => {
-    const html = '<a class="result-link" href="https://docs.python.org/">Python docs</a>';
+    const html = '<a class="result-link" href="https://docs.python.org/">Python asyncio documentation</a>';
     vi.mocked(fetchPublicText).mockResolvedValueOnce(html);
     const query = "site:python.org asyncio documentation";
     expect(await tryPublicSerp(getSerpProvider("duckduckgo")!, query, 1000)).toBe(html);
@@ -917,5 +917,9 @@ describe("anonymous search retrieval", () => {
   it("leaves network failures for the existing bounded fallback", async () => {
     vi.mocked(fetchPublicText).mockRejectedValueOnce(new Error("HTTP429"));
     expect(await tryPublicSerp(getSerpProvider("duckduckgo")!, "NASA", 1000)).toBeUndefined();
+  });
+  it.each(["site:iana.org example domains", "NASA"])("keeps the browser fallback available after off-topic anonymous results", async query => {
+    vi.mocked(fetchPublicText).mockResolvedValueOnce('<rss><channel><item><link>https://offsite.test/</link><title>Unrelated weather</title></item></channel></rss>');
+    expect(await tryPublicSerp(getSerpProvider("bing")!, query, 1000)).toBeUndefined();
   });
 });
