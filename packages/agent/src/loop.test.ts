@@ -571,6 +571,74 @@ describe("runAgent", () => {
   });
 });
 
+describe("runAgent: a final text answer ends the run", () => {
+  // Live bug: the model answered on step 1 with end_turn, text and zero tool
+  // calls. The loop only finalized on a finish TOOL call, so it re-prompted,
+  // got the same answer three times, and stopped at max_steps with no data.
+  it("finishes on an end_turn text answer with no tool calls (no schema)", async () => {
+    const answer = "The first quote is by **Albert Einstein**.";
+    const model = new FakeModel([turn([], { text: answer, stopReason: "end_turn" })]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { maxSteps: 3 } });
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toBe(answer);
+    expect(result.finalText).toBe(answer);
+    expect(result.steps).toBe(1);
+    expect(model.stepCount).toBe(1);
+  });
+
+  it("with a schema, asks once for finish, then accepts a valid finish", async () => {
+    const schema = { type: "object", required: ["author"], properties: { author: { type: "string" } } };
+    const model = new FakeModel([
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+      turn([call("finish", { data: { author: "Albert Einstein" } })]),
+    ]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ schema });
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ author: "Albert Einstein" });
+    // The nudge is a user message, so roles keep alternating.
+    const second = model.seen[1]!;
+    expect(second[second.length - 1]!.role).toBe("user");
+  });
+
+  it("with a schema, stops with schema_invalid (not max_steps) when the model only answers in text", async () => {
+    const schema = { type: "object", required: ["author"] };
+    const model = new FakeModel([
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+    ]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ schema, guard: { maxSteps: 5 } });
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("schema_invalid");
+    expect(result.data).toBeUndefined();
+    expect(result.finalText).toBe("Albert Einstein");
+    expect(result.steps).toBe(2);
+  });
+
+  it("nudges after an empty turn instead of sending two assistant messages in a row", async () => {
+    const model = new FakeModel([
+      turn([], { text: "", stopReason: "max_tokens" }),
+      turn([call("finish", { data: { ok: true } })]),
+    ]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig();
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    // The next request must end on a user turn, not on the empty assistant turn.
+    const second = model.seen[1]!;
+    expect(second[second.length - 1]!.role).toBe("user");
+  });
+});
+
 describe("runAgent + Hermes shim (F6 regression)", () => {
   // The real Hermes ReAct shim driving the real loop. A finish reply MUST
   // terminate the loop with data. The F6 bug: the shim returned a finish as an

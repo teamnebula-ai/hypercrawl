@@ -1133,6 +1133,15 @@ message out when `stoppedReason` is `"error"`. The loop used to swallow it, so a
 `{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
 itself.
 
+**A text answer ends a DOM agent run.** When the model ends its turn with text and no tool
+calls, the loop treats that text as the final answer. Without a `schema` the run stops with
+`stoppedReason: "finished"`, and the text lands in both `data` and `finalText`. With a
+`schema` the loop asks once for a `finish` call with matching data; a second text-only reply
+stops with `"schema_invalid"` and keeps the text in `finalText`. The loop used to re-prompt
+after every text answer, so a model that answered on step 1 repeated itself until
+`max_steps` and returned no data. A turn with no tool calls and no answer gets a short user
+nudge, so the next request never ends on an assistant turn.
+
 ## Testing
 
 `npm test` runs everything. Two kinds of suite need more than Node:

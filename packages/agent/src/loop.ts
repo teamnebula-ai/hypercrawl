@@ -267,6 +267,7 @@ export async function runAgent(
     data: unknown,
     stoppedReason: StoppedReason,
     error?: string,
+    finalText?: string,
   ): Promise<AgentResult> => {
     const { finalUrl, finalMarkdown } = await finalSnapshot(deps);
     return {
@@ -278,6 +279,7 @@ export async function runAgent(
       steps,
       usdSpent,
       ...(error ? { error } : {}),
+      ...(finalText ? { finalText } : {}),
     };
   };
 
@@ -443,6 +445,31 @@ export async function runAgent(
     // Terminal finish (success or exhausted retry).
     if (finishOutcome) {
       return finalize(finishOutcome.data, finishOutcome.reason);
+    }
+
+    // A turn with no tool calls. An end_turn with text is the model's final
+    // answer: end the run instead of re-prompting it until max_steps.
+    if (turn.toolCalls.length === 0) {
+      const text = turn.text.trim();
+      if (turn.stopReason === "end_turn" && text) {
+        if (!config.schema) return finalize(text, "finished", undefined, text);
+        // A schema needs structured data: ask once for finish, then give up.
+        if (correctiveRetryUsed) return finalize(undefined, "schema_invalid", undefined, text);
+        correctiveRetryUsed = true;
+      }
+      // Always answer with a user turn so the next request alternates roles.
+      messages.push({
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: config.schema
+              ? "Call finish with your answer as data that matches the required schema."
+              : "Use a tool to continue, or call finish with your answer.",
+          },
+        ],
+      });
+      continue;
     }
 
     // Feed the tool results (and/or guard/error messages) back to the model so
