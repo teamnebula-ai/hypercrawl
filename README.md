@@ -983,6 +983,17 @@ plainly has some.
 A saved session still meets the target's bot detection on use. That is what the stealth and
 proxy layers are for; this only gets a real session in.
 
+### Guided login (module)
+
+`packages/mcp-server/src/guided-login.ts` runs a login in a visible browser on the HyperCrawl
+server and hands the person a private `/live/<token>` view that polls screenshots and forwards
+clicks, typing, paste, scrolling and a short key list. When the platform sets its login cookie
+(`auth_token` on X, `li_at` on LinkedIn, `sessionid` on Instagram and TikTok, `c_user` on
+Facebook) the captured cookies are handed to a save callback with the sticky proxy the login
+used, and the browser closes. The token is 32 random bytes, one login, and dies on save,
+failure or a 10-minute limit; at most two logins are open at once. The MCP tools and the
+`serve` route that use it land in the follow-up change.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —
