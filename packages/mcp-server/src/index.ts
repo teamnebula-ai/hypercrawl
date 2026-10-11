@@ -626,7 +626,12 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           // full per-acquire total — else agent + vision each spend up to maxUsd and
           // overshoot it. Falls back to the standalone default when no budget was set.
           maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
-          timeoutMs: 300000,
+          // Same for wall time: the slot-seconds left bound the run while it runs,
+          // not only the climb after it returns.
+          timeoutMs:
+            remaining?.maxSlotSeconds !== undefined
+              ? Math.min(300000, remaining.maxSlotSeconds * 1000)
+              : 300000,
         },
       };
       const started = Date.now();

@@ -571,6 +571,19 @@ describe("runAgent", () => {
   });
 });
 
+describe("runAgent: timeoutMs is a hard bound", () => {
+  it("stops with timeout when a model step hangs past the deadline", async () => {
+    const model: AgentModel = { step: () => new Promise<AssistantTurn>(() => {}) };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { timeoutMs: 50 } });
+    const started = Date.now();
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard) });
+
+    expect(result.stoppedReason).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
 describe("runAgent + Hermes shim (F6 regression)", () => {
   // The real Hermes ReAct shim driving the real loop. A finish reply MUST
   // terminate the loop with data. The F6 bug: the shim returned a finish as an

@@ -216,6 +216,21 @@ async function finalSnapshot(
 // runAgent
 // ---------------------------------------------------------------------------
 
+class DeadlineExceeded extends Error {}
+
+/** Resolve with `work`, or reject with DeadlineExceeded after `ms`. */
+async function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DeadlineExceeded("timeout")), Math.max(0, ms));
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 interface FinishOutcome {
   kind: "finish";
   data: unknown;
@@ -305,8 +320,14 @@ export async function runAgent(
 
     let turn: AssistantTurn;
     try {
-      turn = await deps.model.step(messages, BROWSER_TOOL_SPECS);
+      // Race the step against the wall-clock budget left. The top-of-loop check
+      // only runs between steps, so a slow model call could overrun timeoutMs.
+      turn = await beforeDeadline(
+        deps.model.step(messages, BROWSER_TOOL_SPECS),
+        startedAtMs + guardConfig.timeoutMs - now(),
+      );
     } catch (err) {
+      if (err instanceof DeadlineExceeded) return finalize(undefined, "timeout");
       console.error(`[hypercrawl:agent] model step failed: ${(err as Error).message ?? err}`);
       // Carry the reason out. This used to be a bare `finalize(undefined,
       // "error")`, so a run that died on its very first model call reported
