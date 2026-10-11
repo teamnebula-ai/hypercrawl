@@ -1757,6 +1757,60 @@ routes, `403` otherwise), an authed route with **no key store configured returns
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
+### Connecting claude.ai or Claude Code with OAuth
+
+The HTTP MCP server speaks the standard MCP OAuth sign-in, so a claude.ai custom
+connector can point straight at `https://<host>/mcp` with no Hermes bridge. It is
+off until you set three values (names are in `.env.example`):
+
+| Setting | Value |
+|---|---|
+| `HYPERCRAWL_OAUTH_ENABLED` | `1` |
+| `HYPERCRAWL_PUBLIC_URL` | the public https origin, e.g. `https://136.119.211.135.nip.io` |
+| `HYPERCRAWL_OAUTH_SECRET` | 32+ random characters (`openssl rand -hex 32`); signs client registrations |
+
+`DATABASE_URL` must also be set, and the database needs migration
+`0015_oauth_tokens.sql`. With OAuth enabled and any of these missing, `serve`
+exits at startup and names the missing setting.
+
+To connect from claude.ai: Settings → Connectors → Add custom connector, URL
+`https://<host>/mcp`. Claude registers itself, then opens a HyperCrawl consent
+page. Paste an existing HyperCrawl API key that carries the `mcp` permission
+(a key from `hypercrawl apikey create --tenant <id> --user <id> --name <label>` has no
+permission list, which counts as full access).
+HyperCrawl uses the key once to find your tenant and user. It never stores,
+logs or echoes the key, and the connector then works under that tenant.
+Claude Code connects the same way with `claude mcp add --transport http hypercrawl https://<host>/mcp`.
+
+What the server does:
+
+- `GET /.well-known/oauth-protected-resource[/mcp]` and
+  `/.well-known/oauth-authorization-server` answer without auth. An
+  unauthenticated `/mcp` call gets `401` with
+  `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`.
+- `POST /oauth/register` accepts only `https://claude.ai/api/mcp/auth_callback`,
+  `https://claude.com/api/mcp/auth_callback` and `http://localhost` /
+  `http://127.0.0.1` callbacks on any port. The client id is an HMAC-signed copy of
+  those redirect URIs, so registrations survive restarts; rotating
+  `HYPERCRAWL_OAUTH_SECRET` forces every client to register again.
+- `/oauth/authorize` requires PKCE S256. The consent page sends `no-store`,
+  `X-Frame-Options: DENY` and a strict CSP. Each pending sign-in lives in process
+  memory for 10 minutes and works once.
+- `/oauth/token` issues `hco_` access tokens (1 hour) and rotating `hcr_` refresh
+  tokens (30 days). A code works once. Reusing a code or an already-rotated
+  refresh token revokes every token from that sign-in. `POST /oauth/revoke`
+  revokes the whole sign-in too.
+- The `/mcp` gate accepts `hco_` tokens only for this resource and runs the tools
+  under the grant's tenant. Expired, revoked or wrong-resource tokens get `401`.
+  `hc_` keys, `HYPERCRAWL_MCP_TOKEN` and Firebase tokens behave as before.
+
+Deploying to `hypercrawl-vm` still needs, in this order: run
+`npm run db:migrate --workspace @hypercrawl/db` and the RLS bootstrap against the
+Neon database, add the three settings to the service env, restart
+`hypercrawl.service`, then check
+`curl https://136.119.211.135.nip.io/.well-known/oauth-authorization-server`.
+Pending sign-ins live in one process, so this assumes a single instance.
+
 ### OAuth access tokens on the MCP gate
 
 `OAuthTokenStore` (`packages/registry/src/oauth-tokens.ts`) issues and checks the
@@ -1772,7 +1826,7 @@ When the server also passes `resourceMetadataUrl`, every `401` carries
 `WWW-Authenticate: Bearer resource_metadata="..."` so MCP clients can find the
 sign-in. Without those options the gate behaves as before: it rejects `hco_`
 tokens and sends no new header. The discovery, consent and token endpoints that
-turn this on ship in the next PR.
+turn this on are described above.
 
 ## Public-company research
 
