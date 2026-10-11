@@ -1009,6 +1009,14 @@ broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_e
 `_speed` / `_setup` for in-process observability. Tool reference and every env var:
 `docs/USAGE.md`.
 
+The registry holds two kinds of template. Selector templates (from `hypercrawl_generate`)
+have fields, and `hypercrawl_quality` scores each one. API-replay templates (the
+`<domain>_api` tools learned by `hypercrawl_data`) are a saved request with no fields:
+`hypercrawl_quality` lists them as `kind: "api-replay"` with their URL pattern, and
+`hypercrawl_extract` refuses them with a pointer to `hypercrawl_data`, which replays them.
+Before this, both reported an API template as zero fields, which made working templates look
+empty.
+
 Two capabilities are wired only when the server is started via `hypercrawl serve` — the
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing
