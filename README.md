@@ -1164,6 +1164,17 @@ overlay-heavy application UI is a harder visual problem, and the Anthropic loop 
 stronger driver where a key exists. `usdSpent` is always 0 on the Hermes path, so `maxUsd` cannot
 end a run — `maxSteps` and the wall clock are what bound it.
 
+**The wall clock is a hard bound, and `hypercrawl_acquire` passes `maxSlotSeconds` into it.**
+The DOM loop races each model call against the time left in `timeoutMs` and stops with
+`stoppedReason: "timeout"` when the clock runs out, even mid-call. It used to check the clock
+only between steps, so one slow model call could run long past the budget. The acquire ladder's
+agent rung sets `timeoutMs` to the slot-seconds still left (capped at 300 s), so
+`maxSlotSeconds: 60` stops the agent near 60 s instead of returning 188 s later. A failed rung
+attempt now carries the underlying message in `detail` (for example the model's timeout error)
+next to the short `reason`, which stays `"error"` or `"timeout"` so flake detection still works.
+The SoM and vision rungs do not take a time budget yet; the climb stops before them once the
+slot budget is spent.
+
 ### Typing into a rich-text editor
 
 `hypercrawl_browser_type` replaces a field's value in one shot by default, which is what

@@ -571,6 +571,19 @@ describe("runAgent", () => {
   });
 });
 
+describe("runAgent: timeoutMs is a hard bound", () => {
+  it("stops with timeout when a model step hangs past the deadline", async () => {
+    const model: AgentModel = { step: () => new Promise<AssistantTurn>(() => {}) };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { timeoutMs: 50 } });
+    const started = Date.now();
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard) });
+
+    expect(result.stoppedReason).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
 describe("runAgent: a final text answer ends the run", () => {
   // Live bug: the model answered on step 1 with end_turn, text and zero tool
   // calls. The loop only finalized on a finish TOOL call, so it re-prompted,
