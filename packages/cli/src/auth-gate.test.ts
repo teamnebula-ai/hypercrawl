@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { currentTenant } from "@hypercrawl/mcp-server";
 import { withFirebaseAuth, firebaseVerifier, SERVICE_UID, type TokenVerifier } from "./auth-gate.js";
 
 // Reproduce firebase-admin's real ESM interop shape: a CommonJS package whose
@@ -314,5 +315,47 @@ describe("withFirebaseAuth: shared service token", () => {
 
     expect(ran).toBe(false);
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe("withFirebaseAuth: OAuth access tokens", () => {
+  const tokenA = `hco_${"a".repeat(64)}`;
+  const tokenB = `hco_${"b".repeat(64)}`;
+  const metadata = "https://hc.test/.well-known/oauth-protected-resource/mcp";
+  const resolveOAuthToken = vi.fn(async (token: string) =>
+    token === tokenA ? { tenantId: "A", userId: "user-A" } : token === tokenB ? { tenantId: "B", userId: "user-B" } : null);
+  const verify = vi.fn<TokenVerifier>(async () => ({ uid: "firebase" }));
+
+  async function call(auth: string | undefined, opts: Partial<Parameters<typeof withFirebaseAuth>[0]> = {}) {
+    const seen: Array<{ tenant?: string; uid?: string }> = [];
+    const gated = withFirebaseAuth({ verify, resolveOAuthToken, resourceMetadataUrl: metadata, ...opts },
+      async (_req, _res, _body, uid) => { seen.push({ tenant: currentTenant(), uid }); });
+    const res = makeRes();
+    await gated(makeReq(auth, "203.0.113.9") as never, res as never, undefined);
+    return { res, seen };
+  }
+
+  it("runs the handler under the grant's tenant and user", async () => {
+    expect((await call(`Bearer ${tokenA}`)).seen).toEqual([{ tenant: "A", uid: "user-A" }]);
+    expect((await call(`Bearer ${tokenB}`)).seen).toEqual([{ tenant: "B", uid: "user-B" }]);
+  });
+
+  it("returns 401 with resource metadata for missing, unknown, malformed or unresolvable tokens", async () => {
+    for (const auth of [undefined, `Bearer hco_${"c".repeat(64)}`, "Bearer hco_short"]) {
+      const { res, seen } = await call(auth);
+      expect(res.statusCode).toBe(401);
+      expect(res.headers["www-authenticate"]).toBe(`Bearer resource_metadata="${metadata}"`);
+      expect(seen).toEqual([]);
+    }
+    const thrown = await call(`Bearer ${tokenA}`, { resolveOAuthToken: async () => { throw new Error("db down"); } });
+    expect(thrown.res.statusCode).toBe(401);
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("rejects OAuth tokens when OAuth is not configured, and adds no header", async () => {
+    const { res } = await call(`Bearer ${tokenA}`, { resolveOAuthToken: undefined, resourceMetadataUrl: undefined });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers["www-authenticate"]).toBeUndefined();
+    expect(res.body).toBe(unauthorizedBody);
   });
 });

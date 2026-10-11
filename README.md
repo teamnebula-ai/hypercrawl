@@ -1619,6 +1619,23 @@ routes, `403` otherwise), an authed route with **no key store configured returns
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
+### OAuth access tokens on the MCP gate
+
+`OAuthTokenStore` (`packages/registry/src/oauth-tokens.ts`) issues and checks the
+grants behind the MCP OAuth connector. A code expires after 5 minutes and works
+once, and the store checks PKCE S256, the client and the redirect URI. Access
+tokens (`hco_`) last 1 hour. Refresh tokens (`hcr_`) last 30 days and rotate on
+every use. Reusing a code or a rotated refresh token revokes every token from
+that sign-in. Lookups skip soft-deleted tenants.
+
+`withFirebaseAuth` accepts `hco_` bearers only when the server passes
+`resolveOAuthToken`, and then runs the handler under the grant's tenant and user.
+When the server also passes `resourceMetadataUrl`, every `401` carries
+`WWW-Authenticate: Bearer resource_metadata="..."` so MCP clients can find the
+sign-in. Without those options the gate behaves as before: it rejects `hco_`
+tokens and sends no new header. The discovery, consent and token endpoints that
+turn this on ship in the next PR.
+
 ## Public-company research
 
 Use `fetchMode: "public-http-first"` with `hypercrawl_crawl_site` or `hypercrawl_map`

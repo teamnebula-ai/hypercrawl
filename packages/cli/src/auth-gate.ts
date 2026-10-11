@@ -23,6 +23,10 @@ export interface AuthGateOptions {
    * or empty bearer into a valid credential.
    */
   sharedToken?: string;
+  /** Resolves an OAuth access token (`hco_`) to its grant, or null. Unset rejects every `hco_` token. */
+  resolveOAuthToken?: (token: string) => Promise<{ tenantId: string; userId: string } | null>;
+  /** RFC 9728 metadata URL advertised on every 401. Set only when OAuth is enabled. */
+  resourceMetadataUrl?: string;
 }
 
 /** Service identity attributed to a caller that presented the shared token. */
@@ -57,9 +61,10 @@ const UNAUTHORIZED_BODY = JSON.stringify({
   id: null,
 });
 
-function sendUnauthorized(res: ServerResponse): void {
+function sendUnauthorized(res: ServerResponse, resourceMetadataUrl?: string): void {
   if (res.headersSent) return;
   res.statusCode = 401;
+  if (resourceMetadataUrl) res.setHeader("www-authenticate", `Bearer resource_metadata="${resourceMetadataUrl}"`);
   res.setHeader("content-type", "application/json");
   res.end(UNAUTHORIZED_BODY);
 }
@@ -108,9 +113,10 @@ function extractBearer(req: IncomingMessage): string | null {
  */
 export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): GatedHandler {
   return async (req, res, parsedBody) => {
+    const deny = (): void => sendUnauthorized(res, opts.resourceMetadataUrl);
     if (opts.disabled) {
       if (!isLoopbackPeer(req)) {
-        sendUnauthorized(res);
+        deny();
         return;
       }
       await handler(req, res, parsedBody);
@@ -118,24 +124,45 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
     }
     const token = extractBearer(req);
     if (!token) {
-      sendUnauthorized(res);
+      deny();
+      return;
+    }
+    // OAuth access tokens never fall through either. The resolver binds the
+    // token to this resource; the handler runs only under the grant's tenant.
+    if (token.startsWith("hco_")) {
+      if (!/^hco_[a-f0-9]{64}$/.test(token) || !opts.resolveOAuthToken) {
+        deny();
+        return;
+      }
+      let grant;
+      try {
+        grant = await opts.resolveOAuthToken(token);
+      } catch {
+        deny();
+        return;
+      }
+      if (!grant?.tenantId) {
+        deny();
+        return;
+      }
+      await runWithTenant(grant.tenantId, () => handler(req, res, parsedBody, grant.userId));
       return;
     }
     // API keys never fall through to Firebase or the shared service identity.
     if (token.startsWith("hc_")) {
       if (!/^hc_[a-f0-9]{48}$/.test(token) || !opts.resolveApiKey) {
-        sendUnauthorized(res);
+        deny();
         return;
       }
       let identity;
       try {
         identity = await opts.resolveApiKey(token);
       } catch {
-        sendUnauthorized(res);
+        deny();
         return;
       }
       if (!identity?.tenantId || (identity.permissions.length > 0 && !identity.permissions.includes("mcp"))) {
-        sendUnauthorized(res);
+        deny();
         return;
       }
       await runWithTenant(identity.tenantId, () => handler(req, res, parsedBody, identity.userId));
@@ -153,18 +180,18 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
       const decoded = await opts.verify(token);
       uid = decoded.uid;
     } catch {
-      sendUnauthorized(res);
+      deny();
       return;
     }
     let tenantId;
     try {
       tenantId = await opts.resolveUserTenant?.(uid);
     } catch {
-      sendUnauthorized(res);
+      deny();
       return;
     }
     if (!tenantId) {
-      sendUnauthorized(res);
+      deny();
       return;
     }
     await runWithTenant(tenantId, () => handler(req, res, parsedBody, uid));
