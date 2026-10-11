@@ -13,6 +13,19 @@ The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3
 
 The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
+## Anonymous public page reads
+
+`hypercrawl_crawl_public({url})` returns markdown through an anonymous HTTP GET,
+with an 8-second deadline and a 2 MiB response limit. It accepts only a URL,
+rejects nonpublic destinations and nondefault ports, validates DNS at the socket,
+and follows only same-host redirects (including the `www` variant) without HTTPS
+downgrades. Empty, unreadable, or challenge responses fail explicitly.
+
+This MCP tool never loads saved sessions, runs page scripts, uses the browser or
+its recovery providers, or records crawl/cache state. It uses the existing MCP
+authentication. Callers requiring public read-only access should detect this tool
+in `tools/list`; its absence must not fall back to `hypercrawl_crawl`.
+
 ## The health probe can fail, and how to verify a deploy
 
 Small HTML pages with readable paragraph content do not require a heading to
