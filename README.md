@@ -1976,6 +1976,14 @@ Migration `0014_delivery_outbox_indexes.sql` enforces one delivery per
 subscription/run pair and indexes status plus next attempt time for the global
 due scan. This completes the run-primitives schema; stores and workers follow.
 
+Migration `0015_oauth_tokens.sql` adds storage for the MCP OAuth connector:
+authorization codes, access tokens and refresh tokens in one tenant-owned table
+with forced RLS. Each row holds a sha256 hash and never the raw value, and the
+bootstrap hides `token_hash` from the app role. Rows record the tenant, user,
+client and resource the consent step approved. A `family_id` links a code to the
+tokens issued from it, so the server can revoke the whole chain when it detects
+reuse. The OAuth endpoints that write these rows ship in a follow-up PR.
+
 Runtime store tests use `packages/registry/src/runtime-test-helpers.ts`: the
 fixture applies the full migration sequence, creates a restricted login, and
 configures worker access through the service role. Tenant assertions call the
