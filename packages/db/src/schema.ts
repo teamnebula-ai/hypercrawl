@@ -28,6 +28,7 @@ import {
   pgPolicy,
   customType,
   foreignKey,
+  check,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -599,3 +600,36 @@ export const webhookDeliveries = hypercrawlSchema.table("webhook_deliveries", {
 
 export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
 export type NewWebhookDeliveryRow = typeof webhookDeliveries.$inferInsert;
+
+/**
+ * OAuth 2.1 grants for the HTTP MCP connector: authorization codes, access
+ * tokens and refresh tokens. Only sha256 hashes are stored. Every row is bound
+ * to the tenant, user, client and resource that the consent step approved;
+ * `family_id` ties a code to the tokens minted from it so reuse can revoke all.
+ */
+export const oauthTokens = hypercrawlSchema.table("oauth_tokens", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  clientId: text("client_id").notNull(),
+  resource: text("resource").notNull(),
+  familyId: uuid("family_id").notNull(),
+  kind: text("kind").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  codeChallenge: text("code_challenge"),
+  redirectUri: text("redirect_uri"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check("oauth_tokens_kind_check", sql`kind IN ('code', 'access', 'refresh')`),
+  index("idx_oauth_tokens_tenant_family").on(table.tenantId, table.familyId),
+  pgPolicy("hc_oauth_tokens", {
+    as: "permissive", for: "all", to: hypercrawlApp,
+    using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  }),
+]).enableRLS();
+
+export type OauthTokenRow = typeof oauthTokens.$inferSelect;
