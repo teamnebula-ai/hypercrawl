@@ -135,7 +135,7 @@ import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
-import { EventRing, registerOpsTools } from "./ops-tools.js";
+import { TenantEventRings, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
@@ -197,6 +197,11 @@ export interface ServerDeps {
    * its request-scoped MCP servers can drive the same live pages.
    */
   browserSessions?: BrowserSessionStore;
+  /**
+   * Acquisition records for hypercrawl_metrics/_events/_speed. Omitted, createServer
+   * uses one process-wide store, so records survive the per-request HTTP server.
+   */
+  eventRings?: TenantEventRings;
   /** Load a caller-scoped session before browser_open navigates to its URL. */
   resolveStorageState?: (url: string) => Promise<import("@hypercrawl/core").StorageState | undefined>;
   /** Stored host lookup for explicit browser authDomain requests. */
@@ -832,6 +837,13 @@ function processBrowserSessionStore(): BrowserSessionStore {
   return processBrowserSessions;
 }
 
+let processEventRings: TenantEventRings | undefined;
+
+function processEventRingStore(): TenantEventRings {
+  processEventRings ??= new TenantEventRings(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  return processEventRings;
+}
+
 /** Bind the verified HTTP tenant before MCP callbacks cross async boundaries. */
 export function createRequestScopedServer(deps: ServerDeps): McpServer {
   return createServer({ ...deps, tenantId: deps.tenantId });
@@ -1014,8 +1026,10 @@ export function createServer(deps: ServerDeps): McpServer {
 
   // Retain acquisition records so metrics/events/speed can report on them. The
   // ring is fed by tapping the metric emission the acquire runner already does,
-  // so there is exactly one place records are produced.
-  const eventRing = new EventRing(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  // so there is exactly one place records are produced. It is process-owned and
+  // per tenant: a ring built here died with each per-request HTTP server.
+  const eventRings = deps.eventRings ?? processEventRingStore();
+  const eventRing = () => eventRings.for(deps.tenantId);
   const baseEmit =
     deps.emitAcquireMetric ??
     ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
@@ -1026,12 +1040,14 @@ export function createServer(deps: ServerDeps): McpServer {
   // emitAcquireMetric is set as an own property over it.
   const acquireDeps: ServerDeps = Object.create(deps);
   acquireDeps.emitAcquireMetric = (r: AcquireRecord) => {
-    eventRing.push(r);
+    eventRing().push(r);
     baseEmit(r);
   };
   const acquireRunner = buildAcquireRunner(acquireDeps);
   registerOpsTools(server, {
-    ring: eventRing,
+    get ring() {
+      return eventRing();
+    },
     version: deps.version,
     ...(deps.doctor ? { doctor: deps.doctor } : {}),
   });
@@ -1252,6 +1268,15 @@ export function createServer(deps: ServerDeps): McpServer {
         },
         ...learnDeps,
       });
+      // The waterfall is the ladder's tier 1, free of model spend. A markdown floor is
+      // recorded as unsuccessful, the same rule acquire() applies to a data intent.
+      acquireDeps.emitAcquireMetric!(
+        toAcquireRecord(url, {
+          tier: 1, via: result.source, costUsd: 0, slotSeconds: 0, attempts: [],
+          blocked: result.source === "markdown",
+          ...(result.source === "markdown" ? { reason: "no structured data (markdown floor)" } : {}),
+        }),
+      );
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
