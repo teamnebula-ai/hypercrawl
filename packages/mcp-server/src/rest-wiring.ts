@@ -15,11 +15,11 @@ import {
   normalizeSerpContext,
   serpResultsOffTopic,
   enforceSiteOperator,
-  siteOperatorHost,
   serpOptsFromEnv,
   searchBudgetFromEnv,
+  serpProviderOrder,
+  withDeadline,
   unresponsiveEngines,
-  SERP_PROVIDERS,
   dataPathHealth,
   probeProxyEgress,
   recordDataPathResult,
@@ -376,28 +376,6 @@ function proxyHost(url: string | undefined): string | null {
  * the thing does not work.
  */
 const CRITICAL_SUBSYSTEMS = ["egress", "search", "crawl", "acquire"] as const;
-
-/**
- * Stop waiting on `p` after `ms`, whatever `p` decides to keep doing.
- *
- * BOTH GUARDS ARE NEEDED, and the reason is not obvious from the call site.
- * `deps.fetchHtml` is not one page load: on the server path it is
- * `fetchWithEscalation`, which climbs direct -> captcha -> residential proxy ->
- * managed unblocker, each its own browser navigation. Passing `timeoutMs` bounds
- * a NAVIGATION, so a single engine could still spend four of them and blow the
- * per-engine cap several times over. This bounds the ENGINE. The navigation
- * timeout stays because it actually cancels the page; this only stops the search
- * ladder waiting on it.
- */
-function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const bell = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} exceeded its ${ms}ms slice`)), ms);
-  });
-  return Promise.race([p, bell]).finally(() => {
-    if (timer) clearTimeout(timer);
-  }) as Promise<T>;
-}
 
 /**
  * Ask a configured SearXNG node whether it can still answer.
@@ -797,15 +775,10 @@ export function buildRestFacadeDeps(
       const deadline = Date.now() + budget.totalMs;
       /** Time left for the next engine: never more than its own cap. */
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
-      const searxngConfigured = Boolean(serpOpts.searxngBaseUrl);
-      const all = Object.keys(SERP_PROVIDERS);
-      const publicOrder = siteOperatorHost(query)
-        ? ["brave", ...all.filter((id) => id !== "brave")]
-        : all;
-      const fallbackOrder = searxngConfigured
-        ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
-        : publicOrder.filter((id) => id !== "searxng");
-      const order = provider ? [provider, ...fallbackOrder.filter(id => id !== provider)] : fallbackOrder;
+      const order = serpProviderOrder(query, {
+        searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        ...(provider ? { preferred: provider } : {}),
+      });
       const blocked: string[] = [];
       const offTopic: string[] = [];
       const unavailable: string[] = [];

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -945,7 +945,77 @@ describe("hypercrawl_search block handling", () => {
     }));
     expect(out.providerAttempts).toEqual([
       expect.objectContaining({ provider: "duckduckgo", outcome: "blocked", rawCount: 0, acceptedCount: 0 }),
+      expect.objectContaining({ provider: "bing", outcome: "blocked" }),
+      expect.objectContaining({ provider: "brave", outcome: "blocked" }),
     ]);
+  });
+
+  describe("provider ladder", () => {
+    const BING = `<ol id="b_results"><li class="b_algo"><h2><a href="https://b.test/1">Bing One</a></h2><div class="b_caption"><p>bing snip</p></div></li></ol>`;
+    const SX = JSON.stringify({ results: [{ url: "https://sx.test/1", title: "SX One", content: "q" }] });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("defaults to the configured SearXNG node, honors an explicit provider, and falls back to SearXNG", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+      const c = await connect({
+        fetchHtml: async (url) => (url.startsWith("https://www.bing.com/") ? BING : CHALLENGE),
+        httpFetch: async () => SX,
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+      expect(out).toMatchObject({ count: 1, provider: "searxng" });
+      expect(out.providerAttempts.map((a: { provider: string }) => a.provider)).toEqual(["searxng"]);
+      const bing = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "bing one", provider: "bing" } }));
+      expect(bing).toMatchObject({ provider: "bing", results: [{ url: "https://b.test/1" }] });
+      const ddg = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", provider: "duckduckgo" } }));
+      expect(ddg.providerAttempts.map((a: { provider: string }) => a.provider)).toEqual(["duckduckgo", "searxng"]);
+    });
+
+    it("falls back to the next engine when the selected one is challenged", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      const c = await connect({
+        fetchHtml: async (url) => (url.startsWith("https://www.bing.com/") ? BING : CHALLENGE),
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "bing one" } }));
+      expect(out.blocked).toBeUndefined();
+      expect(out).toMatchObject({ provider: "bing", results: [{ url: "https://b.test/1" }] });
+      expect(out.providerAttempts).toEqual([
+        expect.objectContaining({ provider: "duckduckgo", outcome: "blocked" }),
+        expect.objectContaining({ provider: "bing", outcome: "results" }),
+      ]);
+    });
+
+    it("bounds each attempt so a hanging engine cannot hold the search", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS", "50");
+      const c = await connect({
+        fetchHtml: async (url) => (url.startsWith("https://www.bing.com/") ? BING : new Promise<string>(() => {})),
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "bing one" } }));
+      expect(out).toMatchObject({ provider: "bing", count: 1 });
+      expect(out.providerAttempts[0]).toMatchObject({ provider: "duckduckgo", outcome: "transport_error" });
+      expect(out.providerAttempts[0].durationMs).toBeLessThan(1000);
+    });
+
+    it("states the real pool state, and suggests a pool only when none exists", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_PROXIES", "http://a:1,http://b:2,http://c:3,http://d:4");
+      const c = await connect({
+        fetchHtml: async () => CHALLENGE,
+        fetchPage: async () => ({ html: CHALLENGE, blocked: true }),
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const pooled = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", provider: "duckduckgo" } }));
+      expect(pooled.blocked).toBe(true);
+      expect(pooled.error).toContain("3 of the pool's 4 exits");
+      expect(pooled.error).not.toMatch(/Configure a rotation pool|no rotation pool is configured/);
+      vi.stubEnv("HYPERCRAWL_PROXIES", "");
+      vi.stubEnv("HYPERCRAWL_PROXY_TEMPLATE", "");
+      const bare = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+      expect(bare.error).toContain("no rotation pool is configured");
+    });
   });
 
   it("rejects junk JSON and records the failed search", async () => {
@@ -1107,9 +1177,10 @@ describe("hypercrawl_search block handling", () => {
         tenantId: "t",
       });
       const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
-      expect(calls).toBe(1);
+      expect(calls).toBe(3);
+      expect(out.providerAttempts.filter((a: { provider: string }) => a.provider === "duckduckgo")).toHaveLength(1);
       expect(out.blocked).toBe(true);
-      expect(out.attempts).toBe(1);
+      expect(out.attempts).toBe(3);
     } finally {
       if (prev !== undefined) process.env.HYPERCRAWL_PROXIES = prev;
     }
@@ -1132,8 +1203,9 @@ describe("hypercrawl_search block handling", () => {
       const out = parse(
         await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", maxAttempts: 10 } }),
       );
-      expect(calls).toBe(2);
-      expect(out.attempts).toBe(2);
+      expect(out.providerAttempts.filter((a: { provider: string }) => a.provider === "duckduckgo")).toHaveLength(2);
+      expect(calls).toBe(4);
+      expect(out.attempts).toBe(4);
     } finally {
       if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
       else process.env.HYPERCRAWL_PROXIES = prev;

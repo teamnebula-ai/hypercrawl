@@ -420,3 +420,36 @@ export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng } satisfies Rec
 export function getSerpProvider(id: string): SerpProvider | undefined {
   return (SERP_PROVIDERS as Record<string, SerpProvider>)[id];
 }
+
+/**
+ * The engine order for a search, shared by REST and MCP so the two cannot drift:
+ * a configured SearXNG node first (our own node; public-engine rate limits do not
+ * reach it), then the public engines, Brave first for a `site:` query (the one
+ * public engine measured to honour it). An explicit `preferred` engine leads.
+ */
+export function serpProviderOrder(
+  query: string,
+  opts: { searxngConfigured: boolean; preferred?: string },
+): string[] {
+  const all = Object.keys(SERP_PROVIDERS);
+  const publicOrder = siteOperatorHost(query) ? ["brave", ...all.filter((id) => id !== "brave")] : all;
+  const fallback = opts.searxngConfigured
+    ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
+    : publicOrder.filter((id) => id !== "searxng");
+  return opts.preferred ? [opts.preferred, ...fallback.filter((id) => id !== opts.preferred)] : fallback;
+}
+
+/**
+ * Stop waiting on `p` after `ms`. `fetchHtml` can climb several browser
+ * navigations (direct, captcha, proxy, unblocker), so a navigation timeout alone
+ * does not bound an ENGINE; this does. The navigation timeout still cancels the page.
+ */
+export function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bell = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} exceeded its ${ms}ms slice`)), ms);
+  });
+  return Promise.race([p, bell]).finally(() => {
+    if (timer) clearTimeout(timer);
+  }) as Promise<T>;
+}
