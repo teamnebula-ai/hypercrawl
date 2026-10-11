@@ -1264,6 +1264,11 @@ auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
 
+Startup installs Caddy from Debian's own archive. Caddy's Cloudsmith apt repository began
+answering `402 Payment Required` on 2026-10-11, and its leftover source list failed the first
+`apt-get update`, so the reviewed update path stopped before installing the release. Startup now
+deletes that source list and its key before updating; the change is safe to rerun.
+
 ### Politeness covers every request the fetch pipeline sends
 
 HyperCrawl paces requests per host. The server builds one `HostThrottle`, and every
