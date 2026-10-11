@@ -3,7 +3,7 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { ApiKeyStore } from "@hypercrawl/registry";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
@@ -29,6 +29,7 @@ import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 import { ServeLifetime, installServeShutdown } from "./serve-lifetime.js";
 import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
+import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, startRunWorkers, type RunWorkers } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
@@ -465,6 +466,13 @@ async function main(): Promise<void> {
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
       serveDeps.browserSessions = browserStore;
+      // Guided login saves into the tenant that started it, captured at start.
+      const guidedLogin = createGuidedLoginStore(process.env, ({ tenantId, platform, label, cookies, proxyUrl }) =>
+        accountSave({ ...process.env, HYPERCRAWL_TENANT_ID: tenantId }, {
+          platform, label, ...(proxyUrl ? { proxyUrl } : {}), pullCookies: async () => cookies,
+        }).then(() => undefined));
+      serveDeps.guidedLogin = guidedLogin;
+      lifetime.afterDrain(() => guidedLogin.closeAll());
       // Build each job's recovery/acquisition dependencies inside its claimed tenant.
       let startWorkers: (() => Promise<void>) | undefined;
       if (process.env.HYPERCRAWL_RUNS_ENABLED === "1") {
@@ -569,6 +577,10 @@ async function main(): Promise<void> {
           if (req.destroyed) return;
           if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {
             await credentialHandler(req, res);
+            return;
+          }
+          // Guided-login live view; the unguessable token in the path is its only credential.
+          if ((req.url ?? "").startsWith("/live/") && (await handleLiveRequest(guidedLogin, req, res))) {
             return;
           }
           // Tenant-aware REST façade — API-key auth, per-request tenant.
@@ -685,7 +697,7 @@ async function main(): Promise<void> {
                 );
                 res.statusCode = 200;
                 res.setHeader("content-type", "application/json");
-                res.end(JSON.stringify(result));
+                res.end(JSON.stringify(compactApplyResult(result)));
               } catch (err) {
                 if (!res.headersSent) {
                   res.statusCode = err instanceof HttpBodyError ? err.status : 500;

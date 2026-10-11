@@ -1,3 +1,4 @@
+import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -69,8 +70,11 @@ import {
   type AgentResult,
   type CreatorProfile,
   type ExecuteApplicationConfig,
+  type DryRunOutcome,
   type ExecuteApplicationResult,
   type ExecuteApplicationRuntime,
+  type SubmissionPlan,
+  type SubmittedOutcome,
   type PageDriver,
   type ToolType,
   type VisionLoopConfig,
@@ -135,7 +139,7 @@ import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
-import { EventRing, registerOpsTools } from "./ops-tools.js";
+import { TenantEventRings, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
@@ -197,6 +201,11 @@ export interface ServerDeps {
    * its request-scoped MCP servers can drive the same live pages.
    */
   browserSessions?: BrowserSessionStore;
+  /**
+   * Acquisition records for hypercrawl_metrics/_events/_speed. Omitted, createServer
+   * uses one process-wide store, so records survive the per-request HTTP server.
+   */
+  eventRings?: TenantEventRings;
   /** Load a caller-scoped session before browser_open navigates to its URL. */
   resolveStorageState?: (url: string) => Promise<import("@hypercrawl/core").StorageState | undefined>;
   /** Stored host lookup for explicit browser authDomain requests. */
@@ -261,6 +270,12 @@ export interface ServerDeps {
    * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
    * account tools say so.
    */
+  /**
+   * Guided login: a visible browser on this host plus a /live/<token> view, so a
+   * person logs in and the session lands in the account pool. Process-level,
+   * like browserSessions, because the live route and the tools share it.
+   */
+  guidedLogin?: GuidedLoginStore;
   accountSave?: (input: {
     platform: string;
     label: string;
@@ -387,6 +402,7 @@ export {
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export { probeAccount } from "./account-probe.js";
+export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
@@ -429,6 +445,22 @@ async function defaultRunAgent(
   } finally {
     await drivable.close();
   }
+}
+
+/**
+ * The apply result as returned to callers. A dry-run preview carried the same base64
+ * PNG twice (top-level `screenshot` and `plan.screenshot`), doubling a payload that is
+ * mostly image. The dry-run keeps the advertised top-level copy and drops the plan's;
+ * a submitted result is untouched because its plan copy is the only filled-form image.
+ */
+export type ApplyResultPayload =
+  | (Omit<DryRunOutcome, "plan"> & { plan: Omit<SubmissionPlan, "screenshot"> })
+  | SubmittedOutcome;
+
+export function compactApplyResult(result: ExecuteApplicationResult): ApplyResultPayload {
+  if (result.mode !== "dry-run") return result;
+  const { screenshot: _duplicate, ...plan } = result.plan;
+  return { ...result, plan };
 }
 
 /**
@@ -837,6 +869,13 @@ function processBrowserSessionStore(): BrowserSessionStore {
   return processBrowserSessions;
 }
 
+let processEventRings: TenantEventRings | undefined;
+
+function processEventRingStore(): TenantEventRings {
+  processEventRings ??= new TenantEventRings(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  return processEventRings;
+}
+
 /** Bind the verified HTTP tenant before MCP callbacks cross async boundaries. */
 export function createRequestScopedServer(deps: ServerDeps): McpServer {
   return createServer({ ...deps, tenantId: deps.tenantId });
@@ -961,6 +1000,54 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   server.registerTool(
+    "hypercrawl_auth_login_start",
+    {
+      description:
+        "Start a guided login: HyperCrawl opens the platform's login page in a real browser on " +
+        "its own server, behind the sticky residential exit the account will keep, and returns a " +
+        "private liveUrl. Give the person the liveUrl; they log in there (including any code or " +
+        "captcha), and the session is saved to the account pool automatically the moment the " +
+        "platform sets its login cookie. No Chrome extension. The link expires in 10 minutes. " +
+        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify.",
+      inputSchema: {
+        platform: z.string().describe("Platform id: x | linkedin | instagram | facebook | tiktok"),
+        label: z.string().describe("Label for this account in the pool, e.g. shawn"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.guidedLogin) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const started = await deps.guidedLogin.start({ platform, label, tenantId: deps.tenantId ?? "local" });
+        return { content: [{ type: "text" as const, text: JSON.stringify(started, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_auth_login_start failed: ${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_login_status",
+    {
+      description:
+        "Report a guided login's state: waiting (link open, not logged in yet), saved (session " +
+        "is in the account pool), failed (with the reason), or expired.",
+      inputSchema: { loginId: z.string().describe("loginId from hypercrawl_auth_login_start") },
+    },
+    async ({ loginId }) => {
+      const status = deps.guidedLogin?.status(loginId);
+      if (!status) {
+        return { isError: true, content: [{ type: "text" as const, text: "no such login on this server" }] };
+      }
+      return { content: [{ type: "text" as const, text: JSON.stringify(status, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
     "hypercrawl_account_list",
     {
       description:
@@ -1019,8 +1106,10 @@ export function createServer(deps: ServerDeps): McpServer {
 
   // Retain acquisition records so metrics/events/speed can report on them. The
   // ring is fed by tapping the metric emission the acquire runner already does,
-  // so there is exactly one place records are produced.
-  const eventRing = new EventRing(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  // so there is exactly one place records are produced. It is process-owned and
+  // per tenant: a ring built here died with each per-request HTTP server.
+  const eventRings = deps.eventRings ?? processEventRingStore();
+  const eventRing = () => eventRings.for(deps.tenantId);
   const baseEmit =
     deps.emitAcquireMetric ??
     ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
@@ -1031,12 +1120,14 @@ export function createServer(deps: ServerDeps): McpServer {
   // emitAcquireMetric is set as an own property over it.
   const acquireDeps: ServerDeps = Object.create(deps);
   acquireDeps.emitAcquireMetric = (r: AcquireRecord) => {
-    eventRing.push(r);
+    eventRing().push(r);
     baseEmit(r);
   };
   const acquireRunner = buildAcquireRunner(acquireDeps);
   registerOpsTools(server, {
-    ring: eventRing,
+    get ring() {
+      return eventRing();
+    },
     version: deps.version,
     ...(deps.doctor ? { doctor: deps.doctor } : {}),
   });
@@ -1257,6 +1348,15 @@ export function createServer(deps: ServerDeps): McpServer {
         },
         ...learnDeps,
       });
+      // The waterfall is the ladder's tier 1, free of model spend. A markdown floor is
+      // recorded as unsuccessful, the same rule acquire() applies to a data intent.
+      acquireDeps.emitAcquireMetric!(
+        toAcquireRecord(url, {
+          tier: 1, via: result.source, costUsd: 0, slotSeconds: 0, attempts: [],
+          blocked: result.source === "markdown",
+          ...(result.source === "markdown" ? { reason: "no structured data (markdown floor)" } : {}),
+        }),
+      );
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -1605,7 +1705,9 @@ export function createServer(deps: ServerDeps): McpServer {
       const result = deps.executeApplication
         ? await deps.executeApplication(applyConfig)
         : await defaultExecuteApplication(applyConfig);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(compactApplyResult(result), null, 2) }],
+      };
     },
   );
 
