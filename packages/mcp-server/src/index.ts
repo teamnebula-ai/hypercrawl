@@ -1213,9 +1213,11 @@ export function createServer(deps: ServerDeps): McpServer {
         platform === "luma" && capability === "guests" && deps.getCookies
           ? await deps.getCookies("lu.ma")
           : undefined;
+      const unavailable: string[] = [];
       const result = await platformFetch(
         { capability, url, input: { ...input, platform }, limit },
         {
+          onUnavailable: (reason) => unavailable.push(reason),
           cookies: platformCookies,
           cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
           ...(browserCapture ? { browserCapture } : {}),
@@ -1228,9 +1230,12 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [
             {
               type: "text" as const,
-              text:
-                `hypercrawl_platform: "${platform}" returned no result for this request ` +
-                `(inapplicable input or unavailable credential).`,
+              // A provider that said why (an HTTP refusal) is reported as such;
+              // only an unexplained null keeps the generic wording.
+              text: unavailable.length > 0
+                ? `hypercrawl_platform: "${platform}" could not fetch this request: ${unavailable.join("; ")}.`
+                : `hypercrawl_platform: "${platform}" returned no result for this request ` +
+                  `(inapplicable input or unavailable credential).`,
             },
           ],
         };

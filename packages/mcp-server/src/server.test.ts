@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Registry } from "@hypercrawl/registry";
@@ -707,6 +707,29 @@ describe.skipIf(!RUN)("hypercrawl_platform", () => {
     expect(textOf(res)).toContain("conflicting request");
     expect(textOf(res)).toContain("beehiiv");
     expect(textOf(res)).toContain("reddit");
+  });
+});
+
+// Needs no registry, so it runs without a container runtime.
+describe("hypercrawl_platform refusal reporting", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the HTTP refusal instead of blaming the input or a credential", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("blocked", { status: 403 })));
+    const server = createServer({
+      registry: {} as Registry, tenantId: T, fetchHtml: async () => "", version: "0.0.0",
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: { platform: "reddit", capability: "posts", url: "https://www.reddit.com/r/webscraping/" },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toContain("HTTP 403");
+    expect(text).toContain("/r/webscraping.json");
+    expect(text).not.toContain("inapplicable input");
   });
 });
 
