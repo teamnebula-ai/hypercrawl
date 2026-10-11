@@ -410,6 +410,16 @@ different from scraping private member lists — it's for consented/public-facin
 Two entry points: URL-addressed through the `acquire()` ladder, and directly-addressed through the
 `hypercrawl_platform` MCP tool — needed because "search Reddit for X" has no URL to match on.
 
+**Reddit refuses the server's IP.** On 2026-10-10, `search.json` and `/r/<sub>.json` both
+answered HTTP 403 from hypercrawl-vm. Reddit blocks unauthenticated `.json` from datacenter IPs,
+and the reddit provider has no OAuth credential or proxy route to use instead. The provider used
+to turn that 403 into a bare `null`, which `hypercrawl_platform` reported as "inapplicable input
+or unavailable credential". A provider can now explain a `null` through `ctx.onUnavailable`, and
+the tool reports the status and path, for example `reddit answered HTTP 403 for
+/r/webscraping.json`. The acquire ladder still treats the `null` as "try the next rung". Making
+Reddit work from the server needs a Reddit OAuth app credential or a residential route for
+these requests. Neither exists yet.
+
 `shortCircuits` is load-bearing. It marks a domain that WALLS normal crawling, which cold-starts the
 ladder at rung 6. Setting it on a publicly-fetchable provider makes a single provider miss a hard
 failure instead of falling back to the cheaper waterfall. A provider that routes by URL shape also
