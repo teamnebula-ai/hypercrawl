@@ -669,6 +669,17 @@ challenge marker appears **and** nothing parsed (a results page may legitimately
 the next exit in the rotation pool, and a run that stays blocked returns
 `{blocked: true, attempts, error}` instead of a bare empty list.
 
+The MCP `hypercrawl_search` tool now walks the same engine ladder as REST search
+(`serpProviderOrder` in `packages/core/src/serp.ts`). With `HYPERCRAWL_SEARXNG_URL` set its
+default engine is `searxng`: on 2026-10-10 DuckDuckGo and Brave were challenged on every exit of
+hypercrawl-vm's 4-exit pool, while SearXNG answered in 1.3 s and Bing in 2.3 s. An explicit
+`provider` is tried first, and a challenged, off-topic, or dead engine falls back to the next one.
+The reply names the answering engine in `provider` and every engine tried in `providerAttempts`.
+Only the first engine is retried across exits. Each attempt is bounded by
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` and the search by `HYPERCRAWL_SEARCH_BUDGET_MS`. The blocked
+error states the real pool state ("3 of the pool's 4 exits were challenged") and suggests a pool
+only when none is configured.
+
 Configure a pool one of two ways:
 
 ```bash
