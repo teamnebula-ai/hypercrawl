@@ -1,3 +1,4 @@
+import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -261,6 +262,12 @@ export interface ServerDeps {
    * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
    * account tools say so.
    */
+  /**
+   * Guided login: a visible browser on this host plus a /live/<token> view, so a
+   * person logs in and the session lands in the account pool. Process-level,
+   * like browserSessions, because the live route and the tools share it.
+   */
+  guidedLogin?: GuidedLoginStore;
   accountSave?: (input: {
     platform: string;
     label: string;
@@ -387,6 +394,7 @@ export {
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export { probeAccount } from "./account-probe.js";
+export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
@@ -952,6 +960,54 @@ export function createServer(deps: ServerDeps): McpServer {
           ],
         };
       }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_login_start",
+    {
+      description:
+        "Start a guided login: HyperCrawl opens the platform's login page in a real browser on " +
+        "its own server, behind the sticky residential exit the account will keep, and returns a " +
+        "private liveUrl. Give the person the liveUrl; they log in there (including any code or " +
+        "captcha), and the session is saved to the account pool automatically the moment the " +
+        "platform sets its login cookie. No Chrome extension. The link expires in 10 minutes. " +
+        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify.",
+      inputSchema: {
+        platform: z.string().describe("Platform id: x | linkedin | instagram | facebook | tiktok"),
+        label: z.string().describe("Label for this account in the pool, e.g. shawn"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.guidedLogin) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const started = await deps.guidedLogin.start({ platform, label, tenantId: deps.tenantId ?? "local" });
+        return { content: [{ type: "text" as const, text: JSON.stringify(started, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_auth_login_start failed: ${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_login_status",
+    {
+      description:
+        "Report a guided login's state: waiting (link open, not logged in yet), saved (session " +
+        "is in the account pool), failed (with the reason), or expired.",
+      inputSchema: { loginId: z.string().describe("loginId from hypercrawl_auth_login_start") },
+    },
+    async ({ loginId }) => {
+      const status = deps.guidedLogin?.status(loginId);
+      if (!status) {
+        return { isError: true, content: [{ type: "text" as const, text: "no such login on this server" }] };
+      }
+      return { content: [{ type: "text" as const, text: JSON.stringify(status, null, 2) }] };
     },
   );
 

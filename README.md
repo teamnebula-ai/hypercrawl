@@ -983,16 +983,27 @@ plainly has some.
 A saved session still meets the target's bot detection on use. That is what the stealth and
 proxy layers are for; this only gets a real session in.
 
-### Guided login (module)
+### Guided login: log in through HyperCrawl and save the session
 
-`packages/mcp-server/src/guided-login.ts` runs a login in a visible browser on the HyperCrawl
-server and hands the person a private `/live/<token>` view that polls screenshots and forwards
-clicks, typing, paste, scrolling and a short key list. When the platform sets its login cookie
-(`auth_token` on X, `li_at` on LinkedIn, `sessionid` on Instagram and TikTok, `c_user` on
-Facebook) the captured cookies are handed to a save callback with the sticky proxy the login
-used, and the browser closes. The token is 32 random bytes, one login, and dies on save,
-failure or a 10-minute limit; at most two logins are open at once. The MCP tools and the
-`serve` route that use it land in the follow-up change.
+`hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
+browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
+by clicking and typing in the page, including any code or captcha. When the platform sets
+its login cookie (`auth_token` on X, `li_at` on LinkedIn, `sessionid` on Instagram and
+TikTok, `c_user` on Facebook), HyperCrawl saves the session to the account pool as
+`healthy` under `(platform, label)` and closes the browser. No Collector extension.
+`hypercrawl_auth_login_status {loginId}` reports `waiting`, `saved`, `failed` (with the
+reason) or `expired`. Run `hypercrawl_account_verify` afterwards to prove it can read.
+
+The login uses the same sticky residential exit the account is then pinned to, so the
+platform sees one IP for the login and every later read. The browser is puppeteer-stealth,
+like the native providers, and runs on the server's `xvfb-run` display.
+
+The token in `/live/<token>` is the only credential: 32 random bytes, one login, gone when
+the login saves, fails or passes its 10-minute limit. At most two logins are open at once.
+The view polls a screenshot every 400 ms and forwards clicks, typing, paste, scrolling and
+a short list of keys (Enter, Backspace, Tab, Escape, arrows, Delete). Set
+`HYPERCRAWL_PUBLIC_URL` (or `HYPERCRAWL_DOMAIN`) so the returned link is absolute. The live
+route exists only on the HTTP `serve` process, so the stdio bridge cannot run a guided login.
 
 ### Persistent browser profiles
 
