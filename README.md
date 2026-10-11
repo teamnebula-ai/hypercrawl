@@ -1617,6 +1617,22 @@ new, empty store. `createServer` now uses one store for the whole process, built
 the caller injects `browserSessions`. `browser-session-store-lifetime.test.ts` builds five servers
 and asserts one store and one sweep timer.
 
+**Acquisition telemetry is per process and per tenant, not per request.** `hypercrawl_metrics`,
+`hypercrawl_events` and `hypercrawl_speed` read a ring of recent acquisition records. That ring
+used to be created inside `createServer`, so on the HTTP transport each request got an empty one:
+`hypercrawl_acquire` wrote its record into a ring that disappeared with the request, and the next
+call to `hypercrawl_events` returned `[]`, `hypercrawl_metrics` a total of 0 and
+`hypercrawl_speed` a count of 0. The ring now lives for the whole process, one per tenant, so a
+tenant only ever sees its own URLs. `HYPERCRAWL_EVENT_RING` still sets how many records each
+tenant keeps (default 500). The records stay in memory, so a restart clears them.
+
+`hypercrawl_data` now records its runs as well. It runs only the cheap waterfall, so its rows are
+tier 1 with zero cost and zero slot-seconds. A markdown floor counts as unsuccessful, the same rule
+`hypercrawl_acquire` applies to a data request. The REST `/v1` acquire route still logs records to
+stderr without feeding these tools. Verify with
+`npm test -- packages/mcp-server/src/acquire-telemetry.test.ts`, which drives each call through its
+own request-scoped server, exactly as the HTTP transport does.
+
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
 The MCP endpoint is the catch-all behind `withFirebaseAuth`, and a Firebase ID token is minted from an
