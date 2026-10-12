@@ -258,25 +258,44 @@ export async function handleLiveRequest(store: GuidedLoginStore, req: IncomingMe
   return true;
 }
 
-function viewerHtml(platform: string): string {
+/**
+ * The live view. Typing goes through a real text box, not keystrokes on the image:
+ * browsers only fire paste on editable elements, password managers only fill real
+ * inputs, and phones only show a keyboard for one. Every input is sent in order
+ * through one queue, because concurrent per-key requests arrive scrambled on a slow link.
+ */
+export function viewerHtml(platform: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HyperCrawl login</title><style>
 body{margin:0;font:14px system-ui,sans-serif;background:#111;color:#eee}
-header{padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-#s{color:#9cf} img{display:block;max-width:100%;cursor:pointer;outline:none;margin:0 auto}
+header,#bar{padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#s{color:#9cf} img{display:block;max-width:100%;cursor:pointer;margin:0 auto}
+#t{flex:1;min-width:220px;padding:10px;font-size:16px;border-radius:6px;border:1px solid #555;background:#222;color:#eee}
+button{padding:9px 14px;font-size:14px;border-radius:6px;border:1px solid #555;background:#333;color:#eee;cursor:pointer}
+#send{background:#1d9bf0;border-color:#1d9bf0;color:#fff}
 </style></head><body>
-<header><b>Log in to ${platform}</b><span>Click into the page and type normally. This page closes itself once you are logged in.</span><span id="s">waiting for login…</span></header>
-<img id="v" tabindex="0" width="${VIEWPORT.width}" height="${VIEWPORT.height}" alt="remote browser">
+<header><b>Log in to ${platform}</b><span id="s">waiting for login…</span></header>
+<div id="bar">
+<span>1. Click a field in the page below. 2. Type or paste here, then Send.</span>
+<input id="t" autocomplete="on" autocapitalize="none" spellcheck="false" placeholder="Type or paste, then press Send">
+<button id="send">Send</button><button data-k="Enter">Enter ⏎</button><button data-k="Tab">Tab</button><button data-k="Backspace">⌫</button>
+<label><input type="checkbox" id="hide"> hide what I type</label>
+</div>
+<img id="v" width="${VIEWPORT.width}" height="${VIEWPORT.height}" alt="remote browser">
 <script>
-const base=location.pathname, v=document.getElementById('v'), s=document.getElementById('s');
-const post=b=>fetch(base+'/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});
-let busy=false;function frame(){if(busy)return;busy=true;const i=new Image();i.onload=()=>{v.src=i.src;busy=false};i.onerror=()=>busy=false;i.src=base+'/frame?'+Date.now()}
-setInterval(frame,400);frame();
-v.addEventListener('click',e=>{const r=v.getBoundingClientRect();v.focus();post({type:'click',x:Math.round((e.clientX-r.left)*${VIEWPORT.width}/r.width),y:Math.round((e.clientY-r.top)*${VIEWPORT.height}/r.height)})});
+const base=location.pathname, v=document.getElementById('v'), s=document.getElementById('s'), t=document.getElementById('t');
+let q=Promise.resolve();
+const post=b=>{q=q.then(()=>fetch(base+'/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)})).then(r=>{if(!r.ok)s.textContent='input failed, try again';frame(true)}).catch(()=>{s.textContent='connection lost, retrying…'});return q};
+let busy=false;function frame(now){if(busy&&!now)return;busy=true;const i=new Image();i.onload=()=>{v.src=i.src;busy=false};i.onerror=()=>busy=false;i.src=base+'/frame?'+Date.now()}
+setInterval(frame,300);frame();
+v.addEventListener('click',e=>{const r=v.getBoundingClientRect();post({type:'click',x:Math.round((e.clientX-r.left)*${VIEWPORT.width}/r.width),y:Math.round((e.clientY-r.top)*${VIEWPORT.height}/r.height)});t.focus()});
 v.addEventListener('wheel',e=>{e.preventDefault();post({type:'scroll',dy:Math.round(e.deltaY)})},{passive:false});
-v.addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey)return;e.preventDefault();if(e.key.length===1)post({type:'type',text:e.key});else post({type:'key',key:e.key})});
-v.addEventListener('paste',e=>{e.preventDefault();post({type:'type',text:e.clipboardData.getData('text')})});
-setInterval(async()=>{const r=await fetch(base+'/state').then(r=>r.json()).catch(()=>({}));if(r.state&&r.state!=='waiting'){s.textContent=r.state==='saved'?'Logged in and saved. You can close this tab.':(r.detail||r.state);v.remove()}},2000);
+const send=()=>{const text=t.value;if(!text)return;t.value='';for(let i=0;i<text.length;i+=400)post({type:'type',text:text.slice(i,i+400)})};
+document.getElementById('send').onclick=send;
+t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send()}});
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{send();post({type:'key',key:b.dataset.k})});
+document.getElementById('hide').onchange=e=>{t.type=e.target.checked?'password':'text';t.focus()};
+setInterval(async()=>{const r=await fetch(base+'/state').then(r=>r.json()).catch(()=>({}));if(r.state&&r.state!=='waiting'){s.textContent=r.state==='saved'?'Logged in and saved. You can close this tab.':(r.detail||r.state);v.remove();document.getElementById('bar').remove()}},2000);
 </script></body></html>`;
 }
 

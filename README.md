@@ -1112,8 +1112,12 @@ like the native providers, and runs on the server's `xvfb-run` display.
 
 The token in `/live/<token>` is the only credential: 32 random bytes, one login, gone when
 the login saves, fails or passes its 10-minute limit. At most two logins are open at once.
-The view polls a screenshot every 400 ms and forwards clicks, typing, paste, scrolling and
-a short list of keys (Enter, Backspace, Tab, Escape, arrows, Delete). Set
+The view polls a screenshot every 300 ms and forwards clicks and scrolling. Typing goes
+through a real text box above the view: click a field in the page, type or paste into the box
+and press Send, with Enter, Tab and Backspace buttons and a "hide what I type" switch for
+passwords. A text box is required because browsers only fire paste on editable elements,
+password managers only fill real inputs, and phones only raise a keyboard for one. Every input
+goes through one ordered queue, so characters cannot arrive scrambled on a slow link. Set
 `HYPERCRAWL_PUBLIC_URL` (or `HYPERCRAWL_DOMAIN`) so the returned link is absolute. The live
 route exists only on the HTTP `serve` process, so the stdio bridge cannot run a guided login.
 
