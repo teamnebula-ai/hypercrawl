@@ -2403,7 +2403,8 @@ runs within the key's tenant and can use its saved sessions, as REST crawls do. 
 cannot use acquisition agents, browser actions, account/session tools, data
 intent, `track=true`, per-call `searxngBaseUrl`, or unreviewed tool arguments.
 Normal request accounting still applies. Other permission names grant no MCP
-access. Combine `crawl,search` when a research caller needs both operations.
+access. Search with `scrape=true` also requires `crawl`, since it reads the
+result pages. Combine `crawl,search` when a research caller needs both operations.
 
 Research keys support POST requests for initialization, ping, tool discovery,
 and the allowed tool calls. Discovery still describes the full server; permission

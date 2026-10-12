@@ -92,6 +92,7 @@ describe("HTTP MCP research permissions", () => {
     ["crawl", tool("hypercrawl_crawl_site", { url: "https://example.com", intent: null })],
     ["crawl", tool("hypercrawl_crawl_public", { url: "https://example.com", newAction: "execute" })],
     ["search", tool("hypercrawl_search", { query: "example", searxngBaseUrl: "http://localhost" })],
+    ["search", tool("hypercrawl_search", { query: "example", scrape: true })],
     ["both", tool("hypercrawl_crawl_site", [])],
     ["both", tool("hypercrawl_crawl_site", null)],
     ["both", rpc("tools/call", { arguments: {} })],

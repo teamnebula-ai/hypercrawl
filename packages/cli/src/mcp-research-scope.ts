@@ -43,6 +43,8 @@ export function permitsResearchRequest(permissions: string[], method: string | u
         if (args.intent !== undefined && args.intent !== "markdown") return false;
         if (args.track !== undefined && args.track !== false) return false;
       }
+      // Capturing search-result pages also requires the page-read permission.
+      if (body.params.name === "hypercrawl_search" && args.scrape === true && !permissions.includes("crawl")) return false;
       return true;
     }
     default:
