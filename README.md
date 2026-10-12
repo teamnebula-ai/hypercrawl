@@ -1163,6 +1163,25 @@ hyperscale#497). Those accounts sit in `platform_accounts` beside the pool, with
 Tests: `npm test -- packages/registry/src/org-accounts.test.ts` (Postgres via testcontainers;
 it skips without Docker, so check the skipped count).
 
+HyperScale manages them over REST, with an `hc_` key that has the `instagram_actions` scope
+and an `X-HyperScale-Org: <organizationId>` header on every call:
+
+```
+POST   /v1/instagram/accounts      { externalOrgId, externalRef, geo? } -> { accountId, proxyGeo, health }
+GET    /v1/instagram/accounts/:id                                     -> { accountId, health, igUserId, username, lastOkAt, cooldownUntil }
+DELETE /v1/instagram/accounts/:id                                     -> { deleted: true }
+```
+
+Enrolling labels the row `hs:<org>:<externalRef>`, pins it to its own exit with the same rules
+as guided login (`account-proxy.ts`), and returns it `unverified` with no session; enrolling the
+same pair again returns the same account. When the sticky exit template contains `{country}`,
+`{region}` or `{city}`, they are filled from `geo` and echoed as `proxyGeo`; otherwise
+`proxyGeo` is `null`. A wrong tenant, a wrong org header and an unknown id all answer 404.
+Every `POST` is off unless `HYPERCRAWL_INSTAGRAM_ACTIONS=1` and answers `503 ACTIONS_DISABLED`
+otherwise. `/v1/accounts` lists these rows but never counts them as `available`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —

@@ -1040,3 +1040,15 @@ describe("platform reader over REST", () => {
     expect(await rest.platform!({ platform: "x", capability: "posts", url: "https://x.com/a" })).toMatchObject({ blocked: true });
   });
 });
+
+describe("org-dedicated accounts in /v1/accounts", () => {
+  it("lists them but never reports them as available to the shared pool", async () => {
+    const meta = { id: "1", platform: "instagram", label: "hs:org-a:dm-1", health: "healthy", banCount: 0, dedicated: true };
+    const rest = buildRestFacadeDeps(fakeDeps(""), {
+      accountStore: { listAllMeta: vi.fn(async () => [meta]), put: vi.fn(), deleteAccount: vi.fn() } as never,
+    });
+    const out = await rest.accounts!() as { platforms: Array<{ total: number; available: boolean }>; authenticatedCaptureAvailable: boolean };
+    expect(out.platforms[0]).toMatchObject({ total: 1, available: false });
+    expect(out.authenticatedCaptureAvailable).toBe(false);
+  });
+});

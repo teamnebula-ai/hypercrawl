@@ -23,6 +23,7 @@ import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl 
 import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 import { SearchFailure } from "./search-measurement.js";
+import { isInstagramAccountsPath } from "./instagram-accounts.js";
 
 /** REST search returns a small, predictable page unless the caller opts in to more. */
 export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
@@ -93,6 +94,8 @@ export interface RestFacadeDeps {
     /** False when the read ran logged out (no healthy pooled account). */
     authenticated: boolean;
   }>;
+  /** /v1/instagram/accounts*, the org-dedicated Instagram accounts (instagram-accounts.ts). */
+  instagramAccounts?: (req: RestRequest) => Promise<RestResponse>;
   /**
    * Readiness: per-subsystem status for /v1/health. Optional so an embedder that
    * wires nothing still gets a truthful "unknown" rather than a fabricated green.
@@ -233,7 +236,8 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   // Per-route permission scope (the loopback bypass is unrestricted / full).
-  const scope = ROUTE_SCOPE[path];
+  // Acting AS an Instagram account is its own scope, separate from reading it.
+  const scope = isInstagramAccountsPath(path) ? "instagram_actions" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
   }
@@ -242,6 +246,11 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
     tenantId ? runWithTenant(tenantId, fn) : fn();
   const signal = req.signal;
+
+  if (isInstagramAccountsPath(path)) {
+    if (typeof deps.instagramAccounts !== "function") return fail(503, "instagram accounts unavailable");
+    return run(() => deps.instagramAccounts!(req));
+  }
 
   if (method === "GET" && path === "/v1/accounts") {
     // Authed and scoped, deliberately: this enumerates which accounts a tenant

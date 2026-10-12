@@ -31,7 +31,8 @@ import {
   type SerpResult,
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
-import { AccountStore } from "@hypercrawl/registry";
+import { AccountStore, OrgAccountStore } from "@hypercrawl/registry";
+import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
 import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
@@ -58,6 +59,8 @@ function cloneSearchResult<T>(value: T): T {
 export interface BuildRestFacadeOptions {
   /** Inject the account pool store (tests); omitted -> a lazily built DB-backed AccountStore. */
   accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
+  /** Inject the org-dedicated Instagram account store (tests); omitted -> DB-backed. */
+  orgAccountStore?: OrgAccountStoreLike;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
@@ -338,6 +341,24 @@ export const REST_OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/instagram/accounts": {
+      post: {
+        summary: "Enroll an Instagram account that acts for one HyperScale org",
+        description:
+          "Scope `instagram_actions`. Needs `X-HyperScale-Org`, equal to `externalOrgId`. Creates an " +
+          "unverified account pinned to its own sticky exit; no session yet. Off unless " +
+          "HYPERCRAWL_INSTAGRAM_ACTIONS=1 (503 ACTIONS_DISABLED).",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object",
+          required: ["externalOrgId", "externalRef"],
+          properties: { externalOrgId: { type: "string" }, externalRef: { type: "string" },
+            geo: { type: "object", properties: { country: { type: "string" }, region: { type: "string" }, city: { type: "string" } } } } } } } },
+        responses: { "200": { description: "{ accountId, proxyGeo, health }" }, "503": { description: "ACTIONS_DISABLED or PROXY_ERROR" } },
+      },
+    },
+    "/v1/instagram/accounts/{id}": {
+      get: { summary: "Account health and identity", responses: { "200": { description: "{ accountId, health, igUserId, username, lastOkAt, cooldownUntil }" }, "404": { description: "unknown id, other tenant, or other org" } } },
+      delete: { summary: "Delete the account, its session and its exit", responses: { "200": { description: "{ deleted: true }" }, "404": { description: "unknown id, other tenant, or other org" } } },
+    },
     "/v1/search": {
       post: {
         summary: "Web search via a SERP provider",
@@ -543,7 +564,17 @@ export function buildRestFacadeDeps(
     deleteAccount: (tenantId: string, platform: string, label: string) =>
       (store ??= new AccountStore()).deleteAccount(tenantId, platform, label),
   };
+  let orgStore: OrgAccountStore | undefined;
+  const orgAccountStore: OrgAccountStoreLike = opts.orgAccountStore ?? {
+    enroll: (input) => (orgStore ??= new OrgAccountStore()).enroll(input),
+    get: (tenantId, id) => (orgStore ??= new OrgAccountStore()).get(tenantId, id),
+    remove: (tenantId, id) => (orgStore ??= new OrgAccountStore()).remove(tenantId, id),
+    listPins: (tenantId) => accountStore.listAllMeta(tenantId),
+  };
   return {
+    instagramAccounts: (req) => handleInstagramAccounts(req, {
+      store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
+    }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),
     // rather than a misleading 401 or an omitted-resolver 500.
@@ -700,7 +731,10 @@ export function buildRestFacadeDeps(
     // (http://user:pass@host), so only its host is reported, and storageState
     // is never read.
     accounts: async () => {
+      // An org-dedicated account is listed but never counted as available: the
+      // shared pool cannot select it (AccountStore.listMeta leaves it out).
       const metas = await accountStore.listAllMeta(deps.tenantId);
+      const pooled = metas.filter((m) => !m.dedicated);
       const now = Date.now();
       const platforms = [...new Set(metas.map((m) => m.platform))].sort();
       return {
@@ -712,7 +746,7 @@ export function buildRestFacadeDeps(
             platform,
             total: forPlatform.length,
             health: counts,
-            available: selectAccount(forPlatform as readonly PoolAccount[], platform, now) !== null,
+            available: selectAccount(forPlatform.filter((m) => !m.dedicated) as readonly PoolAccount[], platform, now) !== null,
             accounts: forPlatform.map((m) => ({
               label: m.label,
               health: m.health,
@@ -727,7 +761,7 @@ export function buildRestFacadeDeps(
         authenticatedCaptureAvailable: platforms.some(
           (p) =>
             selectAccount(
-              metas.filter((m) => m.platform === p) as readonly PoolAccount[],
+              pooled.filter((m) => m.platform === p) as readonly PoolAccount[],
               p,
               now,
             ) !== null,
