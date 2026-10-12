@@ -10,6 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerSiteTools, classifyCrawlBody, classifyCrawlError } from "./site-tools.js";
 import { buildServerDeps } from "./deps.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
+afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const SITE: Record<string, string> = {
   "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
@@ -1180,8 +1181,10 @@ describe("hypercrawl_search block handling", () => {
   );
 
   it("can use anonymous Bing when the browser proxy pool is cooling down", async () => {
-    vi.mocked(fetchPublicText).mockRejectedValueOnce(new Error("DuckDuckGo unavailable"))
-      .mockResolvedValueOnce('<rss><channel><item><link>https://www.nasa.gov/</link><title>NASA</title></item></channel></rss>');
+    vi.mocked(fetchPublicText).mockImplementation(async raw => {
+      if (new URL(raw).hostname !== "www.bing.com") throw new Error("DuckDuckGo unavailable");
+      return '<rss><channel><item><link>https://www.nasa.gov/</link><title>NASA</title></item></channel></rss>';
+    });
     const browser = vi.fn(async () => { throw new Error("No healthy proxy available; configured proxy pool is cooling down"); });
     const c = await connect({ fetchHtml: browser,
       registry: { recordRequest: async () => undefined }, tenantId: "t" });

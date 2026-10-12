@@ -17,6 +17,7 @@ import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
 import { mapProfile } from "@hypercrawl/platforms";
 import { fetchPublicText } from "./public-fetch.js";
+afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const platformMocks = vi.hoisted(() => ({
   platformFetch: vi.fn(),
@@ -39,6 +40,22 @@ function fakeDeps(html: string): ServerDeps {
 }
 
 describe("buildRestFacadeDeps", () => {
+  it("does not launch a browser after anonymous work has exhausted the provider slice", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS", "400");
+    vi.stubEnv("HYPERCRAWL_SEARCH_BUDGET_MS", "1200");
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(fetchPublicText).mockImplementation(async () => { now += 500; throw new Error("late response"); });
+    const deps = fakeDeps("");
+    deps.fetchHtml = vi.fn(async () => { throw new Error("unavailable"); });
+    try {
+      await expect(buildRestFacadeDeps(deps, {}).search("site:iana.org example domains", { provider: "bing", cache: false }))
+        .rejects.toThrow("no SERP provider");
+      expect(vi.mocked(deps.fetchHtml).mock.calls.some(([url]) => new URL(url).hostname === "www.bing.com")).toBe(false);
+    } finally { clock.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
   it("filters short-query junk before applying the requested result cap", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
