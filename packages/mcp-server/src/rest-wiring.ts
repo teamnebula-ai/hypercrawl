@@ -33,6 +33,7 @@ import {
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore, OrgAccountStore } from "@hypercrawl/registry";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
+import { probeAccount } from "./account-probe.js";
 import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
@@ -359,6 +360,17 @@ export const REST_OPENAPI_SPEC = {
       get: { summary: "Account health and identity", responses: { "200": { description: "{ accountId, health, igUserId, username, lastOkAt, cooldownUntil }" }, "404": { description: "unknown id, other tenant, or other org" } } },
       delete: { summary: "Delete the account, its session and its exit", responses: { "200": { description: "{ deleted: true }" }, "404": { description: "unknown id, other tenant, or other org" } } },
     },
+    "/v1/instagram/accounts/{id}/login": {
+      post: { summary: "Start a guided login behind the account's sticky exit (10 min, 3 per hour); takes no body and never a password",
+        responses: { "200": { description: "{ loginId, loginUrl, expiresAt }" }, "429": { description: "LOGIN_LIMITED" } } },
+    },
+    "/v1/instagram/accounts/{id}/login/{loginId}": {
+      get: { summary: "Guided login state", responses: { "200": { description: "{ state: waiting|saved|failed|expired, detail, expiresAt }" } } },
+    },
+    "/v1/instagram/accounts/{id}/verify": {
+      post: { summary: "Read a canonical profile as this account through its exit and write health back",
+        responses: { "200": { description: "{ ok, health, igUserId, username } or { ok: false, code: LOGIN_REQUIRED|PROXY_ERROR }" } } },
+    },
     "/v1/search": {
       post: {
         summary: "Web search via a SERP provider",
@@ -570,10 +582,14 @@ export function buildRestFacadeDeps(
     get: (tenantId, id) => (orgStore ??= new OrgAccountStore()).get(tenantId, id),
     remove: (tenantId, id) => (orgStore ??= new OrgAccountStore()).remove(tenantId, id),
     listPins: (tenantId) => accountStore.listAllMeta(tenantId),
+    getSession: (tenantId, id) => (orgStore ??= new OrgAccountStore()).getSession(tenantId, id),
+    markVerified: (tenantId, id, v) => (orgStore ??= new OrgAccountStore()).markVerified(tenantId, id, v),
   };
   return {
     instagramAccounts: (req) => handleInstagramAccounts(req, {
       store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
+      ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
+      probe: (state, proxyUrl) => probeAccount(process.env, "instagram", state, proxyUrl),
     }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),

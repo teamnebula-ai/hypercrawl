@@ -9,8 +9,9 @@
  * Writes are off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1 (503 ACTIONS_DISABLED).
  */
 
-import type { OrgAccount } from "@hypercrawl/registry";
-import { assignAccountProxy, type PinnedAccount } from "./account-proxy.js";
+import type { OrgAccount, StorageState } from "@hypercrawl/registry";
+import { assignAccountProxy, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
+import type { LoginStatus } from "./guided-login.js";
 import type { RestRequest, RestResponse } from "./rest-facade.js";
 
 type Env = Record<string, string | undefined>;
@@ -21,12 +22,28 @@ export interface OrgAccountStoreLike {
   remove(tenantId: string, id: string): Promise<number>;
   /** Every exit already pinned in the tenant, so a new account gets its own. */
   listPins(tenantId: string): Promise<PinnedAccount[]>;
+  getSession(tenantId: string, id: string): Promise<StorageState | null>;
+  markVerified(tenantId: string, id: string, v: { ok: boolean; now: number; cooldownMs: number; platformUserId?: string }): Promise<void>;
 }
+
+/** The slice of GuidedLoginStore these routes use. */
+export interface AccountLogin {
+  start(input: { platform: string; label: string; tenantId: string; accountId: string }): Promise<{ loginId: string; liveUrl: string; expiresAt: string }>;
+  statusFor(loginId: string, tenantId: string): LoginStatus | undefined;
+}
+
+/** A failed verify cools the account this long, like `account verify`. */
+const VERIFY_COOLDOWN_MS = 15 * 60_000;
 
 export interface InstagramAccountDeps {
   store: OrgAccountStoreLike;
   env: Env;
   tenantId: () => string;
+  /** Guided login on this server; absent (stdio, tests) -> 503. */
+  login?: AccountLogin;
+  /** Read a canonical profile with `state` through `proxyUrl`; true when it read. */
+  probe?: (state: StorageState, proxyUrl: string) => Promise<boolean>;
+  now?: () => number;
 }
 
 const PREFIX = "/v1/instagram/accounts";
@@ -106,6 +123,42 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
   if (rest.length === 0 && req.method === "DELETE") {
     await deps.store.remove(tenantId, account.id);
     return { status: 200, json: { deleted: true } };
+  }
+  if (rest[0] === "login" && rest.length === 1 && req.method === "POST") {
+    // The person types the password into Instagram's own page in the live view.
+    // A request that carries one is refused without echoing it.
+    if (req.body && typeof req.body === "object" && Object.keys(req.body).length > 0) {
+      return fail(400, "login takes no body; HyperCrawl never accepts an Instagram password");
+    }
+    if (!deps.login) return fail(503, "guided login runs only on the HTTP serve process", "LOGIN_UNAVAILABLE");
+    try {
+      const started = await deps.login.start({ platform: "instagram", label: account.label, tenantId, accountId: account.id });
+      return { status: 200, json: { loginId: started.loginId, loginUrl: started.liveUrl, expiresAt: started.expiresAt } };
+    } catch (err) {
+      if (err instanceof LoginLimitError) return fail(429, err.message, "LOGIN_LIMITED");
+      console.error("instagram login: start failed", err);
+      return fail(503, "the login page could not be opened", "LOGIN_UNAVAILABLE");
+    }
+  }
+  if (rest[0] === "login" && rest.length === 2 && req.method === "GET") {
+    const status = deps.login?.statusFor(rest[1]!, tenantId);
+    if (!status || status.label !== account.label) return fail(404, "no such login");
+    return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
+  }
+  if (rest[0] === "verify" && rest.length === 1 && req.method === "POST") {
+    const state = await deps.store.getSession(tenantId, account.id);
+    const cookie = (name: string) => state?.cookies.find((c) => (c as { name?: string }).name === name) as { value?: string } | undefined;
+    if (!cookie("sessionid")?.value) return { status: 200, json: { ok: false, code: "LOGIN_REQUIRED", health: account.health } };
+    // Never verify from anywhere but the account's own exit.
+    if (!account.proxyUrl) return { status: 200, json: { ok: false, code: "PROXY_ERROR", health: account.health } };
+    if (!deps.probe) return fail(503, "account verify is unavailable on this server");
+    const ok = await deps.probe(state!, account.proxyUrl);
+    const platformUserId = cookie("ds_user_id")?.value;
+    await deps.store.markVerified(tenantId, account.id, {
+      ok, now: (deps.now ?? Date.now)(), cooldownMs: VERIFY_COOLDOWN_MS, ...(platformUserId ? { platformUserId } : {}),
+    });
+    const after = await deps.store.get(tenantId, account.id);
+    return { status: 200, json: { ok, health: after?.health ?? account.health, igUserId: after?.platformUserId ?? null, username: after?.platformUsername ?? null } };
   }
   return fail(404, `no route for ${req.method} ${req.path}`);
 }

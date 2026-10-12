@@ -53,6 +53,25 @@ describe.skipIf(!RUN)("OrgAccountStore", () => {
     expect(await store.get("A", "not-a-uuid")).toBeNull();
   });
 
+  it("saves and reads a session only for its own tenant", async () => {
+    const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-3" });
+    const state = { cookies: [{ name: "sessionid", value: "s" }], origins: [] } as never;
+    expect(await store.saveSession("B", a.id, state)).toBe(0);
+    expect(await store.saveSession("A", a.id, state)).toBe(1);
+    expect(await store.getSession("A", a.id)).toEqual(state);
+    expect(await store.getSession("B", a.id)).toBeNull();
+  });
+
+  it("records a verify outcome and the Instagram user id", async () => {
+    const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-4" });
+    await store.markVerified("B", a.id, { ok: true, now: 1_000, cooldownMs: 0, platformUserId: "99" });
+    expect((await store.get("A", a.id))!.health).toBe("unverified");
+    await store.markVerified("A", a.id, { ok: true, now: 1_000, cooldownMs: 0, platformUserId: "99" });
+    expect(await store.get("A", a.id)).toMatchObject({ health: "healthy", platformUserId: "99", lastOkAt: 1_000 });
+    await store.markVerified("A", a.id, { ok: false, now: 2_000, cooldownMs: 500 });
+    expect(await store.get("A", a.id)).toMatchObject({ health: "cooling", cooldownUntil: 2_500 });
+  });
+
   it("deletes the row for its own tenant", async () => {
     const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-2" });
     expect(await store.remove("A", a.id)).toBe(1);

@@ -1182,6 +1182,25 @@ otherwise. `/v1/accounts` lists these rows but never counts them as `available`.
 
 Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
 
+Logging the account in happens in Instagram's own page, never through HyperCrawl's API:
+
+```
+POST /v1/instagram/accounts/:id/login           {}  -> { loginId, loginUrl, expiresAt }
+GET  /v1/instagram/accounts/:id/login/:loginId      -> { state, detail, expiresAt }
+POST /v1/instagram/accounts/:id/verify          {}  -> { ok, health, igUserId, username }
+```
+
+`login` wraps guided login (above) for that one account: the browser opens behind the account's
+own sticky exit, HyperScale shows `loginUrl` to the customer, and the customer types the
+password into Instagram's page. A request body is refused with 400, so a password cannot even
+arrive. The 3-attempts-per-hour limiter still applies and answers `429 LOGIN_LIMITED`. When the
+`sessionid` cookie appears, the session is saved into that row (bound to its id) as
+`unverified`; login status is visible only to the tenant that started it. `verify` reads a
+canonical profile as the account through its exit, sets `healthy` or `cooling` (15 minutes),
+and records the Instagram user id from the `ds_user_id` cookie. With no session it answers
+`{ ok: false, code: "LOGIN_REQUIRED" }`, and with no pinned exit `PROXY_ERROR`; it never falls
+back to another exit. `username` stays `null` until a later read fills it.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —

@@ -10,9 +10,10 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { getDb, platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
-import { encryptJson } from "./crypto.js";
+import { decryptJson, encryptJson } from "./crypto.js";
+import type { StorageState } from "./sessions.js";
 import type { AccountHealth } from "./accounts.js";
 
 export interface OrgAccount {
@@ -91,6 +92,38 @@ export class OrgAccountStore {
       .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)));
     const row = rows[0];
     return row?.externalOrgId ? toOrgAccount(row) : null;
+  }
+
+  /** Only this tenant's org-dedicated row with this id. */
+  private owned(tenantId: string, id: string) {
+    return and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id), isNotNull(platformAccounts.externalOrgId));
+  }
+
+  /** Decrypt the session, bound to this row id; null when the row is not this tenant's. */
+  async getSession(tenantId: string, id: string): Promise<StorageState | null> {
+    if (!UUID.test(id)) return null;
+    const rows = await this.db.select({ blob: platformAccounts.storageStateEncrypted })
+      .from(platformAccounts).where(this.owned(tenantId, id));
+    return rows[0] ? decryptJson<StorageState>(rows[0].blob, id) : null;
+  }
+
+  /** Store a freshly logged-in session; it stays unverified until verify runs. */
+  async saveSession(tenantId: string, id: string, state: StorageState): Promise<number> {
+    if (!UUID.test(id)) return 0;
+    const rows = await this.db.update(platformAccounts)
+      .set({ storageStateEncrypted: encryptJson(state, id), health: "unverified", updatedAt: new Date() })
+      .where(this.owned(tenantId, id)).returning({ id: platformAccounts.id });
+    return rows.length;
+  }
+
+  /** Write a verify outcome: healthy now, or cooling for `cooldownMs`. */
+  async markVerified(tenantId: string, id: string, v: { ok: boolean; now: number; cooldownMs: number; platformUserId?: string }): Promise<void> {
+    await this.db.update(platformAccounts).set({
+      health: v.ok ? "healthy" : "cooling",
+      updatedAt: new Date(v.now),
+      ...(v.ok ? { lastOkAt: new Date(v.now), cooldownUntil: null } : { cooldownUntil: new Date(v.now + v.cooldownMs) }),
+      ...(v.platformUserId ? { platformUserId: v.platformUserId } : {}),
+    }).where(this.owned(tenantId, id));
   }
 
   /** Delete the row: wipes the session and frees its exit. Returns rows removed. */

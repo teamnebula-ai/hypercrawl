@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
 import { GuidedLoginStore, handleLiveRequest, viewerHtml, type OpenedBrowser } from "./guided-login.js";
+import { LoginAttemptLimiter, LoginLimitError } from "./account-proxy.js";
 
 const TOKEN = "t".repeat(43);
 
@@ -181,5 +182,28 @@ describe("viewer page", () => {
   it("sends every input through one ordered queue instead of racing per-key requests", () => {
     expect(html).toContain("q=q.then(");
     expect(html).not.toContain("addEventListener('keydown',e=>{if(e.metaKey");
+  });
+});
+
+describe("guided login for one named account", () => {
+  it("passes the account id through to the save", async () => {
+    const { store, jar, save } = setup();
+    await store.start({ platform: "instagram", label: "hs:org-a:dm-1", tenantId: "A", accountId: "acc-1" });
+    jar.push({ name: "sessionid", value: "s", domain: ".instagram.com", path: "/" });
+    await store.check(store.live(TOKEN)!, "http://u:p@proxy:1");
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ accountId: "acc-1", tenantId: "A" }));
+  });
+
+  it("only reports a login's status to the tenant that started it", async () => {
+    const { store } = setup();
+    await store.start({ platform: "instagram", label: "hs:org-a:dm-1", tenantId: "A", accountId: "acc-1" });
+    expect(store.statusFor(TOKEN, "A")).toMatchObject({ state: "waiting", label: "hs:org-a:dm-1" });
+    expect(store.statusFor(TOKEN, "B")).toBeUndefined();
+  });
+
+  it("throws a LoginLimitError on the fourth attempt in an hour", async () => {
+    const limiter = new LoginAttemptLimiter();
+    for (let i = 0; i < 3; i++) limiter.take("k", 0);
+    expect(() => limiter.take("k", 0)).toThrow(LoginLimitError);
   });
 });

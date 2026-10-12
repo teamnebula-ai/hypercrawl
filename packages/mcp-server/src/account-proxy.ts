@@ -72,6 +72,14 @@ export function assignAccountProxy(input: {
   return least[parseInt(id, 16) % least.length]!;
 }
 
+/** Too many login attempts for one account; the REST surface answers 429. */
+export class LoginLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LoginLimitError";
+  }
+}
+
 /** At most `max` login attempts per account per `windowMs`; platforms lock accounts that retry fast. */
 export class LoginAttemptLimiter {
   private readonly attempts = new Map<string, number[]>();
@@ -83,7 +91,7 @@ export class LoginAttemptLimiter {
     const recent = (this.attempts.get(key) ?? []).filter((t) => now - t < this.windowMs);
     if (recent.length >= this.max) {
       const minutes = Math.ceil((recent[0]! + this.windowMs - now) / 60_000);
-      throw new Error(`${this.max} login attempts for this account in the last hour; wait ${minutes} min so the platform does not lock it`);
+      throw new LoginLimitError(`${this.max} login attempts for this account in the last hour; wait ${minutes} min so the platform does not lock it`);
     }
     recent.push(now);
     this.attempts.set(key, recent);
