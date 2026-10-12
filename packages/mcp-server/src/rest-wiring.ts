@@ -6,6 +6,7 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
+import { assignAccountProxy } from "./account-proxy.js";
 import {
   htmlToMarkdown,
   getSerpProvider,
@@ -54,6 +55,8 @@ function cloneSearchResult<T>(value: T): T {
 }
 
 export interface BuildRestFacadeOptions {
+  /** Inject the account pool store (tests); omitted -> a lazily built DB-backed AccountStore. */
+  accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
@@ -512,7 +515,7 @@ export function buildRestFacadeDeps(
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
-  const accountStore = {
+  const accountStore = opts.accountStore ?? {
     listAllMeta: (tenantId: string) => (store ??= new AccountStore()).listAllMeta(tenantId),
     put: (input: Parameters<AccountStore["put"]>[0]) => (store ??= new AccountStore()).put(input),
     deleteAccount: (tenantId: string, platform: string, label: string) =>
@@ -694,13 +697,21 @@ export function buildRestFacadeDeps(
       // own ok/cooling/banned transitions demote it from the first real use if
       // that assertion is wrong. A bad session costs one failed capture, not a
       // dead pool entry.
+      // Same identity rules as guided login: "twitter" is stored as "x" (what the
+      // pool selects by), and a session without an explicit proxy gets its own
+      // sticky residential exit instead of the shared crawling one.
+      const platform = input.platform === "twitter" ? "x" : input.platform;
+      const proxyUrl = input.proxyUrl ?? assignAccountProxy({
+        env: process.env, tenantId: deps.tenantId, platform, label: input.label,
+        existing: await accountStore.listAllMeta(deps.tenantId),
+      });
       await accountStore.put({
         tenantId: deps.tenantId,
-        platform: input.platform,
+        platform,
         label: input.label,
         storageState: input.storageState as { cookies: unknown[]; origins: unknown[] },
         health: "healthy",
-        ...(input.proxyUrl ? { proxyUrl: input.proxyUrl } : {}),
+        proxyUrl,
       });
     },
     deleteAccount: (platform, label) =>

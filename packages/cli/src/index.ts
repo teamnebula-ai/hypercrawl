@@ -13,7 +13,7 @@ import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
-import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
         if (!platform || !label) {
           throw new Error(
             "usage: hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> " +
-              "[--proxy <sticky-residential-url>] [--from-browser <name>] [--profile <name>] [--domain <d>]",
+              "[--proxy <sticky-residential-url>] [--from-browser <name>] [--profile <name>] [--domain <d>] [--remote <https-url>]",
           );
         }
         // Same capture routes as `auth save`: the Collector extension by default,
@@ -202,8 +202,10 @@ async function main(): Promise<void> {
           ...(fromBrowser
             ? { pullCookies: async (d) => readBrowserCookies(fromBrowser, d, { profile: values.profile ?? "Default" }) }
             : {}),
+          // --remote enrolls on a HyperCrawl server instead of the local database.
+          ...(values.remote ? { store: remoteAccountStore(values.remote, process.env.HYPERCRAWL_API_KEY) } : {}),
         });
-        const via = fromBrowser ? ` from ${fromBrowser}` : "";
+        const via = (fromBrowser ? ` from ${fromBrowser}` : "") + (values.remote ? ` to ${new URL(values.remote).host}` : "");
         const pinned = values.proxy ? `, pinned to ${maskProxyUrl(values.proxy)}` : "";
         console.log(
           `Enrolled ${result.platform} account "${result.label}"${via}: ${result.cookieCount} cookies (encrypted, healthy${pinned})`,
