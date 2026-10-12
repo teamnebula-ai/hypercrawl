@@ -28,6 +28,7 @@ if (RUN) {
       "t-data-replay",
       "t-data-learn",
       "t-data-nolearn",
+      "t-extract-api",
     ]);
     reg = new Registry(env.db);
   }, 180_000);
@@ -216,6 +217,37 @@ describe.skipIf(!RUN)("createServer", () => {
     expect(parsed.source).toBe("api-replay");
     expect(parsed.data).toEqual({ items: [1, 2, 3] });
     expect(replayedUrl).toBe("https://api.test/items.json");
+    expect(fetchCalled).toBe(false);
+  });
+
+  it("hypercrawl_extract points an API-replay tool at hypercrawl_data instead of returning empty fields", async () => {
+    const tenant = "t-extract-api";
+    const meta: ApiMeta = {
+      domain: "api.test",
+      url_pattern: "/items",
+      type: "api",
+      version: 1,
+      generated_at: "2026-10-11T00:00:00.000Z",
+      request: { url: "https://api.test/items.json", method: "GET", headers: {} },
+    };
+    await reg.upsertApiTemplate(tenant, meta);
+    let fetchCalled = false;
+    const client = await connectedClient({
+      fetchHtml: async () => {
+        fetchCalled = true;
+        return "<html></html>";
+      },
+      tenantId: tenant,
+      version: "1.0.0",
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_extract",
+      arguments: { url: "https://api.test/items", domain: "api.test", tool: "api.test_api" },
+    });
+    expect(res.isError).toBe(true);
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toMatch(/hypercrawl_data/);
+    expect(text).toMatch(/\/items/);
     expect(fetchCalled).toBe(false);
   });
 

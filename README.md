@@ -13,6 +13,24 @@ The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3
 
 The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
+## Anonymous public page reads
+
+`hypercrawl_crawl_public({url})` returns markdown through an anonymous HTTP GET,
+with an 8-second deadline and a 2 MiB response limit. It accepts only a URL,
+rejects nonpublic destinations and nondefault ports, validates DNS at the socket,
+and follows only same-host redirects (including the `www` variant) without HTTPS
+downgrades. Empty, unreadable, or challenge responses fail explicitly.
+
+This MCP tool never loads saved sessions, runs page scripts, uses the browser or
+its recovery providers, or records crawl/cache state. It uses the existing MCP
+authentication. Callers requiring public read-only access should detect this tool
+in `tools/list`; its absence must not fall back to `hypercrawl_crawl`.
+
+REST clients use `POST /v1/crawl/public` with exactly `{"url":"https://example.com/"}`.
+The existing `crawl` key permission applies, and the OpenAPI operation ID is
+`post_v1_crawl_public`. It uses the same reader and returns `{url, markdown}`;
+invalid/unsafe input returns 400 and unusable upstream content returns 502.
+
 ## The health probe can fail, and how to verify a deploy
 
 Small HTML pages with readable paragraph content do not require a heading to
@@ -1020,6 +1038,14 @@ stored template's selectors still resolve against the live page — the signal a
 broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_events` /
 `_speed` / `_setup` for in-process observability. Tool reference and every env var:
 `docs/USAGE.md`.
+
+The registry holds two kinds of template. Selector templates (from `hypercrawl_generate`)
+have fields, and `hypercrawl_quality` scores each one. API-replay templates (the
+`<domain>_api` tools learned by `hypercrawl_data`) are a saved request with no fields:
+`hypercrawl_quality` lists them as `kind: "api-replay"` with their URL pattern, and
+`hypercrawl_extract` refuses them with a pointer to `hypercrawl_data`, which replays them.
+Before this, both reported an API template as zero fields, which made working templates look
+empty.
 
 Two capabilities are wired only when the server is started via `hypercrawl serve` — the
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.

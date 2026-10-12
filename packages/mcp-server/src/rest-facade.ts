@@ -20,6 +20,8 @@ import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { publicCrawlInput } from "./public-crawl.js";
+import { UnsafePublicUrl } from "./public-fetch.js";
 import { SearchFailure } from "./search-measurement.js";
 
 /** REST search returns a small, predictable page unless the caller opts in to more. */
@@ -60,6 +62,8 @@ export interface RestFacadeDeps {
     remove: (domain: string) => Promise<number>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
+  /** Anonymous public GET only; absence fails closed without falling back to crawl. */
+  crawlPublic?: (url: string) => Promise<{ url: string; markdown: string }>;
   search: (
     query: string,
     opts: { provider?: string; maxResults?: number; context?: string; cache?: boolean; signal?: AbortSignal },
@@ -114,6 +118,7 @@ const fail = (status: number, message: string): RestResponse => ({ status, json:
 /** Per-route permission scope. An empty/undefined key permission list = full access. */
 const ROUTE_SCOPE: Record<string, string> = {
   "/v1/crawl": "crawl",
+  "/v1/crawl/public": "crawl",
   "/v1/acquire": "acquire",
   "/v1/search": "search",
   // Discovery drives a real browser through a residential proxy, so it is
@@ -305,6 +310,18 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const removed = await run(() => sessions.remove(normalizeHost(domain)));
     if (removed === 0) return fail(404, "no session for that domain");
     return ok({ deleted: { domain: normalizeHost(domain) } });
+  }
+
+  if (method === "POST" && path === "/v1/crawl/public") {
+    const parsed = publicCrawlInput.safeParse(req.body);
+    if (!parsed.success) return fail(400, "body requires only a valid 'url' string of at most 2048 characters");
+    if (!deps.crawlPublic) return fail(503, "public crawl unavailable");
+    try {
+      return ok(await run(() => deps.crawlPublic!(parsed.data.url)));
+    } catch (error) {
+      return fail(error instanceof UnsafePublicUrl ? 400 : 502,
+        error instanceof Error ? error.message : "public crawl failed");
+    }
   }
 
   if (method === "POST" && path === "/v1/crawl") {
