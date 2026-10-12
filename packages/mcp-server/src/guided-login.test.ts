@@ -99,13 +99,39 @@ describe("guided login", () => {
     await expect(store.start({ platform: "myspace", label: "a", tenantId: "local" })).rejects.toThrow(/no guided login/);
     let n = 0;
     const many = new GuidedLoginStore({
-      open: async () => fakeBrowser([]).browser, save: async () => {}, resolveProxy: () => undefined,
+      open: async () => fakeBrowser([]).browser, save: async () => {}, resolveProxy: () => "http://p:1",
       token: () => `${"k".repeat(40)}${n++}`, pollMs: 60_000,
     });
     await many.start({ platform: "x", label: "a", tenantId: "local" });
     await many.start({ platform: "x", label: "b", tenantId: "local" });
     await expect(many.start({ platform: "x", label: "c", tenantId: "local" })).rejects.toThrow(/already open/);
     await many.closeAll();
+  });
+});
+
+describe("guided login exits and retries", () => {
+  it("asks for the account's own exit and refuses to log in without one", async () => {
+    const resolveProxy = vi.fn(() => undefined as string | undefined);
+    const open = vi.fn(async () => fakeBrowser([]).browser);
+    const store = new GuidedLoginStore({ open, save: async () => {}, resolveProxy, token: () => TOKEN, pollMs: 60_000 });
+    await expect(store.start({ platform: "x", label: "reader-1", tenantId: "local" })).rejects.toThrow(/no residential proxy/);
+    expect(resolveProxy).toHaveBeenCalledWith({ tenantId: "local", platform: "x", label: "reader-1" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("caps login attempts per account so retries cannot get it locked", async () => {
+    let n = 0;
+    const store = new GuidedLoginStore({
+      open: async () => fakeBrowser([]).browser, save: async () => {}, resolveProxy: () => "http://p:1",
+      token: () => `${"r".repeat(40)}${n++}`, pollMs: 60_000, now: () => 0,
+    });
+    for (let i = 0; i < 3; i++) {
+      await store.start({ platform: "x", label: "shawn", tenantId: "local" });
+      await store.closeAll();
+    }
+    await expect(store.start({ platform: "x", label: "shawn", tenantId: "local" })).rejects.toThrow(/3 login attempts/);
+    await expect(store.start({ platform: "x", label: "reader-1", tenantId: "local" })).resolves.toMatchObject({ state: "waiting" });
+    await store.closeAll();
   });
 });
 

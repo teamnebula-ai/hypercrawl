@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
 import { withDrivablePage } from "@hypercrawl/core";
-import { resolveNativeProxy } from "./browser-capture.js";
+import { assignAccountProxy, LoginAttemptLimiter, type PinnedAccount } from "./account-proxy.js";
 
 /** Where each platform logs in, and the cookie that only exists once it has. */
 export const LOGIN_TARGETS: Record<string, { url: string; cookie: string; domain: string }> = {
@@ -51,8 +51,9 @@ export interface OpenedBrowser {
 export interface GuidedLoginDeps {
   /** Launch a visible browser through `proxyUrl`. */
   open(proxyUrl: string | undefined): Promise<OpenedBrowser>;
-  /** One sticky exit for this account, or undefined when no proxy is configured. */
-  resolveProxy(): string | undefined;
+  /** The account's one residential exit (see account-proxy.ts); undefined = none configured. */
+  resolveProxy(account: { tenantId: string; platform: string; label: string }): Promise<string | undefined> | string | undefined;
+  limiter?: LoginAttemptLimiter;
   /** Persist the captured cookies; receives the proxy the login used. */
   save(input: { tenantId: string; platform: string; label: string; cookies: Cookie[]; proxyUrl?: string }): Promise<void>;
   publicBaseUrl?: string;
@@ -95,9 +96,11 @@ function forHost(cookies: Cookie[], host: string): Cookie[] {
 export class GuidedLoginStore {
   private readonly logins = new Map<string, Login>();
   private readonly now: () => number;
+  private readonly limiter: LoginAttemptLimiter;
 
   constructor(private readonly deps: GuidedLoginDeps) {
     this.now = deps.now ?? Date.now;
+    this.limiter = deps.limiter ?? new LoginAttemptLimiter();
   }
 
   /** `tenantId` is captured here because the save runs later, outside the request. */
@@ -109,7 +112,11 @@ export class GuidedLoginStore {
     if ([...this.logins.values()].filter((l) => l.state === "waiting").length >= MAX_ACTIVE) {
       throw new Error(`${MAX_ACTIVE} logins are already open; finish or wait for one to expire`);
     }
-    const proxyUrl = this.deps.resolveProxy();
+    // Spend an attempt before launching anything: retrying an account fast is
+    // exactly what makes a platform lock it.
+    this.limiter.take(`${input.tenantId}:${platform}:${input.label}`, this.now());
+    const proxyUrl = await this.deps.resolveProxy({ tenantId: input.tenantId, platform, label: input.label });
+    if (!proxyUrl) throw new Error("no residential proxy is configured; refusing a social login from the server's own IP");
     const token = this.deps.token?.() ?? randomBytes(32).toString("base64url");
     const login: Login = { token, tenantId: input.tenantId, platform, label: input.label, state: "waiting", expiresAt: this.now() + TTL_MS };
     this.logins.set(token, login);
@@ -317,11 +324,15 @@ export async function openLoginBrowser(proxyUrl: string | undefined): Promise<Op
 }
 
 /** The production store: visible browser, sticky native proxy, public live links. */
-export function createGuidedLoginStore(env: Env, save: GuidedLoginDeps["save"]): GuidedLoginStore {
+export function createGuidedLoginStore(
+  env: Env,
+  save: GuidedLoginDeps["save"],
+  listAccounts: (tenantId: string) => Promise<PinnedAccount[]>,
+): GuidedLoginStore {
   const publicBaseUrl = env.HYPERCRAWL_PUBLIC_URL?.trim() || (env.HYPERCRAWL_DOMAIN?.trim() ? `https://${env.HYPERCRAWL_DOMAIN.trim()}` : undefined);
   return new GuidedLoginStore({
     open: openLoginBrowser,
-    resolveProxy: () => resolveNativeProxy(env),
+    resolveProxy: async (account) => assignAccountProxy({ env, ...account, existing: await listAccounts(account.tenantId) }),
     save,
     ...(publicBaseUrl ? { publicBaseUrl } : {}),
   });

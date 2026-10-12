@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
-import { ApiKeyStore, OAuthTokenStore } from "@hypercrawl/registry";
+import { AccountStore, ApiKeyStore, OAuthTokenStore } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
@@ -471,7 +471,9 @@ async function main(): Promise<void> {
       const guidedLogin = createGuidedLoginStore(process.env, ({ tenantId, platform, label, cookies, proxyUrl }) =>
         accountSave({ ...process.env, HYPERCRAWL_TENANT_ID: tenantId }, {
           platform, label, ...(proxyUrl ? { proxyUrl } : {}), pullCookies: async () => cookies,
-        }).then(() => undefined));
+        }).then(() => undefined),
+        // Existing pins, so an account keeps its exit and accounts spread across exits.
+        (tenantId) => new AccountStore().listAllMeta(tenantId));
       serveDeps.guidedLogin = guidedLogin;
       lifetime.afterDrain(() => guidedLogin.closeAll());
       // Build each job's recovery/acquisition dependencies inside its claimed tenant.
