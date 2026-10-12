@@ -101,6 +101,26 @@ const USER_BY_SCREEN_NAME = {
   },
 };
 
+/** Current X GraphQL response: profile fields moved out of `legacy`. */
+const USER_BY_SCREEN_NAME_CURRENT = {
+  data: {
+    user: {
+      result: {
+        __typename: "User",
+        rest_id: "999",
+        is_blue_verified: true,
+        core: { screen_name: "alice", name: "Alice A", created_at: "2010-03-01T00:00:00Z" },
+        profile_bio: { description: "bio here" },
+        relationship_counts: { followers: 5000, following: 100 },
+        tweet_counts: { tweets: 1234 },
+        action_counts: { favorites_count: 42 },
+        location: { location: "SF" },
+        verification: { verified: true },
+      },
+    },
+  },
+};
+
 describe("classifyX", () => {
   it("classifies profile and tweet URLs on x.com and twitter.com", () => {
     expect(classifyX("https://x.com/alice")).toEqual({ kind: "profile", handle: "alice" });
@@ -199,6 +219,26 @@ describe("findUserResult / mapXProfile", () => {
     expect(recs[0]!.fields.followerCount).toBe(5000);
     expect(recs[0]!.fields.verified).toBe(true);
   });
+  it("maps the current core/counts profile response without legacy", () => {
+    const recs = mapXProfile(USER_BY_SCREEN_NAME_CURRENT);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]).toMatchObject({
+      id: "999",
+      url: "https://x.com/alice",
+      createdAt: "2010-03-01T00:00:00.000Z",
+      fields: {
+        handle: "alice",
+        name: "Alice A",
+        description: "bio here",
+        followerCount: 5000,
+        followingCount: 100,
+        tweetCount: 1234,
+        likeCount: 42,
+        verified: true,
+        location: "SF",
+      },
+    });
+  });
   it("returns [] when no user result present", () => {
     expect(mapXProfile({ data: {} })).toEqual([]);
     expect(findUserResult({ nope: true })).toBeNull();
@@ -249,6 +289,17 @@ describe("xProvider", () => {
       { browserCapture } as unknown as PlatformContext,
     );
     expect(r!.records[0]!.fields.tweetCount).toBe(1234);
+  });
+  it("uses one response for a profile even when multi-page capture is available", async () => {
+    const browserCapture = vi.fn(async () => USER_BY_SCREEN_NAME_CURRENT);
+    const browserCaptureAll = vi.fn(async () => []);
+    const result = await xProvider.fetch(
+      { capability: "profile", input: { handle: "alice" } },
+      { browserCapture, browserCaptureAll } as unknown as PlatformContext,
+    );
+    expect(result?.records[0]?.fields.followerCount).toBe(5000);
+    expect(browserCapture).toHaveBeenCalledOnce();
+    expect(browserCaptureAll).not.toHaveBeenCalled();
   });
 
   it("Path B paginated: browserCaptureAll collects multiple UserTweets pages, deduped", async () => {
