@@ -1217,14 +1217,25 @@ purpose: there is no account choice and no anonymous fallback.
 
 Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/registry/src/org-accounts.test.ts`.
 
-Actions taken as one of these accounts are recorded in `instagram_action_receipts` (migration
-`0017_instagram_action_receipts.sql`): one row per tenant and Idempotency-Key, forced RLS,
-deleted with its account. `InstagramReceiptStore` reserves a key as `pending` exactly once,
-writes the final outcome and the response every repeat of that key returns, and counts an
-account's actions since a given time for the daily backstop. Every query names the tenant, so
-tenant B cannot read or finish tenant A's receipts. The REST route that uses it follows.
+Actions taken as one of these accounts are safe to retry:
 
-Tests: `npm test -- packages/registry/src/instagram-receipts.test.ts`.
+```
+POST /v1/instagram/accounts/:id/actions   Idempotency-Key: <key>
+     { type, target: { igUserId | username }, storyId?, text? } -> { ok, status, code?, retryable?, receipt? }
+GET  /v1/instagram/actions/:key                                   -> the stored response
+```
+
+The first request with a key reserves it in `instagram_action_receipts` (migration
+`0017_instagram_action_receipts.sql`, forced RLS, unique per tenant and key). A repeat key
+returns the stored response without touching Instagram, so a retry after a timeout cannot
+like twice; the same key with a different body answers `422 IDEMPOTENCY_MISMATCH`. A write that
+throws is stored as `UNCERTAIN` and never fired again. `HYPERCRAWL_INSTAGRAM_DAILY_CEILING`
+(default 1000 per account per UTC day) is a backstop behind HyperScale's own caps and answers
+`ACCOUNT_CAP`. `HYPERCRAWL_INSTAGRAM_ACTIONS` unset is the kill switch. No action type has an
+executor yet, so every action answers `501 ACTION_NOT_IMPLEMENTED` and stores nothing until the
+Story, follow and DM PRs land. Codes: `docs/error-codes.md`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/registry/src/instagram-receipts.test.ts`.
 
 ### Persistent browser profiles
 

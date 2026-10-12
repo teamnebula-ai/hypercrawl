@@ -71,6 +71,25 @@ which is the bug that this catalogue exists to name.
 (`TIMEOUT`, `CHALLENGE`, `BLOCKED_429`, ...); a read that returned nothing is
 `PROFILE_UNAVAILABLE`. It used to be a 500 `internal error`.
 
+## Instagram account actions
+
+`POST /v1/instagram/accounts/:id/actions` follows the design in hyperscale#497 (section 4.1).
+Instagram's answer is HTTP 200 with `{ ok, status, code, retryable }`; HTTP status is kept for
+transport problems.
+
+| `code` | HTTP | Meaning |
+|--------|------|---------|
+| `ACTIONS_DISABLED` | 503 | `HYPERCRAWL_INSTAGRAM_ACTIONS` is not `1`. Nothing ran. |
+| `ACCOUNT_BUSY` | 409 | Another call holds this account's lock. Retry after it finishes. |
+| `IN_PROGRESS` | 409 | The same Idempotency-Key is still running. |
+| `IDEMPOTENCY_MISMATCH` | 422 | The Idempotency-Key was used with a different request. |
+| `ACTION_NOT_IMPLEMENTED` | 501 | This server has no executor for that action type yet. Nothing was stored. |
+| `ACCOUNT_CAP` | 200 | The per-account daily backstop is spent. The caller's own caps failed; stop for the day. |
+| `UNCERTAIN` | 200 | The write may have reached Instagram but no receipt came back. Never retried for this key. |
+| `LOGIN_REQUIRED` | 200 | No session, or Instagram showed its login wall. The customer must log in again. |
+| `RATE_LIMITED` | 200 | The account is cooling down; `retryAfterSec` says how long. |
+| `PROXY_ERROR` | 200 | The account has no pinned exit, or it is down. No account pause. |
+
 ## Rules for adding a new code
 
 1. It must be distinguishable from every code above. If a new failure fits

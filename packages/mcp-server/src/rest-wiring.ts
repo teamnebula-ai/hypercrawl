@@ -32,10 +32,23 @@ import {
   type SerpResult,
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
-import { AccountStore, OrgAccountStore } from "@hypercrawl/registry";
+import { AccountStore, InstagramReceiptStore, OrgAccountStore } from "@hypercrawl/registry";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
 import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
 import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import type { ReceiptStoreLike } from "./instagram-actions.js";
+
+/** The receipt store, built on first use so a server without a database still starts. */
+function lazyReceipts(): ReceiptStoreLike {
+  let store: InstagramReceiptStore | undefined;
+  const get = () => (store ??= new InstagramReceiptStore());
+  return {
+    get: (t, k) => get().get(t, k),
+    reserve: (i) => get().reserve(i),
+    finish: (t, k, o) => get().finish(t, k, o),
+    countSince: (t, a, since) => get().countSince(t, a, since),
+  };
+}
 import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
@@ -64,6 +77,8 @@ export interface BuildRestFacadeOptions {
   accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
   /** Inject the org-dedicated Instagram account store (tests); omitted -> DB-backed. */
   orgAccountStore?: OrgAccountStoreLike;
+  /** Inject the action receipt store (tests); omitted -> DB-backed. */
+  receiptStore?: ReceiptStoreLike;
   /** Inject the account-pinned browser seams (tests); omitted -> DB lock + real browser. */
   accountBrowser?: AccountBrowserDeps;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
@@ -375,6 +390,14 @@ export const REST_OPENAPI_SPEC = {
       post: { summary: "Read a canonical profile as this account through its exit and write health back",
         responses: { "200": { description: "{ ok, health, igUserId, username } or { ok: false, code: LOGIN_REQUIRED|PROXY_ERROR }" } } },
     },
+    "/v1/instagram/accounts/{id}/actions": {
+      post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
+        responses: { "200": { description: "{ ok, status, code?, retryable?, receipt? } (codes in docs/error-codes.md)" },
+          "422": { description: "IDEMPOTENCY_MISMATCH" }, "501": { description: "ACTION_NOT_IMPLEMENTED" }, "503": { description: "ACTIONS_DISABLED" } } },
+    },
+    "/v1/instagram/actions/{idempotencyKey}": {
+      get: { summary: "The stored response for an action key", responses: { "200": { description: "the stored envelope, or { status: pending }" } } },
+    },
     "/v1/search": {
       post: {
         summary: "Web search via a SERP provider",
@@ -605,6 +628,9 @@ export function buildRestFacadeDeps(
       ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
       verify: (tenantId, accountId) => withAccountBrowser(accountBrowser, tenantId, accountId,
         (page) => probeOnPage(page, CANONICAL_URL.instagram!), (read) => (read ? "ok" : "soft")),
+      // No executors yet: each action type arrives with its own PR (H8-H11), so
+      // every action answers 501 until then, behind HYPERCRAWL_INSTAGRAM_ACTIONS.
+      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: {} },
     }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),

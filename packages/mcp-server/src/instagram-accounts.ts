@@ -13,6 +13,7 @@ import type { OrgAccount } from "@hypercrawl/registry";
 import { assignAccountProxy, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
 import type { LoginStatus } from "./guided-login.js";
 import type { AccountBrowserResult } from "./account-browser.js";
+import { handleAction, type ActionDeps } from "./instagram-actions.js";
 import type { RestRequest, RestResponse } from "./rest-facade.js";
 
 type Env = Record<string, string | undefined>;
@@ -44,9 +45,12 @@ export interface InstagramAccountDeps {
    * own exit, under its lock (withAccountBrowser). Writes health back itself.
    */
   verify?: (tenantId: string, accountId: string) => Promise<AccountBrowserResult<boolean>>;
+  /** Idempotent actions (instagram-actions.ts); absent -> 503. */
+  actions?: ActionDeps;
 }
 
 const PREFIX = "/v1/instagram/accounts";
+const RECEIPTS = "/v1/instagram/actions/";
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const GEO = /^[A-Za-z][A-Za-z ._-]{0,39}$/;
 
@@ -55,7 +59,7 @@ const fail = (status: number, error: string, code?: string): RestResponse =>
 
 /** True when this path belongs to this module. */
 export function isInstagramAccountsPath(path: string): boolean {
-  return path === PREFIX || path.startsWith(`${PREFIX}/`);
+  return path === PREFIX || path.startsWith(`${PREFIX}/`) || path.startsWith(RECEIPTS);
 }
 
 /** Fill `{country}`, `{region}`, `{city}` in a sticky exit; null geo when it has none. */
@@ -116,6 +120,14 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     return { status: 200, json: { accountId: account.id, proxyGeo: pinned.proxyGeo, health: account.health } };
   }
 
+  if (req.path.startsWith(RECEIPTS) && req.method === "GET") {
+    // A stored action response, readable only through its own account's org.
+    const receipt = await deps.actions?.receipts.get(tenantId, decodeURIComponent(req.path.slice(RECEIPTS.length)));
+    const owner = receipt ? await deps.store.get(tenantId, receipt.accountId) : null;
+    if (!receipt || owner?.externalOrgId !== org) return fail(404, "no such action");
+    return { status: 200, json: receipt.status === "pending" ? { status: "pending" } : receipt.response };
+  }
+  if (!req.path.startsWith(`${PREFIX}/`)) return fail(404, `no route for ${req.method} ${req.path}`);
   const [id, ...rest] = req.path.slice(PREFIX.length + 1).split("/");
   const account = id ? await deps.store.get(tenantId, id) : null;
   if (!account || account.externalOrgId !== org || account.platform !== "instagram") return fail(404, "no such account");
@@ -144,6 +156,10 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     const status = deps.login?.statusFor(rest[1]!, tenantId);
     if (!status || status.label !== account.label) return fail(404, "no such login");
     return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
+  }
+  if (rest[0] === "actions" && rest.length === 1 && req.method === "POST") {
+    if (!deps.actions) return fail(503, "Instagram actions are unavailable on this server");
+    return handleAction(req, account, tenantId, deps.env, deps.actions);
   }
   if (rest[0] === "verify" && rest.length === 1 && req.method === "POST") {
     if (!deps.verify) return fail(503, "account verify is unavailable on this server");
