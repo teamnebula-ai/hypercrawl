@@ -77,6 +77,33 @@ async function connectTracked(snapshots?: ReturnType<typeof fakeSnapshots>["seam
 }
 
 describe("site tools", () => {
+  it.each([1, 5])("ranks the IANA source before MCP cap %s without changing the query", async maxResults => {
+    const server = new McpServer({ name: "iana-ranking", version: "0" });
+    let querySent = "";
+    registerSiteTools(server, {
+      fetchHtml: async () => "",
+      httpFetch: async url => {
+        querySent = new URL(url).searchParams.get("q")!;
+        return JSON.stringify({ results: [
+          { title: "IANA Time Zones Database", url: "https://datetime.app/iana-timezones", content: "Browse IANA time zones." },
+          { title: "IANA.Network - Home", url: "https://www.iana.network/", content: "Innovation Across Nucleic Acids (IANA) network." },
+          { title: "Internet Assigned Numbers Authority", url: "https://www.iana.org/", content: "IANA coordinates Internet protocol resources." },
+        ] });
+      },
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const result = parse(await client.callTool({ name: "hypercrawl_search", arguments: {
+        query: "IANA", provider: "searxng", searxngBaseUrl: "https://sx.test", maxResults,
+      } }));
+      expect(result.results[0].url).toBe("https://www.iana.org/");
+      expect(result.count).toBe(Math.min(3, maxResults));
+      expect(querySent).toBe("IANA");
+    } finally { await client.close(); await server.close(); }
+  });
   it.each([undefined, "public-http-first"])("keeps the browser default and fails closed on unsafe public fetches: %s", async (fetchMode) => {
     const server = new McpServer({ name: "mode-test", version: "0" });
     const calls: string[] = [];

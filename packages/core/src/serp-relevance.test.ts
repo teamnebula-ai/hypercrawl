@@ -139,6 +139,32 @@ describe("individual result relevance", () => {
 });
 
 describe("short query evidence", () => {
+  const ianaHomepage = {
+    title: "Internet Assigned Numbers Authority", url: "https://www.iana.org/",
+    snippet: "IANA coordinates DNS, IP addressing, Internet protocols and time zones.",
+  };
+  const ianaMentions = [
+    { title: "IANA Time Zones Database", url: "https://datetime.app/iana-timezones", snippet: "Browse IANA time zones." },
+    { title: "IANA.Network - Home", url: "https://www.iana.network/", snippet: "Innovation Across Nucleic Acids (IANA) network." },
+    { title: "IETF | Internet Assigned Numbers Authority (IANA) functions", url: "https://www.ietf.org/process/iana/", snippet: "IANA coordinates Internet protocol resources." },
+  ];
+  it.each(["IANA", "iana", "ＩＡＮＡ", "Internet Assigned Numbers Authority"])("prefers the actual IANA source for entity query %s", query => {
+    const rows = Object.freeze([...ianaMentions, ianaHomepage]);
+    expect(rankRelevantSerpResults(query, rows)[0]).toBe(ianaHomepage);
+    expect(rows.at(-1)).toBe(ianaHomepage);
+  });
+  it("does not infer source authority from lookalike hosts, paths or tracking parameters", () => {
+    const lookalikes = ["https://iana.org.evil.test/", "https://notiana.org/", "https://evil.test/iana.org", "https://evil.test/?url=https://iana.org/"]
+      .map(url => ({ ...ianaHomepage, url }));
+    expect(rankRelevantSerpResults("IANA", [...lookalikes, ianaHomepage])[0]).toBe(ianaHomepage);
+    expect(rankRelevantSerpResults("IANA", ianaMentions)).toEqual(ianaMentions);
+  });
+  it("keeps topical IANA queries on the existing evidence rule", () => {
+    expect(rankRelevantSerpResults("IANA time zones", [...ianaMentions, ianaHomepage])[0]).toBe(ianaMentions[0]);
+    expect(rankRelevantSerpResults("IANA network", [ianaHomepage, ...ianaMentions])).toEqual([ianaMentions[1]]);
+    const autonomousSystems = { title: "IANA AS numbers", url: "https://article.test/iana-as", snippet: "IANA autonomous system registry." };
+    expect(rankRelevantSerpResults("IANA AS", [ianaHomepage, autonomousSystems])[0]).toBe(autonomousSystems);
+  });
   it.each(["IANA", "NASA", "SQLite", "AI", "Ollama"])("ranks exact %s evidence before unrelated upstream rows", query => {
     const official = { title: `${query} documentation`, url: `https://${query.toLowerCase()}.org/` };
     const article = { title: `Using ${query}`, url: "https://article.test/overview" };

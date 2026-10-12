@@ -31,6 +31,23 @@ function destinationEvidence(url: string): string {
   catch { return ""; }
 }
 
+// An entity's primary source need not repeat its acronym in the title. For
+// IANA itself, prefer its published source over lexical mentions/homonyms.
+// This is a bounded identity rule, not a general .org/hostname heuristic;
+// topical queries still use their existing evidence scores.
+function primarySourceHost(query: string): string | undefined {
+  const entity = tokens(query).join(" ");
+  return entity === "iana" || entity === "internet assigned numbers authority" ? "iana.org" : undefined;
+}
+
+function isSourceHost(url: string, host: string | undefined): boolean {
+  if (!host) return false;
+  try {
+    const hostname = new URL(url).hostname.toLowerCase();
+    return hostname === host || hostname.endsWith(`.${host}`);
+  } catch { return false; }
+}
+
 function matchedTerms(terms: readonly string[], words: ReadonlySet<string>): string[] {
   return terms.filter(t => words.has(t) || words.has(`${t}s`) ||
     (t.endsWith("s") && words.has(t.slice(0, -1))));
@@ -181,6 +198,7 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const identifiers = new Set(terms.filter(t => /[a-z]/i.test(t) && /\d/.test(t)));
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
   const topicTerms = terms.filter(t => !identifiers.has(t) && !qualifiers.has(t));
+  const sourceHost = primarySourceHost(query);
   return results.map((result, index) => {
     const destination = destinationEvidence(result.url);
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destination}`));
@@ -190,8 +208,10 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
     const score = short
       ? fieldMatches(terms, result.title).length * 4 + fieldMatches(terms, result.snippet).length * 2 + fieldMatches(terms, destination).length
       : matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0);
-    return { result, index, accepted, score };
-  }).filter(r => r.accepted).sort((a, b) => b.score - a.score || a.index - b.index).map(r => r.result);
+    return { result, index, accepted, score, primarySource: Number(isSourceHost(result.url, sourceHost)) };
+  }).filter(r => r.accepted)
+    .sort((a, b) => b.primarySource - a.primarySource || b.score - a.score || a.index - b.index)
+    .map(r => r.result);
 }
 
 /** Use the same row-level rule for provider rejection and ranking. */
