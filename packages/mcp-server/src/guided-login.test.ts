@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
-import { GuidedLoginStore, handleLiveRequest, type OpenedBrowser } from "./guided-login.js";
+import { GuidedLoginStore, handleLiveRequest, viewerHtml, type OpenedBrowser } from "./guided-login.js";
 
 const TOKEN = "t".repeat(43);
 
@@ -165,5 +165,21 @@ describe("live view", () => {
     await handleLiveRequest(store, req(`/live/${TOKEN}/input`, "POST", { type: "key", key: "F12" }), r);
     expect(out.statusCode).toBe(400);
     expect(page.keyboard.press).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("viewer page", () => {
+  const html = viewerHtml("x");
+
+  it("types through a real text box, so paste, password managers and phone keyboards work", () => {
+    expect(html).toMatch(/<input id="t"[^>]*autocomplete="on"/);
+    expect(html).toContain('id="hide"');
+    for (const key of ["Enter", "Tab", "Backspace"]) expect(html).toContain(`data-k="${key}"`);
+  });
+
+  it("sends every input through one ordered queue instead of racing per-key requests", () => {
+    expect(html).toContain("q=q.then(");
+    expect(html).not.toContain("addEventListener('keydown',e=>{if(e.metaKey");
   });
 });
