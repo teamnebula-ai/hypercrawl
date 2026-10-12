@@ -25,6 +25,10 @@ export interface ProviderAttempt {
   acceptedCount?: number;
 }
 
+export interface PublicHttpAttempt extends ProviderAttempt {
+  route: "anonymous_primary" | "anonymous_html";
+}
+
 export function elapsedMilliseconds(start: number, end: number): number {
   return Math.round(Math.max(0, end - start) * 1000) / 1000;
 }
@@ -39,6 +43,7 @@ export interface SearchDiagnostics {
     recordMs: number;
   };
   providerAttempts: ProviderAttempt[];
+  publicHttpAttempts?: PublicHttpAttempt[];
 }
 
 export class SearchMeasurement {
@@ -51,6 +56,7 @@ export class SearchMeasurement {
     record: 0,
   };
   private readonly attempts: ProviderAttempt[] = [];
+  private readonly publicAttempts: PublicHttpAttempt[] = [];
 
   constructor(private readonly now: () => number = () => performance.now()) {
     this.started = this.now();
@@ -90,6 +96,10 @@ export class SearchMeasurement {
     });
   }
 
+  publicAttempt(attempt: PublicHttpAttempt): void {
+    this.publicAttempts.push({ ...attempt });
+  }
+
   snapshot(): SearchDiagnostics {
     return {
       timings: {
@@ -101,6 +111,7 @@ export class SearchMeasurement {
         recordMs: elapsedMilliseconds(0, this.stages.record),
       },
       providerAttempts: this.attempts.map((attempt) => ({ ...attempt })),
+      ...(this.publicAttempts.length > 0 ? { publicHttpAttempts: this.publicAttempts.map(attempt => ({ ...attempt })) } : {}),
     };
   }
 }

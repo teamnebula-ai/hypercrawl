@@ -341,6 +341,16 @@ distinguishable from a slow provider. Provider attempts identify retries and
 off-topic or cooldown outcomes without including the query, tenant, URLs,
 credentials, or provider configuration.
 
+Anonymous Bing and DuckDuckGo fallback now tries the provider's RSS/Lite route,
+then its public HTML page, before opening a browser. Both responses must pass the
+same site and relevance guards. These credential-free HTTP requests share half
+of the existing engine slice, split so a hung primary endpoint cannot starve HTML;
+the remaining half stays available to browser recovery. Expired requests are
+aborted at the socket and an exhausted slice never starts another browser fetch.
+`publicHttpAttempts` reports fixed route/outcome labels, timing and result counts
+without URLs, queries, headers or raw upstream errors. An exhausted provider set
+still fails explicitly; this does not turn outages into empty or cached success.
+
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
 single query cost DuckDuckGo 22.8s plus Brave 30.6s plus Bing 30.7s and returned

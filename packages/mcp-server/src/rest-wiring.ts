@@ -854,9 +854,10 @@ export function buildRestFacadeDeps(
               return r.text();
             })
             : withDeadline((async () => {
-              const anonymous = await tryPublicSerp(p, providerQuery, ms, query);
+              const anonymous = await tryPublicSerp(p, providerQuery, ms, query, attempt => measurement.publicAttempt(attempt));
               if (anonymous !== undefined) return anonymous;
-              const remaining = Math.max(1, ms - (performance.now() - attemptStarted));
+              const remaining = ms - (performance.now() - attemptStarted);
+              if (remaining <= 0) throw new Error("provider budget exhausted before browser fallback");
               return deps.fetchHtml(url, { timeoutMs: remaining });
             })(), ms, id));
         } catch {

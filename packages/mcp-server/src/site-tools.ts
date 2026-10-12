@@ -682,10 +682,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               return (deps.httpFetch ?? ((u: string) =>
                 fetch(u, { signal: AbortSignal.timeout(sliceMs) }).then((r) => r.text())))(searchUrl);
             }
-            const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs, s.query);
+            const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs, s.query, attempt => measurement.publicAttempt(attempt));
             if (anonymous !== undefined) return anonymous;
             if (poolCoolingDown) throw new Error("No healthy proxy available; configured proxy pool is cooling down");
-            const remaining = Math.max(1, sliceMs - (performance.now() - attemptStarted));
+            const remaining = sliceMs - (performance.now() - attemptStarted);
+            if (remaining <= 0) throw new Error("provider budget exhausted before browser fallback");
             if (deps.fetchPage) {
               const page = await deps.fetchPage(searchUrl, { ...fetchOpts, timeoutMs: remaining });
               fetchBlocked = page.blocked;
