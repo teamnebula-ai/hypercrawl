@@ -226,17 +226,22 @@ interface XUserResult {
   rest_id?: string;
   is_blue_verified?: boolean;
   legacy?: XUserLegacy;
+  core?: { screen_name?: string; name?: string; created_at?: string };
+  profile_bio?: { description?: string };
+  relationship_counts?: { followers?: number; following?: number };
+  tweet_counts?: { tweets?: number };
+  action_counts?: { favorites_count?: number };
+  location?: { location?: string };
+  verification?: { verified?: boolean };
 }
 
-/** Recursively find the first User result (has `rest_id` + a user `legacy`). */
+/** Recursively find a User result in either the old legacy or current core shape. */
 export function findUserResult(value: unknown, depth = 0): XUserResult | null {
   if (depth > 40 || value === null || typeof value !== "object") return null;
   const o = value as XUserResult & Record<string, unknown>;
   if (
     (o.__typename === "User" || typeof o.rest_id === "string") &&
-    o.legacy &&
-    typeof o.legacy === "object" &&
-    typeof (o.legacy as XUserLegacy).screen_name === "string"
+    (typeof o.legacy?.screen_name === "string" || typeof o.core?.screen_name === "string")
   ) {
     return o;
   }
@@ -251,27 +256,28 @@ export function findUserResult(value: unknown, depth = 0): XUserResult | null {
 /** Map a `UserByScreenName` payload to a single profile record. Never throws. */
 export function mapXProfile(json: unknown): PlatformRecord[] {
   const user = findUserResult(json);
-  const legacy = user?.legacy;
-  if (!user || !legacy) return [];
-  const screenName = typeof legacy.screen_name === "string" ? legacy.screen_name : "";
+  if (!user) return [];
+  const legacy = user.legacy;
+  const screenName = user.core?.screen_name ?? legacy?.screen_name ?? "";
   if (screenName.length === 0) return [];
   const fields: Record<string, unknown> = {
     handle: screenName,
-    name: legacy.name,
-    description: legacy.description,
-    followerCount: legacy.followers_count,
-    followingCount: legacy.friends_count,
-    tweetCount: legacy.statuses_count,
-    likeCount: legacy.favourites_count,
-    verified: user.is_blue_verified ?? legacy.verified,
-    location: legacy.location,
+    name: user.core?.name ?? legacy?.name,
+    description: user.profile_bio?.description ?? legacy?.description,
+    followerCount: user.relationship_counts?.followers ?? legacy?.followers_count,
+    followingCount: user.relationship_counts?.following ?? legacy?.friends_count,
+    tweetCount: user.tweet_counts?.tweets ?? legacy?.statuses_count,
+    likeCount: user.action_counts?.favorites_count ?? legacy?.favourites_count,
+    verified: user.is_blue_verified ?? user.verification?.verified ?? legacy?.verified,
+    location: user.location?.location ?? legacy?.location,
   };
+  const createdAt = toIso(user.core?.created_at ?? legacy?.created_at);
   return [
     {
       id: user.rest_id ?? screenName,
       url: `${WEB}/${screenName}`,
       fields,
-      ...(toIso(legacy.created_at) ? { createdAt: toIso(legacy.created_at) } : {}),
+      ...(createdAt ? { createdAt } : {}),
     },
   ];
 }
@@ -313,19 +319,19 @@ export const xProvider: PlatformProvider = {
     const profileUrl = `${WEB}/${handle}`;
 
     if (req.capability === "profile") {
-      // Prefer the multi-page seam (the posts path assumes it's the common wiring);
-      // fall back to single-shot. Either way UserByScreenName carries the user.
-      if (ctx.browserCaptureAll) {
-        const pages = await ctx.browserCaptureAll(profileUrl, "UserByScreenName", 3);
-        for (const p of pages) {
-          const records = mapXProfile(p);
-          if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
-        }
-      }
+      // A profile needs one UserByScreenName response; multi-page collection
+      // waits for extra responses that never arrive on this route.
       if (ctx.browserCapture) {
         const json = await ctx.browserCapture(profileUrl, "UserByScreenName");
         const records = json ? mapXProfile(json) : [];
         if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+      }
+      if (ctx.browserCaptureAll) {
+        const pages = await ctx.browserCaptureAll(profileUrl, "UserByScreenName", 1);
+        for (const p of pages) {
+          const records = mapXProfile(p);
+          if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+        }
       }
       return null;
     }
