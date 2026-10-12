@@ -38,6 +38,7 @@ envelope shape defined here extends that shape.
 | `NO_PROVIDERS` | search only         | false       | Every configured provider was blocked, unreachable, or unavailable inside the budget. `attempts` names the ones walked. |
 | `EMPTY`        | crawl               | false       | The upstream answered 200 but the body had no usable content (empty page, no text, no evidence). Retrying will get the same nothing. |
 | `UNKNOWN`      | crawl               | false       | The fetch failed without a signal that identifies a known category. Inspect `error` before choosing a recovery path. |
+| `PROFILE_UNAVAILABLE` | instagram discover | true   | The Instagram profile read finished but returned no profile, usually a login wall or a profile that did not load. Sent as HTTP 502. |
 
 ## When each fires
 
@@ -64,6 +65,11 @@ transient DNS glitches recover on their own.
 `EMPTY` distinguishes "the page had no content" from "we could not read the
 page". Both used to look identical to a caller reading `markdown === ""`,
 which is the bug that this catalogue exists to name.
+
+`/v1/instagram/discover` answers a failed profile read with HTTP 502 and
+`{ error, code, retryable }`. A read that threw uses the crawl codes above
+(`TIMEOUT`, `CHALLENGE`, `BLOCKED_429`, ...); a read that returned nothing is
+`PROFILE_UNAVAILABLE`. It used to be a 500 `internal error`.
 
 ## Rules for adding a new code
 

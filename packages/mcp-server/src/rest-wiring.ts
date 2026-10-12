@@ -44,7 +44,8 @@ import {
   type PublicSearchAnswer,
 } from "./public-search-cache.js";
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
-import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { traceAccountCaptures } from "./account-capture.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { readPublicMarkdown } from "./public-crawl.js";
@@ -302,17 +303,38 @@ export const REST_OPENAPI_SPEC = {
                 required: ["referenceUrl"],
                 properties: {
                   referenceUrl: { type: "string", format: "uri" },
-                  searchTerms: { type: "array", items: { type: "string" } },
-                  limit: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+                  searchTerms: { type: "array", items: { type: "string" }, deprecated: true },
+                  limit: { type: "integer", minimum: 1, maximum: 100, default: 25, deprecated: true },
                 },
               },
             },
           },
         },
         responses: {
-          "200": { description: "{ profile, candidates }" },
+          "200": {
+            description: "{ profile, candidates, authenticated }",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    profile: { type: "object" },
+                    candidates: {
+                      type: "array",
+                      deprecated: true,
+                      description: "Always empty. HyperCrawl has no Instagram search; do not rely on it.",
+                    },
+                    authenticated: {
+                      type: "boolean",
+                      description: "False when the read ran logged out because no pooled account was healthy.",
+                    },
+                  },
+                },
+              },
+            },
+          },
           "401": { description: "bad API key" },
-          "502": { description: "the profile could not be read" },
+          "502": { description: "the profile could not be read; `{ error, code, retryable }`, codes in docs/error-codes.md" },
         },
       },
     },
@@ -621,30 +643,43 @@ export function buildRestFacadeDeps(
       // purpose: Instagram authwalls the cheap fetch tiers. deps carries the
       // capture seams already wired for the MCP surface, so the façade reuses
       // them rather than standing up a second browser stack.
-      const result = await platformFetch(
-        { url: referenceUrl, capability: "profile" },
-        {
-          ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
-          ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
-          ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
-        },
-      );
-      const record = result?.records?.[0];
+      //
+      // The capture seams fall back to an anonymous browser when no pooled
+      // account is healthy, and say nothing. The trace reports it, so the
+      // response carries `authenticated` instead of passing a logged-out read
+      // off as a logged-in one.
+      let traced: { value: Awaited<ReturnType<typeof platformFetch>>; authenticated: boolean };
+      try {
+        traced = await traceAccountCaptures(() => platformFetch(
+          { url: referenceUrl, capability: "profile" },
+          {
+            ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
+            ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
+            ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+          },
+        ));
+      } catch (err) {
+        // A failed read used to escape as a 500 "internal error". Classify it,
+        // log the raw error (it can carry a proxy URL with credentials), and
+        // return only the code.
+        console.error("instagram discover: profile read failed", err);
+        const { code, retryable } = classifyCrawlError(err);
+        throw new InstagramReadError(code, retryable, `instagram profile could not be read (${code})`);
+      }
+      const record = traced.value?.records?.[0];
       if (!record) {
         // Distinguish "we could not read it" from "it is empty". The caller
         // treats a non-200 as a discovery failure and says so, rather than
         // analysing a blank profile and producing a confident wrong answer.
-        throw new Error(`instagram profile unavailable for ${referenceUrl}`);
+        throw new InstagramReadError("PROFILE_UNAVAILABLE", true, `instagram profile unavailable for ${referenceUrl}`);
       }
-      // Candidates need a full scored profile each (followers, posts,
-      // biography, recent engagement), which means one browser page load per
-      // candidate through a paid proxy. The provider also exposes no Instagram
-      // SEARCH capability, only profile and posts. Returning [] is honest and
-      // lets the caller proceed: an empty candidate list is handled, a wrong
-      // one is not.
+      // `candidates` is deprecated and always empty: the provider exposes no
+      // Instagram search, and a scored candidate costs a proxied page load
+      // each. Follower harvesting replaces it (design: hyperscale#497, H6).
       return {
         profile: toDiscoveryProfile((record.fields ?? {}) as Record<string, unknown>, record.id),
         candidates: [],
+        authenticated: traced.authenticated,
       };
     },
     // Pool state, so a caller can tell an AUTHENTICATED capture from an

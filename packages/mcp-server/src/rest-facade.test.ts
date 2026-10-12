@@ -10,6 +10,7 @@ import { describe, it, expect, vi } from "vitest";
 import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
 import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
+import { InstagramReadError } from "./instagram-discovery.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
   return {
@@ -21,6 +22,7 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     instagramDiscover: async (referenceUrl, opts) => ({
       profile: { username: "someone", tenantSeen: currentTenant(), ...opts },
       candidates: [],
+      authenticated: true,
     }),
     openApiSpec: { openapi: "3.1.0", info: { title: "HyperCrawl", version: "1" }, paths: {} },
     ...overrides,
@@ -357,6 +359,23 @@ describe("POST /v1/instagram/discover", () => {
   it("requires a key, like every other authed route", async () => {
     const res = await handleRest({ method: "POST", path, headers: {}, body: { referenceUrl: "https://www.instagram.com/a/" } }, deps());
     expect(res.status).toBe(401);
+  });
+
+  it("answers 502 with a code when the profile cannot be read, not a 500", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps({ instagramDiscover: async () => { throw new InstagramReadError("TIMEOUT", true, "instagram profile could not be read (TIMEOUT)"); } }),
+    );
+    expect(res.status).toBe(502);
+    expect(res.json).toEqual({ error: "instagram profile could not be read (TIMEOUT)", code: "TIMEOUT", retryable: true });
+  });
+
+  it("passes the authenticated flag through, so a logged-out read is visible", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps({ instagramDiscover: async () => ({ profile: { username: "a" }, candidates: [], authenticated: false }) }),
+    );
+    expect(res.json).toMatchObject({ authenticated: false });
   });
 
   it("is scoped separately from crawl, because it spends proxy budget", async () => {

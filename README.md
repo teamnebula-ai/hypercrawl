@@ -1572,8 +1572,7 @@ POST /v1/platform { platform, capability, url, limit? }
                                           -> { kind, records, engine } | { blocked, reason }
 POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
-                  { referenceUrl, searchTerms?, limit? }
-                                          -> { profile, candidates }
+                  { referenceUrl }        -> { profile, authenticated, candidates (deprecated) }
 GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
 GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
@@ -1633,10 +1632,23 @@ The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as
-`fewer_than_500_followers`. And `candidates` is currently always `[]`: the provider exposes
-`profile` and `posts` but no Instagram _search_, and a scored candidate needs a full profile fetch
-each, so an empty list is the honest answer rather than a wrong one. Callers handle empty; they
-cannot handle fabricated.
+`fewer_than_500_followers`.
+
+It fails loudly in three ways it used to fail quietly:
+
+- **`authenticated`** is `false` when the read ran logged out. The capture seams fall back to an
+  anonymous browser when no pooled Instagram account is healthy, and that fallback says nothing on
+  its own; `traceAccountCaptures` (`account-capture.ts`) reports it. Treat `false` as "public
+  data only".
+- **A failed read is a 502** with `{ error, code, retryable }`, never a 500 `internal error`. A
+  read that threw carries the crawl code (`TIMEOUT`, `CHALLENGE`, ...); a read that returned no
+  profile is `PROFILE_UNAVAILABLE`. The raw error is logged, not returned, because it can carry a
+  proxy URL with credentials. See `docs/error-codes.md`.
+- **`candidates` is deprecated** in the OpenAPI document, along with `searchTerms` and `limit`.
+  It is always `[]`: the provider has no Instagram search. Follower harvesting replaces it in the
+  Instagram engagement work (design: hyperscale#497).
+
+Tests: `npm test -- packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/rest-facade.test.ts packages/mcp-server/src/account-capture.test.ts`.
 
 The route is scoped as `instagram`, separately from `crawl`, so a key allowed to fetch pages cannot
 by itself spend residential-proxy budget.

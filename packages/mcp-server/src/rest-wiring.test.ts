@@ -17,6 +17,8 @@ import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
 import { mapProfile } from "@hypercrawl/platforms";
 import { fetchPublicText } from "./public-fetch.js";
+import { InstagramReadError } from "./instagram-discovery.js";
+import { noteCapture } from "./account-capture.js";
 afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const platformMocks = vi.hoisted(() => ({
@@ -203,6 +205,38 @@ describe("buildRestFacadeDeps", () => {
     const out = await rest.instagramDiscover("https://www.instagram.com/12345/", { searchTerms: [], limit: 1 });
     expect(out.profile).not.toHaveProperty("id");
     expect(out.profile.username).toBe("12345");
+  });
+});
+
+describe("instagramDiscover failures and login state", () => {
+  const url = "https://www.instagram.com/americatechinc/";
+  const record = { platform: "instagram", records: [{ id: "1", fields: { username: "americatechinc" } }] };
+
+  it("turns a thrown read into a coded InstagramReadError without leaking the raw message", async () => {
+    platformMocks.platformFetch.mockRejectedValueOnce(new Error("navigation timeout via http://u:secret@proxy:1"));
+    const err = await buildRestFacadeDeps(fakeDeps(""), {}).instagramDiscover(url, { searchTerms: [], limit: 1 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InstagramReadError);
+    expect(err).toMatchObject({ code: "TIMEOUT", retryable: true });
+    expect((err as Error).message).not.toContain("secret");
+  });
+
+  it("says PROFILE_UNAVAILABLE when the read returns no record", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce(null);
+    await expect(buildRestFacadeDeps(fakeDeps(""), {}).instagramDiscover(url, { searchTerms: [], limit: 1 }))
+      .rejects.toMatchObject({ code: "PROFILE_UNAVAILABLE", retryable: true });
+  });
+
+  it("marks a read with no pooled account as authenticated: false", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce(record);
+    const out = await buildRestFacadeDeps(fakeDeps(""), {}).instagramDiscover(url, { searchTerms: [], limit: 1 });
+    expect(out.authenticated).toBe(false);
+  });
+
+  it("marks a read that ran as a pooled account as authenticated: true", async () => {
+    platformMocks.platformFetch.mockImplementationOnce(async () => { noteCapture("account"); return record; });
+    const out = await buildRestFacadeDeps(fakeDeps(""), {}).instagramDiscover(url, { searchTerms: [], limit: 1 });
+    expect(out.authenticated).toBe(true);
   });
 });
 

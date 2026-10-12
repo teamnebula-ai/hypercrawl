@@ -19,7 +19,7 @@ import type { HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
-import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 import { SearchFailure } from "./search-measurement.js";
@@ -86,7 +86,13 @@ export interface RestFacadeDeps {
   instagramDiscover: (
     referenceUrl: string,
     opts: { searchTerms: string[]; limit: number },
-  ) => Promise<{ profile: Record<string, unknown>; candidates: Record<string, unknown>[] }>;
+  ) => Promise<{
+    profile: Record<string, unknown>;
+    /** Deprecated: always empty. HyperCrawl has no Instagram search to fill it. */
+    candidates: Record<string, unknown>[];
+    /** False when the read ran logged out (no healthy pooled account). */
+    authenticated: boolean;
+  }>;
   /**
    * Readiness: per-subsystem status for /v1/health. Optional so an embedder that
    * wires nothing still gets a truthful "unknown" rather than a fabricated green.
@@ -421,7 +427,12 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     // Bounded regardless of what the caller asks for: each candidate costs a
     // browser page load through a paid proxy.
     const limit = Math.min(Math.floor(rawLimit ?? 25), 100);
-    return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
+    try {
+      return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
+    } catch (e) {
+      if (!(e instanceof InstagramReadError)) throw e;
+      return { status: 502, json: { error: e.message, code: e.code, retryable: e.retryable } };
+    }
   }
 
   return fail(404, `no route for ${method} ${path}`);
