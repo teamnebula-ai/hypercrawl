@@ -421,6 +421,42 @@ export const platformAccounts = hypercrawlSchema.table(
   ]
 ).enableRLS();
 
+/**
+ * One row per Idempotency-Key for an Instagram action taken as an org-dedicated
+ * account (design: hyperscale#497, section 4.2). A repeat key returns `response`
+ * without touching Instagram; `request_hash` makes a repeat key with a
+ * different body detectable. `status` starts `pending` and becomes the final
+ * outcome (confirmed, skipped, uncertain, failed) once the action returns.
+ */
+export const instagramActionReceipts = hypercrawlSchema.table(
+  "instagram_action_receipts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull().references(() => platformAccounts.id, { onDelete: "cascade" }),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    action: text("action").notNull(),
+    target: text("target").notNull(),
+    status: text("status").notNull().default("pending"),
+    code: text("code"),
+    response: jsonb("response"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_instagram_action_receipts_tenant_key").on(table.tenantId, table.idempotencyKey),
+    // Supports the per-account daily backstop count.
+    index("idx_instagram_action_receipts_account_day").on(table.tenantId, table.accountId, table.createdAt),
+    pgPolicy("hc_instagram_action_receipts", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
 // =============================================================================
 // TYPE EXPORTS
 // =============================================================================
@@ -476,6 +512,7 @@ export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;
 export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
 export type PlatformAccountRow = typeof platformAccounts.$inferSelect;
+export type InstagramActionReceiptRow = typeof instagramActionReceipts.$inferSelect;
 export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;
 
 export type RunRow = typeof runs.$inferSelect;

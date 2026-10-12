@@ -1217,6 +1217,15 @@ purpose: there is no account choice and no anonymous fallback.
 
 Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/registry/src/org-accounts.test.ts`.
 
+Actions taken as one of these accounts are recorded in `instagram_action_receipts` (migration
+`0017_instagram_action_receipts.sql`): one row per tenant and Idempotency-Key, forced RLS,
+deleted with its account. `InstagramReceiptStore` reserves a key as `pending` exactly once,
+writes the final outcome and the response every repeat of that key returns, and counts an
+account's actions since a given time for the daily backstop. Every query names the tenant, so
+tenant B cannot read or finish tenant A's receipts. The REST route that uses it follows.
+
+Tests: `npm test -- packages/registry/src/instagram-receipts.test.ts`.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —
