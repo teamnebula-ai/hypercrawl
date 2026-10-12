@@ -2391,10 +2391,25 @@ the returned address with the configured proxy exits.
 A per-user `hc_` API key works on the HTTP MCP endpoint with
 `Authorization: Bearer <key>`. The server requires `DATABASE_URL`, resolves the key
 on each request, and runs tools in that key's tenant context. Revoked, expired,
-unknown, malformed, and deleted-tenant keys fail closed. An unscoped key retains full access;
-a scoped key must include `mcp` to access the MCP tool surface. REST-only scopes
-such as `crawl` do not grant MCP access. Session and platform-account adapters
-use the authenticated request tenant too.
+unknown, malformed, and deleted-tenant keys fail closed. An unscoped key or a key
+with `mcp` retains full MCP access. Session and platform-account adapters use the
+authenticated request tenant too.
+
+The existing REST `crawl` and `search` permissions also permit a small read-only
+research subset over HTTP MCP. `crawl` allows `hypercrawl_crawl_public` and
+`hypercrawl_crawl_site` with markdown intent and without persistent tracking;
+`search` allows `hypercrawl_search` with the configured search servers. Research
+runs within the key's tenant and can use its saved sessions, as REST crawls do. These keys
+cannot use acquisition agents, browser actions, account/session tools, data
+intent, `track=true`, per-call `searxngBaseUrl`, or unreviewed tool arguments.
+Normal request accounting still applies. Other permission names grant no MCP
+access. Combine `crawl,search` when a research caller needs both operations.
+
+Research keys support POST requests for initialization, ping, tool discovery,
+and the allowed tool calls. Discovery still describes the full server; permission
+checks run again on every call. Other methods, GET/DELETE, and JSON-RPC batches
+are denied. These limited keys cannot authorize an OAuth grant, which continues
+to require full MCP permission.
 
 Firebase callers must have a server-owned `users.active_tenant_id` assignment
 pointing to an existing, non-deleted tenant. A valid Firebase token alone no longer
