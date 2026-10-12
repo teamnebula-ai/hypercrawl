@@ -9,6 +9,7 @@ export * from "./api-keys.js";
 export * from "./oauth-tokens.js";
 export * from "./crypto.js";
 export * from "./accounts.js";
+export * from "./org-accounts.js";
 
 export * from "./nebos-credentials.js";
 export * from "./runs.js";

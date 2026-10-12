@@ -1,0 +1,104 @@
+/**
+ * Accounts that act for ONE external org (a HyperScale organization), enrolled
+ * through /v1/instagram/accounts. They live in `platform_accounts` with
+ * `external_org_id` set, which keeps them out of the shared pool (see
+ * AccountStore.listMeta). Every read and write names the tenant AND the row id.
+ *
+ * The storageState is encrypted with the row id as AES-GCM additional data, so
+ * a blob copied onto another row does not decrypt there. The id is generated
+ * here, before the insert, so the very first blob is already bound to it.
+ */
+
+import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { getDb, platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
+import { encryptJson } from "./crypto.js";
+import type { AccountHealth } from "./accounts.js";
+
+export interface OrgAccount {
+  id: string;
+  platform: string;
+  label: string;
+  externalOrgId: string;
+  health: AccountHealth;
+  proxyUrl?: string;
+  platformUserId?: string;
+  platformUsername?: string;
+  lastOkAt?: number;
+  cooldownUntil?: number;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toOrgAccount(row: PlatformAccountRow): OrgAccount {
+  return {
+    id: row.id,
+    platform: row.platform,
+    label: row.label,
+    externalOrgId: row.externalOrgId ?? "",
+    health: row.health as AccountHealth,
+    ...(row.proxyUrl ? { proxyUrl: row.proxyUrl } : {}),
+    ...(row.platformUserId ? { platformUserId: row.platformUserId } : {}),
+    ...(row.platformUsername ? { platformUsername: row.platformUsername } : {}),
+    ...(row.lastOkAt ? { lastOkAt: row.lastOkAt.getTime() } : {}),
+    ...(row.cooldownUntil ? { cooldownUntil: row.cooldownUntil.getTime() } : {}),
+  };
+}
+
+export class OrgAccountStore {
+  constructor(private _db?: Db) {}
+  private get db(): Db {
+    return (this._db ??= getDb());
+  }
+
+  /**
+   * Create the account with an empty, unverified session pinned to `proxyUrl`.
+   * Enrolling the same (tenant, platform, label) again returns the existing row.
+   */
+  async enroll(input: {
+    tenantId: string; platform: string; label: string; externalOrgId: string; proxyUrl: string;
+  }): Promise<OrgAccount> {
+    const id = randomUUID();
+    const inserted = await this.db
+      .insert(platformAccounts)
+      .values({
+        id,
+        tenantId: input.tenantId,
+        platform: input.platform,
+        label: input.label,
+        externalOrgId: input.externalOrgId,
+        proxyUrl: input.proxyUrl,
+        storageStateEncrypted: encryptJson({ cookies: [], origins: [] }, id),
+        health: "unverified",
+      })
+      .onConflictDoNothing()
+      .returning();
+    const row = inserted[0] ?? (await this.db.select().from(platformAccounts).where(and(
+      eq(platformAccounts.tenantId, input.tenantId),
+      eq(platformAccounts.platform, input.platform),
+      eq(platformAccounts.label, input.label),
+    )))[0];
+    if (!row || row.externalOrgId !== input.externalOrgId) {
+      throw new Error(`label '${input.label}' already belongs to an account that is not this org's`);
+    }
+    return toOrgAccount(row);
+  }
+
+  /** The tenant's org-dedicated account with this id, or null. */
+  async get(tenantId: string, id: string): Promise<OrgAccount | null> {
+    if (!UUID.test(id)) return null;
+    const rows = await this.db.select().from(platformAccounts)
+      .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)));
+    const row = rows[0];
+    return row?.externalOrgId ? toOrgAccount(row) : null;
+  }
+
+  /** Delete the row: wipes the session and frees its exit. Returns rows removed. */
+  async remove(tenantId: string, id: string): Promise<number> {
+    if (!(await this.get(tenantId, id))) return 0;
+    const rows = await this.db.delete(platformAccounts)
+      .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)))
+      .returning({ id: platformAccounts.id });
+    return rows.length;
+  }
+}

@@ -393,6 +393,13 @@ export const platformAccounts = hypercrawlSchema.table(
     banCount: integer("ban_count").notNull().default(0),
     lastOkAt: timestamp("last_ok_at", { withTimezone: true }),
     cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+    // Set only for an account enrolled through /v1/instagram/accounts: the
+    // caller's org (a HyperScale organization id). That account acts for that
+    // org alone, so the shared pool never selects it for other reads.
+    externalOrgId: text("external_org_id"),
+    // The platform's own id and handle for the logged-in user, once verified.
+    platformUserId: text("platform_user_id"),
+    platformUsername: text("platform_username"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

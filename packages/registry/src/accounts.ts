@@ -16,7 +16,7 @@
  * enforced in code by filtering tenant_id explicitly, exactly like sessions.ts.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb, platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
 import { encryptJson, decryptJson } from "./crypto.js";
 import type { StorageState } from "./sessions.js";
@@ -35,6 +35,8 @@ export interface AccountMeta {
   lastOkAt?: number;
   /** epoch ms; undefined = not cooling. */
   cooldownUntil?: number;
+  /** True for an account that acts for one external org only; never pooled. */
+  dedicated?: true;
 }
 
 /** Patch applied by pool transitions. `null` clears a timestamp column. */
@@ -59,6 +61,7 @@ export function rowToMeta(row: PlatformAccountRow): AccountMeta {
     banCount: row.banCount,
     ...(row.lastOkAt != null ? { lastOkAt: row.lastOkAt.getTime() } : {}),
     ...(row.cooldownUntil != null ? { cooldownUntil: row.cooldownUntil.getTime() } : {}),
+    ...(row.externalOrgId != null ? { dedicated: true as const } : {}),
   };
 }
 
@@ -72,12 +75,20 @@ export class AccountStore {
     return this._db;
   }
 
-  /** Selection metadata for a platform's accounts (no ciphertext read). */
+  /**
+   * Selection metadata for a platform's POOLED accounts (no ciphertext read).
+   * An account enrolled for one external org (external_org_id set) is that
+   * org's own login, so the shared pool never selects it.
+   */
   async listMeta(tenantId: string, platform: string): Promise<AccountMeta[]> {
     const rows = await this.db
       .select()
       .from(platformAccounts)
-      .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.platform, platform)));
+      .where(and(
+        eq(platformAccounts.tenantId, tenantId),
+        eq(platformAccounts.platform, platform),
+        isNull(platformAccounts.externalOrgId),
+      ));
     return rows.map(rowToMeta);
   }
 

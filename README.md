@@ -1144,6 +1144,25 @@ on Instagram and TikTok, `c_user` on Facebook). The server stores `twitter` as `
 `--proxy` is given, pins the account to its own residential exit with the same rules as guided
 login (`account-proxy.ts`). The key must belong to the tenant whose pool should hold the account.
 
+### Accounts that act for one org (Instagram engagement)
+
+HyperScale runs each customer's own Instagram account through HyperCrawl (design:
+hyperscale#497). Those accounts sit in `platform_accounts` beside the pool, with
+`external_org_id` set to the HyperScale org (migration
+`0016_platform_account_external_org.sql`, which also adds `platform_user_id` and
+`platform_username`). They differ from pooled accounts in three ways:
+
+- **The shared pool never selects them.** `AccountStore.listMeta` leaves out every row with
+  `external_org_id`, so a crawl or `/v1/platform` read can never borrow a customer's login.
+- **Their session is bound to their row.** `OrgAccountStore` encrypts the storageState with
+  the row id as AES-GCM additional data (`encryptJson(value, aad)`), so a blob copied onto
+  another row fails to decrypt instead of logging that row in as someone else.
+- **Every read and write names the tenant and the row id.** Tenant B cannot get or delete
+  tenant A's account, and a malformed id answers "not found" rather than a database error.
+
+Tests: `npm test -- packages/registry/src/org-accounts.test.ts` (Postgres via testcontainers;
+it skips without Docker, so check the skipped count).
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —

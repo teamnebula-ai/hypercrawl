@@ -14,6 +14,9 @@ function row(over: Partial<PlatformAccountRow> = {}): PlatformAccountRow {
     banCount: 0,
     lastOkAt: null,
     cooldownUntil: null,
+    externalOrgId: null,
+    platformUserId: null,
+    platformUsername: null,
     createdAt: new Date(0),
     updatedAt: new Date(0),
     ...over,
@@ -54,5 +57,12 @@ describe("rowToMeta", () => {
     const m = rowToMeta(row());
     // Shape check: exactly the selection-facing fields, storageState never present.
     expect(Object.keys(m).sort()).toEqual(["banCount", "health", "id", "label", "platform"]);
+  });
+});
+
+describe("rowToMeta for an org-dedicated account", () => {
+  it("marks it dedicated so pool listings can leave it out", () => {
+    expect(rowToMeta(row({ externalOrgId: "org-a" })).dedicated).toBe(true);
+    expect("dedicated" in rowToMeta(row())).toBe(false);
   });
 });
