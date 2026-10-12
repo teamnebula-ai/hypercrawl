@@ -1089,8 +1089,15 @@ TikTok, `c_user` on Facebook), HyperCrawl saves the session to the account pool 
 `hypercrawl_auth_login_status {loginId}` reports `waiting`, `saved`, `failed` (with the
 reason) or `expired`. Run `hypercrawl_account_verify` afterwards to prove it can read.
 
-The login uses the same sticky residential exit the account is then pinned to, so the
-platform sees one IP for the login and every later read. The browser is puppeteer-stealth,
+Each social account gets one residential exit for life (`account-proxy.ts`): its login,
+every retry and all of its reads. With fixed IPRoyal exits (`HYPERCRAWL_PROXIES`) the login
+picks one that is not the shared `HYPERCRAWL_NATIVE_PROXY` crawling exit and that no other
+account of the same platform holds, so a busy exit's reputation and one account's lock do not
+spread. With a rotating template containing `{session}`, the account gets a stable sticky
+session id instead. An account already in the pool keeps the exit it was saved with, and the
+saved account is pinned to it. With no proxy configured the login is refused rather than sent
+from the server's own IP. Each account gets at most three login attempts an hour, because
+fast retries are what makes a platform lock an account. The browser is puppeteer-stealth,
 like the native providers, and runs on the server's `xvfb-run` display.
 
 The token in `/live/<token>` is the only credential: 32 random bytes, one login, gone when
