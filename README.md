@@ -301,6 +301,11 @@ preserves non-English evidence. MCP applies its requested `maxResults` after
 filtering and ranking; REST defaults to five results and accepts positive integer
 `maxResults` values up to twenty. When a provider returns only mismatched rows,
 search keeps its existing blocked/fallback behavior.
+Queries naming `IANA` or `Internet Assigned Numbers Authority` itself prefer
+accepted results on `iana.org` (including its subdomains) before lexical mentions
+or homonyms. Topic-specific queries keep the normal evidence ranking. This
+preference never inserts a missing source, changes the provider query, or admits
+a row that failed relevance or `site:` filtering.
 For queries with five or more useful words, at least one non-generic query term
 must also appear in each accepted row. Broad overlap such as `running` and
 `local` therefore cannot make an unrelated directory answer a query about local

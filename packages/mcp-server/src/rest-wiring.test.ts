@@ -40,6 +40,24 @@ function fakeDeps(html: string): ServerDeps {
 }
 
 describe("buildRestFacadeDeps", () => {
+  it.each([1, 5])("ranks the IANA source ahead of lexical mentions before REST cap %s", async maxResults => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+    const fetcher = vi.fn(async (_url: string) => new Response(JSON.stringify({ results: [
+      { title: "IANA Time Zones Database", url: "https://datetime.app/iana-timezones", content: "Browse IANA time zones." },
+      { title: "IANA.Network - Home", url: "https://www.iana.network/", content: "Innovation Across Nucleic Acids (IANA) network." },
+      { title: "Internet Assigned Numbers Authority", url: "https://www.iana.org/", content: "IANA coordinates Internet protocol resources." },
+    ] })));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const result = await buildRestFacadeDeps(fakeDeps(""), {}).search("IANA", { maxResults, cache: false }) as {
+        query: string; results: Array<{ url: string }>;
+      };
+      expect(result.results[0]!.url).toBe("https://www.iana.org/");
+      expect(result.results).toHaveLength(Math.min(3, maxResults));
+      expect(result.query).toBe("IANA");
+      expect(new URL(fetcher.mock.calls[0]![0] as string).searchParams.get("q")).toBe("IANA");
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
   it("does not launch a browser after anonymous work has exhausted the provider slice", async () => {
     vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS", "400");
     vi.stubEnv("HYPERCRAWL_SEARCH_BUDGET_MS", "1200");
