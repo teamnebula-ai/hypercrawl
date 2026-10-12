@@ -14,7 +14,8 @@ import type {
  * reverse-engineer the signed transaction-id header — we capture what the page
  * fetches.
  *
- *   posts   — intercept the `UserTweets` GraphQL XHR (the timeline).
+ *   posts   — intercept the profile timeline GraphQL XHR: `UserTweets`, or
+ *             `UserOriginalsTimeline`, the name X switched to in October 2026.
  *   profile — intercept the `UserByScreenName` GraphQL XHR (the user).
  *
  * X's GraphQL is DEEPLY nested and instruction/entry-structured (pinned entries,
@@ -98,7 +99,7 @@ interface XTweetResult {
   rest_id?: string;
   tweet?: XTweetResult; // TweetWithVisibilityResults wrapper
   legacy?: XLegacyTweet;
-  core?: { user_results?: { result?: { legacy?: { screen_name?: string; name?: string } } } };
+  core?: { user_results?: { result?: { legacy?: { screen_name?: string; name?: string }; core?: { screen_name?: string; name?: string } } } };
 }
 
 /** Unwrap a TweetWithVisibilityResults into the inner tweet result. */
@@ -178,7 +179,9 @@ export function mapTweet(t: XTweetResult): PlatformRecord | null {
   if (!legacy) return null;
   const id = t.rest_id ?? legacy.id_str ?? "";
   if (id.length === 0) return null;
-  const screenName = t.core?.user_results?.result?.legacy?.screen_name;
+  // X moved screen_name from user.legacy to user.core in October 2026; read both.
+  const user = t.core?.user_results?.result;
+  const screenName = user?.core?.screen_name ?? user?.legacy?.screen_name;
   const fields: Record<string, unknown> = {
     text: legacy.full_text,
     screenName,
@@ -196,6 +199,13 @@ export function mapTweet(t: XTweetResult): PlatformRecord | null {
     ...(toIso(legacy.created_at) ? { createdAt: toIso(legacy.created_at) } : {}),
   };
 }
+
+/**
+ * The profile timeline request, under either name. X loads a logged-in profile's
+ * posts through `UserOriginalsTimeline` since October 2026 and still serves
+ * `UserTweets` in places; both payloads carry the same tweet results.
+ */
+export const TIMELINE_QUERY = "UserTweets|UserOriginalsTimeline";
 
 /** Map a `UserTweets` (or any timeline) payload to post records. Never throws. */
 export function mapUserTweets(json: unknown, limit?: number): PlatformRecord[] {
@@ -338,7 +348,7 @@ export const xProvider: PlatformProvider = {
     if (req.capability === "posts") {
       // Paginated: collect several UserTweets pages while scrolling.
       if (ctx.browserCaptureAll) {
-        const pages = await ctx.browserCaptureAll(profileUrl, "UserTweets", pagesForLimit(req.limit));
+        const pages = await ctx.browserCaptureAll(profileUrl, TIMELINE_QUERY, pagesForLimit(req.limit));
         const records = dedupeById(pages.flatMap((p) => mapUserTweets(p)));
         if (records.length > 0) {
           return {
@@ -350,7 +360,7 @@ export const xProvider: PlatformProvider = {
         }
       }
       if (ctx.browserCapture) {
-        const json = await ctx.browserCapture(profileUrl, "UserTweets");
+        const json = await ctx.browserCapture(profileUrl, TIMELINE_QUERY);
         if (json) {
           const records = mapUserTweets(json, req.limit);
           if (records.length > 0) return { kind: "posts", records, costUsd: 0, engine: "native" };
