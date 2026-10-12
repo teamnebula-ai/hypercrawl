@@ -45,6 +45,7 @@ import {
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
+import { readPublicMarkdown } from "./public-crawl.js";
 
 /** Each concurrent caller receives its own mutable response object. */
 function cloneSearchResult<T>(value: T): T {
@@ -219,6 +220,28 @@ export const REST_OPENAPI_SPEC = {
           },
         },
         responses: { "200": { description: "deleted" }, "404": { description: "no session for that domain" } },
+      },
+    },
+    "/v1/crawl/public": {
+      post: {
+        operationId: "post_v1_crawl_public",
+        summary: "Read one anonymous public page as markdown",
+        description: "Bounded anonymous HTTP GET only; no browser, saved sessions, scripts, or fallback. Requires the existing crawl permission.",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: {
+            type: "object", required: ["url"], additionalProperties: false,
+            properties: { url: { type: "string", format: "uri", maxLength: 2048 } },
+          } } },
+        },
+        responses: {
+          "200": { description: "the URL and public markdown" },
+          "400": { description: "invalid body or nonpublic destination" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the crawl permission" },
+          "502": { description: "unreadable, blocked, or unavailable upstream content" },
+          "503": { description: "public crawl unavailable" },
+        },
       },
     },
     "/v1/crawl": {
@@ -512,6 +535,7 @@ export function buildRestFacadeDeps(
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
+    crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
     crawl: async (url, { format }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS

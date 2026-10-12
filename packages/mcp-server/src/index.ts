@@ -3,6 +3,7 @@ import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
+import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
@@ -1247,6 +1248,19 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
+  );
+
+  server.registerTool(
+    "hypercrawl_crawl_public",
+    {
+      description:
+        "Read one anonymous public HTTP(S) page as markdown. Uses bounded HTTP GET only: " +
+        "no browser, saved sessions, scripts, actions, or fallback. Private destinations " +
+        "and cross-host redirects are refused; empty or challenge pages return an error.",
+      inputSchema: publicCrawlInput,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    },
+    async ({ url }) => ({ content: [{ type: "text" as const, text: await readPublicMarkdown(url) }] }),
   );
 
   server.registerTool(
