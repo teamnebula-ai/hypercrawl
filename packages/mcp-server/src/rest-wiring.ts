@@ -32,7 +32,7 @@ import {
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore } from "@hypercrawl/registry";
-import { platformFetch } from "@hypercrawl/platforms";
+import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
@@ -571,6 +571,27 @@ export function buildRestFacadeDeps(
       const convertStarted = performance.now();
       const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
       return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+    },
+    platform: async ({ platform, capability, url, limit }) => {
+      const provider = resolveProviderById(platform);
+      if (!provider) return { blocked: true, reason: `no provider "${platform}"` };
+      if (!(provider.capabilities as readonly string[]).includes(capability)) {
+        return { blocked: true, reason: `"${platform}" does not support "${capability}"; supports ${provider.capabilities.join(", ")}` };
+      }
+      const unavailable: string[] = [];
+      // The same capture seams the hypercrawl_platform tool uses, so a pooled
+      // login (account-aware capture) is picked exactly as it is over MCP.
+      const result = await platformFetch(
+        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}) },
+        {
+          onUnavailable: (reason) => unavailable.push(reason),
+          ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
+          ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
+          ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+        },
+      );
+      // A loud miss, never an empty success: the caller must tell "unreadable" from "no posts".
+      return result ?? { blocked: true, reason: unavailable.join("; ") || "no result (login-walled or no pooled account)" };
     },
     acquire: async (url, { intent }) => {
       const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});

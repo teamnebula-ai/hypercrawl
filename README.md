@@ -1568,6 +1568,8 @@ served alongside the MCP endpoint by `hypercrawl serve --transport http`:
 ```
 POST /v1/crawl    { url, format? }        -> { url, markdown | html }
 POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, blocked }
+POST /v1/platform { platform, capability, url, limit? }
+                                          -> { kind, records, engine } | { blocked, reason }
 POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
                   { referenceUrl, searchTerms?, limit? }
@@ -1576,6 +1578,13 @@ GET  /v1/health                           -> per-subsystem readiness; 503 when a
 GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
+
+`/v1/platform` is the `hypercrawl_platform` tool over REST: it asks one platform reader for one
+capability, such as `{platform:"x", capability:"posts", url:"https://x.com/Altimor"}`, using the
+same account-aware capture as MCP. Use it when you know what you want from a page. `/v1/acquire`
+infers the capability from the URL and climbs a cost ladder, and on 2026-10-12 it returned
+`no_rung_satisfied_intent` for an X profile that `/v1/platform` read 20 posts from. A miss comes
+back as `{blocked: true, reason}`, never an empty success. It uses the `acquire` key scope.
 
 Local Chromium cookie import accepts SQLite BLOBs returned as `Uint8Array` and
 normalizes the selected byte range before plaintext decoding or decryption. It

@@ -981,3 +981,28 @@ describe("POST /v1/accounts enrollment", () => {
     expect(put).toHaveBeenCalledWith(expect.objectContaining({ proxyUrl: "http://mine:1" }));
   });
 });
+
+describe("platform reader over REST", () => {
+  it("refuses unknown providers and unsupported capabilities loudly", async () => {
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    expect(await rest.platform!({ platform: "nope", capability: "posts", url: "https://x.com/a" })).toMatchObject({ blocked: true });
+    expect(await rest.platform!({ platform: "x", capability: "guests", url: "https://x.com/a" })).toMatchObject({ blocked: true, reason: expect.stringContaining("does not support") });
+  });
+
+  it("hands X posts requests to the platform reader with the shared capture seams", async () => {
+    const browserCaptureAll = vi.fn();
+    platformMocks.platformFetch.mockResolvedValueOnce({ kind: "posts", records: [{ id: "7" }], engine: "native" });
+    const rest = buildRestFacadeDeps({ ...fakeDeps(""), browserCaptureAll } as never, {});
+    const out = await rest.platform!({ platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 });
+    expect(out).toMatchObject({ records: [{ id: "7" }] });
+    const [req, ctx] = platformMocks.platformFetch.mock.calls.at(-1)!;
+    expect(req).toMatchObject({ capability: "posts", url: "https://x.com/Altimor", input: { platform: "x" }, limit: 20 });
+    expect(ctx.browserCaptureAll).toBe(browserCaptureAll);
+  });
+
+  it("reports an unreadable profile as blocked, never as an empty success", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce(null);
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    expect(await rest.platform!({ platform: "x", capability: "posts", url: "https://x.com/a" })).toMatchObject({ blocked: true });
+  });
+});

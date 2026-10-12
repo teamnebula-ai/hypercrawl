@@ -670,3 +670,27 @@ describe("/v1/sessions (the Collector extension's push target)", () => {
     expect(res.status).toBe(503);
   });
 });
+
+describe("POST /v1/platform", () => {
+  const call = (body: unknown, d = deps({ platform: async (req) => ({ kind: "posts", records: [], req, tenantSeen: currentTenant() }) })) =>
+    handleRest({ method: "POST", path: "/v1/platform", headers: auth("hc_good"), body }, d);
+
+  it("runs the platform reader under the key's tenant", async () => {
+    const res = await call({ platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 });
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ req: { platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 }, tenantSeen: "acme" });
+  });
+
+  it("rejects bad input and unauthenticated calls", async () => {
+    expect((await call({ capability: "posts", url: "https://x.com/a" })).status).toBe(400);
+    expect((await call({ platform: "x", url: "https://x.com/a" })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts" })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", limit: 500 })).status).toBe(400);
+    const anon = await handleRest({ method: "POST", path: "/v1/platform", headers: {}, body: { platform: "x", capability: "posts", url: "https://x.com/a" } }, deps({ platform: async () => ({}) }));
+    expect(anon.status).toBe(401);
+  });
+
+  it("says so when platform readers are not wired", async () => {
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a" }, deps())).status).toBe(503);
+  });
+});

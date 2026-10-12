@@ -70,6 +70,12 @@ export interface RestFacadeDeps {
   ) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
   /**
+   * A platform reader by capability (the hypercrawl_platform tool over REST):
+   * `{platform:"x", capability:"posts", url}` returns that profile's posts as
+   * records. Unlike /v1/acquire it never guesses what the caller wants from a URL.
+   */
+  platform?: (req: { platform: string; capability: string; url: string; limit?: number }) => Promise<unknown>;
+  /**
    * Instagram profile + audience discovery for one reference account.
    *
    * Exists as its own route rather than as an `acquire` intent because the
@@ -120,6 +126,8 @@ const ROUTE_SCOPE: Record<string, string> = {
   "/v1/crawl": "crawl",
   "/v1/crawl/public": "crawl",
   "/v1/acquire": "acquire",
+  // Same budget class as acquire: a structured read that may drive a pooled login.
+  "/v1/platform": "acquire",
   "/v1/search": "search",
   // Discovery drives a real browser through a residential proxy, so it is
   // scoped separately from the cheap fetch routes: a key allowed to crawl is
@@ -336,6 +344,20 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (!url) return fail(400, "body requires a 'url' string");
     const intent = (req.body as { intent?: "markdown" | "data" }).intent;
     return ok(await run(() => deps.acquire(url, { ...(intent ? { intent } : {}), ...(signal ? { signal } : {}) })));
+  }
+
+  if (method === "POST" && path === "/v1/platform") {
+    if (typeof deps.platform !== "function") return fail(503, "platform readers unavailable");
+    const body = (req.body ?? {}) as { platform?: unknown; capability?: unknown; limit?: unknown };
+    const url = requireUrl(req.body);
+    if (typeof body.platform !== "string" || !body.platform) return fail(400, "body requires a 'platform' string");
+    if (typeof body.capability !== "string" || !body.capability) return fail(400, "body requires a 'capability' string");
+    if (!url) return fail(400, "body requires a 'url' string");
+    if (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 1 || (body.limit as number) > 100)) {
+      return fail(400, "'limit' must be an integer from 1 to 100");
+    }
+    const platform = body.platform, capability = body.capability, limit = body.limit as number | undefined;
+    return ok(await run(() => deps.platform!({ platform, capability, url, ...(limit ? { limit } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/search") {
