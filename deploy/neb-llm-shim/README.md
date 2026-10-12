@@ -123,7 +123,9 @@ A timed-out invocation and its descendants are terminated; partial output is rej
 
 For HyperCrawl installations using the existing HTTP adapter, select the strict
 `HYPERCRAWL_LLM_PROVIDER=hermes` transport, not `auto`, and point its URL to this
-Codex endpoint. Also set `HYPERCRAWL_VISION_PROVIDER=hermes` when vision is enabled.
+Codex endpoint. Also set `HYPERCRAWL_VISION_PROVIDER=hermes` and `HERMES_LLM_API=native`
+when vision is enabled. The explicit API shape makes the direct vision tool use
+this endpoint’s native image transport instead of the older OpenAI-shaped loop.
 Here `hermes` names the legacy JSON transport; no Hermes agent executes. `auto`
 would permit the client's local Claude fallback and is not Codex-only.
 Email agents can set `TMN_EMAIL_AGENT_LLM_URL` to the endpoint's `/llm` base

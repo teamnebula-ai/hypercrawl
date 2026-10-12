@@ -1610,11 +1610,11 @@ export function createServer(deps: ServerDeps): McpServer {
           apiKey: visionEnv.ANTHROPIC_API_KEY,
           ...visionTransportFromEnv(visionProvider, visionEnv),
         };
-        // Native Hermes uses its own protocol; CLI and shim use the standard
-        // loop, which consumes config.transport. Injected runners take precedence.
+        // Native endpoints use the configured image transport. Preserve the older
+        // OpenAI-shaped loop unless the endpoint explicitly selects native HTTP.
         const visionResult = deps.runVisionLoop
           ? await deps.runVisionLoop(visionConfig)
-          : visionProvider === "hermes"
+          : visionProvider === "hermes" && visionEnv.HERMES_LLM_API !== "native"
             ? await runHermesVisionLoopReal({
                 ...visionConfig,
                 hermesUrl: visionEnv.HERMES_LLM_URL!,
