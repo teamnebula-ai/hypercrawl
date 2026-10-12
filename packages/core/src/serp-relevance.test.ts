@@ -71,9 +71,10 @@ describe("SERP topic validation", () => {
   it("does not count a requested site as topic evidence", () => {
     expect(serpResultsOffTopic("site:pkmn.help local models flight", junk)).toBe(true);
   });
-  it("keeps short, repeated and stopword-only queries", () => {
-    for (const q of ["hypercrawl", "foo bar", "flight flight flight", "what are the"])
-      expect(serpResultsOffTopic(q, junk)).toBe(false);
+  it("rejects unrelated short and repeated queries while leaving stopwords alone", () => {
+    for (const q of ["hypercrawl", "foo bar", "flight flight flight"])
+      expect(serpResultsOffTopic(q, junk)).toBe(true);
+    expect(serpResultsOffTopic("what are the", junk)).toBe(false);
   });
   it("does not turn empty results into a relevance failure", () => {
     expect(serpResultsOffTopic("loveholidays models flight", [])).toBe(false);
@@ -117,7 +118,7 @@ describe("individual result relevance", () => {
       .toEqual([article, { ...article, url: "https://copy.test" }, weaker]);
   });
   it("keeps short and multilingual evidence without substring matches", () => {
-    expect(rankRelevantSerpResults("foo bar", junk)).toEqual(junk);
+    expect(rankRelevantSerpResults("foo bar", junk)).toEqual([]);
     expect(rankRelevantSerpResults("avion modèle voyage", [{ title: "Un modèle", url: "https://ex.org" }])).toHaveLength(1);
     expect(rankRelevantSerpResults("local models max", [{ title: "Maxwell", url: "https://ex.org" }])).toEqual([]);
   });
@@ -134,6 +135,28 @@ describe("individual result relevance", () => {
     const rows = Object.freeze([Object.freeze({ title: "M5 Max deal", url: "https://shop.test" })]);
     expect(rankRelevantSerpResults(query, rows)).toEqual([]);
     expect(rankRelevantSerpResults(query, [])).toEqual([]);
+  });
+});
+
+describe("short query evidence", () => {
+  it.each(["IANA", "NASA", "SQLite", "AI", "Ollama"])("ranks exact %s evidence before unrelated upstream rows", query => {
+    const official = { title: `${query} documentation`, url: `https://${query.toLowerCase()}.org/` };
+    const article = { title: `Using ${query}`, url: "https://article.test/overview" };
+    expect(rankRelevantSerpResults(query, [...junk, article, official])).toEqual([official, article]);
+    expect(serpResultsOffTopic(query, junk)).toBe(true);
+  });
+  it("requires both terms and does not count a tracking query as topic evidence", () => {
+    const query = "python asyncio";
+    const useful = { title: "Python asyncio documentation", url: "https://docs.python.org/3/library/asyncio.html" };
+    expect(rankRelevantSerpResults(query, [
+      { title: "Python homepage", url: "https://python.org/" },
+      { title: "Weather today", url: "https://weather.test/?q=python+asyncio" }, useful,
+    ])).toEqual([useful]);
+  });
+  it("preserves site-only queries and requires the topic for short site queries", () => {
+    const rows = [{ title: "Welcome", url: "https://docs.example.org/" }];
+    expect(rankRelevantSerpResults("site:docs.example.org", rows)).toEqual(rows);
+    expect(rankRelevantSerpResults("site:docs.example.org asyncio", rows)).toEqual([]);
   });
 });
 

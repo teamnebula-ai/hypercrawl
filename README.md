@@ -252,7 +252,7 @@ Tests: `npx vitest run packages/core/src/links.test.ts packages/core/src/travers
 
 ## Search escalates, and will not pass off a non-answer as an empty result
 
-`/v1/search` walks the engines rather than trusting one. Three things it refuses
+`/v1/search` walks the engines rather than trusting one. Things it refuses
 to report as "no matches", each of which it used to:
 
 - **A blocked engine.** `serpLooksBlocked` catches both shapes: a content-rich
@@ -276,6 +276,18 @@ to report as "no matches", each of which it used to:
   body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
   the field, and a JSON zero that names failed upstreams counts as blocked.
 
+Search relevance also applies to one- and two-term queries such as `IANA` or
+`python asyncio`. Every meaningful term must occur in the result title, snippet,
+or destination host/path; echoed query parameters do not count. Mixed responses
+are filtered and ranked before `maxResults` is applied.
+
+Both REST and MCP search try Bing RSS and DuckDuckGo Lite with the exact query through the
+bounded anonymous public HTTP fetcher before using its existing browser path.
+These endpoints can recover site queries when a metasearch provider ignores the requested host.
+Private DNS answers and redirects remain blocked; challenge pages continue
+through the existing provider ladder within the same search budget (20 seconds
+total and 6 seconds per engine by default).
+
 ### Search answers inside a budget
 
 REST and MCP search filter each result before returning it. One relevant row
@@ -284,7 +296,7 @@ evidence rank first; ties keep the provider's order. Queries naming one or more
 models or devices require an exact identifier and a topic match when topic terms
 are present, so an "M5 Max" deal or recipe cannot satisfy a flight query on
 hardware words alone. Identifier-only comparisons such as "M5 Pro vs M4 Pro"
-remain valid. Short queries keep their provider order, and Unicode normalization
+remain valid. Equal-score results keep their provider order, and Unicode normalization
 preserves non-English evidence. MCP applies its requested `maxResults` after
 filtering and ranking; REST defaults to five results and accepts positive integer
 `maxResults` values up to twenty. When a provider returns only mismatched rows,
@@ -318,8 +330,8 @@ fallback answers are never cached; native MCP search remains uncached.
 REST search responses include request-local `timings` and `providerAttempts`.
 Timings cover cache lookup/storage, provider transport, and result filtering.
 Each attempt reports only a provider name, outcome, duration, and row counts.
-When the provider ladder cannot answer, the HTTP 500 response keeps the generic
-`error` message and includes the same safe diagnostics. Query, tenant, URL,
+When the provider ladder cannot answer, HTTP 503 returns `SEARCH_UNAVAILABLE`,
+`blocked: true`, a safe error message, and the same diagnostics. Query, tenant, URL,
 credential, and provider-configuration values never enter this receipt.
 
 The native `hypercrawl_search` MCP tool now returns the same safe receipt on

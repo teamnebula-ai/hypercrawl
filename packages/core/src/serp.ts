@@ -15,7 +15,7 @@ export function parseDuckDuckGoHtml(html: string): SerpResult[] {
   const $ = cheerio.load(html);
   const out: SerpResult[] = [];
   const seen = new Set<string>();
-  $("a.result__a").each((_, el) => {
+  $("a.result__a, a.result-link").each((_, el) => {
     const $a = $(el);
     const rawHref = $a.attr("href");
     if (!rawHref) return;
@@ -40,7 +40,8 @@ export function parseDuckDuckGoHtml(html: string): SerpResult[] {
     if (seen.has(target)) return;
     seen.add(target);
     const title = $a.text().trim();
-    const snippet = $a.closest(".result, .result__body, .web-result").find(".result__snippet").first().text().trim();
+    const snippet = ($a.closest(".result, .result__body, .web-result").find(".result__snippet").first().text() ||
+      $a.closest("tr").next().find(".result-snippet").first().text()).trim();
     out.push({ url: target, title, ...(snippet ? { snippet } : {}) });
   });
   return out;
@@ -90,6 +91,24 @@ export function unwrapBingHref(href: string): string | null {
     return null;
   }
   return decoded;
+}
+
+/** Bing's anonymous RSS response, with the same destination checks as HTML. */
+export function parseBingRss(xml: string): SerpResult[] {
+  const $ = cheerio.load(xml, { xml: true });
+  const out: SerpResult[] = [];
+  const seen = new Set<string>();
+  $("rss > channel > item").each((_, item) => {
+    const href = $(item).find("link").first().text().trim();
+    if (!/^https?:\/\//i.test(href)) return;
+    const url = unwrapBingHref(href);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    const title = $(item).find("title").first().text().trim();
+    const snippet = $(item).find("description").first().text().trim();
+    out.push({ url, title, ...(snippet ? { snippet } : {}) });
+  });
+  return out;
 }
 
 export function parseBingHtml(html: string): SerpResult[] {
@@ -184,6 +203,8 @@ const SERP_BLOCK_MARKERS = [
   "verifying your browser", // SearXNG / Anubis
   "antibot/captcha", // SearXNG
   "captcha",
+  "duckduckgo.com/anomaly.js", // DuckDuckGo Lite duck-image puzzle
+  "anomaly-modal__title",
   "are you a robot",
   "before you continue to", // consent interstitial
   "detected unusual activity",
@@ -362,7 +383,7 @@ export interface SearchBudget {
  *
  * A budget fixes the shape of the failure, not the failure: the ladder still
  * tries every engine it has time for, then RETURNS an error naming what it tried.
- * Defaults are chosen to land inside a typical 60s client timeout.
+ * Defaults leave response time inside the NEBOS 25s tool deadline.
  */
 export function searchBudgetFromEnv(env: Record<string, string | undefined>): SearchBudget {
   const num = (raw: string | undefined, fallback: number): number => {
@@ -370,8 +391,8 @@ export function searchBudgetFromEnv(env: Record<string, string | undefined>): Se
     return Number.isFinite(n) && n > 0 ? n : fallback;
   };
   return {
-    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 45_000),
-    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 20_000),
+    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 20_000),
+    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 6_000),
   };
 }
 
@@ -380,6 +401,8 @@ export interface SerpProvider {
   id: string;
   /** Whether the response body is JSON (vs HTML) — steers content-type handling by the caller. */
   json?: boolean;
+  /** Fixed public HTML endpoint that can be read without a browser or proxy session. */
+  publicSearchUrl?: (query: string) => string;
   searchUrl(query: string, opts?: SerpProviderOpts): string;
   parse(body: string, baseUrl: string): SerpResult[];
 }
@@ -387,13 +410,15 @@ export interface SerpProvider {
 const duckduckgo: SerpProvider = {
   id: "duckduckgo",
   searchUrl: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`,
+  publicSearchUrl: (q) => `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`,
   parse: (body) => parseDuckDuckGoHtml(body),
 };
 
 const bing: SerpProvider = {
   id: "bing",
   searchUrl: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
-  parse: (body) => parseBingHtml(body),
+  publicSearchUrl: (q) => `https://www.bing.com/search?format=rss&q=${encodeURIComponent(q)}`,
+  parse: (body) => /<rss\b/i.test(body) ? parseBingRss(body) : parseBingHtml(body),
 };
 
 const brave: SerpProvider = {
@@ -423,16 +448,16 @@ export function getSerpProvider(id: string): SerpProvider | undefined {
 
 /**
  * The engine order for a search, shared by REST and MCP so the two cannot drift:
- * a configured SearXNG node first (our own node; public-engine rate limits do not
- * reach it), then the public engines, Brave first for a `site:` query (the one
- * public engine measured to honour it). An explicit `preferred` engine leads.
+ * a configured SearXNG node first, then the public engines. Site queries try
+ * Bing RSS, then DuckDuckGo Lite, then Brave.
+ * An explicit `preferred` engine leads.
  */
 export function serpProviderOrder(
   query: string,
   opts: { searxngConfigured: boolean; preferred?: string },
 ): string[] {
   const all = Object.keys(SERP_PROVIDERS);
-  const publicOrder = siteOperatorHost(query) ? ["brave", ...all.filter((id) => id !== "brave")] : all;
+  const publicOrder = siteOperatorHost(query) ? ["bing", "duckduckgo", ...all.filter((id) => !["bing", "duckduckgo"].includes(id))] : all;
   const fallback = opts.searxngConfigured
     ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
     : publicOrder.filter((id) => id !== "searxng");

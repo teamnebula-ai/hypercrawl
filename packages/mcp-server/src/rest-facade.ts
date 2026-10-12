@@ -486,7 +486,7 @@ export function createRestFacade(
           // Never leak internals past the edge — log the real error, return generic.
           console.error("rest-facade: unhandled error", e);
           if (e instanceof SearchFailure) {
-            writeJson(res, { status: 500, json: { error: "internal error", ...e.diagnostics } });
+            writeJson(res, { status: 503, json: { code: "SEARCH_UNAVAILABLE", error: "Search providers could not return verified results. Try again later.", blocked: true, ...e.diagnostics } });
           } else {
             writeJson(res, fail(500, "internal error"));
           }

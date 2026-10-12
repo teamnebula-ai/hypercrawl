@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { SearchMeasurement } from "./search-measurement.js";
+import { tryPublicSerp } from "./public-serp.js";
 import { looksBlocked } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
@@ -663,7 +664,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         if (done.has(id)) continue;
         const next = getSerpProvider(id)!;
         const sliceMs = Math.min(budget.perEngineMs, deadline - performance.now());
-        if ((poolCoolingDown && !next.json) || sliceMs <= 0) { // SearXNG (JSON) uses no proxy pool
+        if ((poolCoolingDown && !next.json && !next.publicSearchUrl) || sliceMs <= 0) {
           done.add(id);
           untried.push(id);
           measurement.attempt(id, "untried");
@@ -681,12 +682,16 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               return (deps.httpFetch ?? ((u: string) =>
                 fetch(u, { signal: AbortSignal.timeout(sliceMs) }).then((r) => r.text())))(searchUrl);
             }
+            const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs, s.query);
+            if (anonymous !== undefined) return anonymous;
+            if (poolCoolingDown) throw new Error("No healthy proxy available; configured proxy pool is cooling down");
+            const remaining = Math.max(1, sliceMs - (performance.now() - attemptStarted));
             if (deps.fetchPage) {
-              const page = await deps.fetchPage(searchUrl, { ...fetchOpts, timeoutMs: sliceMs });
+              const page = await deps.fetchPage(searchUrl, { ...fetchOpts, timeoutMs: remaining });
               fetchBlocked = page.blocked;
               return page.html;
             }
-            return deps.fetchHtml(searchUrl, { ...fetchOpts, timeoutMs: sliceMs });
+            return deps.fetchHtml(searchUrl, { ...fetchOpts, timeoutMs: remaining });
           })(), sliceMs, id));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+// Keep anonymous transport deterministic; individual tests supply its response.
+vi.mock("./public-fetch.js", async original => ({
+  ...await original<typeof import("./public-fetch.js")>(),
+  fetchPublicText: vi.fn(async () => { throw new Error("anonymous transport unavailable"); }),
+}));
 import { buildRestFacadeDeps } from "./rest-wiring.js";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
