@@ -7,7 +7,9 @@ import {
   findUserResult,
   mapXProfile,
   xProvider,
+  TIMELINE_QUERY,
 } from "./x.js";
+import { urlMatches } from "./tiktok-capture.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 import type { PlatformContext } from "../types.js";
 
@@ -263,10 +265,13 @@ describe("xProvider", () => {
     expect(r).toBeNull();
   });
 
-  it("Path B: captures the UserTweets XHR and maps posts", async () => {
+  it("Path B: captures the profile timeline XHR (either name) and maps posts", async () => {
     const browserCapture = vi.fn(async (navUrl: string, marker: string) => {
       expect(navUrl).toBe("https://x.com/alice");
-      expect(marker).toBe("UserTweets");
+      expect(marker).toBe(TIMELINE_QUERY);
+      expect(urlMatches("https://x.com/i/api/graphql/abc/UserOriginalsTimeline?variables=1", marker)).toBe(true);
+      expect(urlMatches("https://x.com/i/api/graphql/abc/UserTweets?variables=1", marker)).toBe(true);
+      expect(urlMatches("https://x.com/i/api/graphql/abc/UserByScreenName", marker)).toBe(false);
       return USER_TWEETS;
     });
     const r = await xProvider.fetch(
@@ -334,5 +339,18 @@ describe("xProvider", () => {
     expect(r!.records.map((x) => x.id)).toEqual(["111", "222", "333"]);
     expect(r!.records).toHaveLength(3);
     expect(browserCaptureAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("mapTweet author handle", () => {
+  it("reads screen_name from user.core, where X moved it in October 2026", () => {
+    const rec = mapTweet({
+      rest_id: "42",
+      legacy: { full_text: "hello", created_at: "Sat Oct 11 01:01:55 +0000 2026" },
+      core: { user_results: { result: { core: { screen_name: "Altimor" } } } },
+    });
+    expect(rec?.fields.screenName).toBe("Altimor");
+    expect(rec?.url).toBe("https://x.com/Altimor/status/42");
   });
 });

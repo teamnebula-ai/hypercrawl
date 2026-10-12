@@ -1475,7 +1475,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
 | `tiktok`    | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it                                           | profile, posts                             | **yes**                                             |
 | `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts                             | **yes**                                             |
-| `x`         | **native (Path B, new 2026-08)** — intercept the `UserTweets` / `UserByScreenName` GraphQL XHR; mappers tree-walk the nested timeline         | profile, posts                             | **yes**                                             |
+| `x`         | **native (Path B, new 2026-08)** — intercept the timeline (`UserTweets` or, since 2026-10, `UserOriginalsTimeline`) and `UserByScreenName` GraphQL XHRs; mappers tree-walk the nested timeline | profile, posts                             | **yes**                                             |
 | `facebook`  | **native (Path B, new 2026-08)** — capture the `/api/graphql/` feed pages (authed, AccountPool); mappers tree-walk story nodes                | profile, posts                             | **yes**                                             |
 
 **Native social (Path B, no-KYC).** Bright Data KYC-gates social platforms, so TikTok, Instagram, and
@@ -1525,6 +1525,13 @@ capture, then writes the health transition back (ok → healthy; empty → cooli
 With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session _per domain_ for the generic authenticated crawl; the pool is _per platform_ with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>`. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
+
+**X timeline rename (October 2026).** A logged-in X profile now loads its posts through the
+`UserOriginalsTimeline` GraphQL request instead of `UserTweets`, so a capture that waited only for
+`UserTweets` timed out and reported "native capture returned nothing" even with a healthy session.
+The X provider now waits for either name (`TIMELINE_QUERY`; capture markers accept `|`-separated
+alternatives), and reads the author handle from `user.core.screen_name`, where X moved it, as well as
+the old `user.legacy.screen_name`.
 
 **No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
 the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
