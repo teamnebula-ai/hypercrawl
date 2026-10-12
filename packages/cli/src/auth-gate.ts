@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { runWithTenant } from "@hypercrawl/mcp-server";
+import { permitsResearchRequest } from "./mcp-research-scope.js";
 
 export type TokenVerifier = (token: string) => Promise<{ uid: string }>;
 
@@ -161,7 +162,8 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
         deny();
         return;
       }
-      if (!identity?.tenantId || (identity.permissions.length > 0 && !identity.permissions.includes("mcp"))) {
+      if (!identity?.tenantId || (identity.permissions.length > 0 && !identity.permissions.includes("mcp") &&
+        !permitsResearchRequest(identity.permissions, req.method, parsedBody))) {
         deny();
         return;
       }
