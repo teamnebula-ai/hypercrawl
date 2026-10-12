@@ -1439,6 +1439,21 @@ export function createServer(deps: ServerDeps): McpServer {
       if (!def) {
         return { isError: true, content: [{ type: "text" as const, text: `Tool ${tool} not found for ${domain}.` }] };
       }
+      if (def._ghost_meta.type === "api") {
+        // An API-replay template has no fields; running it here returned `{}`,
+        // which read as a broken tool. Point at the tool that replays it.
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `${tool} is a saved API request for ${domain}${def._ghost_meta.url_pattern}, not a field ` +
+                `extractor. Call hypercrawl_data with a matching URL to replay it.`,
+            },
+          ],
+        };
+      }
       const html = await deps.fetchHtml(url, {
         ...(backend ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
