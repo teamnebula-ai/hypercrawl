@@ -1126,6 +1126,24 @@ goes through one ordered queue, so characters cannot arrive scrambled on a slow 
 `HYPERCRAWL_PUBLIC_URL` (or `HYPERCRAWL_DOMAIN`) so the returned link is absolute. The live
 route exists only on the HTTP `serve` process, so the stdio bridge cannot run a guided login.
 
+### Enrolling an account from your own browser onto the server
+
+Some platforms (X above all) refuse logins from an automated server browser, so guided login
+cannot always mint a session. Log in normally in your own browser instead, then send that
+session to the server's pool from your machine:
+
+```bash
+HYPERCRAWL_API_KEY=hc_... hypercrawl account add --platform x --label reader-1 \
+  --from-browser comet --remote https://<server>
+```
+
+`--from-browser` reads the profile's cookie database (macOS asks once for keychain access) and
+`--remote` posts the session to `POST /v1/accounts` instead of the local database. The command
+refuses a profile that is not logged in (no `auth_token` on X, `li_at` on LinkedIn, `sessionid`
+on Instagram and TikTok, `c_user` on Facebook). The server stores `twitter` as `x` and, when no
+`--proxy` is given, pins the account to its own residential exit with the same rules as guided
+login (`account-proxy.ts`). The key must belong to the tenant whose pool should hold the account.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —

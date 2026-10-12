@@ -958,3 +958,26 @@ describe("anonymous search retrieval", () => {
     expect(await tryPublicSerp(getSerpProvider("bing")!, query, 1000)).toBeUndefined();
   });
 });
+
+describe("POST /v1/accounts enrollment", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("pins a session sent without a proxy to its own exit and stores twitter as x", async () => {
+    vi.stubEnv("HYPERCRAWL_PROXIES", "http://u:a@10.0.0.1:12323,http://u:b@10.0.0.2:12323");
+    vi.stubEnv("HYPERCRAWL_NATIVE_PROXY", "http://u:a@10.0.0.1:12323");
+    const put = vi.fn(async () => undefined);
+    const accountStore = { listAllMeta: vi.fn(async () => []), put, deleteAccount: vi.fn() };
+    const rest = buildRestFacadeDeps(fakeDeps(""), { accountStore: accountStore as never });
+    await rest.enrollAccount!({ platform: "twitter", label: "reader-1", storageState: { cookies: [], origins: [] } });
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({
+      platform: "x", label: "reader-1", health: "healthy", proxyUrl: "http://u:b@10.0.0.2:12323",
+    }));
+  });
+
+  it("keeps an explicit proxy the caller chose", async () => {
+    const put = vi.fn(async () => undefined);
+    const rest = buildRestFacadeDeps(fakeDeps(""), { accountStore: { listAllMeta: vi.fn(async () => []), put, deleteAccount: vi.fn() } as never });
+    await rest.enrollAccount!({ platform: "x", label: "a", storageState: { cookies: [], origins: [] }, proxyUrl: "http://mine:1" });
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ proxyUrl: "http://mine:1" }));
+  });
+});

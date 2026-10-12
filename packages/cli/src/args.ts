@@ -35,6 +35,7 @@ export const CLI_OPTIONS = {
   goal: { type: "string" },
   "from-browser": { type: "string" },
   profile: { type: "string" },
+  remote: { type: "string" },
   schema: { type: "string" },
   "allow-domains": { type: "string" },
   "allow-actions": { type: "string" },
