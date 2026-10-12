@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { getDb, platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
 import { decryptJson, encryptJson } from "./crypto.js";
 import type { StorageState } from "./sessions.js";
@@ -124,6 +124,24 @@ export class OrgAccountStore {
       ...(v.ok ? { lastOkAt: new Date(v.now), cooldownUntil: null } : { cooldownUntil: new Date(v.now + v.cooldownMs) }),
       ...(v.platformUserId ? { platformUserId: v.platformUserId } : {}),
     }).where(this.owned(tenantId, id));
+  }
+
+  /** A login wall on a live read: the customer must log in again. */
+  async markLoginRequired(tenantId: string, id: string): Promise<void> {
+    await this.db.update(platformAccounts).set({ health: "unverified", updatedAt: new Date() }).where(this.owned(tenantId, id));
+  }
+
+  /**
+   * Run `fn` holding a transaction-scoped Postgres advisory lock on `key`, so
+   * two server processes cannot drive one account at once. Returns busy at
+   * once instead of queueing behind the holder.
+   */
+  async withLock<T>(key: string, fn: () => Promise<T>): Promise<{ busy: true } | { busy: false; value: T }> {
+    return this.db.transaction(async (tx) => {
+      const res = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) as ok`);
+      if (!(res.rows[0] as { ok: boolean } | undefined)?.ok) return { busy: true as const };
+      return { busy: false as const, value: await fn() };
+    });
   }
 
   /** Delete the row: wipes the session and frees its exit. Returns rows removed. */

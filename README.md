@@ -1196,10 +1196,26 @@ password into Instagram's page. A request body is refused with 400, so a passwor
 arrive. The 3-attempts-per-hour limiter still applies and answers `429 LOGIN_LIMITED`. When the
 `sessionid` cookie appears, the session is saved into that row (bound to its id) as
 `unverified`; login status is visible only to the tenant that started it. `verify` reads a
-canonical profile as the account through its exit, sets `healthy` or `cooling` (15 minutes),
-and records the Instagram user id from the `ds_user_id` cookie. With no session it answers
-`{ ok: false, code: "LOGIN_REQUIRED" }`, and with no pinned exit `PROXY_ERROR`; it never falls
-back to another exit. `username` stays `null` until a later read fills it.
+canonical profile as the account and records the Instagram user id from the `ds_user_id`
+cookie. `username` stays `null` until a later read fills it.
+
+Every read or write as one of these accounts goes through `withAccountBrowser`
+(`account-browser.ts`), and `verify` is its first user. It differs from the pool captures on
+purpose: there is no account choice and no anonymous fallback.
+
+- **One call per account at a time.** It holds a transaction-scoped Postgres advisory lock
+  (`OrgAccountStore.withLock`) for the whole browser session, so two server processes cannot
+  drive one account. A second caller gets `409 ACCOUNT_BUSY` at once instead of queueing.
+- **The account's own exit or nothing.** The browser opens with the row's pinned proxy;
+  without one it answers `PROXY_ERROR` rather than borrow the shared crawling exit.
+- **Logged in or nothing.** No `sessionid` cookie answers `LOGIN_REQUIRED` before a browser
+  opens. Instagram serves its login wall as a 200 page, so a page that shows
+  `/accounts/login/` links also answers `LOGIN_REQUIRED` and marks the account `unverified`.
+- **Cooldowns hold.** Inside `cooldown_until` it answers `RATE_LIMITED` with `retryAfterSec`.
+- **Health is written back** after every use: `healthy`, or `cooling` for 15 minutes when the
+  read fails or throws.
+
+Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/registry/src/org-accounts.test.ts`.
 
 ### Persistent browser profiles
 

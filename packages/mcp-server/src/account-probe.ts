@@ -23,7 +23,7 @@ import { resolveNativeProxy } from "./browser-capture.js";
 type Env = Record<string, string | undefined>;
 
 /** A well-known public profile per platform to prove a session authenticates. */
-const CANONICAL_URL: Record<string, string> = {
+export const CANONICAL_URL: Record<string, string> = {
   instagram: "https://www.instagram.com/instagram/",
   x: "https://x.com/X",
   facebook: "https://www.facebook.com/facebook",
@@ -57,28 +57,38 @@ export async function probeAccount(
     return false;
   }
   try {
-    const nudge = async () => {
-      await (page as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }).mouse.wheel({ deltaY: 3000 });
-    };
-    const browserCapture = (u: string, m: string) =>
-      captureJsonAfterNavigate(page as CaptureablePage, u, m, { tries: 24, intervalMs: 2000, nudge });
-    const browserCaptureAll = (u: string, m: string, maxPages = 8) =>
-      captureAllJsonAfterNavigate(page as CaptureablePage, u, m, { tries: 24, intervalMs: 2000, maxPages, nudge });
-    const browserRenderHtml = async (u: string) => {
-      const p = page as {
-        goto: (uu: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
-        content: () => Promise<string>;
-      };
-      await p.goto(u, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(() => {});
-      const h = await p.content().catch(() => null);
-      return typeof h === "string" && h.length > 0 ? h : null;
-    };
-
-    const res = await platformFetchDefault(url, { browserCapture, browserCaptureAll, browserRenderHtml });
-    return !!res && res.engine === "native" && res.records.length > 0;
+    return await probeOnPage(page, url);
   } catch {
     return false;
   } finally {
     await close();
   }
 }
+
+/**
+ * Run the native capture for `url` on an already-open logged-in page; true when
+ * the native engine extracted records. Shared by probeAccount and the
+ * account-pinned verify (account-browser.ts), which opens its own page.
+ */
+export async function probeOnPage(page: unknown, url: string): Promise<boolean> {
+  const nudge = async () => {
+    await (page as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }).mouse.wheel({ deltaY: 3000 });
+  };
+  const browserCapture = (u: string, m: string) =>
+    captureJsonAfterNavigate(page as CaptureablePage, u, m, { tries: 24, intervalMs: 2000, nudge });
+  const browserCaptureAll = (u: string, m: string, maxPages = 8) =>
+    captureAllJsonAfterNavigate(page as CaptureablePage, u, m, { tries: 24, intervalMs: 2000, maxPages, nudge });
+  const browserRenderHtml = async (u: string) => {
+    const p = page as {
+      goto: (uu: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
+      content: () => Promise<string>;
+    };
+    await p.goto(u, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(() => {});
+    const h = await p.content().catch(() => null);
+    return typeof h === "string" && h.length > 0 ? h : null;
+  };
+
+  const res = await platformFetchDefault(url, { browserCapture, browserCaptureAll, browserRenderHtml });
+  return !!res && res.engine === "native" && res.records.length > 0;
+}
+

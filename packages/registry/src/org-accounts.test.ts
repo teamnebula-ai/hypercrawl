@@ -72,6 +72,24 @@ describe.skipIf(!RUN)("OrgAccountStore", () => {
     expect(await store.get("A", a.id)).toMatchObject({ health: "cooling", cooldownUntil: 2_500 });
   });
 
+  it("lets one holder at a time take an account lock", async () => {
+    let inner: unknown;
+    const outer = await store.withLock("acc:x", async () => {
+      inner = await new OrgAccountStore(env.db).withLock("acc:x", async () => "second");
+      return "first";
+    });
+    expect(outer).toEqual({ busy: false, value: "first" });
+    expect(inner).toEqual({ busy: true });
+    expect(await store.withLock("acc:x", async () => "again")).toEqual({ busy: false, value: "again" });
+  });
+
+  it("marks a login wall as needing a new login", async () => {
+    const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-5" });
+    await store.markVerified("A", a.id, { ok: true, now: 1, cooldownMs: 0 });
+    await store.markLoginRequired("A", a.id);
+    expect((await store.get("A", a.id))!.health).toBe("unverified");
+  });
+
   it("deletes the row for its own tenant", async () => {
     const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-2" });
     expect(await store.remove("A", a.id)).toBe(1);

@@ -9,9 +9,10 @@
  * Writes are off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1 (503 ACTIONS_DISABLED).
  */
 
-import type { OrgAccount, StorageState } from "@hypercrawl/registry";
+import type { OrgAccount } from "@hypercrawl/registry";
 import { assignAccountProxy, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
 import type { LoginStatus } from "./guided-login.js";
+import type { AccountBrowserResult } from "./account-browser.js";
 import type { RestRequest, RestResponse } from "./rest-facade.js";
 
 type Env = Record<string, string | undefined>;
@@ -22,8 +23,6 @@ export interface OrgAccountStoreLike {
   remove(tenantId: string, id: string): Promise<number>;
   /** Every exit already pinned in the tenant, so a new account gets its own. */
   listPins(tenantId: string): Promise<PinnedAccount[]>;
-  getSession(tenantId: string, id: string): Promise<StorageState | null>;
-  markVerified(tenantId: string, id: string, v: { ok: boolean; now: number; cooldownMs: number; platformUserId?: string }): Promise<void>;
 }
 
 /** The slice of GuidedLoginStore these routes use. */
@@ -32,8 +31,7 @@ export interface AccountLogin {
   statusFor(loginId: string, tenantId: string): LoginStatus | undefined;
 }
 
-/** A failed verify cools the account this long, like `account verify`. */
-const VERIFY_COOLDOWN_MS = 15 * 60_000;
+
 
 export interface InstagramAccountDeps {
   store: OrgAccountStoreLike;
@@ -41,9 +39,11 @@ export interface InstagramAccountDeps {
   tenantId: () => string;
   /** Guided login on this server; absent (stdio, tests) -> 503. */
   login?: AccountLogin;
-  /** Read a canonical profile with `state` through `proxyUrl`; true when it read. */
-  probe?: (state: StorageState, proxyUrl: string) => Promise<boolean>;
-  now?: () => number;
+  /**
+   * Prove the account reads: a canonical profile, AS this account, through its
+   * own exit, under its lock (withAccountBrowser). Writes health back itself.
+   */
+  verify?: (tenantId: string, accountId: string) => Promise<AccountBrowserResult<boolean>>;
 }
 
 const PREFIX = "/v1/instagram/accounts";
@@ -146,19 +146,13 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
   }
   if (rest[0] === "verify" && rest.length === 1 && req.method === "POST") {
-    const state = await deps.store.getSession(tenantId, account.id);
-    const cookie = (name: string) => state?.cookies.find((c) => (c as { name?: string }).name === name) as { value?: string } | undefined;
-    if (!cookie("sessionid")?.value) return { status: 200, json: { ok: false, code: "LOGIN_REQUIRED", health: account.health } };
-    // Never verify from anywhere but the account's own exit.
-    if (!account.proxyUrl) return { status: 200, json: { ok: false, code: "PROXY_ERROR", health: account.health } };
-    if (!deps.probe) return fail(503, "account verify is unavailable on this server");
-    const ok = await deps.probe(state!, account.proxyUrl);
-    const platformUserId = cookie("ds_user_id")?.value;
-    await deps.store.markVerified(tenantId, account.id, {
-      ok, now: (deps.now ?? Date.now)(), cooldownMs: VERIFY_COOLDOWN_MS, ...(platformUserId ? { platformUserId } : {}),
-    });
+    if (!deps.verify) return fail(503, "account verify is unavailable on this server");
+    const out = await deps.verify(tenantId, account.id);
+    if (!out.ok && out.code === "ACCOUNT_BUSY") return fail(409, "another call is using this account", "ACCOUNT_BUSY");
     const after = await deps.store.get(tenantId, account.id);
-    return { status: 200, json: { ok, health: after?.health ?? account.health, igUserId: after?.platformUserId ?? null, username: after?.platformUsername ?? null } };
+    const health = after?.health ?? account.health;
+    if (!out.ok) return { status: 200, json: { ok: false, code: out.code, ...(out.retryAfterSec ? { retryAfterSec: out.retryAfterSec } : {}), health } };
+    return { status: 200, json: { ok: out.value, health, igUserId: after?.platformUserId ?? null, username: after?.platformUsername ?? null } };
   }
   return fail(404, `no route for ${req.method} ${req.path}`);
 }

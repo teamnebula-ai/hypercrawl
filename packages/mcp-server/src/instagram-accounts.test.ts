@@ -5,12 +5,11 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { LoginLimitError } from "./account-proxy.js";
+import type { AccountBrowserResult } from "./account-browser.js";
 import type { OrgAccount } from "@hypercrawl/registry";
 import { handleRest, type RestFacadeDeps } from "./rest-facade.js";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
 import { currentTenant } from "./tenant-context.js";
-
-const sessions = new Map<string, { cookies: Array<{ name: string; value: string }>; origins: [] }>();
 
 function fakeStore(): OrgAccountStoreLike {
   const rows = new Map<string, OrgAccount & { tenantId: string }>();
@@ -26,13 +25,6 @@ function fakeStore(): OrgAccountStoreLike {
     get: async (tenantId, id) => { const r = rows.get(id); return r && r.tenantId === tenantId ? r : null; },
     remove: async (tenantId, id) => { const r = rows.get(id); return r && r.tenantId === tenantId && rows.delete(id) ? 1 : 0; },
     listPins: async (tenantId) => [...rows.values()].filter((r) => r.tenantId === tenantId),
-    getSession: async (tenantId, id) => (rows.get(id)?.tenantId === tenantId ? sessions.get(id) ?? { cookies: [], origins: [] } : null),
-    markVerified: async (tenantId, id, v) => {
-      const r = rows.get(id);
-      if (r?.tenantId !== tenantId) return;
-      r.health = v.ok ? "healthy" : "cooling";
-      if (v.platformUserId) r.platformUserId = v.platformUserId;
-    },
   };
 }
 
@@ -44,7 +36,7 @@ const login = {
   statusFor: vi.fn((loginId: string, tenantId: string) =>
     (loginId === "tok" && tenantId === "A" ? { loginId, platform: "instagram", label: "hs:org-a:dm-1", state: "saved" as const, expiresAt: "x" } : undefined)),
 };
-const probe = vi.fn(async () => true);
+const verify = vi.fn(async (): Promise<AccountBrowserResult<boolean>> => ({ ok: true, value: true }));
 
 function deps(env: Record<string, string | undefined> = ON, store = fakeStore()): RestFacadeDeps {
   return {
@@ -53,7 +45,7 @@ function deps(env: Record<string, string | undefined> = ON, store = fakeStore())
     crawl: async () => ({}), search: async () => ({}), acquire: async () => ({}),
     instagramDiscover: async () => ({ profile: {}, candidates: [], authenticated: false }),
     openApiSpec: {},
-    instagramAccounts: (req) => handleInstagramAccounts(req, { store, env, tenantId: () => currentTenant() ?? "local", login, probe }),
+    instagramAccounts: (req) => handleInstagramAccounts(req, { store, env, tenantId: () => currentTenant() ?? "local", login, verify }),
   };
 }
 
@@ -138,18 +130,25 @@ describe("/v1/instagram/accounts/:id login and verify", () => {
     expect((await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/other`)).status).toBe(404);
   });
 
-  it("says LOGIN_REQUIRED on verify when there is no Instagram session yet", async () => {
+  it("passes a coded refusal through, such as LOGIN_REQUIRED", async () => {
     const { d, accountId } = await enrolled();
+    verify.mockResolvedValueOnce({ ok: false, code: "LOGIN_REQUIRED" });
     const res = await call(d, "POST", `/v1/instagram/accounts/${accountId}/verify`, "hc_A", "org-a", {});
-    expect(res).toMatchObject({ status: 200, json: { ok: false, code: "LOGIN_REQUIRED" } });
+    expect(res).toMatchObject({ status: 200, json: { ok: false, code: "LOGIN_REQUIRED", health: "unverified" } });
   });
 
-  it("verifies behind the account's own exit and records the Instagram user id", async () => {
+  it("answers 409 ACCOUNT_BUSY while another call holds the account", async () => {
     const { d, accountId } = await enrolled();
-    sessions.set(accountId, { cookies: [{ name: "sessionid", value: "s" }, { name: "ds_user_id", value: "4242" }], origins: [] });
+    verify.mockResolvedValueOnce({ ok: false, code: "ACCOUNT_BUSY" });
     const res = await call(d, "POST", `/v1/instagram/accounts/${accountId}/verify`, "hc_A", "org-a", {});
-    expect(res).toMatchObject({ status: 200, json: { ok: true, health: "healthy", igUserId: "4242" } });
-    expect(probe).toHaveBeenLastCalledWith(sessions.get(accountId), expect.stringContaining("country-us"));
+    expect(res).toMatchObject({ status: 409, json: { code: "ACCOUNT_BUSY" } });
+  });
+
+  it("verifies that one account in the caller's tenant", async () => {
+    const { d, accountId } = await enrolled();
+    const res = await call(d, "POST", `/v1/instagram/accounts/${accountId}/verify`, "hc_A", "org-a", {});
+    expect(res).toMatchObject({ status: 200, json: { ok: true } });
+    expect(verify).toHaveBeenLastCalledWith("A", accountId);
   });
 
   it("does not let tenant B start a login or verify tenant A's account", async () => {

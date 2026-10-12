@@ -8,6 +8,7 @@
 
 import { assignAccountProxy } from "./account-proxy.js";
 import {
+  withDrivablePage,
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
@@ -33,7 +34,8 @@ import {
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore, OrgAccountStore } from "@hypercrawl/registry";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
-import { probeAccount } from "./account-probe.js";
+import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
+import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
 import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
@@ -62,6 +64,8 @@ export interface BuildRestFacadeOptions {
   accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
   /** Inject the org-dedicated Instagram account store (tests); omitted -> DB-backed. */
   orgAccountStore?: OrgAccountStoreLike;
+  /** Inject the account-pinned browser seams (tests); omitted -> DB lock + real browser. */
+  accountBrowser?: AccountBrowserDeps;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
@@ -582,14 +586,25 @@ export function buildRestFacadeDeps(
     get: (tenantId, id) => (orgStore ??= new OrgAccountStore()).get(tenantId, id),
     remove: (tenantId, id) => (orgStore ??= new OrgAccountStore()).remove(tenantId, id),
     listPins: (tenantId) => accountStore.listAllMeta(tenantId),
-    getSession: (tenantId, id) => (orgStore ??= new OrgAccountStore()).getSession(tenantId, id),
-    markVerified: (tenantId, id, v) => (orgStore ??= new OrgAccountStore()).markVerified(tenantId, id, v),
+  };
+  const org = () => (orgStore ??= new OrgAccountStore());
+  const accountBrowser: AccountBrowserDeps = opts.accountBrowser ?? {
+    store: {
+      get: (t, id) => org().get(t, id),
+      getSession: (t, id) => org().getSession(t, id),
+      markVerified: (t, id, v) => org().markVerified(t, id, v),
+      markLoginRequired: (t, id) => org().markLoginRequired(t, id),
+    },
+    lock: (key, fn) => org().withLock(key, fn),
+    // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
+    open: ({ proxy, storageState }) => withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState }),
   };
   return {
     instagramAccounts: (req) => handleInstagramAccounts(req, {
       store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
       ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
-      probe: (state, proxyUrl) => probeAccount(process.env, "instagram", state, proxyUrl),
+      verify: (tenantId, accountId) => withAccountBrowser(accountBrowser, tenantId, accountId,
+        (page) => probeOnPage(page, CANONICAL_URL.instagram!), (read) => (read ? "ok" : "soft")),
     }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),
