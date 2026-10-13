@@ -312,8 +312,30 @@ export function serpLooksBlocked(
  * the results alone, so it is the one enforced.
  */
 export function siteOperatorHost(query: string): string | null {
-  const m = /(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?:\s|$)/i.exec(query);
-  return m ? m[1]!.toLowerCase() : null;
+  return siteOperator(query)?.host ?? null;
+}
+
+/**
+ * The host and optional path prefix of a `site:` operator. `site:linkedin.com/in`
+ * restricts to linkedin.com profile URLs; before the path was parsed the whole
+ * operator was skipped and nothing was enforced.
+ */
+export function siteOperator(query: string): { host: string; path?: string } | null {
+  const m = /(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,})(\/[^\s]*)?(?=\s|$)/i.exec(query);
+  if (!m) return null;
+  const path = m[2]?.replace(/\/+$/, "").toLowerCase();
+  return { host: m[1]!.toLowerCase(), ...(path ? { path } : {}) };
+}
+
+/** Is this URL's path the operator's path or below it (segment boundary, not a prefix of a word)? */
+function underPath(url: string, path: string | undefined): boolean {
+  if (!path) return true;
+  try {
+    const p = new URL(url).pathname.toLowerCase();
+    return p === path || p.startsWith(`${path}/`);
+  } catch {
+    return false;
+  }
 }
 
 /** Is this URL on `host`, or a subdomain of it? */
@@ -340,9 +362,9 @@ export function enforceSiteOperator(
   query: string,
   results: readonly SerpResult[],
 ): { results: SerpResult[]; ignored: boolean } {
-  const host = siteOperatorHost(query);
-  if (!host) return { results: [...results], ignored: false };
-  const kept = results.filter((r) => onHost(r.url, host));
+  const op = siteOperator(query);
+  if (!op) return { results: [...results], ignored: false };
+  const kept = results.filter((r) => onHost(r.url, op.host) && underPath(r.url, op.path));
   return { results: kept, ignored: results.length > 0 && kept.length === 0 };
 }
 

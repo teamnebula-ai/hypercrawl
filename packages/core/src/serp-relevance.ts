@@ -26,6 +26,31 @@ function queryTerms(query: string): string[] {
   return [...new Set(tokens(query).filter(t => t.length >= 2 && !STOPWORDS.has(t)))];
 }
 
+/**
+ * Quoted phrases in a query, as token runs. A quoted name is a hard constraint:
+ * the row must contain its words consecutively in one field.
+ */
+function quotedPhrases(query: string): string[][] {
+  return [...query.normalize("NFKC").matchAll(/["“”]([^"“”]+)["“”]/g)]
+    .map(m => tokens(m[1]!))
+    .filter(phrase => phrase.length > 0);
+}
+
+function containsRun(haystack: readonly string[], phrase: readonly string[]): boolean {
+  outer: for (let i = 0; i + phrase.length <= haystack.length; i++) {
+    for (let j = 0; j < phrase.length; j++) if (haystack[i + j] !== phrase[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+/** Every quoted phrase appears, unbroken, in the title, the snippet or the URL. */
+function hasQuotedPhrases(phrases: readonly string[][], result: SerpResult): boolean {
+  if (phrases.length === 0) return true;
+  const fields = [result.title, result.snippet ?? "", destinationEvidence(result.url)].map(tokens);
+  return phrases.every(phrase => fields.some(field => containsRun(field, phrase)));
+}
+
 function destinationEvidence(url: string): string {
   try { const parsed = new URL(url); return `${parsed.hostname} ${decodeURI(parsed.pathname)}`; }
   catch { return ""; }
@@ -124,8 +149,10 @@ export function rankContextualSerpResults<T extends SerpResult>(
   // Context is an explicit caller signal. Without it, the strict ranker is
   // the only authority; lexical overlap alone is too weak to rescue a row.
   if (contextTerms.length === 0) return [];
+  const phrases = quotedPhrases(query);
 
   return results
+    .filter(result => hasQuotedPhrases(phrases, result))
     .map((result, index) => {
       const title = fieldMatches(terms, result.title);
       const snippet = fieldMatches(terms, result.snippet);
@@ -199,11 +226,13 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
   const topicTerms = terms.filter(t => !identifiers.has(t) && !qualifiers.has(t));
   const sourceHost = primarySourceHost(query);
+  const phrases = quotedPhrases(query);
   return results.map((result, index) => {
     const destination = destinationEvidence(result.url);
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destination}`));
     const matches = matchedTerms(terms, words);
-    const accepted = matches.length >= minimum && hasAnchorEvidence(terms, matches) &&
+    const accepted = matches.length >= minimum && hasQuotedPhrases(phrases, result) &&
+      hasAnchorEvidence(terms, matches) &&
       hasIdentifierTopicEvidence(identifiers, topicTerms, matches, words);
     const score = short
       ? fieldMatches(terms, result.title).length * 4 + fieldMatches(terms, result.snippet).length * 2 + fieldMatches(terms, destination).length
