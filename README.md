@@ -247,6 +247,13 @@ private path the LLM shim on `:8646` uses — and closed to the internet. Its
 which is bot protection meant for a public instance and would otherwise
 throttle our own caller for looking like automation.
 
+The separate HyperCrawl VM can use its managed loopback SearXNG when that VPC
+address is unreachable. Its runtime includes public, keyless Google CSE alongside
+Bing and DuckDuckGo so one degraded engine cannot silently remove all topic-page
+candidates. Existing proxy selection and downstream relevance filters still
+apply; the generic Google engine remains excluded. See
+[`deploy/searxng/README.md`](deploy/searxng/README.md) for installation and checks.
+
 ## Site mapping: path scope and the page cap
 
 `hypercrawl_map` and `hypercrawl_crawl_site` share one discovery step. Two rules
@@ -3233,8 +3240,9 @@ that matches only the first word is still kept.
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
 
-The private SearXNG installer uses Bing and DuckDuckGo as its independent
-fallback engines. The generic Google engine is excluded because the production
+The private SearXNG installer uses public Google CSE, Bing and DuckDuckGo as
+independent fallback engines. CSE requires no API key. The generic Google engine
+is excluded because the production
 egress is denied upstream; leaving it enabled only adds a suspended-engine
 warning without improving results. Its WSGI entrypoint reads the existing
 HyperCrawl env files and applies the proxy pool in memory. It does not copy

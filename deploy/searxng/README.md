@@ -1,8 +1,11 @@
 # Private SearXNG for HyperCrawl search
 
 HyperCrawl's `/v1/search` and the `hypercrawl_search` MCP tool escalate across
-public engines (DuckDuckGo, Bing, Brave). The private node uses SearXNG's Bing
-and DuckDuckGo web engines. The generic Google engine is deliberately omitted:
+public engines (DuckDuckGo, Bing, Brave). The private node uses SearXNG's public
+Google CSE, Bing and DuckDuckGo web engines. Google CSE scrapes the public Custom
+Search surface and requires no API key; it is separate from the paid Serper
+provider. It supplies an independent candidate pool when Bing ignores query
+terms and DuckDuckGo returns a parsing error. The generic Google engine remains omitted:
 the production egress is denied by Google upstream, so enabling it only adds a
 permanent suspended-engine warning and delays the healthy rungs. HyperCrawl
 tries this node first when `HYPERCRAWL_SEARXNG_URL` is set, or after a requested
