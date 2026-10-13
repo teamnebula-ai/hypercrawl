@@ -1,3 +1,4 @@
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * rest-wiring — build the REST façade's operations from the server deps, and the
  * OpenAPI document it serves. Keeps createRestFacade decoupled from the engine:
@@ -122,7 +123,7 @@ export const REST_OPENAPI_SPEC = {
                 type: "object",
                 required: ["platform", "label", "storageState"],
                 properties: {
-                  platform: { type: "string", description: "instagram | x | facebook | tiktok | linkedin" },
+                  platform: { type: "string", description: "instagram | x | facebook | tiktok (LinkedIn uses current Chrome profile)" },
                   label: { type: "string", description: "distinguishes accounts of one platform" },
                   storageState: {
                     type: "object",
@@ -533,7 +534,11 @@ export function buildRestFacadeDeps(
     // The Collector extension's push target. All three or none: a store that
     // can write but not list or delete would leave a login nobody can revoke.
     ...(deps.authImport && deps.authList && deps.authDelete
-      ? { sessions: { save: deps.authImport, list: deps.authList, remove: deps.authDelete } }
+      ? { sessions: { save: async (domain, cookies) => {
+          if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+          assertNoLinkedInStorageState({ cookies });
+          return deps.authImport!(domain, cookies);
+        }, list: deps.authList, remove: deps.authDelete } }
       : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
@@ -574,6 +579,9 @@ export function buildRestFacadeDeps(
       return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
     },
     platform: async ({ platform, capability, url, limit }) => {
+      if (platform.toLowerCase() === "linkedin" || (url && isLinkedInUrl(url))) {
+        return { blocked: true, reason: "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." };
+      }
       const provider = resolveProviderById(platform);
       if (!provider) return { blocked: true, reason: `no provider "${platform}"` };
       if (!(provider.capabilities as readonly string[]).includes(capability)) {
@@ -678,7 +686,7 @@ export function buildRestFacadeDeps(
             platform,
             total: forPlatform.length,
             health: counts,
-            available: selectAccount(forPlatform as readonly PoolAccount[], platform, now) !== null,
+            available: platform !== "linkedin" && selectAccount(forPlatform as readonly PoolAccount[], platform, now) !== null,
             accounts: forPlatform.map((m) => ({
               label: m.label,
               health: m.health,
@@ -691,7 +699,7 @@ export function buildRestFacadeDeps(
         }),
         // Stated plainly so an empty pool reads as a cause, not an absence.
         authenticatedCaptureAvailable: platforms.some(
-          (p) =>
+          (p) => p !== "linkedin" &&
             selectAccount(
               metas.filter((m) => m.platform === p) as readonly PoolAccount[],
               p,
@@ -702,6 +710,8 @@ export function buildRestFacadeDeps(
     },
 
     enrollAccount: async (input) => {
+      if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
+      assertNoLinkedInStorageState(input.storageState);
       // storageState is encrypted at rest inside put() (SESSION_ENC_KEY, AES),
       // so it never reaches the database in the clear and is never logged here.
       //

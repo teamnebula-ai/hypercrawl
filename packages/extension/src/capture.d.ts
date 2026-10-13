@@ -12,6 +12,8 @@ export interface CollectorCookie {
 }
 
 export function mapCookie(c: unknown): CollectorCookie;
+export function isLinkedInDomain(domain: unknown): boolean;
+export function refuseLinkedInCookies(domain: unknown, cookies?: { domain?: unknown }[]): void;
 export function sessionDomainForUrl(url: string): string | null;
 export function checkServerUrl(raw: string): string;
 export function collectSiteCookies(

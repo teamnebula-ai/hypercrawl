@@ -1,3 +1,4 @@
+import { LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * Guided login: a person logs in to a platform in a real browser HyperCrawl runs,
  * and HyperCrawl saves the resulting session into the account pool.
@@ -105,6 +106,7 @@ export class GuidedLoginStore {
 
   /** `tenantId` is captured here because the save runs later, outside the request. */
   async start(input: { platform: string; label: string; tenantId: string }): Promise<LoginStatus & { liveUrl: string }> {
+    if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
     const platform = input.platform === "twitter" ? "x" : input.platform;
     const target = LOGIN_TARGETS[platform];
     if (!target) throw new Error(`no guided login for '${input.platform}'; supported: ${Object.keys(LOGIN_TARGETS).join(", ")}`);

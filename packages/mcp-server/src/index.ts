@@ -1,3 +1,5 @@
+import { buildCollectorReader, type CollectorPage } from "./collector-client.js";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
@@ -192,6 +194,8 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
+  /** Read-only page access in the tenant's original Chrome profile. */
+  collectorRead?: (url: string) => Promise<CollectorPage>;
   /** Process-built stores, scoped to each verified MCP caller. */
   runTools?: RunToolsDeps;
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
@@ -270,7 +274,7 @@ export interface ServerDeps {
   authDelete?: (domain: string) => Promise<number>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
-   * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
+   * the write path the native providers (IG/X/FB) select from.
    * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
    * account tools say so.
    */
@@ -431,6 +435,8 @@ async function defaultRunAgent(
   config: AgentRunConfig,
   backendOpts: RunAgentBackendOpts = {},
 ): Promise<AgentResult> {
+  if (isLinkedInUrl(config.startUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  assertNoLinkedInStorageState(config.storageState);
   const model = resolveAgentModel(process.env);
   const guard = createGuard(config.guard);
   const backend = backendOpts.backend ?? "playwright";
@@ -622,8 +628,16 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
     : undefined;
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
-  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
+    if (isLinkedInUrl(url)) {
+      const read = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
+      const { html, ...page } = await read(url);
+      const matched = !opts.needle || page.text.toLowerCase().includes(opts.needle.toLowerCase());
+      return { data: page, markdown: htmlToMarkdown(html), tier: 0, costUsd: 0, slotSeconds: 0,
+        blocked: !matched, via: "markdown", attempts: [],
+        ...(!matched ? { reason: "Requested content was not found in the current Chrome page; no browser fallback was attempted." } : {}) };
+    }
     const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
     const visionEnv = { ...process.env };
     const visionProvider = resolveVisionProvider(visionEnv);
@@ -911,12 +925,27 @@ export function createServer(deps: ServerDeps): McpServer {
     : undefined;
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
-  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, { resolveSession: deps.authLoad });
+
+  const readLinkedIn = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
+  server.registerTool("hypercrawl_linkedin_read", {
+    description: "Read a LinkedIn page in your current Chrome profile through HyperCrawl Collector. " +
+      "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
+      "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
+    inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
+  }, async ({ url }) => {
+    try {
+      const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
+      return { content: [{ type: "text" as const, text: JSON.stringify(page) }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: "text" as const, text: (error as Error).message }] };
+    }
+  });
 
   const AUTH_UNWIRED =
     "auth is not wired on this server. The session store lives in the CLI, so this tool " +
@@ -930,7 +959,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "Capture the current logged-in browser session for a domain and store it encrypted, " +
         "so later headless crawls of that domain run authenticated. Requires the Chrome " +
         "Collector extension to be connected.",
-      inputSchema: { domain: z.string().describe("Bare domain, e.g. linkedin.com") },
+      inputSchema: { domain: z.string().describe("Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read") },
     },
     async ({ domain }) => {
       if (!deps.authSave) {
@@ -1039,12 +1068,12 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description:
         "Enroll a logged-in session into the per-platform account pool that the native " +
-        "social providers (instagram, x, facebook, linkedin) draw from — pin it to a sticky " +
+        "social providers (instagram, x, facebook) draw from — pin it to a sticky " +
         "residential proxy so the account always egresses from one IP. Requires the Chrome " +
         "Collector extension connected. Distinct from hypercrawl_auth_save, which stores a " +
         "session per domain for the generic authenticated crawl path.",
       inputSchema: {
-        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok | linkedin"),
+        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok (LinkedIn uses hypercrawl_linkedin_read)"),
         label: z.string().describe("Label distinguishing accounts of the same platform, e.g. burner-1"),
         proxy: z.string().optional().describe("Sticky residential exit URL to pin this account to"),
         domain: z.string().optional().describe("Override the capture domain (defaults to the platform's)"),
@@ -1089,6 +1118,7 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ platform, label }) => {
+      if (platform.toLowerCase() === "linkedin") return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       if (!deps.guidedLogin) {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
@@ -1300,6 +1330,10 @@ export function createServer(deps: ServerDeps): McpServer {
         return { content: [{ type: "text" as const, text: mismatch }] };
       }
 
+      if ((url && isLinkedInUrl(url)) || platform === "linkedin") {
+        return { isError: true, content: [{ type: "text" as const, text:
+          "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." }] };
+      }
       const platformCookies =
         platform === "luma" && capability === "guests" && deps.getCookies
           ? await deps.getCookies("lu.ma")
@@ -1404,6 +1438,12 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, needle, learn, backend, headless }) => {
+      if (isLinkedInUrl(url)) {
+        const { html, ...page } = await readLinkedIn(url);
+        return { content: [{ type: "text" as const, text: JSON.stringify({
+          source: "markdown", markdown: htmlToMarkdown(html), page,
+        }) }] };
+      }
       // Per-job capture options threaded into the browser tiers of the waterfall
       // (hydration / markdown). Omitted => unchanged default. The same backend/headless
       // now also steer the learn recording session (Batch 2 backendizes that path), so a
@@ -1474,7 +1514,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "first, but — unlike hypercrawl_data — a markdown FLOOR or empty payload does NOT " +
         "count as success for a data intent, so acquire() CLIMBS the ladder — a learned extract " +
         "tool, then a DOM agent, then the vision loop, then the per-domain specialist (e.g. " +
-        "LinkedIn -> Apify) — instead of silently returning boilerplate (finding F5). Bound the " +
+        "LinkedIn -> current Chrome Collector) — instead of silently returning boilerplate (finding F5). Bound the " +
         "escalation with `maxUsd` and/or `maxSlotSeconds` (the Hermes-agent budget axis); a " +
         "matched specialist or learned memory starts higher and skips the cheap rungs. Pass " +
         "`needle` (a substring you expect in the data) to steer success: a rung whose data lacks " +
@@ -1687,6 +1727,7 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
+      if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       let host: string;
       try {
         host = new URL(url).hostname.replace(/^www\./, "");
@@ -1814,6 +1855,8 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, profile, context, confirm, backend, headless, driver, storageState, maxSteps, maxUsd }) => {
+      if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
+      assertNoLinkedInStorageState(storageState);
       // Validate the url up front (parity with hypercrawl_agent) so a bad URL is a clean error
       // rather than a browser-open failure deep in the orchestrator.
       try {

@@ -1,3 +1,4 @@
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * Account-pool enrollment — the write path to `platform_accounts` the AccountPool
  * reads from. `auth save` captures a logged-in session into the per-DOMAIN
@@ -111,8 +112,10 @@ export async function accountSave(env: Env, opts: AccountSaveOpts): Promise<Acco
   // "twitter" would otherwise orphan the account — never selected, never verified.
   const platform = opts.platform === "twitter" ? "x" : opts.platform;
   const domain = opts.domain ?? PLATFORM_DOMAINS[platform] ?? platform;
+  if (platform.toLowerCase() === "linkedin" || isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const pull = opts.pullCookies ?? ((d: string) => pullCookiesViaBridge(env, d));
   const cookies = await pull(domain);
+  assertNoLinkedInStorageState({ cookies });
   const state = cookiesToStorageState(cookies);
   const store = opts.store ?? new AccountStore();
   await store.put({
@@ -176,6 +179,7 @@ const VERIFY_COOLDOWN_MS = 30 * 60_000;
  */
 export async function verifyAccount(env: Env, opts: AccountVerifyOpts): Promise<AccountVerifyResult> {
   if (!opts.platform || !opts.label) throw new Error("account verify: --platform and --label are required");
+  if (opts.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const store = opts.store ?? new AccountStore();
   const tenantId = tenantOf(env);
   const meta = (await store.listAllMeta(tenantId)).find(
@@ -241,6 +245,8 @@ export function remoteAccountStore(
   };
   return {
     put: async (input) => {
+      if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
+      assertNoLinkedInStorageState(input.storageState);
       const needed = LOGIN_COOKIES[input.platform];
       const cookies = input.storageState.cookies as Array<{ name?: string; value?: string }>;
       if (needed && !cookies.some((c) => c.name === needed && c.value)) {

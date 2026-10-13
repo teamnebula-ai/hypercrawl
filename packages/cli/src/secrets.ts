@@ -1,3 +1,4 @@
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { readFile as fsReadFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "@hypercrawl/shared";
@@ -110,6 +111,7 @@ export async function pushSession(
   domain: string,
   opts: PushSessionOpts = {},
 ): Promise<PushSessionResult> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const project = requireProject(env);
   const cfg = loadConfig(env);
   const client = opts.client ?? (await defaultClient());
@@ -142,6 +144,8 @@ export async function pushSession(
       );
     }
   }
+
+  assertNoLinkedInStorageState(JSON.parse(payload));
 
   // Create-if-missing; ignore ALREADY_EXISTS.
   try {

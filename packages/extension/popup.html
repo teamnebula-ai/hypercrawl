@@ -21,8 +21,13 @@
 </style>
 <h3>HyperCrawl Collector</h3>
 
+<h4>LinkedIn in this Chrome profile</h4>
+<p class="hint">Sign in at linkedin.com as usual. HyperCrawl reads approved LinkedIn pages through this profile. Your LinkedIn cookies stay in Chrome.</p>
+<button id="linkedin">Connect LinkedIn</button>
+<p id="linkedinState" class="hint">Not connected</p>
+
 <h4>Send a login to HyperCrawl</h4>
-<p class="hint">Sign in to the site in this tab, then send its cookies. HyperCrawl's crawls of that site will run signed in.</p>
+<p class="hint">For other sites, sign in in this tab, then send its cookies. LinkedIn uses the connection above.</p>
 <div>Site: <b id="site">…</b></div>
 <button id="send">Send this site's login</button>
 <p id="result"></p>
@@ -39,7 +44,7 @@
   <span id="state">Disconnected</span>
 </div>
 <div>Allowlist (one domain per line; empty = block all):</div>
-<textarea id="allow" placeholder="github.com&#10;linkedin.com"></textarea>
+<textarea id="allow" placeholder="github.com"></textarea>
 <button id="save">Save</button>
-<p class="hint">Only listed domains can be requested by a local HyperCrawl process over ws://localhost:9867. Add only sites whose login you want to share. The Send button above shares just the displayed site with your configured server.</p>
+<p class="hint">Only listed domains can be requested by a local HyperCrawl process over ws://127.0.0.1:9867. LinkedIn cookies are always blocked. The Send button shares the displayed site's login with your configured server.</p>
 <script type="module" src="popup.js"></script>

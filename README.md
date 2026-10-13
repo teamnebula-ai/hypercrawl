@@ -1,8 +1,10 @@
 # HyperCrawl
 
+LinkedIn uses the signed-in Chrome profile through Collector. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled.
+
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
-The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn specialist and native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
+The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn uses the current Chrome profile through Collector; other native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
 
 The service-role database client detects Neon pooler URLs and uses the matching
 direct endpoint because Neon rejects startup `options` on pooled connections.
@@ -165,7 +167,7 @@ A retained Chromium sandbox is the default; the report does not advise disabling
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
 login pinned to a sticky residential exit) when the platform bans accounts
-rather than IPs -- Instagram, X, Facebook, LinkedIn. When no healthy account
+rather than IPs -- Instagram, X, Facebook. LinkedIn uses Collector page reads instead. When no healthy account
 exists, capture falls back to anonymous browsing and every route still answers 200. Public profile data comes back, so it looks fine until something needs a
 login.
 
@@ -495,7 +497,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
 | ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `linkedin` | Apify (`harvestapi~*`) until milestone 7                                                       | profile, company, posts                   | **yes** — the authwall defeats normal crawling |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
 | `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
 | `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
 | `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
@@ -885,9 +887,9 @@ API both serve normally.
 
 ## Signed-in crawls: push a session to POST /v1/sessions
 
-`POST /v1/sessions` stores a signed-in browser's cookies for one domain:
+`POST /v1/sessions` stores cookies for supported sites other than LinkedIn. LinkedIn cookie imports are refused; use [the current Chrome connection](docs/linkedin-current-profile.md). For example:
 
-    {"domain": "linkedin.com", "cookies": [{"name": "li_at", "value": "...", "domain": ".linkedin.com", "path": "/"}]}
+    {"domain": "example.com", "cookies": [{"name": "session", "value": "...", "domain": ".example.com", "path": "/"}]}
 
 The server encrypts them under the API key's tenant, and every later crawl, acquire or
 `hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
@@ -914,7 +916,7 @@ key's tenant to that process setting. For the default `local` tenant:
     hypercrawl apikey create --tenant local --user <existing user id> --name collector
 
 The server refuses a push with no cookies, more than 500, or any cookie that belongs
-to another site (`.google.com` in a `linkedin.com` push). It answers with counts only
+to another site (`.google.com` in an `example.com` push). It answers with counts only
 and never returns cookie values. A key with a `permissions` list needs the `sessions`
 scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
 `{"domain": "linkedin.com"}` removes one.
@@ -1133,8 +1135,8 @@ extension does not load into. `--from-browser` reads the profile's own cookie da
 instead, decrypting with the key the browser keeps in the OS keychain:
 
 ```bash
-hypercrawl auth save linkedin.com --from-browser comet
-hypercrawl auth save linkedin.com --from-browser chrome --profile "Profile 1"
+hypercrawl auth save instagram.com --from-browser comet
+hypercrawl auth save instagram.com --from-browser chrome --profile "Profile 1"
 ```
 
 Supported: `chrome`, `chromium`, `comet`, `brave`, `edge`, `arc`, `vivaldi`. macOS prompts
@@ -1142,8 +1144,7 @@ for keychain access the first time — click Allow. Everything after the pull is
 path, so the session is encrypted per-tenant exactly as the bridge route stores it.
 
 **This reads httpOnly cookies, and that is the entire point.** Session cookies are httpOnly:
-LinkedIn's `li_at` is, while `JSESSIONID`, `liap` and `bcookie` beside it are not. An
-importer that skips them copies 30 cookies, reports success, and produces a browser that is
+An importer that skips them copies 30 cookies, reports success, and produces a browser that is
 silently signed out — every visible signal says it worked. `readBrowserCookies` therefore
 refuses to return a session holding none of the domain's httpOnly cookies when the profile
 plainly has some.
@@ -1153,10 +1154,12 @@ proxy layers are for; this only gets a real session in.
 
 ### Guided login: log in through HyperCrawl and save the session
 
+This flow excludes LinkedIn, which requires the current Chrome Collector connection.
+
 `hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
 browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
 by clicking and typing in the page, including any code or captcha. When the platform sets
-its login cookie (`auth_token` on X, `li_at` on LinkedIn, `sessionid` on Instagram and
+its login cookie (`auth_token` on X, `sessionid` on Instagram and
 TikTok, `c_user` on Facebook), HyperCrawl saves the session to the account pool as
 `healthy` under `(platform, label)` and closes the browser. No Collector extension.
 `hypercrawl_auth_login_status {loginId}` reports `waiting`, `saved`, `failed` (with the
@@ -1197,7 +1200,7 @@ HYPERCRAWL_API_KEY=hc_... hypercrawl account add --platform x --label reader-1 \
 
 `--from-browser` reads the profile's cookie database (macOS asks once for keychain access) and
 `--remote` posts the session to `POST /v1/accounts` instead of the local database. The command
-refuses a profile that is not logged in (no `auth_token` on X, `li_at` on LinkedIn, `sessionid`
+refuses a profile that is not logged in (no `auth_token` on X, `sessionid`
 on Instagram and TikTok, `c_user` on Facebook). The server stores `twitter` as `x` and, when no
 `--proxy` is given, pins the account to its own residential exit with the same rules as guided
 login (`account-proxy.ts`). The key must belong to the tenant whose pool should hold the account.
@@ -1527,7 +1530,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
-| `linkedin`  | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify                      | profile, company, posts                    | **yes** — the authwall defeats _anonymous_ crawling |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
@@ -1580,7 +1583,7 @@ the **AccountPool** when a database is configured: an account-aware capture laye
 least-recently-used healthy pooled account for the URL's platform, opens the stealth browser seeded
 with that account's encrypted `storageState` and pinned to its sticky residential exit, runs the
 capture, then writes the health transition back (ok → healthy; empty → cooling; challenge → banned).
-With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session _per domain_ for the generic authenticated crawl; the pool is _per platform_ with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>` or the `hypercrawl_account_remove` MCP tool. `hypercrawl_auth_delete` removes the stored per-domain session for one domain. Both act only on the calling tenant and return an error, not a silent success, when nothing matched. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
+With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session _per domain_ for the generic authenticated crawl; the pool is _per platform_ with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>` or the `hypercrawl_account_remove` MCP tool. `hypercrawl_auth_delete` removes the stored per-domain session for one domain. Both act only on the calling tenant and return an error, not a silent success, when nothing matched. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
@@ -1602,8 +1605,8 @@ that rewrites posts can now skip one that says "watch below" when it has no vide
 **No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
 the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
 native provider returns its records or `null` — there is no third-party fallback. For the login-walled
-platforms (IG/X/FB/LinkedIn) that means a pooled account is _required_: enroll one with `account add`
-(see below) and native authenticates; without one, those four return nothing rather than falling back to
+platforms (IG/X/FB) that means a pooled account is _required_: enroll one with `account add`
+(see below) and native authenticates; without one, those three return nothing rather than falling back to
 a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
 it no longer gates an Apify cutover — there is nothing left to cut.
@@ -2183,8 +2186,7 @@ HYPERCRAWL_UNBLOCKER_ZONE=hypercrawl_unlocker   # REQUIRED for brightdata (its /
 Bright Data's Web Unlocker is `POST /request { zone, url, format:"raw" }` with a Bearer token; the
 `zone` is mandatory, so the tier stays inert until it is set (no unscoped request is ever fired).
 Verified live against a Cloudflare-protected fortress (g2.com returned full content, no challenge).
-LinkedIn is intentionally NOT served here — Bright Data gates it. It runs on its own native Voyager
-capture through a logged-in AccountPool account instead (see the platform-providers section).
+LinkedIn is intentionally NOT served here — Bright Data gates it. It uses the current Chrome Collector connection (see [LinkedIn setup](docs/linkedin-current-profile.md)).
 
 ## Database-backed capabilities and bootstrap
 

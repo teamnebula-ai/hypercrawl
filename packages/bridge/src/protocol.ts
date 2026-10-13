@@ -17,9 +17,34 @@ export const CookieSchema = z.object({
 });
 export type Cookie = z.infer<typeof CookieSchema>;
 
+/** Read-only navigation is deliberately narrower than the cookie domain allowlist. */
+export function normalizeLinkedInReadUrl(value: string): string {
+  const url = new URL(value);
+  if (!/^https:\/\/(?:www\.)?linkedin\.com\//i.test(value)
+    || url.protocol !== "https:" || !["www.linkedin.com", "linkedin.com"].includes(url.hostname)
+    || url.port || url.username || url.password || url.search || url.hash
+    || !/^\/(?:feed|in\/[\w-]+|company\/[\w-]+|school\/[\w-]+|mynetwork(?:\/grow)?)\/?$/.test(url.pathname)) {
+    throw new Error("collector_url_not_allowed");
+  }
+  url.hostname = "www.linkedin.com";
+  url.pathname = url.pathname.replace(/\/$/, "") + "/";
+  return url.href;
+}
+
+export const PageReadResultSchema = z.object({
+  url: z.string().max(4096),
+  title: z.string().max(4096),
+  html: z.string().max(1_048_576),
+  text: z.string().max(1_048_576),
+  authenticated: z.literal(true),
+  source: z.literal("chrome-profile"),
+});
+export type PageReadResult = z.infer<typeof PageReadResultSchema>;
+
 export const RequestSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("ping") }),
   z.object({ id: z.string().min(1), type: z.literal("cookies.pull"), domain: z.string().min(1) }),
+  z.object({ id: z.string().min(1), type: z.literal("page.read"), url: z.string().max(4096) }),
 ]);
 export type Request = z.infer<typeof RequestSchema>;
 
@@ -36,4 +61,5 @@ export type RequestBody = DistributiveOmit<Request, "id">;
 export type BridgeHandlers = {
   ping?: () => Promise<unknown> | unknown;
   cookiesPull?: (domain: string) => Promise<Cookie[]> | Cookie[];
+  pageRead?: (url: string) => Promise<PageReadResult> | PageReadResult;
 };

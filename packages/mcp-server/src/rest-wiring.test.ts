@@ -836,12 +836,12 @@ describe("buildRestFacadeDeps sessions", () => {
         path: "/v1/sessions",
         headers: {},
         remoteAddress: "127.0.0.1",
-        body: { domain: "linkedin.com", cookies: [{ name: "li_at", value: "t", domain: ".linkedin.com", path: "/" }] },
+        body: { domain: "example.test", cookies: [{ name: "session_id", value: "t", domain: ".example.test", path: "/" }] },
       },
       rest,
     );
     expect(res.status).toBe(200);
-    expect(saved).toEqual([["linkedin.com", 1]]);
+    expect(saved).toEqual([["example.test", 1]]);
     expect(Object.keys((REST_OPENAPI_SPEC as { paths: object }).paths)).toContain("/v1/sessions");
   });
 
@@ -1034,5 +1034,35 @@ describe("platform reader over REST", () => {
     platformMocks.platformFetch.mockResolvedValueOnce(null);
     const rest = buildRestFacadeDeps(fakeDeps(""), {});
     expect(await rest.platform!({ platform: "x", capability: "posts", url: "https://x.com/a" })).toMatchObject({ blocked: true });
+  });
+});
+
+describe("LinkedIn current-profile REST boundary", () => {
+  it("blocks platform captures before any provider runs", async () => {
+    const before = platformMocks.platformFetch.mock.calls.length;
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    expect(await rest.platform!({ platform: "linkedin", capability: "profile", url: "https://www.linkedin.com/in/fixture/" }))
+      .toMatchObject({ blocked: true, reason: expect.stringContaining("hypercrawl_linkedin_read") });
+    expect(await rest.platform!({ platform: "x", capability: "posts", url: "https://www.linkedin.com/feed/" }))
+      .toMatchObject({ blocked: true });
+    expect(platformMocks.platformFetch.mock.calls.length).toBe(before);
+  });
+  it("rejects imported LinkedIn cookies, including mislabeled accounts and domains", async () => {
+    const put = vi.fn(); const save = vi.fn(); const listAllMeta = vi.fn();
+    const rest = buildRestFacadeDeps({ ...fakeDeps(""), authImport: save, authList: async () => [], authDelete: async () => 1 },
+      { accountStore: { listAllMeta, put, deleteAccount: vi.fn() } as never });
+    const storageState = { cookies: [{ name: "li_at", value: "fixture", domain: ".linkedin.com", path: "/" }], origins: [] };
+    await expect(rest.enrollAccount!({ platform: "linkedin", label: "fixture", storageState: { cookies: [], origins: [] } })).rejects.toThrow(/current Chrome profile/);
+    await expect(rest.enrollAccount!({ platform: "x", label: "fixture", storageState })).rejects.toThrow(/current Chrome profile/);
+    await expect(rest.sessions!.save("linkedin.com", storageState.cookies)).rejects.toThrow(/current Chrome profile/);
+    await expect(rest.sessions!.save("example.test", storageState.cookies)).rejects.toThrow(/current Chrome profile/);
+    expect(put).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled(); expect(listAllMeta).not.toHaveBeenCalled();
+  });
+  it("does not advertise historical LinkedIn pool copies as usable", async () => {
+    const rest = buildRestFacadeDeps(fakeDeps(""), { accountStore: {
+      listAllMeta: async () => [{ tenantId: "t", platform: "linkedin", label: "fixture", health: "healthy", banCount: 0 }],
+      put: vi.fn(), deleteAccount: vi.fn(),
+    } as never });
+    expect(await rest.accounts!()).toMatchObject({ authenticatedCaptureAvailable: false, platforms: [{ platform: "linkedin", available: false }] });
   });
 });

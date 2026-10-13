@@ -20,7 +20,7 @@
  * back to its bridge/signed path rather than launching a doomed datacenter browser.
  */
 
-import { envProxyPoolUrls, nextEnvProxy, withDrivablePage } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, envProxyPoolUrls, nextEnvProxy, withDrivablePage } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
@@ -58,6 +58,7 @@ export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) =>
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring) => {
+    if (isLinkedInUrl(navigateUrl)) return null;
     const proxy = requireNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
@@ -97,6 +98,7 @@ export type BrowserCaptureAll = (
 export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
+    if (isLinkedInUrl(navigateUrl)) return [];
     const proxy = requireNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
@@ -134,6 +136,7 @@ export type BrowserRenderHtml = (navigateUrl: string) => Promise<string | null>;
 export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl) => {
+    if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
     const proxy = requireNativeProxy(env);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
