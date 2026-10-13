@@ -69,6 +69,12 @@ function parse(body: unknown): ActionRequest | string {
   if (String(b.type).startsWith("story_") && !/^[1-9][0-9]{0,31}$/.test(String(b.storyId ?? ""))) {
     return "Story actions need storyId, the numeric media id from /stories";
   }
+  if (b.type === "story_reply" || b.type === "dm") {
+    // A line break would be typed as Enter and could send a partial message.
+    const text = typeof b.text === "string" ? b.text : "";
+    if (!text.trim() || /[\u0000-\u001f\u007f]/.test(text)) return "text is required, on one line";
+    if (b.type === "story_reply" && [...text].length > 200) return "a Story reply is at most 200 characters";
+  }
   return {
     type: b.type as ActionType,
     target: { ...(typeof t.igUserId === "string" ? { igUserId: t.igUserId } : {}), ...(typeof t.username === "string" ? { username: t.username } : {}) },

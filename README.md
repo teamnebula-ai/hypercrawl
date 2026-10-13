@@ -1315,7 +1315,16 @@ only by Instagram's receipt for it, matched on the GraphQL root and type EngageM
 challenge answer stops the action with that code. No receipt within 20 seconds is `UNCERTAIN`.
 `storyId` is required and numeric.
 
-Tests: `npm test -- packages/mcp-server/src/instagram-story-actions.test.ts`.
+`story_reply` (design H9) opens the Story the same way, then types `text` into the Story's own
+reply box (`textarea[placeholder^="Reply to <handle>"]`) and presses its one `Send` button. It
+is confirmed only by Instagram's reply receipt
+(`direct_story_share_reply_with_slide_message_response`, as EngageMate measured): a message id,
+an item id, and a 13-digit `timestamp_ms` inside the attempt, for this Story. The receipt's
+`messageId` is returned. `text` is required, at most 200 characters (counted as Unicode code
+points) and on one line, since a line break would be typed as Enter; anything else is 400
+before a key is stored or a browser opens. A missing reply box sends nothing (`UNREADABLE`).
+
+Tests: `npm test -- packages/mcp-server/src/instagram-story-actions.test.ts packages/mcp-server/src/instagram-story-reply.test.ts`.
 
 Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
 

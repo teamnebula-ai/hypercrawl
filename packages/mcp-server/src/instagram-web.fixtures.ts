@@ -39,6 +39,8 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
     for (const fn of listeners) fn(res);
   };
   const hooks: { onGoto?: (url: string) => void } = {};
+  /** Text typed with page.type, in order. */
+  const typed: string[] = [];
   const document = {
     cookie: "csrftoken=csrf-1; ds_user_id=77",
     querySelectorAll: (sel: string) => (elements[sel] ?? []).map((e) => ({
@@ -50,6 +52,10 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
     url: () => current,
     content: async () => "<main>feed</main>",
     goto: async (url: string, _opts?: unknown) => { navigations.push(url); current = url; hooks.onGoto?.(url); },
+    type: async (selector: string, text: string) => {
+      if ((elements[selector] ?? []).length !== 1) throw new Error(`no single element for ${selector}`);
+      typed.push(text);
+    },
     on: (_event: "response", fn: (r: unknown) => void) => { listeners.add(fn); },
     off: (_event: "response", fn: (r: unknown) => void) => { listeners.delete(fn); },
     evaluate: async <A, R>(fn: (arg: A) => Promise<R>, arg: A): Promise<R> => {
@@ -65,7 +71,7 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
       }
     },
   };
-  return { page, calls, navigations, emit, elements, hooks };
+  return { page, calls, navigations, emit, elements, hooks, typed };
 }
 
 /**
