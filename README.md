@@ -862,6 +862,15 @@ The server encrypts them under the API key's tenant, and every later crawl, acqu
 `hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
 
+From the command line, read the cookies from a local browser profile and send them in
+one step, with no extension:
+
+    HYPERCRAWL_API_KEY=hc_... hypercrawl auth save instagram.com --from-browser chrome --remote https://<server>
+
+`--profile <name>` picks a Chrome profile other than `Default`. Without `--from-browser`
+it pulls through the Collector bridge as `auth save` normally does. It prints the domain
+and cookie count the server saved and refuses an empty capture before sending.
+
 Until this route existed, the Collector could only answer the local WebSocket bridge
 on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
 HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
