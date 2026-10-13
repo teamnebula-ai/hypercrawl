@@ -3,6 +3,7 @@ import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
+import { registerTrackTools } from "./track-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { z } from "zod";
 import {
@@ -1215,6 +1216,18 @@ export function createServer(deps: ServerDeps): McpServer {
           snapshots: {
             load: (t: string, s: string) => snapshotStore.loadSnapshot(t, s),
             save: (t: string, snap: CrawlSnapshotLike) => snapshotStore.saveSnapshot(t, snap),
+          },
+        }
+      : {}),
+  });
+  registerTrackTools(server, {
+    tenantId: () => deps.tenantId,
+    ...(snapshotStore
+      ? {
+          snapshots: {
+            list: (t: string) => snapshotStore.listSnapshots(t),
+            load: (t: string, s: string) => snapshotStore.loadSnapshot(t, s),
+            delete: (t: string, s: string) => snapshotStore.deleteSnapshot(t, s),
           },
         }
       : {}),

@@ -250,6 +250,23 @@ govern what it returns:
 
 Tests: `npx vitest run packages/core/src/links.test.ts packages/core/src/traverse.test.ts packages/mcp-server/src/site-tools.test.ts`.
 
+## Managing change-tracking baselines
+
+`hypercrawl_crawl_site` with `track: true` stores one baseline per stream (the URL-to-hash
+map of the last crawl). Three tools manage those baselines:
+
+- `hypercrawl_track_list` lists the streams with their seed URL, intent, page count and last
+  update, newest first.
+- `hypercrawl_track_get` shows one stream's baseline. A baseline of up to 100 pages comes back
+  whole; a larger one returns the first 100 URLs with `truncated: true`. Baselines hold hashes,
+  not page bodies.
+- `hypercrawl_track_delete` removes one stream, so its next tracked crawl starts fresh.
+
+Each tool sees only the calling tenant's streams. A missing stream is an error, not an empty
+success, and without a database all three say so rather than returning an empty list.
+
+Tests: `npx vitest run packages/registry/src/snapshots-manage.test.ts packages/mcp-server/src/track-tools.test.ts` (needs Docker).
+
 ## Search escalates, and will not pass off a non-answer as an empty result
 
 `/v1/search` walks the engines rather than trusting one. Things it refuses
