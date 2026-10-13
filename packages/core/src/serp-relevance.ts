@@ -208,9 +208,13 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
     const score = short
       ? fieldMatches(terms, result.title).length * 4 + fieldMatches(terms, result.snippet).length * 2 + fieldMatches(terms, destination).length
       : matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0);
-    return { result, index, accepted, score, primarySource: Number(isSourceHost(result.url, sourceHost)) };
+    // A primary topic page can tie related news on term coverage. Ignore the
+    // publisher suffix when distinguishing the exact topic from a longer title.
+    const titleTopic = result.title.split(/\s+[|–—-]\s+/u)[0] ?? "";
+    const exactTitle = Number(terms.length >= 2 && queryTerms(titleTopic).join(" ") === terms.join(" "));
+    return { result, index, accepted, score, exactTitle, primarySource: Number(isSourceHost(result.url, sourceHost)) };
   }).filter(r => r.accepted)
-    .sort((a, b) => b.primarySource - a.primarySource || b.score - a.score || a.index - b.index)
+    .sort((a, b) => b.primarySource - a.primarySource || b.score - a.score || b.exactTitle - a.exactTitle || a.index - b.index)
     .map(r => r.result);
 }
 

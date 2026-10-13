@@ -292,7 +292,9 @@ total and 6 seconds per engine by default).
 
 REST and MCP search filter each result before returning it. One relevant row
 does not admit unrelated rows from the same response. Results with more query
-evidence rank first; ties keep the provider's order. Queries naming one or more
+evidence rank first. Among equal-evidence rows, an exact multi-term topic title
+(without a publisher suffix) precedes related news; remaining ties keep the
+provider's order. Explicit news queries still rank by their own terms. Queries naming one or more
 models or devices require an exact identifier and a topic match when topic terms
 are present, so an "M5 Max" deal or recipe cannot satisfy a flight query on
 hardware words alone. Identifier-only comparisons such as "M5 Pro vs M4 Pro"
