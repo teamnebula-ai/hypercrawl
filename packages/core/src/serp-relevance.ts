@@ -118,6 +118,52 @@ function fieldMatches(terms: readonly string[], text: string | undefined): strin
   return matchedTerms(terms, new Set(tokens(text)));
 }
 
+export interface SerpNavigation {
+  host: string;
+  topic: string;
+  query: string;
+}
+
+function navigationHost(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || parsed.port) return undefined;
+    return parsed.hostname.toLowerCase().replace(/^www\./, "");
+  } catch { return undefined; }
+}
+
+/** Infer a publisher only from an explicit title suffix, corroborated by another URL. */
+export function inferSerpNavigation(query: string, results: readonly SerpResult[]): SerpNavigation | undefined {
+  // Operators, quoted phrases and punctuation already express intent; never rewrite them.
+  const normalized = query.normalize("NFKC").trim();
+  if (!/^[\p{L}\p{N}\s]+$/u.test(normalized)) return undefined;
+  const words = tokens(normalized);
+  if (words.length < 4 || words.length > 16) return undefined;
+  const hints = new Map<string, SerpNavigation>();
+  for (const result of results) {
+    const host = navigationHost(result.url);
+    if (!host || new Set(results.filter(r => navigationHost(r.url) === host).map(r => r.url)).size < 2) continue;
+    for (const publisher of result.title.split(/\s+[|–—-]\s+/u).slice(1)) {
+      const name = tokens(publisher);
+      if (name.length < 2 || name.length > words.length - 2) continue;
+      const atStart = words.slice(0, name.length).join(" ") === name.join(" ");
+      const atEnd = words.slice(-name.length).join(" ") === name.join(" ");
+      if (!atStart && !atEnd) continue;
+      const topic = (atStart ? words.slice(name.length) : words.slice(0, -name.length)).join(" ");
+      if (queryTerms(topic).length < 2) continue;
+      hints.set(`${host}\n${topic}`, { host, topic, query: `site:${host} ${topic}` });
+    }
+  }
+  // Conflicting publisher evidence is not a reason to choose a site for the user.
+  return hints.size === 1 ? [...hints.values()][0] : undefined;
+}
+
+export function isSerpNavigationTopic(hint: SerpNavigation, result: SerpResult): boolean {
+  const title = result.title.split(/\s+[|–—-]\s+/u)[0] ?? "";
+  return navigationHost(result.url) === hint.host &&
+    queryTerms(title).join(" ") === queryTerms(hint.topic).join(" ");
+}
+
 function identifierFamily(identifier: string): string {
   return identifier.replace(/\d+/g, "#").replace(/[^a-z#]/g, "");
 }
@@ -238,6 +284,7 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const sourceHost = primarySourceHost(query);
   const phrases = quotedPhrases(query);
   const degraded = serpResultsDegraded(query, results);
+  const navigation = inferSerpNavigation(query, results);
   return results.map((result, index) => {
     const destination = destinationEvidence(result.url);
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destination}`));
@@ -252,12 +299,13 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
     // publisher suffix when distinguishing the exact topic from a longer title.
     const titleTopic = result.title.split(/\s+[|–—-]\s+/u)[0] ?? "";
     const exactTitle = Number(terms.length >= 2 && queryTerms(titleTopic).join(" ") === terms.join(" "));
-    return { result, index, accepted, score, exactTitle, firstOnly: firstWordOnly(terms, matches), primarySource: Number(isSourceHost(result.url, sourceHost)) };
+    const navigationTopic = Number(navigation !== undefined && isSerpNavigationTopic(navigation, result));
+    return { result, index, accepted, score, exactTitle, navigationTopic, firstOnly: firstWordOnly(terms, matches), primarySource: Number(isSourceHost(result.url, sourceHost)) };
   }).filter((r, _i, rows) => r.accepted &&
     // A throttled engine's whole answer, or its rows mixed into a metasearch
     // response beside rows that match later query words.
     !(r.firstOnly && (degraded || rows.some(o => o.accepted && !o.firstOnly))))
-    .sort((a, b) => b.primarySource - a.primarySource || b.score - a.score || b.exactTitle - a.exactTitle || a.index - b.index)
+    .sort((a, b) => b.primarySource - a.primarySource || b.navigationTopic - a.navigationTopic || b.score - a.score || b.exactTitle - a.exactTitle || a.index - b.index)
     .map(r => r.result);
 }
 

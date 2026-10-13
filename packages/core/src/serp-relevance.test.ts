@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeSerpContext, serpResultsDegraded, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
+import { inferSerpNavigation, normalizeSerpContext, serpResultsDegraded, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
 
 const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
 describe("SERP topic validation", () => {
@@ -194,6 +194,44 @@ describe("short query evidence", () => {
     expect(rankRelevantSerpResults("site:iana.org example domains", rows)).toEqual([topic, secondTopic, news]);
     expect(rankRelevantSerpResults("site:iana.org changes to HTTP service for example domains", rows)[0]).toBe(news);
     expect(rows[0]).toBe(news);
+  });
+});
+
+describe("publisher-qualified topic navigation", () => {
+  const source = { title: "Root Zone Database - Internet Assigned Numbers Authority", url: "https://www.iana.org/domains/root/db" };
+  const reserved = { title: "IANA-managed Reserved Domains", url: "https://www.iana.org/domains/reserved", snippet: "Example domains maintained for documentation." };
+  const topic = { title: "Example Domains", url: "https://www.iana.org/help/example-domains", snippet: "Domains for illustrative examples." };
+  it("uses an observed publisher to distinguish the exact topic from organization mentions", () => {
+    const mention = { title: "Internet Assigned Numbers Authority example domains overview", url: "https://article.test/overview" };
+    expect(rankRelevantSerpResults("Internet Assigned Numbers Authority example domains", [mention, source, reserved, topic])[0]).toBe(topic);
+  });
+  it("works for another publisher, either query order, without hostname rules", () => {
+    const index = { title: "Reference index | Acme Data Systems", url: "https://docs.acme.test/reference" };
+    const related = { title: "Acme Data Systems connection pooling news", url: "https://docs.acme.test/news" };
+    const exact = { title: "Connection Pooling | Acme Data Systems", url: "https://docs.acme.test/pooling" };
+    for (const query of ["Acme Data Systems connection pooling", "connection pooling Acme Data Systems"])
+      expect(rankRelevantSerpResults(query, [related, index, exact])[0]).toBe(exact);
+    expect(rankRelevantSerpResults("Acme Data Systems connection pooling news", [related, index, exact])[0]).toBe(related);
+  });
+  it("does not infer a publisher from one URL or ambiguous publishers", () => {
+    const query = "Internet Assigned Numbers Authority example domains";
+    expect(inferSerpNavigation(query, [source, source])).toBeUndefined();
+    expect(inferSerpNavigation(query, [source, reserved, { ...source, url: "https://mirror.test/index" },
+      { ...reserved, url: "https://mirror.test/reserved" }])).toBeUndefined();
+  });
+  it.each(['site:iana.org Internet Assigned Numbers Authority example domains',
+    'Internet Assigned Numbers Authority "example domains"', 'Internet Assigned Numbers Authority -example domains'])
+    ("preserves explicit operators in %s", query => {
+      expect(inferSerpNavigation(query, [source, reserved])).toBeUndefined();
+    });
+  it("does not promote a matching title on another host or admit a missing hardware constraint", () => {
+    const spoof = { ...topic, url: "https://iana.org.evil.test/help/example-domains" };
+    const mention = { title: "Internet Assigned Numbers Authority example domains overview", url: "https://article.test/overview" };
+    expect(rankRelevantSerpResults("Internet Assigned Numbers Authority example domains", [mention, source, reserved, spoof])[0]).toBe(mention);
+    expect(rankRelevantSerpResults("Acme M5 Systems connection pooling", [
+      { title: "Reference | Acme M5 Systems", url: "https://acme.test/index" },
+      { title: "Connection Pooling", url: "https://acme.test/pooling" },
+    ])).not.toContainEqual({ title: "Connection Pooling", url: "https://acme.test/pooling" });
   });
 });
 

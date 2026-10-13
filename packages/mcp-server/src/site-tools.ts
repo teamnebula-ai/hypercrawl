@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
+import { recoverSerpTopic } from "./topic-recovery.js";
 import { looksBlocked } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
@@ -659,6 +660,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       let transportError: unknown;
       let poolCoolingDown = false;
       let answeredBy: string | undefined;
+      let topicRecovery: { provider: "searxng"; addedCount: number } | undefined;
       let body = "";
       let hits: SerpResult[] = [];
       let blocked = false;
@@ -747,6 +749,18 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         );
         if (blocked) hits = [];
         if (!blocked) {
+          if (!contextHint && provider.id === "searxng" && relevant.length > 0) {
+            const recovered = await recoverSerpTopic(s.query, relevant, Math.min(budget.perEngineMs, deadline - performance.now()), measurement,
+              (query, signal) => {
+                const url = provider.searchUrl(query, serpOpts);
+                return (deps.httpFetch ?? ((u: string, init?: RequestInit) => fetch(u, init).then(r => {
+                  if (!r.ok) throw new Error("SearXNG recovery unavailable");
+                  return r.text();
+                })))(url, { signal });
+              });
+            hits = recovered.results.slice(0, s.maxResults ?? 10);
+            if (recovered.addedCount > 0) topicRecovery = { provider: "searxng", addedCount: recovered.addedCount };
+          }
           answeredBy = id;
           break;
         }
@@ -798,6 +812,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
                 results,
                 count: results.length,
                 ...(answeredBy ? { provider: answeredBy } : {}),
+                ...(topicRecovery ? { topicRecovery } : {}),
                 ...measurement.snapshot(),
                 ...(blocked
                   ? {

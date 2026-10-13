@@ -7,6 +7,7 @@
  */
 
 import { assignAccountProxy } from "./account-proxy.js";
+import { recoverSerpTopic } from "./topic-recovery.js";
 import {
   htmlToMarkdown,
   getSerpProvider,
@@ -928,10 +929,17 @@ export function buildRestFacadeDeps(
           continue;
         }
         if (results.length > 0) {
-          recordDataPathResult("search", true);
           measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
+          const recovered = contextHint || p.id !== "searxng" ? { results, addedCount: 0 }
+            : await recoverSerpTopic(query, results, engineBudget(), measurement, async (query, signal) => {
+              const response = await fetch(p.searchUrl(query, serpOpts), { signal });
+              if (response.ok === false) throw new Error("SearXNG recovery unavailable");
+              return response.text();
+            });
+          recordDataPathResult("search", true);
           return finish(
-            { query, provider: p.id, results: results.slice(0, maxResults) },
+            { query, provider: p.id, results: recovered.results.slice(0, maxResults),
+              ...(recovered.addedCount > 0 ? { topicRecovery: { provider: "searxng" as const, addedCount: recovered.addedCount } } : {}) },
             p.id === "searxng" && p.json === true,
           );
         }

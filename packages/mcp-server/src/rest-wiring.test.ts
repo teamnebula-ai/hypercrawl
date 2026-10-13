@@ -40,6 +40,29 @@ function fakeDeps(html: string): ServerDeps {
 }
 
 describe("buildRestFacadeDeps", () => {
+  it("recovers a missing publisher topic before the REST cap with one extra SearXNG read", async () => {
+    const query = "Internet Assigned Numbers Authority example domains";
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+    const upstream = vi.fn<(url: string) => Promise<Response>>();
+    upstream.mockImplementationOnce(async () => new Response(JSON.stringify({ results: [
+      { title: "Root Zone Database - Internet Assigned Numbers Authority", url: "https://www.iana.org/domains/root/db" },
+      { title: "IANA-managed Reserved Domains", url: "https://www.iana.org/domains/reserved", content: "Example domains maintained for documentation." },
+    ] }))).mockResolvedValueOnce(new Response(JSON.stringify({ results: [
+      { title: "Example Domains", url: "https://www.iana.org/help/example-domains" },
+    ] })));
+    vi.stubGlobal("fetch", upstream);
+    const deps = fakeDeps(""); deps.fetchHtml = vi.fn(async () => { throw new Error("browser must not run"); });
+    try {
+      const result = await buildRestFacadeDeps(deps, {}).search(query, { maxResults: 1, cache: false }) as { query: string; results: Array<{ url: string }>; providerAttempts: Array<{ purpose?: string }> };
+      expect(result.results[0]!.url).toBe("https://www.iana.org/help/example-domains");
+      expect(result.query).toBe(query);
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(fetchPublicText).not.toHaveBeenCalled();
+      expect(new URL(upstream.mock.calls[1]![0]).searchParams.get("q")).toBe("site:iana.org example domains");
+      expect(result.providerAttempts.map(attempt => attempt.purpose)).toEqual([undefined, "topic_recovery"]);
+      expect(deps.fetchHtml).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
   it.each([1, 5])("ranks the IANA source ahead of lexical mentions before REST cap %s", async maxResults => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
     const fetcher = vi.fn(async (_url: string) => new Response(JSON.stringify({ results: [
