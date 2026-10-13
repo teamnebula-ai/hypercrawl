@@ -184,6 +184,17 @@ describe("short query evidence", () => {
     expect(rankRelevantSerpResults("site:docs.example.org", rows)).toEqual(rows);
     expect(rankRelevantSerpResults("site:docs.example.org asyncio", rows)).toEqual([]);
   });
+  it("prefers the exact topic page over related news while preserving news queries", () => {
+    const news = { title: "Changes to HTTP service for example domains - iana.org",
+      url: "https://www.iana.org/news/2024/example-domain-http-methods", snippet: "Example domains provide HTTP service." };
+    const topic = { title: "Example Domains - iana.org",
+      url: "https://www.iana.org/help/example-domains?a", snippet: "Example domains are reserved for documentation." };
+    const secondTopic = { ...topic, url: "https://www.iana.org/help/example-domains?5" };
+    const rows = Object.freeze([news, topic, secondTopic]);
+    expect(rankRelevantSerpResults("site:iana.org example domains", rows)).toEqual([topic, secondTopic, news]);
+    expect(rankRelevantSerpResults("site:iana.org changes to HTTP service for example domains", rows)[0]).toBe(news);
+    expect(rows[0]).toBe(news);
+  });
 });
 
 describe("contextual relevance fallback", () => {
