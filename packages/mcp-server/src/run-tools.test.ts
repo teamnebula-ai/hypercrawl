@@ -15,7 +15,8 @@ it("exposes all seven tools through one scoped SDK transport without private row
     enqueueRun: vi.fn(async () => run), getRun: vi.fn(async () => run), listRuns: vi.fn(async () => [run]),
     getDataset: vi.fn(async () => ({ dataset: { id, name: "result", runId: id, itemCount: 1 }, items: [{ seq: 1, data: null }] })),
     createSchedule: vi.fn(async () => schedule), listSchedules: vi.fn(async () => [schedule]),
-    setScheduleEnabled: vi.fn(async () => schedule),
+    setScheduleEnabled: vi.fn(async () => schedule), deleteSchedule: vi.fn(async () => 1),
+    setWebhookEnabled: vi.fn(async () => hook), deleteWebhook: vi.fn(async () => 1),
     createWebhook: vi.fn(async () => hook), listWebhooks: vi.fn(async () => [hook]),
   };
   const server = new McpServer({ name: "run-tools", version: "0" }); registerRunTools(server, deps);
@@ -28,6 +29,8 @@ it("exposes all seven tools through one scoped SDK transport without private row
       ["hypercrawl_schedule_list", {}], ["hypercrawl_webhook_create", { event: hook.event, url: hook.url, secret }],
       ["hypercrawl_webhook_list", {}], ["hypercrawl_run_list", {}],
       ["hypercrawl_schedule_set_enabled", { scheduleId: id, enabled: false }],
+      ["hypercrawl_schedule_delete", { scheduleId: id }],
+      ["hypercrawl_webhook_set_enabled", { webhookId: id, enabled: false }], ["hypercrawl_webhook_delete", { webhookId: id }],
     ] as const;
     expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(calls.map(([name]) => name).sort());
     tenant = "B";
@@ -35,7 +38,7 @@ it("exposes all seven tools through one scoped SDK transport without private row
       const result = await client.callTool({ name, arguments: args });
       expect(result.isError).not.toBe(true); expect(JSON.stringify(result)).not.toContain(secret);
     }
-    for (const method of [deps.enqueueRun, deps.getRun, deps.getDataset, deps.createSchedule, deps.listSchedules, deps.createWebhook, deps.listWebhooks, deps.listRuns, deps.setScheduleEnabled]) {
+    for (const method of [deps.enqueueRun, deps.getRun, deps.getDataset, deps.createSchedule, deps.listSchedules, deps.createWebhook, deps.listWebhooks, deps.listRuns, deps.setScheduleEnabled, deps.deleteSchedule, deps.setWebhookEnabled, deps.deleteWebhook]) {
       expect(vi.mocked(method).mock.calls[0]?.[0]).toBe("B");
     }
   } finally { await client.close(); await server.close(); }
