@@ -1,8 +1,10 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
+import { SearchMeasurement } from "./search-measurement.js";
+import { tryPublicSerp } from "./public-serp.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, envProxyPoolUrls, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -30,13 +32,13 @@ export interface CrawlSnapshotLike {
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
   /** Fetches a page. The server's fetchHtml paces each request per host, so these tools do not wait on their own. */
-  fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean }) => Promise<string>;
+  fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean; timeoutMs?: number }) => Promise<string>;
   /** Like fetchHtml but keeps the escalation verdict, so search can tell a challenge page
    *  apart from a genuinely empty result set and retry the former on the next proxy exit.
    *  Optional: callers that only supply fetchHtml lose retries, not correctness. */
   fetchPage?: (
     url: string,
-    opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean },
+    opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean; timeoutMs?: number },
   ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: { recordRequest: (tenantId: string, host: string, status: string) => Promise<unknown> };
   tenantId: string;
@@ -61,11 +63,14 @@ export interface SiteToolDeps {
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
 const scopeShape = {
   url: z.string().url(),
-  maxPages: z.number().int().positive().optional(),
+  maxPages: z.number().int().positive().optional().describe("Max pages fetched; also caps the returned URL list. Default 50."),
   maxDepth: z.number().int().min(0).optional(),
   sameOrigin: z.boolean().optional(),
-  includePaths: z.array(z.string()).optional(),
-  excludePaths: z.array(z.string()).optional(),
+  includePaths: z
+    .array(z.string())
+    .optional()
+    .describe("Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\")."),
+  excludePaths: z.array(z.string()).optional().describe("Pathname patterns to drop, same syntax as includePaths; exclude wins."),
   respectRobots: z.boolean().optional(),
   concurrency: z.number().int().positive().optional(),
   backend: z.enum(["playwright", "puppeteer"]).optional(),
@@ -559,19 +564,21 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     {
       description:
         "Web search front door: query a search engine and return the organic results " +
-        "({url,title,snippet?}). `provider` selects the engine (default duckduckgo; also bing, " +
-        "brave, and searxng — searxng needs `searxngBaseUrl` or HYPERCRAWL_SEARXNG_URL). Pass " +
+        "({url,title,snippet?}). `provider` picks the first engine (default searxng when configured, " +
+        "else duckduckgo; a blocked engine falls back to the next, see `provider` in the reply). Pass " +
         "scrape=true to also render each result page to LLM-ready markdown (per-result failures " +
         "isolated as {error}). maxResults caps the count (default 10). Self-hosted — no search API " +
         "key (HTML engines scrape via our own fetch; searxng calls its JSON API). Engines rate-limit " +
         "by exit IP: when a rotation pool is configured (HYPERCRAWL_PROXIES, or " +
         "HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) a blocked SERP is retried from the " +
         "next exit, up to maxAttempts (default 3, capped at the pool size). Returns " +
-        "{ results, count }, plus { blocked, attempts, error } when the engine served a challenge " +
+        "Pass a brief context hint when the query is ambiguous; it is bounded to 2000 characters and " +
+        "does not change a query's site scope. Return { results, count }, plus { blocked, attempts, error } when the engine served a challenge " +
         "instead of results — an empty `results` with no `blocked` flag means the query genuinely " +
         "had no hits.",
       inputSchema: {
         query: z.string().min(1),
+        context: z.string().max(2000).optional(),
         provider: z.enum(["duckduckgo", "bing", "brave", "searxng"]).optional(),
         searxngBaseUrl: z.string().url().optional(),
         maxResults: z.number().int().positive().optional(),
@@ -583,6 +590,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     },
     async (s: {
       query: string;
+      context?: string;
       provider?: "duckduckgo" | "bing" | "brave" | "searxng";
       searxngBaseUrl?: string;
       maxResults?: number;
@@ -591,22 +599,41 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       backend?: "playwright" | "puppeteer";
       headless?: boolean;
     }) => {
-      const provider = getSerpProvider(s.provider ?? "duckduckgo")!; // enum-constrained -> always defined
+      const measurement = new SearchMeasurement();
+      const contextHint = normalizeSerpContext(s.context);
+      const providerQuery = contextHint ? `${s.query} ${contextHint}` : s.query;
       const fetchOpts = {
         ...(s.backend ? { backend: s.backend } : {}),
         ...(s.headless !== undefined ? { headless: s.headless } : {}),
       };
+      // Shared resolver, so the REST facade and this MCP path read the
+      // SearXNG base URL identically. An explicit per-call override still wins.
+      const serpOpts = {
+        ...serpOptsFromEnv(process.env),
+        ...(s.searxngBaseUrl ? { searxngBaseUrl: s.searxngBaseUrl } : {}),
+      };
+      // The same ladder the REST facade walks: a configured SearXNG node first (our
+      // own node, which public-engine rate limits do not reach), then the public
+      // engines. An explicit provider is tried first and the rest stay behind it,
+      // so a challenged engine no longer ends the search.
+      const order = serpProviderOrder(s.query, {
+        searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        ...(s.provider ? { preferred: s.provider } : {}),
+      });
+      let provider = getSerpProvider(order[0]!)!; // enum-constrained -> always defined
       let searchUrl: string;
       try {
-        // Shared resolver, so the REST facade and this MCP path read the
-        // SearXNG base URL identically. An explicit per-call override still wins.
-        searchUrl = provider.searchUrl(s.query, {
-          ...serpOptsFromEnv(process.env),
-          ...(s.searxngBaseUrl ? { searxngBaseUrl: s.searxngBaseUrl } : {}),
-        });
+        searchUrl = provider.searchUrl(providerQuery, serpOpts);
       } catch (err) {
-        // e.g. searxng with no configured base URL
-        return { content: [{ type: "text" as const, text: JSON.stringify({ results: [], count: 0, error: err instanceof Error ? err.message : String(err) }, null, 2) }] };
+        // An explicit searxng with no configured base URL fails loudly rather than
+        // answering from another engine.
+        measurement.attempt(provider.id, "unconfigured");
+        return { content: [{ type: "text" as const, text: JSON.stringify({
+          results: [],
+          count: 0,
+          ...measurement.snapshot(),
+          error: err instanceof Error ? err.message : String(err),
+        }, null, 2) }] };
       }
       // Engines rate-limit by exit IP, so a block is usually not a property of the query —
       // the same query succeeds from a different exit. Each retry re-enters fetchRenderedHtml,
@@ -615,45 +642,125 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       // pool configured the retries are same-IP and mostly futile, so cap attempts at 1.
       const poolSize = envProxyPoolUrls(process.env).length;
       const maxAttempts = poolSize > 1 ? Math.min(s.maxAttempts ?? 3, poolSize) : 1;
+      // Only the first engine is retried across exits; a fallback engine gets one
+      // attempt, as on the REST ladder. Every attempt runs on a clock: a challenged
+      // engine used to spend ~45 s per attempt in the browser escalation.
+      const plan = order.flatMap((id, rank) => Array<string>(rank === 0 ? maxAttempts : 1).fill(id));
+      const budget = searchBudgetFromEnv(process.env);
+      const deadline = performance.now() + budget.totalMs;
+      const failures: string[] = [];
+      const untried: string[] = [];
+      const challenged = new Map<string, number>();
+      const offTopic = new Set<string>();
+      const done = new Set<string>(); // engines that failed outright; skip their other attempts
+      let transportError: unknown;
+      let poolCoolingDown = false;
+      let answeredBy: string | undefined;
       let body = "";
       let hits: SerpResult[] = [];
       let blocked = false;
-      let blockError: string | undefined;
       let attempts = 0;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        attempts = attempt + 1;
+      for (const id of plan) {
+        if (done.has(id)) continue;
+        const next = getSerpProvider(id)!;
+        const sliceMs = Math.min(budget.perEngineMs, deadline - performance.now());
+        if ((poolCoolingDown && !next.json && !next.publicSearchUrl) || sliceMs <= 0) {
+          done.add(id);
+          untried.push(id);
+          measurement.attempt(id, "untried");
+          continue;
+        }
+        provider = next;
+        searchUrl = provider.searchUrl(providerQuery, serpOpts);
+        attempts += 1;
+        const attemptStarted = performance.now();
         // JSON providers (searxng) use a raw HTTP GET — a browser render would mangle the JSON.
         let fetchBlocked = false;
         try {
-          if (provider.json) {
-            body = await (deps.httpFetch ?? ((u: string) => fetch(u).then((r) => r.text())))(searchUrl);
-          } else if (deps.fetchPage) {
-            const page = await deps.fetchPage(searchUrl, fetchOpts);
-            body = page.html;
-            fetchBlocked = page.blocked;
-          } else {
-            body = await deps.fetchHtml(searchUrl, fetchOpts);
-          }
+          body = await measurement.measure("provider", () => withDeadline((async () => {
+            if (provider.json) {
+              return (deps.httpFetch ?? ((u: string) =>
+                fetch(u, { signal: AbortSignal.timeout(sliceMs) }).then((r) => r.text())))(searchUrl);
+            }
+            const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs, s.query, attempt => measurement.publicAttempt(attempt));
+            if (anonymous !== undefined) return anonymous;
+            if (poolCoolingDown) throw new Error("No healthy proxy available; configured proxy pool is cooling down");
+            const remaining = sliceMs - (performance.now() - attemptStarted);
+            if (remaining <= 0) throw new Error("provider budget exhausted before browser fallback");
+            if (deps.fetchPage) {
+              const page = await deps.fetchPage(searchUrl, { ...fetchOpts, timeoutMs: remaining });
+              fetchBlocked = page.blocked;
+              return page.html;
+            }
+            return deps.fetchHtml(searchUrl, { ...fetchOpts, timeoutMs: remaining });
+          })(), sliceMs, id));
         } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          failures.push(`${id}: ${message}`);
+          done.add(id);
           // Pool exhaustion must preserve the structured blocked search contract.
           // No exit is usable until cooldown ends, so another retry cannot help.
-          if (!(err instanceof Error) || err.message !== "No healthy proxy available; configured proxy pool is cooling down") {
-            throw err;
+          if (message !== "No healthy proxy available; configured proxy pool is cooling down") {
+            measurement.attempt(provider.id, "transport_error", attemptStarted);
+            transportError = err; // a dead or hanging engine: move down the ladder
+            continue;
           }
-          blocked = true;
-          hits = [];
-          blockError = err.message;
-          break;
+          measurement.attempt(provider.id, "cooldown", attemptStarted);
+          poolCoolingDown = true;
+          continue;
         }
-        hits = provider.parse(body, searchUrl).slice(0, s.maxResults ?? 10);
+        const { parsed, scoped, relevant, contextual, rejectedRelevance } = measurement.measureSync("filter", () => {
+          const parsed = provider.parse(body, searchUrl);
+          const scoped = enforceSiteOperator(s.query, parsed);
+          const relevant = rankRelevantSerpResults(s.query, scoped.results);
+          const contextual = relevant.length === 0 && !scoped.ignored
+            ? rankContextualSerpResults(s.query, scoped.results, contextHint)
+            : [];
+          return {
+            parsed,
+            scoped,
+            relevant,
+            contextual,
+            rejectedRelevance: scoped.ignored ||
+              (scoped.results.length > 0 && relevant.length === 0 && contextual.length === 0),
+          };
+        });
+        hits = (relevant.length > 0 ? relevant : contextual).slice(0, s.maxResults ?? 10);
+        const acceptedCount = hits.length;
+        if (rejectedRelevance) offTopic.add(id);
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.
         // json: a JSON provider's honest empty answer is `{"results":[]}`, far
         // under the size floor serpLooksBlocked applies to HTML engines.
-        blocked =
-          hits.length === 0 && (fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json }));
-        if (!blocked) break;
+        blocked = rejectedRelevance || fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json });
+        measurement.attempt(
+          provider.id,
+          rejectedRelevance ? "off_topic" : blocked ? "blocked" : hits.length > 0 ? "results" : "empty",
+          attemptStarted,
+          parsed.length,
+          acceptedCount,
+        );
+        if (blocked) hits = [];
+        if (!blocked) {
+          answeredBy = id;
+          break;
+        }
+        if (!rejectedRelevance) challenged.set(id, (challenged.get(id) ?? 0) + 1);
+      }
+      blocked = !answeredBy;
+      for (const id of order) {
+        const n = challenged.get(id) ?? 0;
+        if (n > 0) failures.push(describeChallenge(id, n, poolSize));
+        else if (offTopic.has(id)) failures.push(`${id} returned off-topic results for this query`);
+      }
+      if (untried.length > 0) {
+        const why = poolCoolingDown ? "proxy pool cooling down" : `search budget of ${budget.totalMs}ms spent`;
+        failures.push(`not tried (${why}): ${untried.join(", ")}`);
+      }
+      if (blocked && challenged.size + offTopic.size === 0 && !poolCoolingDown && transportError !== undefined) {
+        // Nothing refused us; every engine failed to answer at all. Keep that loud.
+        throw new Error(`search failed on every provider: ${failures.join("; ")}`);
       }
       const results: { url: string; title: string; snippet?: string; markdown?: string; error?: string }[] = [];
       for (const hit of hits) {
@@ -662,13 +769,18 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           continue;
         }
         try {
-          const html = await deps.fetchHtml(hit.url, fetchOpts);
-          results.push({ ...hit, markdown: htmlToMarkdown(html) });
+          const markdown = await measurement.measure("capture", async () => {
+            const html = await deps.fetchHtml(hit.url, fetchOpts);
+            return htmlToMarkdown(html);
+          });
+          results.push({ ...hit, markdown });
         } catch (err) {
           results.push({ ...hit, error: err instanceof Error ? err.message : String(err) });
         }
       }
-      await deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, blocked ? "blocked" : "ok");
+      await measurement.measure("record", () =>
+        deps.registry.recordRequest(deps.tenantId, new URL(searchUrl).hostname, blocked ? "blocked" : "ok"),
+      );
       // Surface the block instead of returning a bare empty list: an interstitial and a
       // zero-hit query are the same `{results: [], count: 0}` to a caller, and silently
       // conflating them makes a rate-limited run look like an exhaustively-searched one.
@@ -680,15 +792,15 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               {
                 results,
                 count: results.length,
+                ...(answeredBy ? { provider: answeredBy } : {}),
+                ...measurement.snapshot(),
                 ...(blocked
                   ? {
                       blocked: true,
                       attempts,
-                      error: blockError ?? (
-                        `${provider.id} returned a challenge/interstitial instead of results after ` +
-                        `${attempts} attempt(s). Configure a rotation pool ` +
-                        `(HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE) ` +
-                        `or try another provider.`),
+                      error: failures.join("; ") + (serpOpts.searxngBaseUrl
+                        ? ""
+                        : ". Set HYPERCRAWL_SEARXNG_URL to add a self-hosted SearXNG node, which public engines cannot rate-limit."),
                     }
                   : {}),
               },
@@ -700,6 +812,18 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       };
     },
   );
+}
+
+/**
+ * Say what the rotation pool actually did. The old message told every caller to
+ * "configure a rotation pool", even on a server whose 4-exit pool had just been
+ * walked; a fix that is already in place sends the operator hunting.
+ */
+function describeChallenge(id: string, challenged: number, poolSize: number): string {
+  const base = `${id} returned a challenge/interstitial instead of results on ${challenged} attempt(s)`;
+  if (poolSize > 1) return `${base}, each from a different exit: ${challenged} of the pool's ${poolSize} exits were challenged`;
+  if (poolSize === 1) return `${base}; only one proxy exit is configured, so there was no other exit to retry from`;
+  return `${base}; no rotation pool is configured (HYPERCRAWL_PROXIES, or HYPERCRAWL_PROXY_TEMPLATE + HYPERCRAWL_PROXY_POOL_SIZE), so retries would leave from the same IP`;
 }
 
 interface DataPage {

@@ -20,6 +20,15 @@ import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { publicCrawlInput } from "./public-crawl.js";
+import { UnsafePublicUrl } from "./public-fetch.js";
+import { SearchFailure } from "./search-measurement.js";
+
+/** REST search returns a small, predictable page unless the caller opts in to more. */
+export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
+export const REST_SEARCH_MAX_RESULTS = 20;
+/** Caller-supplied task context is bounded and request-scoped. */
+export const REST_SEARCH_MAX_CONTEXT = 2_000;
 
 export interface RestFacadeDeps {
   /**
@@ -53,8 +62,19 @@ export interface RestFacadeDeps {
     remove: (domain: string) => Promise<number>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string; signal?: AbortSignal }) => Promise<unknown>;
+  /** Anonymous public GET only; absence fails closed without falling back to crawl. */
+  crawlPublic?: (url: string) => Promise<{ url: string; markdown: string }>;
+  search: (
+    query: string,
+    opts: { provider?: string; maxResults?: number; context?: string; cache?: boolean; signal?: AbortSignal },
+  ) => Promise<unknown>;
   acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
+  /**
+   * A platform reader by capability (the hypercrawl_platform tool over REST):
+   * `{platform:"x", capability:"posts", url}` returns that profile's posts as
+   * records. Unlike /v1/acquire it never guesses what the caller wants from a URL.
+   */
+  platform?: (req: { platform: string; capability: string; url: string; limit?: number }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -104,7 +124,10 @@ const fail = (status: number, message: string): RestResponse => ({ status, json:
 /** Per-route permission scope. An empty/undefined key permission list = full access. */
 const ROUTE_SCOPE: Record<string, string> = {
   "/v1/crawl": "crawl",
+  "/v1/crawl/public": "crawl",
   "/v1/acquire": "acquire",
+  // Same budget class as acquire: a structured read that may drive a pooled login.
+  "/v1/platform": "acquire",
   "/v1/search": "search",
   // Discovery drives a real browser through a residential proxy, so it is
   // scoped separately from the cheap fetch routes: a key allowed to crawl is
@@ -297,6 +320,18 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok({ deleted: { domain: normalizeHost(domain) } });
   }
 
+  if (method === "POST" && path === "/v1/crawl/public") {
+    const parsed = publicCrawlInput.safeParse(req.body);
+    if (!parsed.success) return fail(400, "body requires only a valid 'url' string of at most 2048 characters");
+    if (!deps.crawlPublic) return fail(503, "public crawl unavailable");
+    try {
+      return ok(await run(() => deps.crawlPublic!(parsed.data.url)));
+    } catch (error) {
+      return fail(error instanceof UnsafePublicUrl ? 400 : 502,
+        error instanceof Error ? error.message : "public crawl failed");
+    }
+  }
+
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
@@ -311,11 +346,59 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok(await run(() => deps.acquire(url, { ...(intent ? { intent } : {}), ...(signal ? { signal } : {}) })));
   }
 
+  if (method === "POST" && path === "/v1/platform") {
+    if (typeof deps.platform !== "function") return fail(503, "platform readers unavailable");
+    const body = (req.body ?? {}) as { platform?: unknown; capability?: unknown; limit?: unknown };
+    const url = requireUrl(req.body);
+    if (typeof body.platform !== "string" || !body.platform) return fail(400, "body requires a 'platform' string");
+    if (typeof body.capability !== "string" || !body.capability) return fail(400, "body requires a 'capability' string");
+    if (!url) return fail(400, "body requires a 'url' string");
+    if (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 1 || (body.limit as number) > 100)) {
+      return fail(400, "'limit' must be an integer from 1 to 100");
+    }
+    const platform = body.platform, capability = body.capability, limit = body.limit as number | undefined;
+    return ok(await run(() => deps.platform!({ platform, capability, url, ...(limit ? { limit } : {}) })));
+  }
+
   if (method === "POST" && path === "/v1/search") {
-    const query = (req.body as { query?: unknown })?.query;
-    if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
-    const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, { ...(provider ? { provider } : {}), ...(signal ? { signal } : {}) })));
+    const body = (req.body ?? {}) as {
+      query?: unknown;
+      provider?: unknown;
+      maxResults?: unknown;
+      context?: unknown;
+      cache?: unknown;
+    };
+    const query = body.query;
+    if (typeof query !== "string" || query.trim().length === 0) {
+      return fail(400, "body requires a non-empty 'query' string");
+    }
+    if (body.provider !== undefined && typeof body.provider !== "string") {
+      return fail(400, "'provider' must be a string");
+    }
+    if (body.context !== undefined &&
+      (typeof body.context !== "string" || body.context.trim().length > REST_SEARCH_MAX_CONTEXT)) {
+      return fail(400, `'context' must be a string no longer than ${REST_SEARCH_MAX_CONTEXT} characters`);
+    }
+    if (body.cache !== undefined && typeof body.cache !== "boolean") {
+      return fail(400, "'cache' must be a boolean");
+    }
+    const provider = body.provider as string | undefined;
+    const maxResults = body.maxResults === undefined ? REST_SEARCH_DEFAULT_MAX_RESULTS : body.maxResults;
+    if (
+      typeof maxResults !== "number" ||
+      !Number.isInteger(maxResults) ||
+      maxResults < 1 ||
+      maxResults > REST_SEARCH_MAX_RESULTS
+    ) {
+      return fail(400, `'maxResults' must be a positive integer no greater than ${REST_SEARCH_MAX_RESULTS}`);
+    }
+    return ok(await run(() => deps.search(query, {
+      ...(provider ? { provider } : {}),
+      maxResults,
+      ...(typeof body.context === "string" && body.context.trim() ? { context: body.context.trim() } : {}),
+      ...(body.cache !== undefined ? { cache: body.cache as boolean } : {}),
+      ...(signal ? { signal } : {}),
+    })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {
@@ -424,7 +507,11 @@ export function createRestFacade(
         } catch (e) {
           // Never leak internals past the edge — log the real error, return generic.
           console.error("rest-facade: unhandled error", e);
-          writeJson(res, fail(500, "internal error"));
+          if (e instanceof SearchFailure) {
+            writeJson(res, { status: 503, json: { code: "SEARCH_UNAVAILABLE", error: "Search providers could not return verified results. Try again later.", blocked: true, ...e.diagnostics } });
+          } else {
+            writeJson(res, fail(500, "internal error"));
+          }
         }
       })().catch(() => {
         // The request owner still observes completion after a response disconnect.

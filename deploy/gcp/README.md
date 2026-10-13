@@ -36,7 +36,8 @@ money.
 - A reserved static external IP
 - Firewall rules: `tcp:443` (HTTPS) and `tcp:80` (ACME HTTP-01), from `0.0.0.0/0`
 - A GCE VM (Debian 12, `e2-medium`) that self-configures via `vm-startup.sh`:
-  Node 22, Chromium + Xvfb, Caddy reverse proxy `:443 -> 127.0.0.1:9967`, and a system-level
+  Node 22, Chromium + Xvfb, Caddy reverse proxy `:443 -> 127.0.0.1:9967` (from Debian's
+  archive; startup deletes the retired Cloudsmith Caddy source list), and a system-level
   `hypercrawl.service` running the HTTP MCP transport through `deploy/serve-xvfb.py` and `xvfb-run`
 
 ## Prerequisites

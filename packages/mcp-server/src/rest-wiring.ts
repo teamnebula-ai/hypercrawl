@@ -6,16 +6,21 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
+import { assignAccountProxy } from "./account-proxy.js";
 import {
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
+  rankRelevantSerpResults,
+  rankContextualSerpResults,
+  normalizeSerpContext,
+  serpResultsOffTopic,
   enforceSiteOperator,
-  siteOperatorHost,
   serpOptsFromEnv,
   searchBudgetFromEnv,
+  serpProviderOrder,
+  withDeadline,
   unresponsiveEngines,
-  SERP_PROVIDERS,
   dataPathHealth,
   probeProxyEgress,
   recordDataPathResult,
@@ -23,16 +28,35 @@ import {
   summarizeHealth,
   type HealthReport,
   type SubsystemHealth,
+  type SerpResult,
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore } from "@hypercrawl/registry";
-import { platformFetch } from "@hypercrawl/platforms";
+import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
+import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { currentTenant } from "./tenant-context.js";
+import {
+  PublicSearchCache,
+  SEARCH_CACHE_MAX_AGE_MS,
+  searchStateKey,
+  type PublicSearchAnswer,
+} from "./public-search-cache.js";
+import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
+import { tryPublicSerp } from "./public-serp.js";
+import { readPublicMarkdown } from "./public-crawl.js";
+
+/** Each concurrent caller receives its own mutable response object. */
+function cloneSearchResult<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 export interface BuildRestFacadeOptions {
+  /** Inject the account pool store (tests); omitted -> a lazily built DB-backed AccountStore. */
+  accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
@@ -202,6 +226,28 @@ export const REST_OPENAPI_SPEC = {
         responses: { "200": { description: "deleted" }, "404": { description: "no session for that domain" } },
       },
     },
+    "/v1/crawl/public": {
+      post: {
+        operationId: "post_v1_crawl_public",
+        summary: "Read one anonymous public page as markdown",
+        description: "Bounded anonymous HTTP GET only; no browser, saved sessions, scripts, or fallback. Requires the existing crawl permission.",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: {
+            type: "object", required: ["url"], additionalProperties: false,
+            properties: { url: { type: "string", format: "uri", maxLength: 2048 } },
+          } } },
+        },
+        responses: {
+          "200": { description: "the URL and public markdown" },
+          "400": { description: "invalid body or nonpublic destination" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the crawl permission" },
+          "502": { description: "unreadable, blocked, or unavailable upstream content" },
+          "503": { description: "public crawl unavailable" },
+        },
+      },
+    },
     "/v1/crawl": {
       post: {
         summary: "Fetch one URL as markdown (or html)",
@@ -220,7 +266,7 @@ export const REST_OPENAPI_SPEC = {
             },
           },
         },
-        responses: { "200": { description: "the page content" }, "401": { description: "bad API key" } },
+        responses: { "200": { description: "the page content with fetch and conversion timings" }, "401": { description: "bad API key" } },
       },
     },
     "/v1/acquire": {
@@ -283,12 +329,28 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   query: { type: "string" },
                   provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
+                  cache: {
+                    type: "boolean",
+                    default: true,
+                    description: "Reuse successful nonempty SearXNG answers for at most 30 seconds; false bypasses and invalidates this entry",
+                  },
+                  context: {
+                    type: "string",
+                    maxLength: 2000,
+                    description: "Brief task context used to rank ambiguous results; never changes site scope",
+                  },
                 },
               },
             },
           },
         },
-        responses: { "200": { description: "organic results" }, "401": { description: "bad API key" } },
+        responses: {
+          "200": { description: "organic results, ranked and capped after relevance filtering" },
+          "400": { description: "malformed query, provider, or maxResults" },
+          "401": { description: "bad API key" },
+          "500": { description: "no provider answered; includes safe timings and provider attempt outcomes" },
+        },
       },
     },
   },
@@ -341,28 +403,6 @@ function proxyHost(url: string | undefined): string | null {
  * the thing does not work.
  */
 const CRITICAL_SUBSYSTEMS = ["egress", "search", "crawl", "acquire"] as const;
-
-/**
- * Stop waiting on `p` after `ms`, whatever `p` decides to keep doing.
- *
- * BOTH GUARDS ARE NEEDED, and the reason is not obvious from the call site.
- * `deps.fetchHtml` is not one page load: on the server path it is
- * `fetchWithEscalation`, which climbs direct -> captcha -> residential proxy ->
- * managed unblocker, each its own browser navigation. Passing `timeoutMs` bounds
- * a NAVIGATION, so a single engine could still spend four of them and blow the
- * per-engine cap several times over. This bounds the ENGINE. The navigation
- * timeout stays because it actually cancels the page; this only stops the search
- * ladder waiting on it.
- */
-function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const bell = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} exceeded its ${ms}ms slice`)), ms);
-  });
-  return Promise.race([p, bell]).finally(() => {
-    if (timer) clearTimeout(timer);
-  }) as Promise<T>;
-}
 
 /**
  * Ask a configured SearXNG node whether it can still answer.
@@ -470,10 +510,12 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const searchCache = new PublicSearchCache();
+  const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
-  const accountStore = {
+  const accountStore = opts.accountStore ?? {
     listAllMeta: (tenantId: string) => (store ??= new AccountStore()).listAllMeta(tenantId),
     put: (input: Parameters<AccountStore["put"]>[0]) => (store ??= new AccountStore()).put(input),
     deleteAccount: (tenantId: string, platform: string, label: string) =>
@@ -497,6 +539,7 @@ export function buildRestFacadeDeps(
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
+    crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
     crawl: async (url, { format }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
@@ -506,22 +549,49 @@ export function buildRestFacadeDeps(
       // usual 200. The success shape ({url, markdown} / {url, html}) is
       // unchanged. Also runs classifyCrawlBody on a successful fetch so an
       // interstitial served with 200 is not returned as if it were content.
+      const started = performance.now();
       let html: string;
+      let fetchMs = 0;
       try {
+        const fetchStarted = performance.now();
         html = await deps.fetchHtml(url);
+        fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);
         recordDataPathResult("crawl", false, envelope.error);
-        return { url, blocked: true, ...envelope };
+        return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       const bodyProblem = classifyCrawlBody(html);
       if (bodyProblem) {
         recordDataPathResult("crawl", false, bodyProblem.error);
-        return { url, blocked: true, ...bodyProblem };
+        return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
-      return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      const convertStarted = performance.now();
+      const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+    },
+    platform: async ({ platform, capability, url, limit }) => {
+      const provider = resolveProviderById(platform);
+      if (!provider) return { blocked: true, reason: `no provider "${platform}"` };
+      if (!(provider.capabilities as readonly string[]).includes(capability)) {
+        return { blocked: true, reason: `"${platform}" does not support "${capability}"; supports ${provider.capabilities.join(", ")}` };
+      }
+      const unavailable: string[] = [];
+      // The same capture seams the hypercrawl_platform tool uses, so a pooled
+      // login (account-aware capture) is picked exactly as it is over MCP.
+      const result = await platformFetch(
+        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}) },
+        {
+          onUnavailable: (reason) => unavailable.push(reason),
+          ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
+          ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
+          ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+        },
+      );
+      // A loud miss, never an empty success: the caller must tell "unreadable" from "no posts".
+      return result ?? { blocked: true, reason: unavailable.join("; ") || "no result (login-walled or no pooled account)" };
     },
     acquire: async (url, { intent }) => {
       const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
@@ -648,19 +718,28 @@ export function buildRestFacadeDeps(
       // own ok/cooling/banned transitions demote it from the first real use if
       // that assertion is wrong. A bad session costs one failed capture, not a
       // dead pool entry.
+      // Same identity rules as guided login: "twitter" is stored as "x" (what the
+      // pool selects by), and a session without an explicit proxy gets its own
+      // sticky residential exit instead of the shared crawling one.
+      const platform = input.platform === "twitter" ? "x" : input.platform;
+      const proxyUrl = input.proxyUrl ?? assignAccountProxy({
+        env: process.env, tenantId: deps.tenantId, platform, label: input.label,
+        existing: await accountStore.listAllMeta(deps.tenantId),
+      });
       await accountStore.put({
         tenantId: deps.tenantId,
-        platform: input.platform,
+        platform,
         label: input.label,
         storageState: input.storageState as { cookies: unknown[]; origins: unknown[] },
         health: "healthy",
-        ...(input.proxyUrl ? { proxyUrl: input.proxyUrl } : {}),
+        proxyUrl,
       });
     },
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider }) => {
+    search: async (query, { provider, maxResults = REST_SEARCH_DEFAULT_MAX_RESULTS, context, cache }) => {
+      const measurement = new SearchMeasurement();
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -677,23 +756,10 @@ export function buildRestFacadeDeps(
       //   zero, engine blocked     -> try the next engine
       // and if every engine is blocked we THROW, because "" is a lie the caller
       // cannot detect and would cache as a real answer.
-      // Engine order. A `site:` query goes to Brave first, on evidence rather
-      // than preference: measured on hypercrawl-vm 2026-08-27 for
-      // "specialty coffee roaster site:instagram.com", DuckDuckGo returned an
-      // honest zero (it indexes site: on instagram.com poorly) and Bing ignored
-      // the operator outright, answering with ten off-host results. Brave
-      // returned twenty profiles. Walking the default order therefore spent
-      // ~35s on two engines that could not answer before reaching the one that
-      // could, on a request a person is waiting for.
-      //
-      // The others are still tried after Brave, so this is an ordering change
-      // and not a restriction -- if Brave is blocked the query still escalates.
-      // A configured SearXNG instance is tried FIRST, ahead of every public
-      // engine. It is our own metasearch node, so it does not rate-limit a
-      // datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
-      // whole failure this path keeps working around. When it is absent the
-      // order is unchanged: brave-first for a site: query (measured to be the
-      // only public engine that honours the operator), default order otherwise.
+      // A configured SearXNG node leads unless the caller selects a provider.
+      // Site queries then try Bing RSS and DuckDuckGo Lite before
+      // browser-backed providers. Keep the original query and validate each
+      // returned host: an engine echoing `site:` is not evidence it obeyed it.
       //
       // AND IT ANSWERS INSIDE A BUDGET. Escalation had no clock: four engines,
       // each a real browser navigation with its own 30s timeout, so a blocked
@@ -703,24 +769,66 @@ export function buildRestFacadeDeps(
       // stops climbing when the budget is gone rather than when it runs out of
       // engines.
       const serpOpts = serpOptsFromEnv(process.env);
+      const contextHint = normalizeSerpContext(context);
+      const configuration = JSON.stringify([
+        serpOpts,
+        process.env.HYPERCRAWL_PROXIES,
+        process.env.HYPERCRAWL_PROXY_TEMPLATE,
+        process.env.HYPERCRAWL_PROXY_POOL_SIZE,
+      ]);
+      const key = searchStateKey(
+        currentTenant() ?? deps.tenantId,
+        query,
+        provider,
+        maxResults,
+        contextHint,
+        configuration,
+      );
+      if (cache === false) {
+        measurement.measureSync("cache", () => searchCache.delete(key));
+      } else {
+        const hit = measurement.measureSync("cache", () => searchCache.get(key));
+        if (hit) {
+          recordDataPathResult("search", true);
+          return {
+            ...hit.answer,
+            cache: { status: "hit", ageMs: hit.ageMs, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS },
+            ...measurement.snapshot(),
+          };
+        }
+      }
+      const finish = (answer: PublicSearchAnswer, cacheable: boolean) => {
+        const stored = cache !== false && cacheable && measurement.measureSync("cache", () => searchCache.put(key, answer));
+        return {
+          ...answer,
+          cache: {
+            status: cache === false ? "bypass" : stored ? "miss" : "uncached",
+            ...(stored ? { ageMs: 0, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } : {}),
+          },
+          ...measurement.snapshot(),
+        };
+      };
+      const flightKey = `${key}:${cache === false ? "bypass" : "cached"}`;
+      const existing = searchInFlight.get(flightKey);
+      if (existing) return cloneSearchResult(await existing);
+      const pending = (async () => {
+      // The original query remains the relevance and site-scope authority.
+      // Context only helps the provider retrieve and rank the user's task.
+      const providerQuery = contextHint ? `${query} ${contextHint}` : query;
       const budget = searchBudgetFromEnv(process.env);
       const deadline = Date.now() + budget.totalMs;
       /** Time left for the next engine: never more than its own cap. */
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
-      const searxngConfigured = Boolean(serpOpts.searxngBaseUrl);
-      const all = Object.keys(SERP_PROVIDERS);
-      const publicOrder = siteOperatorHost(query)
-        ? ["brave", ...all.filter((id) => id !== "brave")]
-        : all;
-      const order = provider
-        ? [provider, ...all.filter((id) => id !== provider)]
-        : searxngConfigured
-          ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
-          : publicOrder.filter((id) => id !== "searxng");
+      const order = serpProviderOrder(query, {
+        searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        ...(provider ? { preferred: provider } : {}),
+      });
       const blocked: string[] = [];
+      const offTopic: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
+      const contextualCandidates: Array<{ provider: string; result: SerpResult; index: number }> = [];
       let ranOutOfTime = false;
       for (const id of order) {
         const p = getSerpProvider(id);
@@ -730,8 +838,10 @@ export function buildRestFacadeDeps(
           // difference between "we tried it and it failed" and "we never asked".
           ranOutOfTime = true;
           untried.push(id);
+          measurement.attempt(id, "untried");
           continue;
         }
+        const attemptStarted = performance.now();
         let url: string;
         try {
           // searchUrl THROWS for a provider that needs configuration it does
@@ -739,16 +849,17 @@ export function buildRestFacadeDeps(
           // must not be counted as "blocked" -- an unconfigured engine is an
           // operator choice, a blocked one is an engine refusing us, and
           // conflating them would send someone hunting the wrong problem.
-          url = p.searchUrl(query, serpOpts);
+          url = p.searchUrl(providerQuery, serpOpts);
         } catch {
           unavailable.push(id);
+          measurement.attempt(id, "unconfigured", attemptStarted);
           continue;
         }
         let body: string;
         try {
-          // A JSON provider (searxng) is fetched with a plain GET; an HTML
-          // engine goes through deps.fetchHtml, a real browser on the
-          // residential proxy.
+          // JSON providers use a plain GET. HTML providers first try their
+          // guarded anonymous endpoint, when available, then the existing
+          // browser path within the same engine budget.
           //
           // The signal is p.json, NOT the provider id. deps.fetchHtml is right
           // for public engines, which block datacenter IPs, and wrong for a
@@ -765,27 +876,61 @@ export function buildRestFacadeDeps(
           // gets the remaining budget as its navigation timeout, which cancels
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
-          body = p.json
-            ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => r.text())
-            : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
+          body = await measurement.measure("provider", () => p.json
+            ? fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
+              // A provider error page can contain rows; never treat those rows
+              // as a successful cache candidate. Keep compatibility with the
+              // tiny response doubles used by older callers by rejecting only
+              // an explicitly false `ok` value.
+              if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
+              return r.text();
+            })
+            : withDeadline((async () => {
+              const anonymous = await tryPublicSerp(p, providerQuery, ms, query, attempt => measurement.publicAttempt(attempt));
+              if (anonymous !== undefined) return anonymous;
+              const remaining = ms - (performance.now() - attemptStarted);
+              if (remaining <= 0) throw new Error("provider budget exhausted before browser fallback");
+              return deps.fetchHtml(url, { timeoutMs: remaining });
+            })(), ms, id));
         } catch {
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);
+          measurement.attempt(id, "transport_error", attemptStarted);
           continue;
         }
-        const parsed = p.parse(body, url);
+        const parsed = measurement.measureSync("filter", () => p.parse(body, url));
         // An engine that returned rows but honoured no `site:` in the query did
         // not answer it. Treat that like a block and move on, rather than hand
         // the caller ten off-target rows that will filter down to nothing and
         // read as "no matches".
-        const { results, ignored } = enforceSiteOperator(query, parsed);
+        const scoped = measurement.measureSync("filter", () => enforceSiteOperator(query, parsed));
+        // Apply the same deterministic provider-row guard used by MCP before
+        // returning anything. Ranking also removes weaker/off-topic rows from
+        // mixed responses; the explicit aggregate check keeps a provider that
+        // returned only junk on the fallback ladder instead of treating junk as
+        // a successful answer.
+        const providerOffTopic = measurement.measureSync("filter", () => serpResultsOffTopic(query, scoped.results));
+        const results = measurement.measureSync("filter", () => rankRelevantSerpResults(query, scoped.results));
+        const ignored = scoped.ignored;
         if (ignored) {
           blocked.push(id);
+          measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
+          continue;
+        }
+        if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
+          contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
+          blocked.push(id);
+          offTopic.push(id);
+          measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
           continue;
         }
         if (results.length > 0) {
           recordDataPathResult("search", true);
-          return { query, provider: p.id, results };
+          measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
+          return finish(
+            { query, provider: p.id, results: results.slice(0, maxResults) },
+            p.id === "searxng" && p.json === true,
+          );
         }
         // Zero results, engine not blocked. This USED to return [] immediately,
         // which was wrong: one engine finding nothing is a much weaker claim
@@ -800,9 +945,11 @@ export function buildRestFacadeDeps(
         // empty query, which is the rarer case and the cheaper mistake.
         if (!serpLooksBlocked(body, parsed, { json: p.json })) {
           honestlyEmpty.push(id);
+          measurement.attempt(id, "empty", attemptStarted, parsed.length, 0);
           continue;
         }
         blocked.push(id);
+        measurement.attempt(id, "blocked", attemptStarted, parsed.length, 0);
       }
       // The last engine can consume the remaining budget without another loop
       // iteration to notice it. Preserve that timeout diagnosis too.
@@ -814,12 +961,39 @@ export function buildRestFacadeDeps(
       // Only when the ladder actually FINISHED, though. An empty answer produced
       // by running out of clock is not agreement, it is an unfinished search --
       // returning [] there would be the same lie in a new costume.
-      if (honestlyEmpty.length > 0 && !ranOutOfTime) {
+      //
+      // An engine can have useful context without carrying every query token in
+      // one field. Before reporting a hard failure, rank those rejected rows
+      // across the ladder. The contextual ranker still rejects explicit model
+      // mismatches and generic brand pages, so this is a narrow ambiguity
+      // fallback rather than a relaxation of the normal relevance guard.
+      const contextual = rankContextualSerpResults(
+        query,
+        [...new Map(contextualCandidates.map(candidate => [candidate.result.url, candidate])).values()]
+          .map(candidate => ({ ...candidate.result, provider: candidate.provider, candidateIndex: candidate.index })),
+        contextHint,
+      );
+      if (contextual.length > 0) {
         recordDataPathResult("search", true);
-        return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
+        const first = contextual[0]!;
+        return finish(
+          {
+            query,
+            provider: first.provider,
+            results: contextual
+              .map(({ provider: _provider, candidateIndex: _candidateIndex, ...result }) => result)
+              .slice(0, maxResults),
+          },
+          false,
+        );
+      }
+      if (honestlyEmpty.length > 0 && blocked.length === 0 && !ranOutOfTime) {
+        recordDataPathResult("search", true);
+        return finish({ query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] }, false);
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
+        offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",
@@ -832,7 +1006,14 @@ export function buildRestFacadeDeps(
       // The health surface learns from real traffic, so a run of failures like
       // this shows up on /v1/health instead of only in the caller's timeout.
       recordDataPathResult("search", false, detail);
-      throw new Error(message);
+      throw new SearchFailure(message, measurement.snapshot());
+      })();
+      searchInFlight.set(flightKey, pending);
+      try {
+        return cloneSearchResult(await pending);
+      } finally {
+        if (searchInFlight.get(flightKey) === pending) searchInFlight.delete(flightKey);
+      }
     },
   };
 }

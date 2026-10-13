@@ -6,10 +6,13 @@ export interface RunView {
   id: string; kind: string; status: string; datasetId: string | null;
   error: string | null; costUsd: number;
 }
+export const RUN_STATUSES = ["queued", "running", "succeeded", "failed"] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
 export interface RunDataToolsDeps extends ScopedToolDeps {
   knownKinds: string[];
   enqueueRun: (tenantId: string, kind: string, input: Record<string, unknown>) => Promise<{ id: string; status: string; kind: string }>;
   getRun: (tenantId: string, runId: string) => Promise<RunView | null>;
+  listRuns: (tenantId: string, query: { status?: RunStatus; limit?: number }) => Promise<RunView[]>;
   getDataset: (tenantId: string, datasetId: string, query: { limit?: number; offset?: number }) => Promise<{
     dataset: { id: string; name: string; itemCount: number; runId: string } | null;
     items: Array<{ seq: number; data: unknown }>;
@@ -34,6 +37,13 @@ export function registerRunDataTools(server: McpServer, deps: RunDataToolsDeps):
     const run = await deps.getRun(tenant, runId);
     if (!run) return err(`run '${runId}' not found`);
     return ok({ id: run.id, kind: run.kind, status: run.status, datasetId: run.datasetId, error: run.error, costUsd: run.costUsd });
+  }));
+  server.registerTool("hypercrawl_run_list", {
+    description: "List the current tenant's runs, newest first, with status, dataset ID, cost and error. Filter by status to find failed or still-running work.",
+    inputSchema: { status: z.enum(RUN_STATUSES).optional(), limit: z.number().int().positive().max(200).optional() },
+  }, async ({ status, limit }) => scopedTool(deps, "hypercrawl_run_list", async (tenant) => {
+    const runs = await deps.listRuns(tenant, { ...(status ? { status } : {}), ...(limit !== undefined ? { limit } : {}) });
+    return ok(runs.map(({ id, kind, status, datasetId, error, costUsd }) => ({ id, kind, status, datasetId, error, costUsd })));
   }));
   server.registerTool("hypercrawl_dataset_get", {
     description: "Read a dataset's item count and items in sequence order.",

@@ -1,0 +1,185 @@
+import { describe, it, expect, vi } from "vitest";
+import { Readable } from "node:stream";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Cookie } from "@hypercrawl/bridge";
+import { GuidedLoginStore, handleLiveRequest, viewerHtml, type OpenedBrowser } from "./guided-login.js";
+
+const TOKEN = "t".repeat(43);
+
+function fakeBrowser(jar: Cookie[]) {
+  const page = {
+    goto: vi.fn(async () => {}),
+    screenshot: vi.fn(async () => new Uint8Array([0xff, 0xd8])),
+    mouse: { click: vi.fn(async () => {}) },
+    keyboard: { type: vi.fn(async () => {}), press: vi.fn(async () => {}) },
+    evaluate: vi.fn(async () => {}),
+  };
+  const browser: OpenedBrowser = { page, cookies: async () => jar, close: vi.fn(async () => {}) };
+  return { browser, page };
+}
+
+function setup(now = { t: 0 }) {
+  const jar: Cookie[] = [{ name: "guest_id", value: "g", domain: ".x.com", path: "/" }];
+  const { browser, page } = fakeBrowser(jar);
+  const save = vi.fn(async () => {});
+  const open = vi.fn(async () => browser);
+  const store = new GuidedLoginStore({
+    open, save, resolveProxy: () => "http://u:p@proxy:1", publicBaseUrl: "https://hc.example",
+    now: () => now.t, token: () => TOKEN, pollMs: 60_000,
+  });
+  return { store, jar, browser, page, save, open, now };
+}
+
+function req(url: string, method = "GET", body?: unknown): IncomingMessage {
+  const r = Readable.from(body ? [JSON.stringify(body)] : []) as unknown as IncomingMessage;
+  Object.assign(r, { url, method });
+  return r;
+}
+
+function res() {
+  const out = { statusCode: 0, headers: {} as Record<string, string>, body: undefined as unknown };
+  const r = {
+    set statusCode(v: number) { out.statusCode = v; },
+    setHeader: (k: string, v: string) => { out.headers[k] = v; },
+    end: (b: unknown) => { out.body = b; },
+  } as unknown as ServerResponse;
+  return { r, out };
+}
+
+describe("guided login", () => {
+  it("opens the platform login through a sticky proxy and returns a private live link", async () => {
+    const { store, open, page } = setup();
+    const started = await store.start({ platform: "twitter", label: "shawn", tenantId: "local" });
+    expect(open).toHaveBeenCalledWith("http://u:p@proxy:1");
+    expect(page.goto).toHaveBeenCalledWith("https://x.com/i/flow/login");
+    expect(started).toMatchObject({ platform: "x", state: "waiting", liveUrl: `https://hc.example/live/${TOKEN}` });
+  });
+
+  it("saves only once the login cookie appears, with the proxy the login used", async () => {
+    const { store, jar, save, browser } = setup();
+    await store.start({ platform: "x", label: "shawn", tenantId: "local" });
+    const login = store.live(TOKEN)!;
+    await store.check(login, "http://u:p@proxy:1");
+    expect(save).not.toHaveBeenCalled();
+    jar.push({ name: "auth_token", value: "secret", domain: ".x.com", path: "/" },
+             { name: "other", value: "z", domain: ".example.com", path: "/" });
+    await store.check(login, "http://u:p@proxy:1");
+    await store.check(login, "http://u:p@proxy:1");
+    expect(save).toHaveBeenCalledTimes(1);
+    const arg = (save.mock.calls[0] as unknown as [{ cookies: Cookie[]; proxyUrl: string; tenantId: string }])[0];
+    expect(arg.proxyUrl).toBe("http://u:p@proxy:1");
+    expect(arg.tenantId).toBe("local");
+    expect(arg.cookies.map((c) => c.name)).toEqual(["guest_id", "auth_token"]);
+    expect(store.status(TOKEN)?.state).toBe("saved");
+    expect(browser.close).toHaveBeenCalled();
+  });
+
+  it("expires after ten minutes and closes the browser", async () => {
+    const { store, now, browser, save } = setup();
+    await store.start({ platform: "x", label: "shawn", tenantId: "local" });
+    now.t = 10 * 60_000 + 1;
+    expect(store.live(TOKEN)).toBeUndefined();
+    await Promise.resolve();
+    expect(store.status(TOKEN)?.state).toBe("expired");
+    expect(browser.close).toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed save instead of claiming success", async () => {
+    const { store, jar, save } = setup();
+    save.mockRejectedValueOnce(new Error("db down"));
+    await store.start({ platform: "x", label: "shawn", tenantId: "local" });
+    jar.push({ name: "auth_token", value: "s", domain: "x.com", path: "/" });
+    await store.check(store.live(TOKEN)!, undefined);
+    expect(store.status(TOKEN)).toMatchObject({ state: "failed", detail: expect.stringContaining("db down") });
+  });
+
+  it("refuses unknown platforms and caps concurrent logins", async () => {
+    const { store } = setup();
+    await expect(store.start({ platform: "myspace", label: "a", tenantId: "local" })).rejects.toThrow(/no guided login/);
+    let n = 0;
+    const many = new GuidedLoginStore({
+      open: async () => fakeBrowser([]).browser, save: async () => {}, resolveProxy: () => "http://p:1",
+      token: () => `${"k".repeat(40)}${n++}`, pollMs: 60_000,
+    });
+    await many.start({ platform: "x", label: "a", tenantId: "local" });
+    await many.start({ platform: "x", label: "b", tenantId: "local" });
+    await expect(many.start({ platform: "x", label: "c", tenantId: "local" })).rejects.toThrow(/already open/);
+    await many.closeAll();
+  });
+});
+
+describe("guided login exits and retries", () => {
+  it("asks for the account's own exit and refuses to log in without one", async () => {
+    const resolveProxy = vi.fn(() => undefined as string | undefined);
+    const open = vi.fn(async () => fakeBrowser([]).browser);
+    const store = new GuidedLoginStore({ open, save: async () => {}, resolveProxy, token: () => TOKEN, pollMs: 60_000 });
+    await expect(store.start({ platform: "x", label: "reader-1", tenantId: "local" })).rejects.toThrow(/no residential proxy/);
+    expect(resolveProxy).toHaveBeenCalledWith({ tenantId: "local", platform: "x", label: "reader-1" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("caps login attempts per account so retries cannot get it locked", async () => {
+    let n = 0;
+    const store = new GuidedLoginStore({
+      open: async () => fakeBrowser([]).browser, save: async () => {}, resolveProxy: () => "http://p:1",
+      token: () => `${"r".repeat(40)}${n++}`, pollMs: 60_000, now: () => 0,
+    });
+    for (let i = 0; i < 3; i++) {
+      await store.start({ platform: "x", label: "shawn", tenantId: "local" });
+      await store.closeAll();
+    }
+    await expect(store.start({ platform: "x", label: "shawn", tenantId: "local" })).rejects.toThrow(/3 login attempts/);
+    await expect(store.start({ platform: "x", label: "reader-1", tenantId: "local" })).resolves.toMatchObject({ state: "waiting" });
+    await store.closeAll();
+  });
+});
+
+describe("live view", () => {
+  it("ignores paths outside /live", async () => {
+    const { store } = setup();
+    expect(await handleLiveRequest(store, req("/v1/health"), res().r)).toBe(false);
+  });
+
+  it("404s an unknown token without opening anything", async () => {
+    const { store } = setup();
+    const { r, out } = res();
+    expect(await handleLiveRequest(store, req(`/live/${"z".repeat(43)}/frame`), r)).toBe(true);
+    expect(out.statusCode).toBe(404);
+  });
+
+  it("serves the viewer and frames, and forwards only allowed input", async () => {
+    const { store, page } = setup();
+    await store.start({ platform: "x", label: "shawn", tenantId: "local" });
+    let { r, out } = res();
+    await handleLiveRequest(store, req(`/live/${TOKEN}`), r);
+    expect(out.statusCode).toBe(200);
+    expect(out.headers["x-frame-options"]).toBe("DENY");
+    ({ r, out } = res());
+    await handleLiveRequest(store, req(`/live/${TOKEN}/frame`), r);
+    expect(out.headers["content-type"]).toBe("image/jpeg");
+    ({ r, out } = res());
+    await handleLiveRequest(store, req(`/live/${TOKEN}/input`, "POST", { type: "click", x: 10, y: 20 }), r);
+    expect(page.mouse.click).toHaveBeenCalledWith(10, 20);
+    ({ r, out } = res());
+    await handleLiveRequest(store, req(`/live/${TOKEN}/input`, "POST", { type: "key", key: "F12" }), r);
+    expect(out.statusCode).toBe(400);
+    expect(page.keyboard.press).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("viewer page", () => {
+  const html = viewerHtml("x");
+
+  it("types through a real text box, so paste, password managers and phone keyboards work", () => {
+    expect(html).toMatch(/<input id="t"[^>]*autocomplete="on"/);
+    expect(html).toContain('id="hide"');
+    for (const key of ["Enter", "Tab", "Backspace"]) expect(html).toContain(`data-k="${key}"`);
+  });
+
+  it("sends every input through one ordered queue instead of racing per-key requests", () => {
+    expect(html).toContain("q=q.then(");
+    expect(html).not.toContain("addEventListener('keydown',e=>{if(e.metaKey");
+  });
+});

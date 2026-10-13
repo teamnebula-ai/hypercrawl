@@ -99,6 +99,13 @@ export interface PlatformContext {
    * the wiring layer; absent -> a provider that needs it falls back or returns null.
    */
   browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /**
+   * Told WHY a provider returned null when the cause is not the input: an HTTP
+   * refusal, a missing credential. The acquire ladder treats null as "try the
+   * next rung" and need not listen; the directly-addressed hypercrawl_platform
+   * tool reports it, so a 403 is not passed off as "inapplicable input".
+   */
+  onUnavailable?: (reason: string) => void;
   /** Injected for tests. */
   fetch?: typeof fetch;
 }

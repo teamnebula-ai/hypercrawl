@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Registry } from "@hypercrawl/registry";
@@ -28,6 +28,7 @@ if (RUN) {
       "t-data-replay",
       "t-data-learn",
       "t-data-nolearn",
+      "t-extract-api",
     ]);
     reg = new Registry(env.db);
   }, 180_000);
@@ -216,6 +217,37 @@ describe.skipIf(!RUN)("createServer", () => {
     expect(parsed.source).toBe("api-replay");
     expect(parsed.data).toEqual({ items: [1, 2, 3] });
     expect(replayedUrl).toBe("https://api.test/items.json");
+    expect(fetchCalled).toBe(false);
+  });
+
+  it("hypercrawl_extract points an API-replay tool at hypercrawl_data instead of returning empty fields", async () => {
+    const tenant = "t-extract-api";
+    const meta: ApiMeta = {
+      domain: "api.test",
+      url_pattern: "/items",
+      type: "api",
+      version: 1,
+      generated_at: "2026-10-11T00:00:00.000Z",
+      request: { url: "https://api.test/items.json", method: "GET", headers: {} },
+    };
+    await reg.upsertApiTemplate(tenant, meta);
+    let fetchCalled = false;
+    const client = await connectedClient({
+      fetchHtml: async () => {
+        fetchCalled = true;
+        return "<html></html>";
+      },
+      tenantId: tenant,
+      version: "1.0.0",
+    });
+    const res = await client.callTool({
+      name: "hypercrawl_extract",
+      arguments: { url: "https://api.test/items", domain: "api.test", tool: "api.test_api" },
+    });
+    expect(res.isError).toBe(true);
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toMatch(/hypercrawl_data/);
+    expect(text).toMatch(/\/items/);
     expect(fetchCalled).toBe(false);
   });
 
@@ -707,6 +739,29 @@ describe.skipIf(!RUN)("hypercrawl_platform", () => {
     expect(textOf(res)).toContain("conflicting request");
     expect(textOf(res)).toContain("beehiiv");
     expect(textOf(res)).toContain("reddit");
+  });
+});
+
+// Needs no registry, so it runs without a container runtime.
+describe("hypercrawl_platform refusal reporting", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the HTTP refusal instead of blaming the input or a credential", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("blocked", { status: 403 })));
+    const server = createServer({
+      registry: {} as Registry, tenantId: T, fetchHtml: async () => "", version: "0.0.0",
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const res = await client.callTool({
+      name: "hypercrawl_platform",
+      arguments: { platform: "reddit", capability: "posts", url: "https://www.reddit.com/r/webscraping/" },
+    });
+    const text = (res.content as { type: string; text: string }[])[0]!.text;
+    expect(text).toContain("HTTP 403");
+    expect(text).toContain("/r/webscraping.json");
+    expect(text).not.toContain("inapplicable input");
   });
 });
 

@@ -207,6 +207,9 @@ SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
 -- webhooks.secret (delivery signing key — service role only)
 SELECT fn_grant_select_except('webhooks', 'secret');
 
+-- oauth_tokens.token_hash (sha256 of OAuth codes and tokens — service role only)
+SELECT fn_grant_select_except('oauth_tokens', 'token_hash');
+
 
 -- =============================================================================
 -- 5.  SUMMARY

@@ -6,6 +6,7 @@ export * from "./capability.js";
 export * from "./snapshots.js";
 export * from "./datasets.js";
 export * from "./api-keys.js";
+export * from "./oauth-tokens.js";
 export * from "./crypto.js";
 export * from "./accounts.js";
 

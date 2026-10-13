@@ -64,6 +64,7 @@ export function normalizeAgent(
     slotSeconds: opts.slotSeconds ?? 0,
     blocked,
     reason: blocked ? r.stoppedReason : undefined,
+    ...(blocked && r.error ? { detail: r.error } : {}),
   };
 }
 

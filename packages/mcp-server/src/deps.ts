@@ -63,6 +63,7 @@ export interface BuildServerDepsOptions {
   authImport?: ServerDeps["authImport"];
   authDelete?: ServerDeps["authDelete"];
   accountSave?: ServerDeps["accountSave"];
+  accountRemove?: ServerDeps["accountRemove"];
   accountList?: ServerDeps["accountList"];
   accountVerify?: ServerDeps["accountVerify"];
   doctor?: ServerDeps["doctor"];
@@ -245,6 +246,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.authImport ? { authImport: opts.authImport } : {}),
     ...(opts.authDelete ? { authDelete: opts.authDelete } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
+    ...(opts.accountRemove ? { accountRemove: opts.accountRemove } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
     ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
     ...(opts.doctor ? { doctor: opts.doctor } : {}),

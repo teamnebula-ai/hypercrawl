@@ -40,6 +40,11 @@ jobs:
       - name: Typecheck
         run: npx tsc -p tsconfig.json
 
+      - name: Python operator checks
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
+
       # Chromium cannot use its sandbox on a GitHub runner and dies with
       # signal 6 without this. backend/puppeteer.ts feeds process.env through
       # serverBrowserArgs, which turns this into --no-sandbox and
@@ -49,3 +54,8 @@ jobs:
         run: npx vitest run
         env:
           HYPERCRAWL_BROWSER_NOSANDBOX: "1"
+
+      - name: SearXNG runtime configuration
+        run: |
+          python3 -m unittest discover -s deploy/searxng -p 'test_*.py'
+          bash -n deploy/searxng/install.sh

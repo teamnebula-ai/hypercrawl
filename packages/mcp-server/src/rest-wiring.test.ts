@@ -5,11 +5,19 @@
  */
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+// Keep anonymous transport deterministic; individual tests supply its response.
+vi.mock("./public-fetch.js", async original => ({
+  ...await original<typeof import("./public-fetch.js")>(),
+  fetchPublicText: vi.fn(async () => { throw new Error("anonymous transport unavailable"); }),
+}));
 import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
-import { __resetDataPathObservations } from "@hypercrawl/core";
+import { __resetDataPathObservations, getSerpProvider } from "@hypercrawl/core";
+import { tryPublicSerp } from "./public-serp.js";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
 import { mapProfile } from "@hypercrawl/platforms";
+import { fetchPublicText } from "./public-fetch.js";
+afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const platformMocks = vi.hoisted(() => ({
   platformFetch: vi.fn(),
@@ -32,6 +40,68 @@ function fakeDeps(html: string): ServerDeps {
 }
 
 describe("buildRestFacadeDeps", () => {
+  it.each([1, 5])("ranks the IANA source ahead of lexical mentions before REST cap %s", async maxResults => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+    const fetcher = vi.fn(async (_url: string) => new Response(JSON.stringify({ results: [
+      { title: "IANA Time Zones Database", url: "https://datetime.app/iana-timezones", content: "Browse IANA time zones." },
+      { title: "IANA.Network - Home", url: "https://www.iana.network/", content: "Innovation Across Nucleic Acids (IANA) network." },
+      { title: "Internet Assigned Numbers Authority", url: "https://www.iana.org/", content: "IANA coordinates Internet protocol resources." },
+    ] })));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const result = await buildRestFacadeDeps(fakeDeps(""), {}).search("IANA", { maxResults, cache: false }) as {
+        query: string; results: Array<{ url: string }>;
+      };
+      expect(result.results[0]!.url).toBe("https://www.iana.org/");
+      expect(result.results).toHaveLength(Math.min(3, maxResults));
+      expect(result.query).toBe("IANA");
+      expect(new URL(fetcher.mock.calls[0]![0] as string).searchParams.get("q")).toBe("IANA");
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
+  it("does not launch a browser after anonymous work has exhausted the provider slice", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS", "400");
+    vi.stubEnv("HYPERCRAWL_SEARCH_BUDGET_MS", "1200");
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(fetchPublicText).mockImplementation(async () => { now += 500; throw new Error("late response"); });
+    const deps = fakeDeps("");
+    deps.fetchHtml = vi.fn(async () => { throw new Error("unavailable"); });
+    try {
+      await expect(buildRestFacadeDeps(deps, {}).search("site:iana.org example domains", { provider: "bing", cache: false }))
+        .rejects.toThrow("no SERP provider");
+      expect(vi.mocked(deps.fetchHtml).mock.calls.some(([url]) => new URL(url).hostname === "www.bing.com")).toBe(false);
+    } finally { clock.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
+  it("filters short-query junk before applying the requested result cap", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "Today's weather", url: "https://weather.test/" },
+      { title: "IANA — Internet Assigned Numbers Authority", url: "https://www.iana.org/" },
+    ] }))));
+    try {
+      const result = await buildRestFacadeDeps(fakeDeps(""), {}).search("IANA", { maxResults: 1, cache: false });
+      expect(result).toMatchObject({ query: "IANA", results: [{ url: "https://www.iana.org/" }] });
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
+
+  it("recovers an ignored site query through anonymous RSS without a browser", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "Example domains", url: "https://offsite.test/" },
+    ] }))));
+    vi.mocked(fetchPublicText).mockResolvedValueOnce('<rss><channel><item><link>https://www.iana.org/help/example-domains</link><title>Example Domains</title></item></channel></rss>');
+    const deps = fakeDeps(""); deps.fetchHtml = vi.fn(async () => { throw new Error("browser must not run"); });
+    const query = "site:iana.org example domains";
+    try {
+      const result = await buildRestFacadeDeps(deps, {}).search(query, { provider: "searxng", cache: false });
+      expect(result).toMatchObject({ query, provider: "bing", results: [{ url: "https://www.iana.org/help/example-domains" }] });
+      expect(new URL(vi.mocked(fetchPublicText).mock.calls.at(-1)![0]).searchParams.get("q")).toBe(query);
+      expect(deps.fetchHtml).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
+
   it("crawl converts fetched html to markdown", async () => {
     const rest = buildRestFacadeDeps(fakeDeps("<h1>Title</h1><p>Body</p>"), {});
     const out = (await rest.crawl("https://x.test/", {})) as { url: string; markdown: string };
@@ -48,7 +118,7 @@ describe("buildRestFacadeDeps", () => {
 
   it("search fetches the provider URL and parses organic results", async () => {
     // A minimal DuckDuckGo results row the parser recognizes.
-    const ddg = `<a class="result__a" href="https://ex.com/a">Example A</a>`;
+    const ddg = `<a class="result__a" href="https://ex.com/a">Hello Example A</a>`;
     const rest = buildRestFacadeDeps(fakeDeps(ddg), {});
     const out = (await rest.search("hello", {})) as {
       query: string;
@@ -59,6 +129,20 @@ describe("buildRestFacadeDeps", () => {
     expect(out.provider).toBe("duckduckgo");
     expect(out.results.length).toBeGreaterThanOrEqual(1);
     expect(out.results[0]!.url).toContain("ex.com");
+  });
+
+  it("filters single-identifier junk and caps after relevance ranking", async () => {
+    const generic = `<div class="result"><a class="result__a" href="https://loveholidays.com/">loveholidays holidays</a></div>`;
+    const topical = Array.from({ length: 3 }, (_, i) =>
+      `<div class="result"><a class="result__a" href="https://deploy.live/article-${i}">M5 Max flight ${i}</a>` +
+      `<a class="result__snippet">A loveholidays engineer ran a local model offline</a></div>`,
+    ).join("");
+    const rest = buildRestFacadeDeps(fakeDeps(generic + topical), {});
+    const out = await rest.search("loveholidays M5 Max flight", { provider: "duckduckgo", maxResults: 2 }) as {
+      results: Array<{ url: string }>;
+    };
+    expect(out.results).toHaveLength(2);
+    expect(out.results.every((row) => row.url.startsWith("https://deploy.live/"))).toBe(true);
   });
 
   it("exposes the OpenAPI spec as the façade's openApiSpec", () => {
@@ -204,7 +288,7 @@ describe("search escalation", () => {
   const DDG_BLOCKED = "<html><body>Unfortunately, bots use DuckDuckGo too. Please complete the captcha.</body></html>";
   // A Bing page with one organic result.
   const BING_OK =
-    '<html><body><li class="b_algo"><h2><a href="https://www.instagram.com/roaster/">Roaster</a></h2><p>beans</p></li></body></html>';
+    '<html><body><li class="b_algo"><h2><a href="https://www.instagram.com/roaster/">Coffee Roaster</a></h2><p>beans</p></li></body></html>';
   // A genuinely empty DDG page: no results, no challenge marker, and -- the part
   // that matters -- the engine's full chrome still present. A real zero-hit page
   // runs to kilobytes; the padding stands in for that furniture, because a body
@@ -249,7 +333,7 @@ describe("search escalation", () => {
       "www.bing.com":
         '<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1' +
         Buffer.from("https://www.instagram.com/roaster/", "utf8").toString("base64url") +
-        '">t</a></h2></li>',
+        '">Coffee</a></h2></li>',
     });
     const rest = buildRestFacadeDeps(deps, {});
     const out = (await rest.search("coffee", {})) as { provider: string; results: unknown[] };
@@ -308,14 +392,14 @@ describe("search honours the site: operator", () => {
     urls
       .map(
         (u) =>
-          `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1${Buffer.from(u, "utf8").toString("base64url")}">t</a></h2></li>`,
+          `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1${Buffer.from(u, "utf8").toString("base64url")}">Coffee</a></h2></li>`,
       )
       .join("");
 
   it("moves past an engine that ignored site: entirely", async () => {
     const { deps } = serpDeps({
       // DDG returns rows, none on the requested host -> operator ignored.
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">Coffee</a>`,
       "www.bing.com": bingWith("https://www.instagram.com/roaster/"),
     });
     const rest = buildRestFacadeDeps(deps, {});
@@ -329,7 +413,7 @@ describe("search honours the site: operator", () => {
 
   it("filters off-host rows out of an engine that partly honoured it", async () => {
     const { deps } = serpDeps({
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/keep/")}">t</a><a class="result__a" href="/l/?uddg=${encodeURIComponent("https://elsewhere.test/drop")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/keep/")}">Coffee</a><a class="result__a" href="/l/?uddg=${encodeURIComponent("https://elsewhere.test/drop")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
     const out = (await rest.search("x site:instagram.com", {})) as { results: { url: string }[] };
@@ -337,7 +421,7 @@ describe("search honours the site: operator", () => {
   });
 
   it("throws when every engine ignores the operator", async () => {
-    const off = `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">t</a>`;
+    const off = `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.youtube.com/x")}">Coffee</a>`;
     const { deps } = serpDeps({
       "html.duckduckgo.com": off,
       "www.bing.com": bingWith("https://www.youtube.com/x"),
@@ -368,21 +452,18 @@ describe("search engine ordering", () => {
   }
 
   const braveHit =
-    '<div class="snippet"><a href="https://www.instagram.com/roaster/"><span>Roaster</span></a></div>';
+    '<div class="snippet"><a href="https://www.instagram.com/roaster/"><span>Coffee Roaster</span></a></div>';
 
-  it("tries brave FIRST for a site: query", async () => {
-    // Evidence, not preference: DuckDuckGo returns an honest zero for
-    // site:instagram.com and Bing ignores the operator, so the default order
-    // spends ~35s failing before reaching the engine that can answer.
+  it("tries Bing with its anonymous endpoint before other providers for a site query", async () => {
     const { deps, tried } = orderDeps({ "search.brave.com": braveHit });
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("coffee site:instagram.com", {});
-    expect(tried[0]).toBe("search.brave.com");
+    expect(tried[0]).toBe("www.bing.com");
   });
 
   it("keeps the default order for a query with no site: operator", async () => {
     const { deps, tried } = orderDeps({
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("plain coffee query", {});
@@ -393,17 +474,17 @@ describe("search engine ordering", () => {
     // Ordering, not restriction.
     const { deps, tried } = orderDeps({
       "search.brave.com": "<html><body>Please complete the CAPTCHA to continue</body></html>",
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("coffee site:instagram.com", {})) as { provider: string };
+    const out = (await rest.search("coffee site:instagram.com", { provider: "brave" })) as { provider: string };
     expect(tried[0]).toBe("search.brave.com");
     expect(out.provider).toBe("duckduckgo");
   });
 
   it("an explicit provider still wins over the site: preference", async () => {
     const { deps, tried } = orderDeps({
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
     await rest.search("coffee site:instagram.com", { provider: "duckduckgo" });
@@ -444,7 +525,7 @@ describe("search prefers a configured SearXNG instance", () => {
 
   const SEARX = "http://searx.internal:8888";
   const searxJson = JSON.stringify({
-    results: [{ url: "https://www.instagram.com/roaster/", title: "Roaster", content: "beans" }],
+    results: [{ url: "https://www.instagram.com/roaster/", title: "Coffee Roaster", content: "beans" }],
   });
 
   afterEach(() => {
@@ -472,7 +553,7 @@ describe("search prefers a configured SearXNG instance", () => {
       // so escalation continues.
       "searx.internal:8888": JSON.stringify({ results: [] }),
       "search.brave.com":
-        '<div class="snippet"><a href="https://www.instagram.com/x/"><span>x</span></a></div>',
+        '<div class="snippet"><a href="https://www.instagram.com/x/"><span>Coffee</span></a></div>',
     });
     const rest = buildRestFacadeDeps(deps, {});
     const out = (await rest.search("coffee site:instagram.com", {})) as { provider: string };
@@ -484,10 +565,10 @@ describe("search prefers a configured SearXNG instance", () => {
     // No HYPERCRAWL_SEARXNG_URL. An unconfigured searxng must not be walked and
     // counted 'unavailable' on every search.
     const { deps, tried } = serpDeps({
-      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
+      "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">Coffee</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.search("plain query", {});
+    await rest.search("coffee", {});
     expect(tried.every((h) => !h.includes("searx"))).toBe(true);
   });
 });
@@ -592,7 +673,7 @@ describe("search answers inside a budget instead of hanging", () => {
     const deps = {
       fetchHtml: async (_url: string, opts?: { timeoutMs?: number }) => {
         seen.push(opts?.timeoutMs);
-        return '<a class="result__a" href="https://a.test/">a</a>';
+        return '<a class="result__a" href="https://a.test/">Coffee</a>';
       },
       registry: { recordRequest: async () => undefined } as unknown as ServerDeps["registry"],
       tenantId: "local",
@@ -766,5 +847,162 @@ describe("buildRestFacadeDeps sessions", () => {
 
   it("leaves sessions unwired when the server has no session store", () => {
     expect(buildRestFacadeDeps(fakeDeps(""), {}).sessions).toBeUndefined();
+  });
+});
+
+
+describe("search rejects unrelated research", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+  const query = "loveholidays 35B M5 Max flight";
+  const junk = '<li class="b_algo"><h2><a href="https://pkmn.help/">Pokémon Type Calculator</a></h2></li>';
+  const empty = `<html><body>${"No results. ".repeat(200)}</body></html>`;
+
+  it("filters individual rows from a mixed private-engine response", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "loveholidays VP", url: "https://linkedin.com/profile" },
+      { title: "M5 flight", url: "https://other.test" },
+      { title: "35B M5 flight", content: "loveholidays engineer", url: "https://deploy.live/post" },
+      { title: "M5 Max LED recipe", url: "https://recipes.test" },
+    ] }))));
+    const out = await buildRestFacadeDeps(fakeDeps(""), {}).search(query, {});
+    expect(out).toMatchObject({ provider: "searxng", results: [
+      { url: "https://deploy.live/post" }, { url: "https://other.test" },
+    ] });
+  });
+
+  it("falls through from junk SearXNG results to useful browser results", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ results: [
+      { title: "Pokémon Type Calculator", url: "https://pkmn.help/" },
+    ] }))));
+    const deps = fakeDeps('<a class="result__a" href="https://deploy.live/post">Local LLMs on an M5 flight</a>');
+    const out = await buildRestFacadeDeps(deps, {}).search(query, {});
+    expect(out).toMatchObject({ provider: "duckduckgo", results: [{ title: "Local LLMs on an M5 flight" }] });
+  });
+
+  it("tries the configured private engine after a requested provider returns junk", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    const fetchJson = vi.fn(async (_input: string) => new Response(JSON.stringify({ results: [
+      { title: "Local LLMs on an M5 flight", url: "https://deploy.live/post" },
+    ] })));
+    vi.stubGlobal("fetch", fetchJson);
+    const fetchBrowser = vi.fn(async () => junk);
+    const deps = fakeDeps(""); deps.fetchHtml = fetchBrowser;
+    const out = await buildRestFacadeDeps(deps, {}).search(query, { provider: "bing" });
+    expect(out).toMatchObject({ provider: "searxng" });
+    expect(fetchBrowser).toHaveBeenCalledTimes(1);
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses contextual evidence when every provider misses one query token", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "http://sx.test");
+    let fetchedUrl = "";
+    const fetchJson = vi.fn(async (input: string) => {
+      fetchedUrl = input;
+      return new Response(JSON.stringify({ results: [
+      { title: "loveholidays", url: "https://loveholidays.com/holidays" },
+      {
+        title: "Running local models on a flight",
+        content: "A loveholidays engineer used a laptop for the trip",
+        url: "https://deploy.live/article",
+      },
+      ] }));
+    });
+    vi.stubGlobal("fetch", fetchJson);
+    const out = await buildRestFacadeDeps(fakeDeps(empty), {}).search(query.replace("35B ", ""), {
+      context: "local models offline loveholidays engineer laptop",
+    });
+    expect(out).toMatchObject({
+      provider: "searxng",
+      results: [{ url: "https://deploy.live/article" }],
+    });
+    const providerQuery = new URL(fetchedUrl).searchParams.get("q");
+    expect(providerQuery).toContain("loveholidays M5 Max flight");
+    expect(providerQuery).toContain("local models offline");
+  });
+
+  it("rejects junk instead of returning it or treating a mixed ladder as empty", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const deps = fakeDeps("");
+    deps.fetchHtml = async url => new URL(url).hostname === "www.bing.com" ? junk : empty;
+    await expect(buildRestFacadeDeps(deps, {}).search(query, {})).rejects.toThrow(/off-topic results: bing/);
+  });
+
+  it("keeps an empty result when every configured provider returns no hits", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    expect(await buildRestFacadeDeps(fakeDeps(empty), {}).search(query, {})).toMatchObject({ results: [] });
+  });
+});
+
+describe("anonymous search retrieval", () => {
+  it("keeps the exact site query and returns readable Lite results", async () => {
+    const html = '<a class="result-link" href="https://docs.python.org/">Python asyncio documentation</a>';
+    vi.mocked(fetchPublicText).mockResolvedValueOnce(html);
+    const query = "site:python.org asyncio documentation";
+    expect(await tryPublicSerp(getSerpProvider("duckduckgo")!, query, 1000)).toBe(html);
+    const url = new URL(vi.mocked(fetchPublicText).mock.calls.at(-1)![0]);
+    expect(url.origin).toBe("https://lite.duckduckgo.com");
+    expect(url.searchParams.get("q")).toBe(query);
+  });
+  it.each(["<p>captcha</p>", "", "not a search response", '<form action="//duckduckgo.com/anomaly.js"><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div></form>' + " ".repeat(2000)])("does not turn an unusable page into an empty answer", async body => {
+    vi.mocked(fetchPublicText).mockResolvedValueOnce(body);
+    expect(await tryPublicSerp(getSerpProvider("duckduckgo")!, "NASA", 1000)).toBeUndefined();
+  });
+  it("leaves network failures for the existing bounded fallback", async () => {
+    vi.mocked(fetchPublicText).mockRejectedValueOnce(new Error("HTTP429"));
+    expect(await tryPublicSerp(getSerpProvider("duckduckgo")!, "NASA", 1000)).toBeUndefined();
+  });
+  it.each(["site:iana.org example domains", "NASA"])("keeps the browser fallback available after off-topic anonymous results", async query => {
+    vi.mocked(fetchPublicText).mockResolvedValueOnce('<rss><channel><item><link>https://offsite.test/</link><title>Unrelated weather</title></item></channel></rss>');
+    expect(await tryPublicSerp(getSerpProvider("bing")!, query, 1000)).toBeUndefined();
+  });
+});
+
+describe("POST /v1/accounts enrollment", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("pins a session sent without a proxy to its own exit and stores twitter as x", async () => {
+    vi.stubEnv("HYPERCRAWL_PROXIES", "http://u:a@10.0.0.1:12323,http://u:b@10.0.0.2:12323");
+    vi.stubEnv("HYPERCRAWL_NATIVE_PROXY", "http://u:a@10.0.0.1:12323");
+    const put = vi.fn(async () => undefined);
+    const accountStore = { listAllMeta: vi.fn(async () => []), put, deleteAccount: vi.fn() };
+    const rest = buildRestFacadeDeps(fakeDeps(""), { accountStore: accountStore as never });
+    await rest.enrollAccount!({ platform: "twitter", label: "reader-1", storageState: { cookies: [], origins: [] } });
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({
+      platform: "x", label: "reader-1", health: "healthy", proxyUrl: "http://u:b@10.0.0.2:12323",
+    }));
+  });
+
+  it("keeps an explicit proxy the caller chose", async () => {
+    const put = vi.fn(async () => undefined);
+    const rest = buildRestFacadeDeps(fakeDeps(""), { accountStore: { listAllMeta: vi.fn(async () => []), put, deleteAccount: vi.fn() } as never });
+    await rest.enrollAccount!({ platform: "x", label: "a", storageState: { cookies: [], origins: [] }, proxyUrl: "http://mine:1" });
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ proxyUrl: "http://mine:1" }));
+  });
+});
+
+describe("platform reader over REST", () => {
+  it("refuses unknown providers and unsupported capabilities loudly", async () => {
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    expect(await rest.platform!({ platform: "nope", capability: "posts", url: "https://x.com/a" })).toMatchObject({ blocked: true });
+    expect(await rest.platform!({ platform: "x", capability: "guests", url: "https://x.com/a" })).toMatchObject({ blocked: true, reason: expect.stringContaining("does not support") });
+  });
+
+  it("hands X posts requests to the platform reader with the shared capture seams", async () => {
+    const browserCaptureAll = vi.fn();
+    platformMocks.platformFetch.mockResolvedValueOnce({ kind: "posts", records: [{ id: "7" }], engine: "native" });
+    const rest = buildRestFacadeDeps({ ...fakeDeps(""), browserCaptureAll } as never, {});
+    const out = await rest.platform!({ platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 });
+    expect(out).toMatchObject({ records: [{ id: "7" }] });
+    const [req, ctx] = platformMocks.platformFetch.mock.calls.at(-1)!;
+    expect(req).toMatchObject({ capability: "posts", url: "https://x.com/Altimor", input: { platform: "x" }, limit: 20 });
+    expect(ctx.browserCaptureAll).toBe(browserCaptureAll);
+  });
+
+  it("reports an unreadable profile as blocked, never as an empty success", async () => {
+    platformMocks.platformFetch.mockResolvedValueOnce(null);
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    expect(await rest.platform!({ platform: "x", capability: "posts", url: "https://x.com/a" })).toMatchObject({ blocked: true });
   });
 });

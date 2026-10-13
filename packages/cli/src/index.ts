@@ -3,8 +3,9 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
-import { ApiKeyStore } from "@hypercrawl/registry";
+import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { AccountStore, ApiKeyStore, OAuthTokenStore } from "@hypercrawl/registry";
+import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
@@ -12,7 +13,7 @@ import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
-import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -29,6 +30,7 @@ import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 import { ServeLifetime, installServeShutdown } from "./serve-lifetime.js";
 import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
+import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, startRunWorkers, type RunWorkers } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
@@ -186,7 +188,7 @@ async function main(): Promise<void> {
         if (!platform || !label) {
           throw new Error(
             "usage: hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> " +
-              "[--proxy <sticky-residential-url>] [--from-browser <name>] [--profile <name>] [--domain <d>]",
+              "[--proxy <sticky-residential-url>] [--from-browser <name>] [--profile <name>] [--domain <d>] [--remote <https-url>]",
           );
         }
         // Same capture routes as `auth save`: the Collector extension by default,
@@ -200,8 +202,10 @@ async function main(): Promise<void> {
           ...(fromBrowser
             ? { pullCookies: async (d) => readBrowserCookies(fromBrowser, d, { profile: values.profile ?? "Default" }) }
             : {}),
+          // --remote enrolls on a HyperCrawl server instead of the local database.
+          ...(values.remote ? { store: remoteAccountStore(values.remote, process.env.HYPERCRAWL_API_KEY) } : {}),
         });
-        const via = fromBrowser ? ` from ${fromBrowser}` : "";
+        const via = (fromBrowser ? ` from ${fromBrowser}` : "") + (values.remote ? ` to ${new URL(values.remote).host}` : "");
         const pinned = values.proxy ? `, pinned to ${maskProxyUrl(values.proxy)}` : "";
         console.log(
           `Enrolled ${result.platform} account "${result.label}"${via}: ${result.cookieCount} cookies (encrypted, healthy${pinned})`,
@@ -455,6 +459,7 @@ async function main(): Promise<void> {
           storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
         authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
+        accountRemove: (input) => accountRemove(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>
           verifyAccount(requestTenantEnv(process.env), {
@@ -465,6 +470,15 @@ async function main(): Promise<void> {
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
       serveDeps.browserSessions = browserStore;
+      // Guided login saves into the tenant that started it, captured at start.
+      const guidedLogin = createGuidedLoginStore(process.env, ({ tenantId, platform, label, cookies, proxyUrl }) =>
+        accountSave({ ...process.env, HYPERCRAWL_TENANT_ID: tenantId }, {
+          platform, label, ...(proxyUrl ? { proxyUrl } : {}), pullCookies: async () => cookies,
+        }).then(() => undefined),
+        // Existing pins, so an account keeps its exit and accounts spread across exits.
+        (tenantId) => new AccountStore().listAllMeta(tenantId));
+      serveDeps.guidedLogin = guidedLogin;
+      lifetime.afterDrain(() => guidedLogin.closeAll());
       // Build each job's recovery/acquisition dependencies inside its claimed tenant.
       let startWorkers: (() => Promise<void>) | undefined;
       if (process.env.HYPERCRAWL_RUNS_ENABLED === "1") {
@@ -494,6 +508,9 @@ async function main(): Promise<void> {
         // start a deployment whose only intended caller is a service.
         const mcpSharedToken = process.env.HYPERCRAWL_MCP_TOKEN ?? "";
         const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
+        // Opt-in MCP OAuth for claude.ai connectors. Throws at startup when enabled but incomplete.
+        const oauthConfig = loadOAuthConfig(process.env);
+        const oauthStore = oauthConfig ? new OAuthTokenStore() : undefined;
         if (!authDisabled && !gcpProject && !mcpSharedToken && !apiKeyStore) {
           throw new Error(
             "HTTP transport requires DATABASE_URL (for per-user API keys), HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
@@ -516,6 +533,12 @@ async function main(): Promise<void> {
             sharedToken: mcpSharedToken,
             resolveApiKey: apiKeyStore ? (key) => apiKeyStore.resolveTenant(key) : undefined,
             resolveUserTenant: apiKeyStore ? (uid) => apiKeyStore.resolveUserTenant(uid) : undefined,
+            ...(oauthConfig && oauthStore
+              ? {
+                  resolveOAuthToken: (token: string) => oauthStore.resolveAccess(token, oauthResource(oauthConfig)),
+                  resourceMetadataUrl: resourceMetadataUrl(oauthConfig),
+                }
+              : {}),
           },
           mcpHandler,
         );
@@ -558,6 +581,13 @@ async function main(): Promise<void> {
         assertBrokerAuthConfiguration();
         const credentialHandler = createNebosCredentialHandler();
         const bodies = new HttpBodyOwner();
+        const oauthHandler = oauthConfig && oauthStore && apiKeyStore
+          ? createOAuthHandler(oauthConfig, {
+              store: oauthStore,
+              resolveApiKey: (key) => apiKeyStore.resolveTenant(key),
+              readBody: (req) => bodies.read(req),
+            })
+          : undefined;
         const requests = new Set<IncomingMessage>();
         lifetime.onStop(() => {
           bodies.stop();
@@ -569,6 +599,12 @@ async function main(): Promise<void> {
           if (req.destroyed) return;
           if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {
             await credentialHandler(req, res);
+            return;
+          }
+          // OAuth discovery and sign-in endpoints, unauthenticated by design.
+          if (oauthHandler && (await oauthHandler(req, res))) return;
+          // Guided-login live view; the unguessable token in the path is its only credential.
+          if ((req.url ?? "").startsWith("/live/") && (await handleLiveRequest(guidedLogin, req, res))) {
             return;
           }
           // Tenant-aware REST façade — API-key auth, per-request tenant.
@@ -685,7 +721,7 @@ async function main(): Promise<void> {
                 );
                 res.statusCode = 200;
                 res.setHeader("content-type", "application/json");
-                res.end(JSON.stringify(result));
+                res.end(JSON.stringify(compactApplyResult(result)));
               } catch (err) {
                 if (!res.headersSent) {
                   res.statusCode = err instanceof HttpBodyError ? err.status : 500;
