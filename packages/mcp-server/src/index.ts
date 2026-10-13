@@ -283,6 +283,8 @@ export interface ServerDeps {
     proxyUrl?: string;
     domain?: string;
   }) => Promise<{ platform: string; label: string; cookieCount: number }>;
+  /** Remove the tenant's pooled account for exactly this platform + label; rows removed. */
+  accountRemove?: (input: { platform: string; label: string }) => Promise<number>;
   accountList?: () => Promise<
     Array<{
       platform: string;
@@ -958,6 +960,74 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       const entries = await deps.authList();
       return { content: [{ type: "text" as const, text: JSON.stringify(entries, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_delete",
+    {
+      description:
+        "Delete the stored authenticated session for exactly one domain, so later crawls of it " +
+        "run logged out. Fails, rather than reporting success, when no session is stored for it.",
+      inputSchema: { domain: z.string().min(1).describe("Bare domain, as hypercrawl_auth_list shows it") },
+    },
+    async ({ domain }) => {
+      if (!deps.authDelete) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const removed = await deps.authDelete(domain);
+        if (removed === 0) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: `No stored session for ${domain}; nothing deleted.` }],
+          };
+        }
+        return { content: [{ type: "text" as const, text: JSON.stringify({ domain, removed }, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_auth_delete failed: ${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_remove",
+    {
+      description:
+        "Retire one account from the per-platform account pool (for example a permanently banned " +
+        "one). Its stored session and proxy pin are deleted. Fails, rather than reporting success, " +
+        "when no account has that platform and label.",
+      inputSchema: {
+        platform: z.string().min(1).describe("Platform id, as hypercrawl_account_list shows it"),
+        label: z.string().min(1).describe("Account label, as hypercrawl_account_list shows it"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.accountRemove) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const removed = await deps.accountRemove({ platform, label });
+        if (removed === 0) {
+          return {
+            isError: true,
+            content: [
+              { type: "text" as const, text: `No ${platform} account labelled ${label}; nothing removed.` },
+            ],
+          };
+        }
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ platform, label, removed }, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_account_remove failed: ${(err as Error).message}` }],
+        };
+      }
     },
   );
 

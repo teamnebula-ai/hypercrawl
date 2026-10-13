@@ -459,6 +459,7 @@ async function main(): Promise<void> {
           storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
         authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
+        accountRemove: (input) => accountRemove(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>
           verifyAccount(requestTenantEnv(process.env), {
