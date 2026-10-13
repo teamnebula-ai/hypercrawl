@@ -3,6 +3,7 @@ import { authLoad, authSave, storeSessionCookies, pushSessionRemote, pullCookies
 import { accountSave, verifyAccount, remoteAccountStore } from "./account.js";
 import { resolveAuthedSession } from "./session-resolve.js";
 import { readBrowserCookies } from "./browser-cookies.js";
+import { cookiesSyncCmd } from "./commands.js";
 import { pushSession } from "./secrets.js";
 
 const linkedin = [{ name: "li_at", value: "fixture", domain: ".linkedin.com", path: "/" }];
@@ -40,6 +41,12 @@ describe("LinkedIn sessions remain in the current Chrome profile", () => {
       client, loadSession: async () => null, readFile: async () => JSON.stringify({cookies:linkedin,origins:[]}),
     })).rejects.toThrow(/Chrome|Collector/);
     expect(client.createSecret).not.toHaveBeenCalled(); expect(client.addSecretVersion).not.toHaveBeenCalled();
+  });
+  it("blocks cookie sync before capture and rejects disguised LinkedIn output", async () => {
+    const pullCookies = vi.fn(async () => linkedin);
+    await expect(cookiesSyncCmd({}, "linkedin.com", {pullCookies})).rejects.toThrow(/Chrome|Collector/);
+    expect(pullCookies).not.toHaveBeenCalled();
+    await expect(cookiesSyncCmd({}, "example.com", {pullCookies})).rejects.toThrow(/Chrome|Collector/);
   });
   it("blocks account enrollment and verification before the old session is read", async () => {
     const pullCookies = vi.fn(); const probe = vi.fn();

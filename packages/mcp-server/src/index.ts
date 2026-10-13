@@ -274,7 +274,7 @@ export interface ServerDeps {
   authDelete?: (domain: string) => Promise<number>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
-   * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
+   * the write path the native providers (IG/X/FB) select from.
    * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
    * account tools say so.
    */
@@ -959,7 +959,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "Capture the current logged-in browser session for a domain and store it encrypted, " +
         "so later headless crawls of that domain run authenticated. Requires the Chrome " +
         "Collector extension to be connected.",
-      inputSchema: { domain: z.string().describe("Bare domain, e.g. linkedin.com") },
+      inputSchema: { domain: z.string().describe("Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read") },
     },
     async ({ domain }) => {
       if (!deps.authSave) {
@@ -1068,12 +1068,12 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description:
         "Enroll a logged-in session into the per-platform account pool that the native " +
-        "social providers (instagram, x, facebook, linkedin) draw from — pin it to a sticky " +
+        "social providers (instagram, x, facebook) draw from — pin it to a sticky " +
         "residential proxy so the account always egresses from one IP. Requires the Chrome " +
         "Collector extension connected. Distinct from hypercrawl_auth_save, which stores a " +
         "session per domain for the generic authenticated crawl path.",
       inputSchema: {
-        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok | linkedin"),
+        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok (LinkedIn uses hypercrawl_linkedin_read)"),
         label: z.string().describe("Label distinguishing accounts of the same platform, e.g. burner-1"),
         proxy: z.string().optional().describe("Sticky residential exit URL to pin this account to"),
         domain: z.string().optional().describe("Override the capture domain (defaults to the platform's)"),
@@ -1514,7 +1514,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "first, but — unlike hypercrawl_data — a markdown FLOOR or empty payload does NOT " +
         "count as success for a data intent, so acquire() CLIMBS the ladder — a learned extract " +
         "tool, then a DOM agent, then the vision loop, then the per-domain specialist (e.g. " +
-        "LinkedIn -> Apify) — instead of silently returning boilerplate (finding F5). Bound the " +
+        "LinkedIn -> current Chrome Collector) — instead of silently returning boilerplate (finding F5). Bound the " +
         "escalation with `maxUsd` and/or `maxSlotSeconds` (the Hermes-agent budget axis); a " +
         "matched specialist or learned memory starts higher and skips the cheap rungs. Pass " +
         "`needle` (a substring you expect in the data) to steer success: a rung whose data lacks " +
