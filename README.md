@@ -2126,7 +2126,8 @@ capture through a logged-in AccountPool account instead (see the platform-provid
 ## Database-backed capabilities and bootstrap
 
 The standalone run-data MCP controllers register `hypercrawl_run`,
-`hypercrawl_run_get`, and `hypercrawl_dataset_get` over injected store operations.
+`hypercrawl_run_get`, `hypercrawl_run_list` (newest first, optional status filter:
+queued, running, succeeded, failed) and `hypercrawl_dataset_get` over injected store operations.
 They resolve the tenant for every call, reject missing scope before store access,
 and project the response fields explicitly. Dataset pagination is limited to
 1,000 items and PostgreSQL's integer offset range. An `onError` callback receives
@@ -2134,14 +2135,16 @@ internal failures; caller responses and default logs omit database query details
 These controllers remain inactive until the reviewed process wiring registers them.
 The standalone schedule controllers add `hypercrawl_schedule_create` and
 `hypercrawl_schedule_list`. They admit registered run kinds, retain optional
-timezone/input/enabled values, and return the public schedule fields. Scope and
+timezone/input/enabled values, and return the public schedule fields.
+`hypercrawl_schedule_set_enabled` pauses or resumes one schedule and reads it back,
+so a missing or other-tenant schedule ID is reported as not found instead of success. Scope and
 error handling use the same per-call boundary as the run-data controllers.
 They also remain inactive until process registration.
 The webhook controllers add `hypercrawl_webhook_create` and
 `hypercrawl_webhook_list`. Signing keys require at least 32 UTF-8 bytes, and
 subscription URLs require HTTPS. Both responses select public fields explicitly,
 so extra signing-secret fields returned by a store stay private. `registerRunTools`
-combines all seven standalone controllers with one per-call tenant boundary.
+combines all nine standalone controllers with one per-call tenant boundary.
 Registration in the application process follows in the integration slice.
 
 

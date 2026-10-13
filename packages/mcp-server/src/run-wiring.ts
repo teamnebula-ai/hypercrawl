@@ -10,7 +10,7 @@ import {
   type RunHandler,
 } from "@hypercrawl/registry";
 import { withTenantContext, type Db } from "@hypercrawl/db";
-import type { RunToolsDeps, ScheduleView } from "./run-tools.js";
+import type { RunToolsDeps, RunView, ScheduleView } from "./run-tools.js";
 
 export interface RunStores {
   runStore: RunStore;
@@ -56,6 +56,17 @@ function scheduleView(s: {
   };
 }
 
+function runView(r: {
+  id: string;
+  kind: string;
+  status: string;
+  datasetId: string | null;
+  error: string | null;
+  costUsd: number;
+}): RunView {
+  return { id: r.id, kind: r.kind, status: r.status, datasetId: r.datasetId, error: r.error, costUsd: r.costUsd };
+}
+
 /** Map the stores + handlers into the RunToolsDeps the MCP tools consume. */
 export function buildRunSeams(
   tenantId: string | (() => string),
@@ -73,17 +84,10 @@ export function buildRunSeams(
     getRun: (t, runId) =>
       inTenant(t, async ({ runStore }) => {
         const r = await runStore.get(t, runId);
-        return r
-          ? {
-              id: r.id,
-              kind: r.kind,
-              status: r.status,
-              datasetId: r.datasetId,
-              error: r.error,
-              costUsd: r.costUsd,
-            }
-          : null;
+        return r ? runView(r) : null;
       }),
+    listRuns: (t, q) =>
+      inTenant(t, async ({ runStore }) => (await runStore.list(t, q)).map(runView)),
     getDataset: (t, datasetId, q) =>
       inTenant(t, async ({ datasetStore }) => {
         const ds = await datasetStore.get(t, datasetId);
@@ -107,6 +111,14 @@ export function buildRunSeams(
       inTenant(t, async ({ scheduleStore }) =>
         (await scheduleStore.list(t, limit)).map(scheduleView),
       ),
+    // setEnabled reports nothing when no row matches, so read the schedule back:
+    // a missing or other-tenant ID comes out as null, never as a quiet success.
+    setScheduleEnabled: (t, scheduleId, enabled) =>
+      inTenant(t, async ({ scheduleStore }) => {
+        await scheduleStore.setEnabled(t, scheduleId, enabled);
+        const s = await scheduleStore.get(t, scheduleId);
+        return s ? scheduleView(s) : null;
+      }),
     createWebhook: async (t, input) => {
       const prepared = await prepareWebhook(t, input);
       return inTenant(t, async ({ webhookStore }) => {
