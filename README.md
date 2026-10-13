@@ -1453,6 +1453,73 @@ created 0700, with the copy itself 0600, and the whole directory is removed in a
 on a shared machine another local user could read a decryptable copy of the
 cookie database for as long as the call ran.
 
+## Staging
+
+Staging runs open work, such as the Instagram stack (#452 to #476), before it reaches `main`.
+It shares the production VM (`hypercrawl-vm` in `hypercrawl-neb`) but no production state.
+
+| | Staging | Production |
+|---|---|---|
+| URL | `https://staging.136.119.211.135.nip.io` | `https://136.119.211.135.nip.io` |
+| Branch | `staging` (main plus open stacks, merged normally) | `main` |
+| Unit | `hypercrawl-staging.service` ([`deploy/gcp/hypercrawl-staging.service`](deploy/gcp/hypercrawl-staging.service)) | `hypercrawl.service` |
+| User and checkout | `hypercrawl-staging`, `/home/hypercrawl-staging/hypercrawl` | `hypercrawl`, `/home/hypercrawl/hypercrawl` |
+| Env file | `/etc/hypercrawl-staging/hypercrawl-staging.env` (root, 0600) | `/home/hypercrawl/hypercrawl-residential.env` |
+| Ports | HTTP 9968, bridge 9868 | HTTP 9967, bridge 9867 |
+| Database | Neon project `hypercrawl-staging` (`royal-field-56385530`, TMN org), database `hypercrawl_staging` | Neon `neondb` |
+
+**API keys.** HyperScale's staging key lives in Secret Manager as
+`hyperscale-staging-hypercrawl-api-key` in project `teamnebula-ai`. It carries the scopes
+`mcp, crawl, acquire, search, accounts, instagram, instagram_actions, instagram_proxy_read`.
+An operator key with full access sits on the VM in `/etc/hypercrawl-staging/operator-api-key`.
+Production keys do not work on staging, because staging has its own `api_keys` table.
+
+**Isolation.** Staging has its own Neon project, so it shares no Postgres roles or credentials
+with production. Its env file regenerates `SESSION_ENC_KEY`, the REST token and the OAuth
+secret. It omits `HYPERCRAWL_GCP_PROJECT`, so staging never loads production's saved sessions
+from Secret Manager and accepts only its own database API keys. The unit runs with a private
+`/tmp`, cannot read `/home/hypercrawl` or `/etc/hypercrawl`, and caps memory at 900M with no swap
+and `OOMScoreAdjust=800`. If the VM runs short, the kernel kills staging first. Staging reuses
+production's vendor credentials (proxy exits, CAPTCHA, LLM) and the local SearXNG for reads.
+
+**Instagram kill switch.** `HYPERCRAWL_INSTAGRAM_ACTIONS=0` in the staging env file. Reads answer;
+enrolling an account, login, actions and the proxy read return `503 ACTIONS_DISABLED`. Before you
+turn it on, give staging its own proxy exits in `HYPERCRAWL_PROXIES`. With the shared fixed exits,
+a staging account would pin to an IP that production accounts also use.
+
+**Refresh** after merging more work into `staging`:
+
+```bash
+git bundle create /tmp/staging.bundle staging
+scp /tmp/staging.bundle hypercrawl-gcp:/tmp/
+ssh hypercrawl-gcp 'sudo -u hypercrawl-staging git -C /home/hypercrawl-staging/hypercrawl fetch /tmp/staging.bundle staging \
+  && sudo -u hypercrawl-staging git -C /home/hypercrawl-staging/hypercrawl reset --hard FETCH_HEAD \
+  && sudo systemd-run --wait --pipe -p User=hypercrawl-staging -p MemoryMax=1G -p Environment=HOME=/home/hypercrawl-staging \
+       -p WorkingDirectory=/home/hypercrawl-staging/hypercrawl npm ci \
+  && sudo systemctl restart hypercrawl-staging.service'
+```
+
+The staging user has no GitHub credentials; the bundle carries the code. When the branch adds a
+migration, run it with the staging env file before the restart:
+
+```bash
+sudo systemd-run --wait --pipe -p User=hypercrawl-staging -p WorkingDirectory=/home/hypercrawl-staging/hypercrawl \
+  -p EnvironmentFile=/etc/hypercrawl-staging/hypercrawl-staging.env \
+  npm run db:migrate --workspace @hypercrawl/db
+```
+
+Check that the env file's `DATABASE_URL` names `ep-quiet-art-b8adw0tz` and `hypercrawl_staging`
+first. Then rerun `db:rls-bootstrap` the same way. The Neon owner role also needs
+`GRANT hypercrawl_app, hypercrawl_service TO <owner> WITH INHERIT TRUE, SET TRUE`. The bootstrap
+does not add that grant, and production's `neondb_owner` has it.
+
+**Stop or remove it.** `sudo systemctl disable --now hypercrawl-staging.service` stops staging.
+To take the hostname offline, delete the `staging.136.119.211.135.nip.io` block from
+`/etc/caddy/Caddyfile`, run `caddy validate --config /etc/caddy/Caddyfile`, then
+`sudo systemctl reload caddy`. Backups sit beside it as `Caddyfile.bak-*-pre-staging`. To remove
+everything, also delete the unit, `/etc/hypercrawl-staging`, the `hypercrawl-staging` user and
+home, the Neon project and the Secret Manager secret. None of these steps touch production.
+
 ## Fingerprint rotation
 
 The stealth layer spoofs the WebDriver flag, plugins, a Chrome runtime, WebGL vendor/renderer,
