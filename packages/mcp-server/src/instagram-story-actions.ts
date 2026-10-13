@@ -28,7 +28,8 @@ const REPLY = { root: "direct_story_share_reply_with_slide_message_response", mu
 export interface StoryActionOptions { receiptMs?: number; gateMs?: number }
 
 interface NetResponse { url(): string; status(): number; request(): { method(): string }; text(): Promise<string> }
-interface ViewerPage {
+/** The page surface the Story and friendship actions drive (a Puppeteer page in production). */
+export interface ViewerPage {
   goto(url: string, opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
   on(event: "response", fn: (r: NetResponse) => void): unknown;
   off(event: "response", fn: (r: NetResponse) => void): unknown;
@@ -36,7 +37,7 @@ interface ViewerPage {
   type(selector: string, text: string): Promise<unknown>;
 }
 
-type Seen = { status: number; json: unknown };
+export type Seen = { status: number; json: unknown };
 const RESTRICTIONS = new Set(["RATE_LIMITED", "LOGIN_REQUIRED", "CHALLENGE", "CHECKPOINT"]);
 
 /** A login, challenge or rate-limit signal in a GraphQL answer, top level or in `errors`. */
@@ -75,7 +76,7 @@ export function replyMatches(json: unknown, storyId: string, startedMs: number):
 }
 
 /** Collect the page's GraphQL answers from the moment it is armed. */
-function watch(page: ViewerPage) {
+export function watch(page: ViewerPage) {
   const seen: Seen[] = [];
   const on = (r: NetResponse) => {
     if (r.request().method() !== "POST" || !/\/(api\/graphql|graphql\/query)\/?$/.test(new URL(r.url()).pathname)) return;
@@ -86,7 +87,7 @@ function watch(page: ViewerPage) {
 }
 
 /** Wait for a matching receipt from `from` on: "ok", a restriction code, or null on timeout. */
-async function receipt(seen: Seen[], from: number, match: (json: unknown) => boolean, ms: number, got?: { json?: unknown }): Promise<string | null> {
+export async function receipt(seen: Seen[], from: number, match: (json: unknown) => boolean, ms: number, got?: { json?: unknown }): Promise<string | null> {
   const end = Date.now() + ms;
   for (;;) {
     for (const r of seen.slice(from)) {
@@ -103,7 +104,7 @@ async function receipt(seen: Seen[], from: number, match: (json: unknown) => boo
 }
 
 /** In the page: click the single visible match (by text, exact or contained). Returns how many matched. */
-async function clickOne(arg: { selector: string; text?: string; exact?: boolean; click?: boolean }): Promise<number> {
+export async function clickOne(arg: { selector: string; text?: string; exact?: boolean; click?: boolean }): Promise<number> {
   type El = { textContent: string | null; getBoundingClientRect(): { width: number; height: number }; closest(s: string): El | null; click(): void };
   const doc = (globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<El> } }).document;
   const hits = Array.from(doc.querySelectorAll(arg.selector)).filter((el) => {

@@ -1326,6 +1326,18 @@ before a key is stored or a browser opens. A missing reply box sends nothing (`U
 
 Tests: `npm test -- packages/mcp-server/src/instagram-story-actions.test.ts packages/mcp-server/src/instagram-story-reply.test.ts`.
 
+`follow` and `unfollow` (`instagram-friendship-actions.ts`, design H10) need `target.username`,
+because they open the profile page. The relationship is read first (`web_profile_info`): one that
+already holds is `ALREADY_DONE` with nothing sent, a private profile is skipped (a follow there
+would only be a request), and a handle whose id no longer matches `target.igUserId` is skipped.
+Then the page clicks the profile header's own `Follow` control, or `Following` and then
+`Unfollow` in Instagram's confirmation dialog. The write counts only on Instagram's friendship
+receipt (`xdt_create_friendship` / `xdt_destroy_friendship`, as EngageMate measured) for that
+username and id, with `following` set as expected and no pending request. A follow request, or a
+receipt for anyone else, is `UNCERTAIN`. A missing control sends nothing.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-friendship-actions.test.ts`.
+
 Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
 
 ### Persistent browser profiles

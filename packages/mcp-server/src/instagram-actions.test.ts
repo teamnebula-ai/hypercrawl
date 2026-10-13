@@ -106,7 +106,7 @@ describe("Instagram actions", () => {
 
   it("answers 501 for an action this server cannot perform yet, storing nothing", async () => {
     const { deps, rows } = setup();
-    expect(await act(deps, "k9", { type: "follow", target: { igUserId: "42" } })).toMatchObject({ status: 501, json: { code: "ACTION_NOT_IMPLEMENTED" } });
+    expect(await act(deps, "k9", { type: "follow", target: { igUserId: "42", username: "ann" } })).toMatchObject({ status: 501, json: { code: "ACTION_NOT_IMPLEMENTED" } });
     expect(rows.size).toBe(0);
   });
 

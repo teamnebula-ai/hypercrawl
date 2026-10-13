@@ -40,6 +40,7 @@ import type { ReceiptStoreLike } from "./instagram-actions.js";
 import { readViewer } from "./instagram-web.js";
 import type { Browse } from "./instagram-executors.js";
 import { storyActions } from "./instagram-story-actions.js";
+import { friendshipActions } from "./instagram-friendship-actions.js";
 import { pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
@@ -663,7 +664,7 @@ export function buildRestFacadeDeps(
       browse,
       // Each action type arrives with its own PR (H8-H11); a type with no
       // executor answers 501. All behind HYPERCRAWL_INSTAGRAM_ACTIONS.
-      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse) } },
+      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse), ...friendshipActions(browse) } },
     }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),

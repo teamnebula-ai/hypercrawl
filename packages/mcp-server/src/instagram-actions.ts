@@ -69,6 +69,9 @@ function parse(body: unknown): ActionRequest | string {
   if (String(b.type).startsWith("story_") && !/^[1-9][0-9]{0,31}$/.test(String(b.storyId ?? ""))) {
     return "Story actions need storyId, the numeric media id from /stories";
   }
+  if ((b.type === "follow" || b.type === "unfollow") && typeof t.username !== "string") {
+    return "follow and unfollow need target.username to open the profile";
+  }
   if (b.type === "story_reply" || b.type === "dm") {
     // A line break would be typed as Enter and could send a partial message.
     const text = typeof b.text === "string" ? b.text : "";
