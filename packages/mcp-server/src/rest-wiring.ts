@@ -10,6 +10,7 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
 import { assignAccountProxy } from "./account-proxy.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
+  withDrivablePage,
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
@@ -34,7 +35,30 @@ import {
   type SerpResult,
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
-import { AccountStore } from "@hypercrawl/registry";
+import { AccountStore, InstagramReceiptStore, OrgAccountStore } from "@hypercrawl/registry";
+import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
+import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
+import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import type { ReceiptStoreLike } from "./instagram-actions.js";
+import { readViewer } from "./instagram-web.js";
+import type { Browse } from "./instagram-executors.js";
+import { storyActions } from "./instagram-story-actions.js";
+import { friendshipActions } from "./instagram-friendship-actions.js";
+import { dmActions } from "./instagram-dm.js";
+import { pageCookies } from "./guided-login.js";
+
+/** The receipt store, built on first use so a server without a database still starts. */
+function lazyReceipts(): ReceiptStoreLike {
+  let store: InstagramReceiptStore | undefined;
+  const get = () => (store ??= new InstagramReceiptStore());
+  return {
+    get: (t, k) => get().get(t, k),
+    reserve: (i) => get().reserve(i),
+    finish: (t, k, o) => get().finish(t, k, o),
+    release: (t, k) => get().release(t, k),
+    countSince: (t, a, since) => get().countSince(t, a, since),
+  };
+}
 import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
 import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
@@ -47,7 +71,8 @@ import {
   type PublicSearchAnswer,
 } from "./public-search-cache.js";
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
-import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { traceAccountCaptures } from "./account-capture.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { readPublicMarkdown } from "./public-crawl.js";
@@ -60,6 +85,12 @@ function cloneSearchResult<T>(value: T): T {
 export interface BuildRestFacadeOptions {
   /** Inject the account pool store (tests); omitted -> a lazily built DB-backed AccountStore. */
   accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
+  /** Inject the org-dedicated Instagram account store (tests); omitted -> DB-backed. */
+  orgAccountStore?: OrgAccountStoreLike;
+  /** Inject the action receipt store (tests); omitted -> DB-backed. */
+  receiptStore?: ReceiptStoreLike;
+  /** Inject the account-pinned browser seams (tests); omitted -> DB lock + real browser. */
+  accountBrowser?: AccountBrowserDeps;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
@@ -305,19 +336,109 @@ export const REST_OPENAPI_SPEC = {
                 required: ["referenceUrl"],
                 properties: {
                   referenceUrl: { type: "string", format: "uri" },
-                  searchTerms: { type: "array", items: { type: "string" } },
-                  limit: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+                  searchTerms: { type: "array", items: { type: "string" }, deprecated: true },
+                  limit: { type: "integer", minimum: 1, maximum: 100, default: 25, deprecated: true },
                 },
               },
             },
           },
         },
         responses: {
-          "200": { description: "{ profile, candidates }" },
+          "200": {
+            description: "{ profile, candidates, authenticated }",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    profile: { type: "object" },
+                    candidates: {
+                      type: "array",
+                      deprecated: true,
+                      description: "Always empty. HyperCrawl has no Instagram search; do not rely on it.",
+                    },
+                    authenticated: {
+                      type: "boolean",
+                      description: "False when the read ran logged out because no pooled account was healthy.",
+                    },
+                  },
+                },
+              },
+            },
+          },
           "401": { description: "bad API key" },
-          "502": { description: "the profile could not be read" },
+          "502": { description: "the profile could not be read; `{ error, code, retryable }`, codes in docs/error-codes.md" },
         },
       },
+    },
+    "/v1/instagram/accounts": {
+      post: {
+        summary: "Enroll an Instagram account that acts for one HyperScale org",
+        description:
+          "Scope `instagram_actions`. Needs `X-HyperScale-Org`, equal to `externalOrgId`. Creates an " +
+          "unverified account pinned to its own sticky exit; no session yet. Off unless " +
+          "HYPERCRAWL_INSTAGRAM_ACTIONS=1 (503 ACTIONS_DISABLED).",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object",
+          required: ["externalOrgId", "externalRef"],
+          properties: { externalOrgId: { type: "string" }, externalRef: { type: "string" },
+            geo: { type: "object", properties: { country: { type: "string" }, region: { type: "string" }, city: { type: "string" } } } } } } } },
+        responses: { "200": { description: "{ accountId, proxyGeo, health }" }, "503": { description: "ACTIONS_DISABLED or PROXY_ERROR" } },
+      },
+    },
+    "/v1/instagram/accounts/{id}": {
+      get: { summary: "Account health and identity", responses: { "200": { description: "{ accountId, health, igUserId, username, lastOkAt, cooldownUntil }" }, "404": { description: "unknown id, other tenant, or other org" } } },
+      delete: { summary: "Delete the account, its session and its exit", responses: { "200": { description: "{ deleted: true }" }, "404": { description: "unknown id, other tenant, or other org" } } },
+    },
+    "/v1/instagram/accounts/{id}/login": {
+      post: { summary: "Start a guided login behind the account's sticky exit (10 min, 3 per hour); takes no body and never a password",
+        responses: { "200": { description: "{ loginId, loginUrl, expiresAt }" }, "429": { description: "LOGIN_LIMITED" } } },
+    },
+    "/v1/instagram/accounts/{id}/login/{loginId}": {
+      get: { summary: "Guided login state", responses: { "200": { description: "{ state: waiting|saved|failed|expired, detail, expiresAt }" } } },
+    },
+    "/v1/instagram/accounts/{id}/verify": {
+      post: { summary: "Read a canonical profile as this account through its exit and write health back",
+        responses: { "200": { description: "{ ok, health, igUserId, username } or { ok: false, code: LOGIN_REQUIRED|PROXY_ERROR }" } } },
+    },
+    "/v1/instagram/accounts/{id}/followers": {
+      post: { summary: "One page of a source account's followers, read as this account (cursor-paged, pageSize <= 50)",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["source"],
+          properties: { source: { type: "object", properties: { username: { type: "string" }, igUserId: { type: "string" } } },
+            cursor: { type: "string" }, pageSize: { type: "integer", minimum: 1, maximum: 50, default: 25 } } } } } },
+        responses: { "200": { description: "{ ok, source, candidates: [{ igUserId, username, isPrivate, followsViewer, followedByViewer, hasStory }], nextCursor, exhausted, account } or { ok: false, code, retryable }" },
+          "400": { description: "bad source, pageSize or cursor" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
+    "/v1/instagram/accounts/{id}/stories": {
+      post: { summary: "A target's live Stories, read as this account without marking them seen",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["target"],
+          properties: { target: { type: "object", properties: { igUserId: { type: "string" }, username: { type: "string" } } } } } } } },
+        responses: { "200": { description: "{ ok, target, stories: [{ storyId, mediaType, takenAt, seen, caption, accessibilityCaption, stickerText }], account } or { ok: false, code, retryable }" },
+          "400": { description: "bad target" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
+    "/v1/instagram/accounts/{id}/friendships": {
+      post: { summary: "Whether each of up to 25 users follows this account, and whether it follows them",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["igUserIds"],
+          properties: { igUserIds: { type: "array", minItems: 1, maxItems: 25, items: { type: "string" } } } } } } },
+        responses: { "200": { description: "{ ok, statuses: [{ igUserId, followsViewer, followedByViewer }], account } or { ok: false, code, retryable }" },
+          "400": { description: "bad igUserIds" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
+    "/v1/instagram/accounts/{id}/proxy": {
+      post: { summary: "The account's pinned exit, for HyperScale's Unipile connect only",
+        description: "Scope `instagram_proxy_read`, which a full-access key does not imply. Returns the exit's " +
+          "credentials so Unipile's session uses the same IP. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1.",
+        responses: { "200": { description: "{ protocol: http | https | socks5, host, port, username?, password? }" },
+          "403": { description: "key lacks instagram_proxy_read" }, "404": { description: "unknown account, tenant or org" },
+          "503": { description: "ACTIONS_DISABLED, or PROXY_ERROR when the account has no usable exit" } } },
+    },
+    "/v1/instagram/accounts/{id}/actions": {
+      post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
+        description: "story_view, story_like: storyId. story_reply: storyId, text (one line, <= 200). follow, unfollow: " +
+          "target.username. dm: target.igUserId, text (one line, <= 1000). Confirmed only on Instagram's receipt; ALREADY_DONE sends nothing.",
+        responses: { "200": { description: "{ ok, status, code?, retryable?, receipt? } (codes in docs/error-codes.md)" },
+          "422": { description: "IDEMPOTENCY_MISMATCH" }, "501": { description: "ACTION_NOT_IMPLEMENTED" }, "503": { description: "ACTIONS_DISABLED" } } },
+    },
+    "/v1/instagram/actions/{idempotencyKey}": {
+      get: { summary: "The stored response for an action key", responses: { "200": { description: "the stored envelope, or { status: pending }" } } },
     },
     "/v1/search": {
       post: {
@@ -524,7 +645,48 @@ export function buildRestFacadeDeps(
     deleteAccount: (tenantId: string, platform: string, label: string) =>
       (store ??= new AccountStore()).deleteAccount(tenantId, platform, label),
   };
+  let orgStore: OrgAccountStore | undefined;
+  const orgAccountStore: OrgAccountStoreLike = opts.orgAccountStore ?? {
+    enroll: (input) => (orgStore ??= new OrgAccountStore()).enroll(input),
+    get: (tenantId, id) => (orgStore ??= new OrgAccountStore()).get(tenantId, id),
+    remove: (tenantId, id) => (orgStore ??= new OrgAccountStore()).remove(tenantId, id),
+    listPins: (tenantId) => accountStore.listAllMeta(tenantId),
+  };
+  const org = () => (orgStore ??= new OrgAccountStore());
+  const accountBrowser: AccountBrowserDeps = opts.accountBrowser ?? {
+    store: {
+      get: (t, id) => org().get(t, id),
+      getSession: (t, id) => org().getSession(t, id),
+      markVerified: (t, id, v) => org().markVerified(t, id, v),
+      markLoginRequired: (t, id) => org().markLoginRequired(t, id),
+      refreshSession: (t, id, state) => org().refreshSession(t, id, state),
+    },
+    lock: (key, fn) => org().withLock(key, fn),
+    // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
+    open: async ({ proxy, storageState }) => {
+      const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState });
+      return { page, close, cookies: () => pageCookies(page) };
+    },
+  };
+  const browse: Browse = (t, id, op, classify) => withAccountBrowser(accountBrowser, t, id, op, classify);
   return {
+    instagramAccounts: (req) => handleInstagramAccounts(req, {
+      store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
+      ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
+      // The probe proves the session reads; the inbox viewer names the account,
+      // which the guided login cannot (Instagram sets no username cookie).
+      verify: async (tenantId, accountId) => {
+        const out = await withAccountBrowser(accountBrowser, tenantId, accountId, async (page) => ({
+          read: await probeOnPage(page, CANONICAL_URL.instagram!),
+          viewer: await readViewer(page).catch(() => null),
+        }), (v) => (v.read ? "ok" : "soft"), (v) => v.viewer);
+        return out.ok ? { ok: true, value: out.value.read } : out;
+      },
+      browse,
+      // Each action type arrives with its own PR (H8-H11); a type with no
+      // executor answers 501. All behind HYPERCRAWL_INSTAGRAM_ACTIONS.
+      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse), ...friendshipActions(browse), ...dmActions(browse) } },
+    }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),
     // rather than a misleading 401 or an omitted-resolver 500.
@@ -631,30 +793,43 @@ export function buildRestFacadeDeps(
       // purpose: Instagram authwalls the cheap fetch tiers. deps carries the
       // capture seams already wired for the MCP surface, so the façade reuses
       // them rather than standing up a second browser stack.
-      const result = await platformFetch(
-        { url: referenceUrl, capability: "profile" },
-        {
-          ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
-          ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
-          ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
-        },
-      );
-      const record = result?.records?.[0];
+      //
+      // The capture seams fall back to an anonymous browser when no pooled
+      // account is healthy, and say nothing. The trace reports it, so the
+      // response carries `authenticated` instead of passing a logged-out read
+      // off as a logged-in one.
+      let traced: { value: Awaited<ReturnType<typeof platformFetch>>; authenticated: boolean };
+      try {
+        traced = await traceAccountCaptures(() => platformFetch(
+          { url: referenceUrl, capability: "profile" },
+          {
+            ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
+            ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
+            ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+          },
+        ));
+      } catch (err) {
+        // A failed read used to escape as a 500 "internal error". Classify it,
+        // log the raw error (it can carry a proxy URL with credentials), and
+        // return only the code.
+        console.error("instagram discover: profile read failed", err);
+        const { code, retryable } = classifyCrawlError(err);
+        throw new InstagramReadError(code, retryable, `instagram profile could not be read (${code})`);
+      }
+      const record = traced.value?.records?.[0];
       if (!record) {
         // Distinguish "we could not read it" from "it is empty". The caller
         // treats a non-200 as a discovery failure and says so, rather than
         // analysing a blank profile and producing a confident wrong answer.
-        throw new Error(`instagram profile unavailable for ${referenceUrl}`);
+        throw new InstagramReadError("PROFILE_UNAVAILABLE", true, `instagram profile unavailable for ${referenceUrl}`);
       }
-      // Candidates need a full scored profile each (followers, posts,
-      // biography, recent engagement), which means one browser page load per
-      // candidate through a paid proxy. The provider also exposes no Instagram
-      // SEARCH capability, only profile and posts. Returning [] is honest and
-      // lets the caller proceed: an empty candidate list is handled, a wrong
-      // one is not.
+      // `candidates` is deprecated and always empty: the provider exposes no
+      // Instagram search, and a scored candidate costs a proxied page load
+      // each. Follower harvesting replaces it (design: hyperscale#497, H6).
       return {
         profile: toDiscoveryProfile((record.fields ?? {}) as Record<string, unknown>, record.id),
         candidates: [],
+        authenticated: traced.authenticated,
       };
     },
     // Pool state, so a caller can tell an AUTHENTICATED capture from an
@@ -675,7 +850,10 @@ export function buildRestFacadeDeps(
     // (http://user:pass@host), so only its host is reported, and storageState
     // is never read.
     accounts: async () => {
+      // An org-dedicated account is listed but never counted as available: the
+      // shared pool cannot select it (AccountStore.listMeta leaves it out).
       const metas = await accountStore.listAllMeta(deps.tenantId);
+      const pooled = metas.filter((m) => !m.dedicated);
       const now = Date.now();
       const platforms = [...new Set(metas.map((m) => m.platform))].sort();
       return {
@@ -687,7 +865,7 @@ export function buildRestFacadeDeps(
             platform,
             total: forPlatform.length,
             health: counts,
-            available: platform !== "linkedin" && selectAccount(forPlatform as readonly PoolAccount[], platform, now) !== null,
+            available: platform !== "linkedin" && selectAccount(forPlatform.filter((m) => !m.dedicated) as readonly PoolAccount[], platform, now) !== null,
             accounts: forPlatform.map((m) => ({
               label: m.label,
               health: m.health,
@@ -702,7 +880,7 @@ export function buildRestFacadeDeps(
         authenticatedCaptureAvailable: platforms.some(
           (p) => p !== "linkedin" &&
             selectAccount(
-              metas.filter((m) => m.platform === p) as readonly PoolAccount[],
+              pooled.filter((m) => m.platform === p) as readonly PoolAccount[],
               p,
               now,
             ) !== null,

@@ -56,7 +56,7 @@ export interface GuidedLoginDeps {
   resolveProxy(account: { tenantId: string; platform: string; label: string }): Promise<string | undefined> | string | undefined;
   limiter?: LoginAttemptLimiter;
   /** Persist the captured cookies; receives the proxy the login used. */
-  save(input: { tenantId: string; platform: string; label: string; cookies: Cookie[]; proxyUrl?: string }): Promise<void>;
+  save(input: { tenantId: string; platform: string; label: string; cookies: Cookie[]; proxyUrl?: string; accountId?: string }): Promise<void>;
   publicBaseUrl?: string;
   now?: () => number;
   token?: () => string;
@@ -70,6 +70,8 @@ interface Login {
   tenantId: string;
   platform: string;
   label: string;
+  /** Set when the login fills one org-dedicated account (REST) instead of the pool. */
+  accountId?: string;
   state: State;
   detail?: string;
   expiresAt: number;
@@ -105,7 +107,7 @@ export class GuidedLoginStore {
   }
 
   /** `tenantId` is captured here because the save runs later, outside the request. */
-  async start(input: { platform: string; label: string; tenantId: string }): Promise<LoginStatus & { liveUrl: string }> {
+  async start(input: { platform: string; label: string; tenantId: string; accountId?: string }): Promise<LoginStatus & { liveUrl: string }> {
     if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
     const platform = input.platform === "twitter" ? "x" : input.platform;
     const target = LOGIN_TARGETS[platform];
@@ -120,7 +122,10 @@ export class GuidedLoginStore {
     const proxyUrl = await this.deps.resolveProxy({ tenantId: input.tenantId, platform, label: input.label });
     if (!proxyUrl) throw new Error("no residential proxy is configured; refusing a social login from the server's own IP");
     const token = this.deps.token?.() ?? randomBytes(32).toString("base64url");
-    const login: Login = { token, tenantId: input.tenantId, platform, label: input.label, state: "waiting", expiresAt: this.now() + TTL_MS };
+    const login: Login = {
+      token, tenantId: input.tenantId, platform, label: input.label, state: "waiting", expiresAt: this.now() + TTL_MS,
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+    };
     this.logins.set(token, login);
     try {
       login.browser = await this.deps.open(proxyUrl);
@@ -139,6 +144,11 @@ export class GuidedLoginStore {
     const login = this.logins.get(loginId);
     if (login && login.state === "waiting" && this.now() > login.expiresAt) void this.finish(login, "expired");
     return login ? this.view(login) : undefined;
+  }
+
+  /** status(), but undefined unless `tenantId` started the login. */
+  statusFor(loginId: string, tenantId: string): LoginStatus | undefined {
+    return this.logins.get(loginId)?.tenantId === tenantId ? this.status(loginId) : undefined;
   }
 
   /** The open login behind a live-view token, or undefined (unknown, finished, expired). */
@@ -166,7 +176,10 @@ export class GuidedLoginStore {
     if (!cookies.some((c) => c.name === target.cookie && c.value)) return;
     login.state = "saved"; // claim before the await so a second poll cannot save twice
     try {
-      await this.deps.save({ tenantId: login.tenantId, platform: login.platform, label: login.label, cookies, ...(proxyUrl ? { proxyUrl } : {}) });
+      await this.deps.save({
+        tenantId: login.tenantId, platform: login.platform, label: login.label, cookies,
+        ...(proxyUrl ? { proxyUrl } : {}), ...(login.accountId ? { accountId: login.accountId } : {}),
+      });
       await this.finish(login, "saved", `${cookies.length} cookies saved to the ${login.platform} account pool`);
     } catch (err) {
       await this.finish(login, "failed", `logged in, but saving failed: ${(err as Error).message}`);
@@ -322,26 +335,25 @@ export async function openLoginBrowser(proxyUrl: string | undefined): Promise<Op
   const { page, close } = await withDrivablePage({
     ...(proxyUrl ? { proxy: proxyUrl } : {}), backend: "puppeteer", headless: false, viewport: VIEWPORT,
   });
-  const p = page as unknown as LoginPage & {
+  return { page: page as unknown as LoginPage, close, cookies: () => pageCookies(page) };
+}
+
+/** Every cookie in the page's browser (Puppeteer via CDP, or a Playwright context). */
+export async function pageCookies(page: unknown): Promise<Cookie[]> {
+  const p = page as {
     createCDPSession?: () => Promise<{ send(m: string): Promise<{ cookies: CdpCookie[] }>; detach(): Promise<void> }>;
     context?: () => { cookies(): Promise<CdpCookie[]> };
   };
-  return {
-    page: p,
-    close,
-    cookies: async () => {
-      if (p.createCDPSession) {
-        const cdp = await p.createCDPSession();
-        try {
-          return (await cdp.send("Network.getAllCookies")).cookies.map(toCookie);
-        } finally {
-          await cdp.detach().catch(() => {});
-        }
-      }
-      if (p.context) return (await p.context().cookies()).map(toCookie);
-      throw new Error("login browser exposes no cookie API");
-    },
-  };
+  if (p.createCDPSession) {
+    const cdp = await p.createCDPSession();
+    try {
+      return (await cdp.send("Network.getAllCookies")).cookies.map(toCookie);
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  }
+  if (p.context) return (await p.context().cookies()).map(toCookie);
+  throw new Error("browser exposes no cookie API");
 }
 
 /** The production store: visible browser, sticky native proxy, public live links. */

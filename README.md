@@ -1220,6 +1220,262 @@ on Instagram and TikTok, `c_user` on Facebook). The server stores `twitter` as `
 `--proxy` is given, pins the account to its own residential exit with the same rules as guided
 login (`account-proxy.ts`). The key must belong to the tenant whose pool should hold the account.
 
+### Accounts that act for one org (Instagram engagement)
+
+HyperScale runs each customer's own Instagram account through HyperCrawl (design:
+hyperscale#497). Those accounts sit in `platform_accounts` beside the pool, with
+`external_org_id` set to the HyperScale org (migration
+`0016_platform_account_external_org.sql`, which also adds `platform_user_id` and
+`platform_username`). They differ from pooled accounts in three ways:
+
+- **The shared pool never selects them.** `AccountStore.listMeta` leaves out every row with
+  `external_org_id`, so a crawl or `/v1/platform` read can never borrow a customer's login.
+- **Their session is bound to their row.** `OrgAccountStore` encrypts the storageState with
+  the row id as AES-GCM additional data (`encryptJson(value, aad)`), so a blob copied onto
+  another row fails to decrypt instead of logging that row in as someone else.
+- **Every read and write names the tenant and the row id.** Tenant B cannot get or delete
+  tenant A's account, and a malformed id answers "not found" rather than a database error.
+
+Tests: `npm test -- packages/registry/src/org-accounts.test.ts` (Postgres via testcontainers;
+it skips without Docker, so check the skipped count).
+
+HyperScale manages them over REST, with an `hc_` key that has the `instagram_actions` scope
+and an `X-HyperScale-Org: <organizationId>` header on every call:
+
+```
+POST   /v1/instagram/accounts      { externalOrgId, externalRef, geo? } -> { accountId, proxyGeo, health }
+GET    /v1/instagram/accounts/:id                                     -> { accountId, health, igUserId, username, lastOkAt, cooldownUntil, proxyGeo }
+DELETE /v1/instagram/accounts/:id                                     -> { deleted: true }
+```
+
+Enrolling labels the row `hs:<org>:<externalRef>`, pins it to its own exit with the same rules
+as guided login (`account-proxy.ts`), and returns it `unverified` with no session; enrolling the
+same pair again returns the same account. When the sticky exit template contains `{country}`,
+`{region}` or `{city}`, they are filled from `geo` and echoed as `proxyGeo`; otherwise
+`proxyGeo` is `null`. The geo is stored on the row (`proxy_geo`, migration
+`0018_platform_account_proxy_geo.sql`), so `GET` returns it too and Settings can show where
+the account appears to log in from. A wrong tenant, a wrong org header and an unknown id all answer 404.
+Every `POST` is off unless `HYPERCRAWL_INSTAGRAM_ACTIONS=1` and answers `503 ACTIONS_DISABLED`
+otherwise. `/v1/accounts` lists these rows but never counts them as `available`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
+
+Logging the account in happens in Instagram's own page, never through HyperCrawl's API:
+
+```
+POST /v1/instagram/accounts/:id/login           {}  -> { loginId, loginUrl, expiresAt }
+GET  /v1/instagram/accounts/:id/login/:loginId      -> { state, detail, expiresAt }
+POST /v1/instagram/accounts/:id/verify          {}  -> { ok, health, igUserId, username }
+```
+
+`login` wraps guided login (above) for that one account: the browser opens behind the account's
+own sticky exit, HyperScale shows `loginUrl` to the customer, and the customer types the
+password into Instagram's page. A request body is refused with 400, so a password cannot even
+arrive. The 3-attempts-per-hour limiter still applies and answers `429 LOGIN_LIMITED`. When the
+`sessionid` cookie appears, the session is saved into that row (bound to its id) as
+`unverified`; login status is visible only to the tenant that started it. `verify` reads a
+canonical profile as the account and records the Instagram user id from the `ds_user_id`
+cookie. Instagram sets no username cookie, so `verify` also reads the DM inbox's `viewer`
+(`readViewer` in `instagram-web.ts`) and stores its username, but only when the viewer's id is
+that same `ds_user_id`. Run `verify` once after the login saves and `GET` shows the handle.
+
+Every read or write as one of these accounts goes through `withAccountBrowser`
+(`account-browser.ts`), and `verify` is its first user. It differs from the pool captures on
+purpose: there is no account choice and no anonymous fallback.
+
+- **One call per account at a time.** It holds a transaction-scoped Postgres advisory lock
+  (`OrgAccountStore.withLock`) for the whole browser session, so two server processes cannot
+  drive one account. A second caller gets `409 ACCOUNT_BUSY` at once instead of queueing.
+- **The account's own exit or nothing.** The browser opens with the row's pinned proxy;
+  without one it answers `PROXY_ERROR` rather than borrow the shared crawling exit.
+- **Logged in or nothing.** No `sessionid` cookie answers `LOGIN_REQUIRED` before a browser
+  opens. Instagram serves its login wall as a 200 page, so a page that shows
+  `/accounts/login/` links also answers `LOGIN_REQUIRED` and marks the account `unverified`.
+- **Cooldowns hold.** Inside `cooldown_until` it answers `RATE_LIMITED` with `retryAfterSec`.
+- **Health is written back** after every use: `healthy`, or `cooling` for 15 minutes when the
+  read fails or throws. When Instagram itself pushes back, the outcome decides: a rate limit
+  (HTTP 429, or a 400 saying "please wait" or `feedback_required`) cools the account for 24
+  hours, and a challenge, checkpoint or lost login marks it `unverified` so the customer logs in
+  again. A private or missing target leaves the account healthy. `igProblem` in
+  `instagram-web.ts` maps each Instagram answer to the design's codes (`docs/error-codes.md`).
+- **The session is written back** after every use. Instagram rotates cookies as a session is
+  used, so the browser's whole cookie jar is re-encrypted onto the row
+  (`OrgAccountStore.refreshSession`, health untouched). A jar that has lost `sessionid` is
+  never saved over a working one, and a failed save is logged without failing the call.
+
+Calls made as the account run inside that page (`igRequest` in `instagram-web.ts`): same
+origin, the page's own cookies and CSRF token, and Instagram's web app id, so they leave
+through the account's exit looking like Instagram's own web app.
+
+Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/mcp-server/src/instagram-web.test.ts packages/registry/src/org-accounts.test.ts`.
+
+Discovery reads a source account's followers as the org's own account, one page per call
+(design H6), so HyperScale can pace pages with its own sleeps:
+
+```
+POST /v1/instagram/accounts/:id/followers   { source: { username } | { igUserId }, cursor?, pageSize? (<= 50, default 25) }
+  -> { ok: true, source: { igUserId }, candidates: [{ igUserId, username, isPrivate, followsViewer,
+       followedByViewer, hasStory }], nextCursor, exhausted, account: { health, cooldownUntil } }
+```
+
+It makes the reads EngageMate proved: `web_profile_info` resolves the source,
+`/api/v1/friendships/{id}/followers/` returns the page, and `friendships/show_many` gives this
+account's relationship to each follower. `hasStory` is true when the follower posted a Story in
+the last 24 hours, `null` when Instagram did not say. Fields Instagram leaves out come back
+`null`, never a guessed `false`. `nextCursor` is opaque and bound to its source, so a cursor
+from one source is refused (400) for another; the next page skips the profile lookup. A private
+source this account does not follow is `TARGET_UNAVAILABLE`. A page that claims more results
+without a cursor, or hands back the cursor it was given, is `UNREADABLE` rather than an empty
+list. It is a `POST`, so the `HYPERCRAWL_INSTAGRAM_ACTIONS` kill switch covers it.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-followers.test.ts` (Instagram is a fake
+network behind the real in-page `fetch`).
+
+Before engaging, HyperScale reads a target's live Stories as the account (design H7):
+
+```
+POST /v1/instagram/accounts/:id/stories   { target: { igUserId } | { username } }
+  -> { ok: true, target: { igUserId, username }, stories: [{ storyId, mediaType, takenAt, seen,
+       caption, accessibilityCaption, stickerText }], account }
+```
+
+Reading must not mark a Story seen, or the view would happen before HyperScale decided on it.
+Instagram's web app marks a Story seen only when its viewer opens it, so this route never opens
+the viewer: it makes GET reads only (`feed/reels_media`, after `web_profile_info` for a
+username), through a helper that cannot send anything else. `seen` says whether this account has
+already seen the Story. `stickerText` joins poll, question, quiz and slider prompts and hashtags,
+the text an AI reply can draw on. No reel is `stories: []`; a reel with an item missing its id or
+timestamp is `UNREADABLE`, not a shorter list.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-stories.test.ts` (asserts every recorded
+request is a GET and none touches a seen endpoint).
+
+For follow-back checks, HyperScale reads the relationship between the account and up to 25
+users in one call:
+
+```
+POST /v1/instagram/accounts/:id/friendships   { igUserIds: ["123", ...] }   (1-25 numeric ids, duplicates dropped)
+  -> { ok: true, statuses: [{ igUserId, followsViewer, followedByViewer }], account: { health, cooldownUntil } }
+```
+
+`followsViewer` is Instagram's `followed_by` (the user follows this account) and
+`followedByViewer` is `following` (this account follows the user), the same names the follower
+harvest uses. It is one `friendships/show_many` call from the logged-in page. If any requested id
+comes back without a plain true or false, the whole call is `UNREADABLE` (retryable), never a
+guessed `false`, because a wrong "not following back" would unfollow someone. Rate limits cool the
+account for a day like the other reads. It is a `POST`, so the kill switch covers it.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-friendship-status.test.ts`.
+
+HyperScale connects the same Instagram account to Unipile for DMs. So Instagram sees one
+account on one IP, HyperScale reads the account's pinned exit and hands it to Unipile:
+
+```
+POST /v1/instagram/accounts/:id/proxy   {}  -> { protocol: "http" | "https" | "socks5", host, port, username?, password? }
+```
+
+The answer carries the exit's password, so the route has its own scope, `instagram_proxy_read`.
+A full-access key does not imply it, and neither does the loopback auth bypass: create a key
+that names the scope explicitly. Tenant and org checks match the other account routes (404
+otherwise), the kill switch covers it because it is a `POST`, and nothing logs the
+credentials. An account whose exit has no explicit port or uses another scheme answers
+`503 PROXY_ERROR` instead of a guessed exit.
+
+The exit is stored encrypted in `platform_accounts.proxy_url_encrypted`, with the same
+AES-256-GCM key as the session (`SESSION_ENC_KEY`). Each blob is bound to its tenant and
+account id, so a blob copied to another row or read for another tenant fails to decrypt,
+and the app database role cannot select the column. Migration 0019 adds the column.
+Before a process first reads an account's exit, it moves any exit still in the old
+plaintext `proxy_url` column into the encrypted one and blanks the plaintext, one row at
+a time; a second run finds nothing to move. If that move fails (for example
+`SESSION_ENC_KEY` is missing), the read fails with an error instead of treating the
+account as having no exit, and the next read tries again. To deploy: run
+`npm run db:migrate --workspace @hypercrawl/db`, then
+`npm run db:rls-bootstrap --workspace @hypercrawl/db`, then restart the service. Nothing
+reads `proxy_url` any more except that move. A follow-up migration drops the column once
+every environment has run this version.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts
+packages/mcp-server/src/instagram-proxy-store.test.ts packages/registry/src/account-proxy-secret.test.ts`.
+
+Actions taken as one of these accounts are safe to retry:
+
+```
+POST /v1/instagram/accounts/:id/actions   Idempotency-Key: <key>
+     { type, target: { igUserId | username }, storyId?, text? } -> { ok, status, code?, retryable?, receipt? }
+GET  /v1/instagram/actions/:key                                   -> the stored response
+```
+
+The first request with a key reserves it in `instagram_action_receipts` (migration
+`0017_instagram_action_receipts.sql`, forced RLS, unique per tenant and key). A repeat key
+returns the stored response without touching Instagram, so a retry after a timeout cannot
+like twice; the same key with a different body answers `422 IDEMPOTENCY_MISMATCH`. A write that
+throws is stored as `UNCERTAIN` and never fired again.
+
+Each action type runs through `executor` (`instagram-executors.ts`), which decides what its
+outcome may claim. An action refused before anything reached Instagram (account busy, cooling,
+logged out, no exit, or a browser failure before the write was sent) releases its key
+(`InstagramReceiptStore.release`, pending rows only) instead of storing the refusal, so a retry
+with the same key still runs; busy answers `409 ACCOUNT_BUSY`, the rest 200 with the code. A
+failure after the write was sent is `UNCERTAIN`. A write that completed keeps its outcome even if
+the page then shows a login wall, and the account is still marked as needing a login.
+
+`HYPERCRAWL_INSTAGRAM_DAILY_CEILING`
+(default 1000 per account per UTC day) is a backstop behind HyperScale's own caps and answers
+`ACCOUNT_CAP`. `HYPERCRAWL_INSTAGRAM_ACTIONS` unset is the kill switch. An action type with no
+executor on this server answers `501 ACTION_NOT_IMPLEMENTED` and stores nothing. Codes:
+`docs/error-codes.md`.
+
+`story_view` and `story_like` (`instagram-story-actions.ts`, design H8) follow EngageMate's
+proven flow rather than a guessed API. A read-only reel check comes first: a Story that is gone
+is `TARGET_UNAVAILABLE` (status `skipped`), and one already seen or liked is `ALREADY_DONE`
+(`ok: true`, nothing sent, not metered). Then the account's page opens the Story at
+`/stories/<handle>/<storyId>/`, which makes Instagram's own web app fire its Seen mutation,
+clicking through the "View story" gate when Instagram shows one. A like then clicks the one
+visible Like control and refuses to click when there is not exactly one. A write is confirmed
+only by Instagram's receipt for it, matched on the GraphQL root and type EngageMate measured
+(`xdt_mark_story_reel_seen` / `XDTMarkSeenResponse`, `xig_send_story_like` /
+`XIGSendStoryLikeResponsePayload`) and on this Story's media id. A rate-limit, login or
+challenge answer stops the action with that code. No receipt within 20 seconds is `UNCERTAIN`.
+`storyId` is required and numeric.
+
+`story_reply` (design H9) opens the Story the same way, then types `text` into the Story's own
+reply box (`textarea[placeholder^="Reply to <handle>"]`) and presses its one `Send` button. It
+is confirmed only by Instagram's reply receipt
+(`direct_story_share_reply_with_slide_message_response`, as EngageMate measured): a message id,
+an item id, and a 13-digit `timestamp_ms` inside the attempt, for this Story. The receipt's
+`messageId` is returned. `text` is required, at most 200 characters (counted as Unicode code
+points) and on one line, since a line break would be typed as Enter; anything else is 400
+before a key is stored or a browser opens. A missing reply box sends nothing (`UNREADABLE`).
+
+Tests: `npm test -- packages/mcp-server/src/instagram-story-actions.test.ts packages/mcp-server/src/instagram-story-reply.test.ts`.
+
+`follow` and `unfollow` (`instagram-friendship-actions.ts`, design H10) need `target.username`,
+because they open the profile page. The relationship is read first (`web_profile_info`): one that
+already holds is `ALREADY_DONE` with nothing sent, a private profile is skipped (a follow there
+would only be a request), and a handle whose id no longer matches `target.igUserId` is skipped.
+Then the page clicks the profile header's own `Follow` control, or `Following` and then
+`Unfollow` in Instagram's confirmation dialog. The write counts only on Instagram's friendship
+receipt (`xdt_create_friendship` / `xdt_destroy_friendship`, as EngageMate measured) for that
+username and id, with `following` set as expected and no pending request. A follow request, or a
+receipt for anyone else, is `UNCERTAIN`. A missing control sends nothing.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-friendship-actions.test.ts`.
+
+`dm` (`instagram-dm.ts`, design H11) moves Instagram DMs onto the account's own session and
+exit (design decision 6.1), using EngageMate's proven `direct_v2` transport from inside the page.
+It needs `target.igUserId` and one line of `text` up to 1000 characters. First the inbox
+(`direct_v2/inbox/?limit=1`) must name this account as its viewer; any other answer sends
+nothing and frees the key, and a viewer that is not the account's own user id is
+`LOGIN_REQUIRED`. Then `direct_v2/threads/broadcast/text/` is sent once and must answer with an
+item id and a thread id. The message counts only when the thread, read back, is one-to-one with
+the recipient and holds that exact item from this account with this text; the receipt carries
+`itemId` and `threadId`. Anything less after the send is `UNCERTAIN`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-dm.test.ts`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
+
 ### Persistent browser profiles
 
 By default every drivable page runs in a fresh throwaway context with cookies injected —
@@ -1656,8 +1912,7 @@ POST /v1/platform { platform, capability, url, limit? }
                                           -> { kind, records, engine } | { blocked, reason }
 POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
-                  { referenceUrl, searchTerms?, limit? }
-                                          -> { profile, candidates }
+                  { referenceUrl }        -> { profile, authenticated, candidates (deprecated) }
 GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
 GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
@@ -1717,10 +1972,23 @@ The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as
-`fewer_than_500_followers`. And `candidates` is currently always `[]`: the provider exposes
-`profile` and `posts` but no Instagram _search_, and a scored candidate needs a full profile fetch
-each, so an empty list is the honest answer rather than a wrong one. Callers handle empty; they
-cannot handle fabricated.
+`fewer_than_500_followers`.
+
+It fails loudly in three ways it used to fail quietly:
+
+- **`authenticated`** is `false` when the read ran logged out. The capture seams fall back to an
+  anonymous browser when no pooled Instagram account is healthy, and that fallback says nothing on
+  its own; `traceAccountCaptures` (`account-capture.ts`) reports it. Treat `false` as "public
+  data only".
+- **A failed read is a 502** with `{ error, code, retryable }`, never a 500 `internal error`. A
+  read that threw carries the crawl code (`TIMEOUT`, `CHALLENGE`, ...); a read that returned no
+  profile is `PROFILE_UNAVAILABLE`. The raw error is logged, not returned, because it can carry a
+  proxy URL with credentials. See `docs/error-codes.md`.
+- **`candidates` is deprecated** in the OpenAPI document, along with `searchTerms` and `limit`.
+  It is always `[]`: the provider has no Instagram search. Follower harvesting replaces it in the
+  Instagram engagement work (design: hyperscale#497).
+
+Tests: `npm test -- packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/rest-facade.test.ts packages/mcp-server/src/account-capture.test.ts`.
 
 The route is scoped as `instagram`, separately from `crawl`, so a key allowed to fetch pages cannot
 by itself spend residential-proxy budget.

@@ -113,6 +113,34 @@
       "when": 1791685683430,
       "tag": "0015_oauth_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1791799170471,
+      "tag": "0016_platform_account_external_org",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1791799748641,
+      "tag": "0017_instagram_action_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1791853269005,
+      "tag": "0018_platform_account_proxy_geo",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1791867870759,
+      "tag": "0019_platform_account_proxy_url_encrypted",
+      "breakpoints": true
     }
   ]
 }

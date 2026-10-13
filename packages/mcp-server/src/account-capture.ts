@@ -12,6 +12,7 @@
  * on buildBrowserCapture/…All/…RenderHtml so every native seam gets the pool.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, withDrivablePage } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
@@ -27,6 +28,27 @@ import {
 import { resolveNativeProxy, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
+
+/** How the captures inside one traced call ran: as a pooled account, or logged out. */
+const traces = new AsyncLocalStorage<{ account: number; anonymous: number }>();
+
+/** Record how one capture ran, for the caller's traceAccountCaptures (no-op outside one). */
+export function noteCapture(kind: "account" | "anonymous"): void {
+  const trace = traces.getStore();
+  if (trace) trace[kind]++;
+}
+
+/**
+ * Run `fn` and report whether every capture it made ran as a pooled account.
+ * The anonymous fallback below is silent by design, so a caller that must not
+ * pass off a logged-out read as a logged-in one asks this instead of guessing.
+ * A call that made no capture at all is not authenticated.
+ */
+export async function traceAccountCaptures<T>(fn: () => Promise<T>): Promise<{ value: T; authenticated: boolean }> {
+  const trace = { account: 0, anonymous: 0 };
+  const value = await traces.run(trace, fn);
+  return { value, authenticated: trace.account > 0 && trace.anonymous === 0 };
+}
 
 /** Platforms whose native path requires an authenticated pooled account. */
 const ACCOUNT_PLATFORMS: Record<string, string> = {
@@ -172,7 +194,8 @@ export function buildAccountBrowserCapture(
     } catch {
       outcome = { used: false };
     }
-    if (outcome.used && outcome.result) return outcome.result;
+    if (outcome.used && outcome.result) { noteCapture("account"); return outcome.result; }
+    noteCapture("anonymous");
     return anonymous ? anonymous(navigateUrl, matchUrlSubstring) : null;
   };
 }
@@ -201,7 +224,8 @@ export function buildAccountBrowserCaptureAll(
     } catch {
       outcome = { used: false };
     }
-    if (outcome.used && outcome.result.length > 0) return outcome.result;
+    if (outcome.used && outcome.result.length > 0) { noteCapture("account"); return outcome.result; }
+    noteCapture("anonymous");
     return anonymous ? anonymous(navigateUrl, matchUrlSubstring, maxPages) : [];
   };
 }
@@ -232,7 +256,8 @@ export function buildAccountBrowserRenderHtml(
     } catch {
       outcome = { used: false };
     }
-    if (outcome.used && outcome.result) return outcome.result;
+    if (outcome.used && outcome.result) { noteCapture("account"); return outcome.result; }
+    noteCapture("anonymous");
     return anonymous ? anonymous(navigateUrl) : null;
   };
 }

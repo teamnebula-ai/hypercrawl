@@ -19,10 +19,11 @@ import type { HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { runWithTenant } from "./tenant-context.js";
-import { INSTAGRAM_PROFILE_URL_ERROR, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 import { SearchFailure } from "./search-measurement.js";
+import { isInstagramAccountsPath, isInstagramProxyPath } from "./instagram-accounts.js";
 
 /** REST search returns a small, predictable page unless the caller opts in to more. */
 export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
@@ -86,7 +87,15 @@ export interface RestFacadeDeps {
   instagramDiscover: (
     referenceUrl: string,
     opts: { searchTerms: string[]; limit: number },
-  ) => Promise<{ profile: Record<string, unknown>; candidates: Record<string, unknown>[] }>;
+  ) => Promise<{
+    profile: Record<string, unknown>;
+    /** Deprecated: always empty. HyperCrawl has no Instagram search to fill it. */
+    candidates: Record<string, unknown>[];
+    /** False when the read ran logged out (no healthy pooled account). */
+    authenticated: boolean;
+  }>;
+  /** /v1/instagram/accounts*, the org-dedicated Instagram accounts (instagram-accounts.ts). */
+  instagramAccounts?: (req: RestRequest) => Promise<RestResponse>;
   /**
    * Readiness: per-subsystem status for /v1/health. Optional so an embedder that
    * wires nothing still gets a truthful "unknown" rather than a fabricated green.
@@ -227,7 +236,13 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   // Per-route permission scope (the loopback bypass is unrestricted / full).
-  const scope = ROUTE_SCOPE[path];
+  // Acting AS an Instagram account is its own scope, separate from reading it.
+  // Reading an account's exit hands out proxy credentials, so it needs a key that
+  // names instagram_proxy_read: never a full-access key, never the loopback bypass.
+  if (isInstagramProxyPath(path) && !permissions?.includes("instagram_proxy_read")) {
+    return fail(403, "api key not permitted for instagram_proxy_read");
+  }
+  const scope = isInstagramProxyPath(path) ? undefined : isInstagramAccountsPath(path) ? "instagram_actions" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
   }
@@ -236,6 +251,11 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
     tenantId ? runWithTenant(tenantId, fn) : fn();
   const signal = req.signal;
+
+  if (isInstagramAccountsPath(path)) {
+    if (typeof deps.instagramAccounts !== "function") return fail(503, "instagram accounts unavailable");
+    return run(() => deps.instagramAccounts!(req));
+  }
 
   if (method === "GET" && path === "/v1/accounts") {
     // Authed and scoped, deliberately: this enumerates which accounts a tenant
@@ -421,7 +441,12 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     // Bounded regardless of what the caller asks for: each candidate costs a
     // browser page load through a paid proxy.
     const limit = Math.min(Math.floor(rawLimit ?? 25), 100);
-    return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
+    try {
+      return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
+    } catch (e) {
+      if (!(e instanceof InstagramReadError)) throw e;
+      return { status: 502, json: { error: e.message, code: e.code, retryable: e.retryable } };
+    }
   }
 
   return fail(404, `no route for ${method} ${path}`);

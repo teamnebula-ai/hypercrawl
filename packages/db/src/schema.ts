@@ -385,14 +385,30 @@ export const platformAccounts = hypercrawlSchema.table(
     platform: text("platform").notNull(),
     label: text("label").notNull(),
     storageStateEncrypted: bytea("storage_state_encrypted").notNull(),
-    // Sticky residential exit this account is pinned to (stable for its lifetime).
+    // LEGACY plaintext exit. The exit URL carries the proxy's username and
+    // password, so it now lives in proxy_url_encrypted; only the backfill
+    // (registry/src/account-proxy-secret.ts) reads this, and it nulls each row
+    // it moves. Dropped by a follow-up migration once every env is backfilled.
     proxyUrl: text("proxy_url"),
+    // Sticky residential exit this account is pinned to (stable for its
+    // lifetime), AES-256-GCM like storage_state_encrypted, bound to tenant + id.
+    proxyUrlEncrypted: bytea("proxy_url_encrypted"),
     // healthy | cooling | banned | unverified — an account is unverified until
     // its first successful use flips it to healthy.
     health: text("health").notNull().default("unverified"),
     banCount: integer("ban_count").notNull().default(0),
     lastOkAt: timestamp("last_ok_at", { withTimezone: true }),
     cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+    // Set only for an account enrolled through /v1/instagram/accounts: the
+    // caller's org (a HyperScale organization id). That account acts for that
+    // org alone, so the shared pool never selects it for other reads.
+    externalOrgId: text("external_org_id"),
+    // The platform's own id and handle for the logged-in user, once verified.
+    platformUserId: text("platform_user_id"),
+    platformUsername: text("platform_username"),
+    // The country / region / city its sticky exit was filled with at enrollment,
+    // so callers can show where the account appears from. Null for a fixed exit.
+    proxyGeo: jsonb("proxy_geo").$type<Record<string, string>>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -405,6 +421,42 @@ export const platformAccounts = hypercrawlSchema.table(
     // Supports the pool's per-platform selection scan.
     index("idx_platform_accounts_selection").on(table.tenantId, table.platform, table.health),
     pgPolicy("hc_platform_accounts", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+/**
+ * One row per Idempotency-Key for an Instagram action taken as an org-dedicated
+ * account (design: hyperscale#497, section 4.2). A repeat key returns `response`
+ * without touching Instagram; `request_hash` makes a repeat key with a
+ * different body detectable. `status` starts `pending` and becomes the final
+ * outcome (confirmed, skipped, uncertain, failed) once the action returns.
+ */
+export const instagramActionReceipts = hypercrawlSchema.table(
+  "instagram_action_receipts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull().references(() => platformAccounts.id, { onDelete: "cascade" }),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    action: text("action").notNull(),
+    target: text("target").notNull(),
+    status: text("status").notNull().default("pending"),
+    code: text("code"),
+    response: jsonb("response"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("uq_instagram_action_receipts_tenant_key").on(table.tenantId, table.idempotencyKey),
+    // Supports the per-account daily backstop count.
+    index("idx_instagram_action_receipts_account_day").on(table.tenantId, table.accountId, table.createdAt),
+    pgPolicy("hc_instagram_action_receipts", {
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
@@ -469,6 +521,7 @@ export type NewCapabilityMemoryRow = typeof capabilityMemory.$inferInsert;
 export type CrawlSnapshotRow = typeof crawlSnapshots.$inferSelect;
 export type NewCrawlSnapshotRow = typeof crawlSnapshots.$inferInsert;
 export type PlatformAccountRow = typeof platformAccounts.$inferSelect;
+export type InstagramActionReceiptRow = typeof instagramActionReceipts.$inferSelect;
 export type NewPlatformAccountRow = typeof platformAccounts.$inferInsert;
 
 export type RunRow = typeof runs.$inferSelect;
