@@ -96,6 +96,14 @@ describe.skipIf(!RUN)("OrgAccountStore", () => {
     expect(await store.get("A", a.id)).toMatchObject({ proxyGeo: { country: "us", city: "austin" } });
   });
 
+  it("records the verified username, only for its own tenant", async () => {
+    const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-8" });
+    await store.markVerified("B", a.id, { ok: true, now: 1, cooldownMs: 0, platformUsername: "intruder" });
+    expect((await store.get("A", a.id))!.platformUsername).toBeUndefined();
+    await store.markVerified("A", a.id, { ok: true, now: 1, cooldownMs: 0, platformUserId: "9", platformUsername: "acme" });
+    expect(await store.get("A", a.id)).toMatchObject({ platformUserId: "9", platformUsername: "acme" });
+  });
+
   it("refreshes the session without touching health, and only for its own tenant", async () => {
     const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-7" });
     await store.markVerified("A", a.id, { ok: true, now: 1, cooldownMs: 0 });

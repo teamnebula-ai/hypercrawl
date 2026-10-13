@@ -89,4 +89,16 @@ describe("withAccountBrowser", () => {
     await withAccountBrowser(deps, "A", "acc-1", async () => "read", () => "ok");
     expect(deps.store.refreshSession).not.toHaveBeenCalled();
   });
+
+  it("records the username the op read for this session's own user id", async () => {
+    const { deps } = setup();
+    await withAccountBrowser(deps, "A", "acc-1", async () => ({ igUserId: "77", username: "acme" }), () => "ok", (v) => v);
+    expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.objectContaining({ platformUsername: "acme", platformUserId: "77" }));
+  });
+
+  it("ignores a username read for some other user id", async () => {
+    const { deps } = setup();
+    await withAccountBrowser(deps, "A", "acc-1", async () => ({ igUserId: "88", username: "other" }), () => "ok", (v) => v);
+    expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.not.objectContaining({ platformUsername: "other" }));
+  });
 });

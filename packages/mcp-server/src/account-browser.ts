@@ -31,7 +31,9 @@ export interface AccountBrowserDeps {
   store: {
     get(tenantId: string, id: string): Promise<OrgAccount | null>;
     getSession(tenantId: string, id: string): Promise<StorageState | null>;
-    markVerified(tenantId: string, id: string, v: { ok: boolean; now: number; cooldownMs: number; platformUserId?: string }): Promise<void>;
+    markVerified(tenantId: string, id: string, v: {
+      ok: boolean; now: number; cooldownMs: number; platformUserId?: string; platformUsername?: string;
+    }): Promise<void>;
     markLoginRequired(tenantId: string, id: string): Promise<void>;
     refreshSession(tenantId: string, id: string, state: StorageState): Promise<number>;
   };
@@ -84,6 +86,11 @@ export async function withAccountBrowser<T>(
   accountId: string,
   op: (page: unknown) => Promise<T>,
   classify: (value: T) => "ok" | "soft",
+  /**
+   * Who the op saw logged in. The username is kept only when that id is this
+   * session's own `ds_user_id`, so a confused read cannot rename the account.
+   */
+  identity?: (value: T) => { igUserId: string; username: string } | null | undefined,
 ): Promise<AccountBrowserResult<T>> {
   const now = deps.now ?? Date.now;
   const locked = await deps.lock(`instagram-account:${tenantId}:${accountId}`, async (): Promise<AccountBrowserResult<T>> => {
@@ -111,8 +118,11 @@ export async function withAccountBrowser<T>(
         return { ok: false, code: "LOGIN_REQUIRED" };
       }
       const userId = cookie(state, "ds_user_id");
+      const seen = identity?.(value);
+      const name = seen && userId && seen.igUserId === userId ? seen.username : undefined;
       await deps.store.markVerified(tenantId, accountId, {
-        ok: classify(value) === "ok", now: now(), cooldownMs: ACCOUNT_COOLDOWN_MS, ...(userId ? { platformUserId: userId } : {}),
+        ok: classify(value) === "ok", now: now(), cooldownMs: ACCOUNT_COOLDOWN_MS,
+        ...(userId ? { platformUserId: userId } : {}), ...(name ? { platformUsername: name } : {}),
       });
       await saveJar(deps, tenantId, accountId, state, cookies);
       return { ok: true, value };

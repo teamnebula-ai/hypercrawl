@@ -135,12 +135,15 @@ export class OrgAccountStore {
   }
 
   /** Write a verify outcome: healthy now, or cooling for `cooldownMs`. */
-  async markVerified(tenantId: string, id: string, v: { ok: boolean; now: number; cooldownMs: number; platformUserId?: string }): Promise<void> {
+  async markVerified(tenantId: string, id: string, v: {
+    ok: boolean; now: number; cooldownMs: number; platformUserId?: string; platformUsername?: string;
+  }): Promise<void> {
     await this.db.update(platformAccounts).set({
       health: v.ok ? "healthy" : "cooling",
       updatedAt: new Date(v.now),
       ...(v.ok ? { lastOkAt: new Date(v.now), cooldownUntil: null } : { cooldownUntil: new Date(v.now + v.cooldownMs) }),
       ...(v.platformUserId ? { platformUserId: v.platformUserId } : {}),
+      ...(v.platformUsername ? { platformUsername: v.platformUsername } : {}),
     }).where(this.owned(tenantId, id));
   }
 

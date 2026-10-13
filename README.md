@@ -1199,7 +1199,9 @@ arrive. The 3-attempts-per-hour limiter still applies and answers `429 LOGIN_LIM
 `sessionid` cookie appears, the session is saved into that row (bound to its id) as
 `unverified`; login status is visible only to the tenant that started it. `verify` reads a
 canonical profile as the account and records the Instagram user id from the `ds_user_id`
-cookie. `username` stays `null` until a later read fills it.
+cookie. Instagram sets no username cookie, so `verify` also reads the DM inbox's `viewer`
+(`readViewer` in `instagram-web.ts`) and stores its username, but only when the viewer's id is
+that same `ds_user_id`. Run `verify` once after the login saves and `GET` shows the handle.
 
 Every read or write as one of these accounts goes through `withAccountBrowser`
 (`account-browser.ts`), and `verify` is its first user. It differs from the pool captures on
@@ -1221,7 +1223,11 @@ purpose: there is no account choice and no anonymous fallback.
   (`OrgAccountStore.refreshSession`, health untouched). A jar that has lost `sessionid` is
   never saved over a working one, and a failed save is logged without failing the call.
 
-Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/registry/src/org-accounts.test.ts`.
+Calls made as the account run inside that page (`igRequest` in `instagram-web.ts`): same
+origin, the page's own cookies and CSRF token, and Instagram's web app id, so they leave
+through the account's exit looking like Instagram's own web app.
+
+Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/mcp-server/src/instagram-web.test.ts packages/registry/src/org-accounts.test.ts`.
 
 Actions taken as one of these accounts are safe to retry:
 

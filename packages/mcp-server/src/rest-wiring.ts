@@ -37,6 +37,7 @@ import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-a
 import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
 import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
 import type { ReceiptStoreLike } from "./instagram-actions.js";
+import { readViewer } from "./instagram-web.js";
 import { pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
@@ -631,8 +632,15 @@ export function buildRestFacadeDeps(
     instagramAccounts: (req) => handleInstagramAccounts(req, {
       store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
       ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
-      verify: (tenantId, accountId) => withAccountBrowser(accountBrowser, tenantId, accountId,
-        (page) => probeOnPage(page, CANONICAL_URL.instagram!), (read) => (read ? "ok" : "soft")),
+      // The probe proves the session reads; the inbox viewer names the account,
+      // which the guided login cannot (Instagram sets no username cookie).
+      verify: async (tenantId, accountId) => {
+        const out = await withAccountBrowser(accountBrowser, tenantId, accountId, async (page) => ({
+          read: await probeOnPage(page, CANONICAL_URL.instagram!),
+          viewer: await readViewer(page).catch(() => null),
+        }), (v) => (v.read ? "ok" : "soft"), (v) => v.viewer);
+        return out.ok ? { ok: true, value: out.value.read } : out;
+      },
       // No executors yet: each action type arrives with its own PR (H8-H11), so
       // every action answers 501 until then, behind HYPERCRAWL_INSTAGRAM_ACTIONS.
       actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: {} },
