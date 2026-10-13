@@ -102,18 +102,18 @@ describe.skipIf(!RUN)("authSave", () => {
   it("captures cookies via injected pullCookies and persists them encrypted per-tenant", async () => {
     const tenant = "sess-save";
     const pullCookies = async (domain: string): Promise<Cookie[]> => {
-      expect(domain).toBe("linkedin.com");
+      expect(domain).toBe("example.com");
       return [
-        { name: "li_at", value: "tok", domain: ".linkedin.com", path: "/", httpOnly: true, secure: true },
-        { name: "JSESSIONID", value: "j", domain: ".linkedin.com", path: "/" },
+        { name: "session", value: "tok", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+        { name: "JSESSIONID", value: "j", domain: ".example.com", path: "/" },
       ];
     };
-    const result = await authSave({ HYPERCRAWL_TENANT_ID: tenant }, "linkedin.com", { pullCookies });
-    expect(result.domain).toBe("linkedin.com");
+    const result = await authSave({ HYPERCRAWL_TENANT_ID: tenant }, "example.com", { pullCookies });
+    expect(result.domain).toBe("example.com");
     expect(result.cookieCount).toBe(2);
 
     // Read it back through the encrypted store — round-trips the cookies.
-    const got = await getSession(tenant, "linkedin.com");
+    const got = await getSession(tenant, "example.com");
     expect(got).not.toBeNull();
     expect(got!.cookies).toHaveLength(2);
     expect((got!.cookies[0] as { expires: number }).expires).toBe(-1);
@@ -147,17 +147,17 @@ describe.skipIf(!RUN)("authList", () => {
 describe.skipIf(!RUN)("storeSessionCookies (the extension push path)", () => {
   it("stores pushed cookies for the tenant, leaving oversized ones out", async () => {
     const tenant = "sess-push";
-    const result = await storeSessionCookies({ HYPERCRAWL_TENANT_ID: tenant }, "linkedin.com", [
-      { name: "li_at", value: "tok", domain: ".linkedin.com", path: "/", httpOnly: true, secure: true, sameSite: "None" },
-      { name: "cf_blob", value: "x".repeat(5000), domain: ".linkedin.com", path: "/" },
+    const result = await storeSessionCookies({ HYPERCRAWL_TENANT_ID: tenant }, "example.com", [
+      { name: "session", value: "tok", domain: ".example.com", path: "/", httpOnly: true, secure: true, sameSite: "None" },
+      { name: "cf_blob", value: "x".repeat(5000), domain: ".example.com", path: "/" },
     ]);
-    expect(result).toEqual({ domain: "linkedin.com", cookieCount: 1, droppedOversized: ["cf_blob"] });
-    const got = await getSession(tenant, "www.linkedin.com");
+    expect(result).toEqual({ domain: "example.com", cookieCount: 1, droppedOversized: ["cf_blob"] });
+    const got = await getSession(tenant, "www.example.com");
     expect((got!.cookies as Array<{ name: string; sameSite: string }>).map((c) => [c.name, c.sameSite])).toEqual([
-      ["li_at", "None"],
+      ["session", "None"],
     ]);
     // Another tenant's crawls never see it.
-    expect(await getSession("sess-push-other", "linkedin.com")).toBeNull();
+    expect(await getSession("sess-push-other", "example.com")).toBeNull();
   });
 
   it("authDelete removes the tenant's session and reports 0 the second time", async () => {

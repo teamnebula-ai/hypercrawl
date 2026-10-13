@@ -1,6 +1,38 @@
 # HyperCrawl Collector (Chrome MV3 extension)
 
-Sends the login from your signed-in browser to HyperCrawl, so its crawls run signed in.
+Reads LinkedIn through your current Chrome profile. Other approved sites can
+still share a login with HyperCrawl.
+
+## LinkedIn: keep the session in Chrome
+
+1. Sign in directly at `https://www.linkedin.com` in your normal Chrome profile.
+2. Open Collector, choose **Connect LinkedIn**, and approve Chrome's optional
+   scripting permission. This lets the extension read page content. It does not
+   export LinkedIn cookies.
+3. Start the local Collector broker and use HyperCrawl through the configured
+   connection. A hosted server must use the authenticated local connection;
+   its own localhost bridge cannot reach this Chrome profile.
+
+The broker runs with
+`node --import tsx packages/bridge/src/collector-main.ts --config <PATH>`.
+Its private configuration binds the installed extension ID and the intended
+tenant, with a random bearer token for the local connection. See the bridge
+configuration before connecting a hosted process; never put the token in a chat
+or command argument.
+
+LinkedIn reads use an existing tab with the requested URL when available.
+Otherwise Collector opens an inactive tab in this profile and closes only the
+tab it created. It permits feed, network, profile, company, and school pages;
+messaging, settings, login/logout, edits, queries, and other routes are refused.
+Each read checks the final URL and signed-in navigation. Login walls, unavailable
+Chrome, lost permissions, timeouts, and disconnections fail without replaying
+cookies in another browser. Choose **Disconnect LinkedIn** to stop page reads
+and remove scripting permission.
+
+The snapshot contains readable DOM and text, with form contents, scripts,
+hidden elements, arbitrary attributes, and URL query parameters removed. It is
+limited to 1 MiB. Collector never sends LinkedIn cookies through either the
+popup's Send button or `cookies.pull`, even if LinkedIn was previously allowlisted.
 
 ## Send a login to a HyperCrawl server
 
@@ -15,7 +47,11 @@ tenant and what the server refuses.
 
 ## Local bridge
 
-Connects to a HyperCrawl bridge at `ws://localhost:9867` as a client. When the HyperCrawl server (or CLI) sends a `cookies.pull` request for a domain, the Collector returns the matching cookies from `chrome.cookies.getAll({domain})`. The protocol is the same symmetric WebSocket RPC implemented by `@hypercrawl/bridge`.
+Connects to a HyperCrawl bridge at `ws://127.0.0.1:9867` as a client. A `page.read`
+request reads an approved LinkedIn URL after explicit connection consent.
+For other allowlisted domains, `cookies.pull` returns matching cookies from
+`chrome.cookies.getAll({domain})`. The protocol is the same symmetric WebSocket
+RPC implemented by `@hypercrawl/bridge`.
 
 ## Load it (Chrome / Chromium)
 
@@ -32,20 +68,24 @@ Connects to a HyperCrawl bridge at `ws://localhost:9867` as a client. When the H
 Open the popup, enter one domain per line, click Save. The Collector refuses
 `cookies.pull` requests for any domain not explicitly listed. An empty or missing
 allowlist blocks all cookie pulls, including on first install. Existing listed
-domains continue to work. This governs the local bridge; **Send this site's
-login** remains an explicit action for the displayed site and configured server.
+domains continue to work, except LinkedIn, whose cookies are always blocked.
+This governs cookie sharing over the local bridge; **Send this site's login**
+remains an explicit action for other displayed sites and the configured server.
 
 ## Teammate onboarding and first use
 
 Install once in the browser profile the teammate actually uses for work. Review
 Chrome's cookie/site permissions before loading the extension. Do not enable it
-in incognito or export the browser profile. For a hosted server, use the popup's
+in incognito or export the browser profile. LinkedIn requires **Connect LinkedIn**
+and the local Collector broker. For other sites on a hosted server, use the popup's
 HTTPS push: the server's localhost bridge cannot reach a teammate's laptop.
 Obtain a key for the same tenant used by the subsequent crawl, with `sessions`
 permission when scopes are configured. Enter the key directly into the popup;
 keep keys and cookies out of chat, terminal output, and onboarding documents.
 
-Sign into each agreed work site, check the displayed site and destination, and
+For LinkedIn, sign in on the normal website, connect Collector, and make a bounded
+authenticated page read. Confirm the original tab remains signed in. For other
+agreed work sites, sign in, check the displayed site and destination, and
 press **Send this site's login**. Verify the saved domain/count/time through
 `hypercrawl_auth_list`, then make one bounded authenticated read. A saved session
 does not prove the site accepted it. If login is blocked or expired, reconnect;
@@ -57,3 +97,9 @@ The popup should say **Connected to bridge** for local use. After authorizing a
 domain, use `hypercrawl_auth_save` through that local server and check the returned
 domain/count, then `hypercrawl_auth_list`. These return metadata, not cookie
 values. Do not use a raw cookie dump as the onboarding check.
+
+For development, `npx vitest run packages/extension/src` exercises permissions,
+cookie refusal, redirects, tab ownership, deadlines, and disconnects with mocked
+Chrome APIs. `node packages/extension/scripts/check-snapshot.mjs` checks the DOM
+sanitizer in a fresh offline test browser, including hidden content, forms,
+dialog overlays, script data, and links containing tokens.

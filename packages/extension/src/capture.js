@@ -24,6 +24,16 @@ export function mapCookie(c) {
   };
 }
 
+export function isLinkedInDomain(domain) {
+  return typeof domain === "string" && /(^|\.)linkedin\.com$/.test(domain.trim().toLowerCase().replace(/^\./, ""));
+}
+
+export function refuseLinkedInCookies(domain, cookies = []) {
+  if (isLinkedInDomain(domain) || cookies.some(c => isLinkedInDomain(c.domain))) {
+    throw new Error("LinkedIn stays in Chrome. Use Connect LinkedIn in the Collector popup; its cookies cannot be exported.");
+  }
+}
+
 /**
  * The domain a page's login is saved under: its host without a leading
  * "www.". Other subdomains are kept, because stripping to two labels would turn
@@ -66,10 +76,13 @@ export function checkServerUrl(raw) {
  * up cookies set on a parent domain). Each cookie once.
  */
 export async function collectSiteCookies(cookiesApi, pageUrl, domain) {
+  refuseLinkedInCookies(domain);
+  refuseLinkedInCookies(sessionDomainForUrl(pageUrl));
   const [forDomain, forPage] = await Promise.all([
     cookiesApi.getAll({ domain }),
     cookiesApi.getAll({ url: pageUrl }),
   ]);
+  refuseLinkedInCookies(domain, [...forDomain, ...forPage]);
   const seen = new Set();
   const out = [];
   for (const c of [...forDomain, ...forPage]) {
@@ -83,6 +96,7 @@ export async function collectSiteCookies(cookiesApi, pageUrl, domain) {
 
 /** POST the cookies to the server's /v1/sessions. Returns the saved counts. */
 export async function pushSession({ serverUrl, apiKey, domain, cookies, fetchFn = fetch }) {
+  refuseLinkedInCookies(domain, cookies);
   const base = checkServerUrl(serverUrl);
   if (!apiKey) throw new Error("Set your HyperCrawl API key first.");
   const res = await fetchFn(`${base}/v1/sessions`, {

@@ -7,9 +7,9 @@ import { describe, it, expect, vi } from "vitest";
 import { collectSiteCookies, pushSession, sessionDomainForUrl, checkServerUrl } from "./capture.js";
 
 const chromeCookie = (over: Record<string, unknown> = {}) => ({
-  name: "li_at",
+  name: "session",
   value: "tok",
-  domain: ".linkedin.com",
+  domain: ".example.com",
   path: "/",
   expirationDate: 1_900_000_000,
   httpOnly: true,
@@ -43,17 +43,17 @@ describe("collectSiteCookies", () => {
   it("merges the domain's cookies with the ones Chrome would send to the page, once each", async () => {
     const getAll = vi.fn(async (q: { domain?: string; url?: string }) =>
       q.domain
-        ? [chromeCookie(), chromeCookie({ name: "lang", domain: "www.linkedin.com", sameSite: "lax" })]
+        ? [chromeCookie(), chromeCookie({ name: "lang", domain: "www.example.com", sameSite: "lax" })]
         : [chromeCookie()],
     );
-    const cookies = await collectSiteCookies({ getAll }, "https://www.linkedin.com/feed/", "linkedin.com");
-    expect(getAll).toHaveBeenCalledWith({ domain: "linkedin.com" });
-    expect(getAll).toHaveBeenCalledWith({ url: "https://www.linkedin.com/feed/" });
+    const cookies = await collectSiteCookies({ getAll }, "https://www.example.com/feed/", "example.com");
+    expect(getAll).toHaveBeenCalledWith({ domain: "example.com" });
+    expect(getAll).toHaveBeenCalledWith({ url: "https://www.example.com/feed/" });
     expect(cookies).toEqual([
       {
-        name: "li_at",
+        name: "session",
         value: "tok",
-        domain: ".linkedin.com",
+        domain: ".example.com",
         path: "/",
         expires: 1_900_000_000,
         httpOnly: true,
@@ -63,23 +63,29 @@ describe("collectSiteCookies", () => {
       expect.objectContaining({ name: "lang", sameSite: "Lax" }),
     ]);
   });
+  it("never reads LinkedIn cookies through either capture argument", async () => {
+    const getAll = vi.fn();
+    await expect(collectSiteCookies({ getAll }, "https://www.linkedin.com/feed/", "example.com")).rejects.toThrow(/stay|stays/);
+    await expect(collectSiteCookies({ getAll }, "https://example.com/", "linkedin.com")).rejects.toThrow(/stay|stays/);
+    expect(getAll).not.toHaveBeenCalled();
+  });
 });
 
 describe("pushSession", () => {
   it("posts the cookies with the API key and returns the server's counts", async () => {
     const fetchFn = vi.fn(async () =>
-      new Response(JSON.stringify({ saved: { domain: "linkedin.com", cookieCount: 1, droppedOversized: [] } }), {
+      new Response(JSON.stringify({ saved: { domain: "example.com", cookieCount: 1, droppedOversized: [] } }), {
         status: 200,
       }),
     );
     const saved = await pushSession({
       serverUrl: "https://crawl.example.com",
       apiKey: "hc_key",
-      domain: "linkedin.com",
-      cookies: [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/" }],
+      domain: "example.com",
+      cookies: [{ name: "session", value: "tok", domain: ".example.com", path: "/" }],
       fetchFn,
     });
-    expect(saved).toEqual({ domain: "linkedin.com", cookieCount: 1, droppedOversized: [] });
+    expect(saved).toEqual({ domain: "example.com", cookieCount: 1, droppedOversized: [] });
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://crawl.example.com/v1/sessions");
     expect(init.method).toBe("POST");
@@ -98,6 +104,12 @@ describe("pushSession", () => {
     await expect(
       pushSession({ serverUrl: "https://crawl.example.com", apiKey: "", domain: "x.com", cookies: [], fetchFn }),
     ).rejects.toThrow(/API key/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+  it("refuses LinkedIn cookies hidden under another domain before any request", async () => {
+    const fetchFn = vi.fn();
+    await expect(pushSession({ serverUrl: "https://crawl.example.com", apiKey: "hc_key", domain: "example.com",
+      cookies: [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/" }], fetchFn })).rejects.toThrow(/stays in Chrome/);
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
+import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { AccountStore, ApiKeyStore, OAuthTokenStore } from "@hypercrawl/registry";
@@ -460,6 +460,7 @@ async function main(): Promise<void> {
         renderHtml: fetchHtml,
         resolveStorageState,
         getCookies: async (domain: string): Promise<Cookie[]> => {
+          if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
           const raw = await bridge!.callExtension({ type: "cookies.pull", domain });
           return CookieSchema.array().parse(raw);
         },

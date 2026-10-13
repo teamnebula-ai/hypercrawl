@@ -326,7 +326,7 @@ describe("withDrivablePage", () => {
       .spyOn(chromium, "launchPersistentContext")
       .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
     try {
-      const cookies = [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/" }];
+      const cookies = [{ name: "session_id", value: "tok", domain: ".example.test", path: "/" }];
       await withDrivablePage({ userDataDir: "/tmp/hc-profile", storageState: { cookies, origins: [] } });
       expect(context.addCookies).toHaveBeenCalledWith(cookies);
 

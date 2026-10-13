@@ -1,3 +1,4 @@
+import { assertNoLinkedInStorageState } from "../linkedin-session.js";
 /**
  * PuppeteerBackend — the stealth/anti-bot escalation backend.
  *
@@ -117,6 +118,7 @@ export class PuppeteerBackend implements BrowserBackend {
   readonly id = "puppeteer" as const;
 
   async open(spec: OpenPageSpec): Promise<OpenedPage> {
+    assertNoLinkedInStorageState(spec.storageState);
     const { browser, page } = await this.launchAndPreparePage(spec);
     const enginePage = page as unknown as EnginePage;
     return {
@@ -139,6 +141,7 @@ export class PuppeteerBackend implements BrowserBackend {
    * adapter to wrap (see `OpenedDrivablePage` for the core/agent split rationale).
    */
   async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
+    assertNoLinkedInStorageState(spec.storageState);
     const { browser, page } = await this.launchAndPreparePage(spec);
     const enginePage = page as unknown as EnginePage;
     return {

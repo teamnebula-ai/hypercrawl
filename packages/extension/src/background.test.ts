@@ -14,6 +14,8 @@ describe("Collector bridge consent", () => {
       cookies: { getAll },
     });
     vi.stubGlobal("WebSocket", class {
+      static OPEN = 1;
+      readyState = 1;
       send = vi.fn();
       constructor() { socket = this as unknown as typeof socket; }
     });
@@ -44,5 +46,10 @@ describe("Collector bridge consent", () => {
     allow = ["example.com"];
     expect(await request("example.com")).toMatchObject({ ok: true, result: [] });
     expect(getAll).toHaveBeenCalledExactlyOnceWith({ domain: "example.com" });
+  });
+  it.each(["linkedin.com", "www.linkedin.com", ".linkedin.com", "LINKEDIN.COM", "jobs.linkedin.com"])("blocks LinkedIn cookie replay even when allowlisted: %s", async domain => {
+    allow = [domain];
+    expect(await request(domain)).toMatchObject({ ok: false });
+    expect(getAll).not.toHaveBeenCalled();
   });
 });
