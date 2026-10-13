@@ -431,7 +431,7 @@ every run and leave every open PR red on a check that could not pass. The workfl
 analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
 (`codeql-sarif`) instead, so the scan keeps running and the check is green. To surface findings in the
 GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
-`upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
+`upload` back to `always`. CodeQL is not a required status check. The merge gate of one approving review is a team rule, not a GitHub setting: the branch protection API returns 403 for this private repo on the current plan, so GitHub enforces no required checks or reviews here.
 
 Repository automation must preserve `AGENTS.md`, `CLAUDE.md`, and
 `.claude/settings.json`. These files connect contributors to Team Nebula context
@@ -1786,8 +1786,15 @@ newer, as a single failing registry test that looked like a code fault and was n
 
 ### CI
 
-`.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
-`main`. Until it was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
+`.github/workflows/ci.yml` has two jobs. `typecheck` compiles the project. `test` runs the full
+vitest suite, the Python operator checks and the SearXNG checks. Both run on every PR that is not
+a draft, on every push to `main` and on every manual run (**Run workflow** in the Actions tab).
+
+Draft PRs skip both jobs on purpose, whatever their base branch. Each stacked draft used to rerun
+the whole suite on every upward merge, and together they filled the shared self-hosted runner
+pool. Both jobs run once you mark the PR ready, so nothing reaches `main` without them.
+
+Until the workflow was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
 and the suite's state depended on whoever last ran it locally.
 
 It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
