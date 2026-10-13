@@ -10,7 +10,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
+import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
@@ -132,12 +132,26 @@ async function main(): Promise<void> {
       const sub = arg;
       if (sub === "save") {
         const domain = positionals[2];
-        if (!domain) throw new Error("usage: hypercrawl auth save <domain> [--from-browser <name>] [--profile <name>]");
+        if (!domain) throw new Error("usage: hypercrawl auth save <domain> [--from-browser <name>] [--profile <name>] [--remote <https-url>]");
         // --from-browser reads the profile's own cookie database instead of
         // waiting on the Collector extension, which is the only route in when
         // the extension is not installed or the browser is not one it loads
         // into. Everything downstream of the pull is the shared path.
         const fromBrowser = values["from-browser"];
+        if (values.remote) {
+          // --remote sends the captured cookies to a HyperCrawl server instead of
+          // the local store, the same as the Collector's "Send this site's login".
+          const cookies = fromBrowser
+            ? await readBrowserCookies(fromBrowser, domain, { profile: values.profile ?? "Default" })
+            : await pullCookiesViaBridge(process.env, domain);
+          const sent = await pushSessionRemote(values.remote, process.env.HYPERCRAWL_API_KEY, domain, cookies);
+          const from = fromBrowser ? ` from ${fromBrowser}` : "";
+          console.log(`Sent session for ${sent.domain}${from} to ${new URL(values.remote).host}: ${sent.cookieCount} cookies (encrypted, per-tenant)`);
+          if (sent.droppedOversized.length > 0) {
+            console.log(`  server skipped ${sent.droppedOversized.length} cookie(s) over ${MAX_COOKIE_BYTES} bytes: ${sent.droppedOversized.join(", ")}`);
+          }
+          return;
+        }
         const result = fromBrowser
           ? await authSave(process.env, domain, {
               pullCookies: async (d) => readBrowserCookies(fromBrowser, d, { profile: values.profile ?? "Default" }),

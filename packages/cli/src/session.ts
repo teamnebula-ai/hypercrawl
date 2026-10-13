@@ -150,6 +150,37 @@ export async function storeSessionCookies(env: Env, domain: string, cookies: Coo
   return { domain, cookieCount: state.cookies.length, droppedOversized: dropped };
 }
 
+/**
+ * Send cookies captured on THIS machine to a HyperCrawl server's
+ * POST /v1/sessions, so its crawls of `domain` run signed in. This is the
+ * command-line twin of the Collector's "Send this site's login" button: the
+ * server stores them encrypted under the API key's tenant. Refuses an empty
+ * capture before sending, because an empty session reads as saved but logs
+ * nothing in.
+ */
+export async function pushSessionRemote(
+  baseUrl: string,
+  apiKey: string | undefined,
+  domain: string,
+  cookies: Cookie[],
+  post: typeof fetch = fetch,
+): Promise<AuthSaveResult> {
+  if (!apiKey) throw new Error("auth save --remote needs HYPERCRAWL_API_KEY (an hc_ key for the server's tenant)");
+  const url = new URL("/v1/sessions", baseUrl);
+  if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
+    throw new Error("auth save --remote requires an https URL");
+  }
+  if (cookies.length === 0) throw new Error(`no cookies for ${domain}: log in to ${domain} in that browser profile first`);
+  const res = await post(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ domain, cookies }),
+  });
+  if (!res.ok) throw new Error(`server refused the session: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+  const body = (await res.json()) as { saved: AuthSaveResult };
+  return body.saved;
+}
+
 /** Delete the current tenant's session for exactly `domain`. Returns rows deleted. */
 export function authDelete(env: Env, domain: string): Promise<number> {
   return deleteSession(tenantOf(env), domain);
