@@ -4,7 +4,7 @@ import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { looksBlocked } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -652,6 +652,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const untried: string[] = [];
       const challenged = new Map<string, number>();
       const offTopic = new Set<string>();
+      const degraded = new Set<string>();
       const done = new Set<string>(); // engines that failed outright; skip their other attempts
       let transportError: unknown;
       let poolCoolingDown = false;
@@ -727,7 +728,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         });
         hits = (relevant.length > 0 ? relevant : contextual).slice(0, s.maxResults ?? 10);
         const acceptedCount = hits.length;
-        if (rejectedRelevance) offTopic.add(id);
+        if (rejectedRelevance) (serpResultsDegraded(s.query, scoped.results) ? degraded : offTopic).add(id);
         // Retry only on a real block. A parsed-empty page with no challenge marker is a
         // genuine zero-hit query; retrying it would burn every exit in the pool to
         // rediscover the same nothing.
@@ -752,13 +753,14 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       for (const id of order) {
         const n = challenged.get(id) ?? 0;
         if (n > 0) failures.push(describeChallenge(id, n, poolSize));
+        else if (degraded.has(id)) failures.push(`${id} returned first-word-only results, likely throttling this exit`);
         else if (offTopic.has(id)) failures.push(`${id} returned off-topic results for this query`);
       }
       if (untried.length > 0) {
         const why = poolCoolingDown ? "proxy pool cooling down" : `search budget of ${budget.totalMs}ms spent`;
         failures.push(`not tried (${why}): ${untried.join(", ")}`);
       }
-      if (blocked && challenged.size + offTopic.size === 0 && !poolCoolingDown && transportError !== undefined) {
+      if (blocked && challenged.size + offTopic.size + degraded.size === 0 && !poolCoolingDown && transportError !== undefined) {
         // Nothing refused us; every engine failed to answer at all. Keep that loud.
         throw new Error(`search failed on every provider: ${failures.join("; ")}`);
       }

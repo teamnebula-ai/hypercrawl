@@ -2888,6 +2888,15 @@ reports failure, because the providers have not agreed on an empty result.
 Short or ambiguous queries are preserved because word overlap alone cannot
 establish their relevance.
 
+A throttled engine can answer a multi-word query with results for its first
+word only: on 2026-10-13 Bing returned "Chris - Wikipedia" for "Chris Cairns
+Skylight" from hypercrawl-vm. When two or more rows all match only the first
+word, the whole answer is rejected and the error says
+`first-word-only results, likely throttling this exit` instead of "off-topic",
+so the cause is visible. When a metasearch answer mixes those rows with rows
+that match later words, the first-word-only rows are dropped. A single row
+that matches only the first word is still kept.
+
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
 

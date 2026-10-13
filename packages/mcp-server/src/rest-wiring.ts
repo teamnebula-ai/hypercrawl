@@ -15,6 +15,7 @@ import {
   rankContextualSerpResults,
   normalizeSerpContext,
   serpResultsOffTopic,
+  serpResultsDegraded,
   enforceSiteOperator,
   serpOptsFromEnv,
   searchBudgetFromEnv,
@@ -825,6 +826,7 @@ export function buildRestFacadeDeps(
       });
       const blocked: string[] = [];
       const offTopic: string[] = [];
+      const degraded: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
@@ -920,7 +922,7 @@ export function buildRestFacadeDeps(
         if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
           contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
           blocked.push(id);
-          offTopic.push(id);
+          (serpResultsDegraded(query, scoped.results) ? degraded : offTopic).push(id);
           measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
           continue;
         }
@@ -994,6 +996,7 @@ export function buildRestFacadeDeps(
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
         offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
+        degraded.length ? `first-word-only results, likely throttling this exit: ${degraded.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",

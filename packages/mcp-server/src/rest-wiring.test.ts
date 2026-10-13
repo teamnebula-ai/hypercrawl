@@ -929,6 +929,19 @@ describe("search rejects unrelated research", () => {
     await expect(buildRestFacadeDeps(deps, {}).search(query, {})).rejects.toThrow(/off-topic results: bing/);
   });
 
+  it("names a first-word-only answer as throttling, not as off-topic", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const deps = fakeDeps("");
+    // Bing's answer to "Chris Cairns Skylight" from hypercrawl-vm on 2026-10-13.
+    const firstWordOnly = [
+      ["https://en.wikipedia.org/wiki/Chris", "Chris - Wikipedia"],
+      ["https://www.youtube.com/@Chriskidsshow", "Chris kids show - YouTube"],
+    ].map(([url, title]) => `<li class="b_algo"><h2><a href="${url}">${title}</a></h2></li>`).join("");
+    deps.fetchHtml = async url => new URL(url).hostname === "www.bing.com" ? firstWordOnly : empty;
+    await expect(buildRestFacadeDeps(deps, {}).search("Chris Cairns Skylight", {}))
+      .rejects.toThrow(/first-word-only results, likely throttling this exit: bing/);
+  });
+
   it("keeps an empty result when every configured provider returns no hits", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
     expect(await buildRestFacadeDeps(fakeDeps(empty), {}).search(query, {})).toMatchObject({ results: [] });
