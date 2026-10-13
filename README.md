@@ -1233,6 +1233,28 @@ through the account's exit looking like Instagram's own web app.
 
 Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/mcp-server/src/instagram-web.test.ts packages/registry/src/org-accounts.test.ts`.
 
+Discovery reads a source account's followers as the org's own account, one page per call
+(design H6), so HyperScale can pace pages with its own sleeps:
+
+```
+POST /v1/instagram/accounts/:id/followers   { source: { username } | { igUserId }, cursor?, pageSize? (<= 50, default 25) }
+  -> { ok: true, source: { igUserId }, candidates: [{ igUserId, username, isPrivate, followsViewer,
+       followedByViewer, hasStory }], nextCursor, exhausted, account: { health, cooldownUntil } }
+```
+
+It makes the reads EngageMate proved: `web_profile_info` resolves the source,
+`/api/v1/friendships/{id}/followers/` returns the page, and `friendships/show_many` gives this
+account's relationship to each follower. `hasStory` is true when the follower posted a Story in
+the last 24 hours, `null` when Instagram did not say. Fields Instagram leaves out come back
+`null`, never a guessed `false`. `nextCursor` is opaque and bound to its source, so a cursor
+from one source is refused (400) for another; the next page skips the profile lookup. A private
+source this account does not follow is `TARGET_UNAVAILABLE`. A page that claims more results
+without a cursor, or hands back the cursor it was given, is `UNREADABLE` rather than an empty
+list. It is a `POST`, so the `HYPERCRAWL_INSTAGRAM_ACTIONS` kill switch covers it.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-followers.test.ts` (Instagram is a fake
+network behind the real in-page `fetch`).
+
 Actions taken as one of these accounts are safe to retry:
 
 ```

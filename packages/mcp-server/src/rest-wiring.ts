@@ -392,6 +392,14 @@ export const REST_OPENAPI_SPEC = {
       post: { summary: "Read a canonical profile as this account through its exit and write health back",
         responses: { "200": { description: "{ ok, health, igUserId, username } or { ok: false, code: LOGIN_REQUIRED|PROXY_ERROR }" } } },
     },
+    "/v1/instagram/accounts/{id}/followers": {
+      post: { summary: "One page of a source account's followers, read as this account (cursor-paged, pageSize <= 50)",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["source"],
+          properties: { source: { type: "object", properties: { username: { type: "string" }, igUserId: { type: "string" } } },
+            cursor: { type: "string" }, pageSize: { type: "integer", minimum: 1, maximum: 50, default: 25 } } } } } },
+        responses: { "200": { description: "{ ok, source, candidates: [{ igUserId, username, isPrivate, followsViewer, followedByViewer, hasStory }], nextCursor, exhausted, account } or { ok: false, code, retryable }" },
+          "400": { description: "bad source, pageSize or cursor" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
     "/v1/instagram/accounts/{id}/actions": {
       post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
         responses: { "200": { description: "{ ok, status, code?, retryable?, receipt? } (codes in docs/error-codes.md)" },
@@ -641,6 +649,7 @@ export function buildRestFacadeDeps(
         }), (v) => (v.read ? "ok" : "soft"), (v) => v.viewer);
         return out.ok ? { ok: true, value: out.value.read } : out;
       },
+      browse: (t, id, op, classify) => withAccountBrowser(accountBrowser, t, id, op, classify),
       // No executors yet: each action type arrives with its own PR (H8-H11), so
       // every action answers 501 until then, behind HYPERCRAWL_INSTAGRAM_ACTIONS.
       actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: {} },

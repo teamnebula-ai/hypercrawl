@@ -5,6 +5,10 @@
  * would have sent is recorded in `calls`.
  */
 
+import type { OrgAccount } from "@hypercrawl/registry";
+import type { AccountBrowserDeps } from "./account-browser.js";
+import type { OrgAccountStoreLike } from "./instagram-accounts.js";
+
 export interface FakeCall { method: string; url: string; path: string; body: string | null; headers: Record<string, string> }
 export type FakeRoute = (call: FakeCall) => { status: number; body?: unknown; text?: string };
 
@@ -39,4 +43,34 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
     },
   };
   return { page, calls, navigations };
+}
+
+/**
+ * The account-browser seams over one in-memory account in tenant "A", org
+ * "org-a", opening `page`. Health writes land on the account, so a test can
+ * read what withAccountBrowser recorded through the same store the routes use.
+ */
+export const FAKE_ACCOUNT_ID = "00000000-0000-4000-8000-0000000000aa";
+
+export function fakeAccount(page: unknown) {
+  let row: OrgAccount = {
+    id: FAKE_ACCOUNT_ID, platform: "instagram", label: "hs:org-a:dm-1", externalOrgId: "org-a",
+    health: "healthy", proxyUrl: "http://u-s1:pw@proxy.test:1", platformUserId: "77",
+  };
+  const get = async (tenantId: string, id: string) => (tenantId === "A" && id === FAKE_ACCOUNT_ID ? row : null);
+  const browser: AccountBrowserDeps = {
+    store: {
+      get,
+      getSession: async () => ({ cookies: [{ name: "sessionid", value: "s" }, { name: "ds_user_id", value: "77" }], origins: [] }),
+      markVerified: async (_t, _id, v) => {
+        row = v.ok ? { ...row, health: "healthy" } : { ...row, health: "cooling", cooldownUntil: v.now + v.cooldownMs };
+      },
+      markLoginRequired: async () => { row = { ...row, health: "unverified" }; },
+      refreshSession: async () => 1,
+    },
+    lock: async (_key, fn) => ({ busy: false, value: await fn() }),
+    open: async () => ({ page, close: async () => {} }),
+  };
+  const store: OrgAccountStoreLike = { enroll: async () => row, remove: async () => 0, listPins: async () => [], get };
+  return { browser, store, row: () => row };
 }

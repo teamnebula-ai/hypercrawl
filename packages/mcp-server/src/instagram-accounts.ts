@@ -12,7 +12,9 @@
 import type { OrgAccount } from "@hypercrawl/registry";
 import { assignAccountProxy, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
 import type { LoginStatus } from "./guided-login.js";
-import type { AccountBrowserResult } from "./account-browser.js";
+import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
+import { healthAfter, igFailure } from "./instagram-web.js";
+import { harvestFollowersPage, parseFollowersBody } from "./instagram-followers.js";
 import { handleAction, type ActionDeps } from "./instagram-actions.js";
 import type { RestRequest, RestResponse } from "./rest-facade.js";
 
@@ -49,6 +51,38 @@ export interface InstagramAccountDeps {
   verify?: (tenantId: string, accountId: string) => Promise<AccountBrowserResult<boolean>>;
   /** Idempotent actions (instagram-actions.ts); absent -> 503. */
   actions?: ActionDeps;
+  /** Run one op as the account (withAccountBrowser over its seams); absent -> 503. */
+  browse?: <T>(
+    tenantId: string, accountId: string, op: (page: unknown) => Promise<T>, classify: (value: T) => AccountVerdict,
+  ) => Promise<AccountBrowserResult<T>>;
+}
+
+/**
+ * Run a read as the account and answer with the design's envelope (4.1): the
+ * op's own result or `{ ok: false, code, retryable }`, plus the account's
+ * health and cooldown after the call. Busy is 409; a crashed browser or a dead
+ * exit is PROXY_ERROR, never an empty result.
+ */
+async function asAccount(
+  deps: InstagramAccountDeps, tenantId: string, account: OrgAccount,
+  op: (page: unknown) => Promise<{ ok: true } | { ok: false; code: string }>,
+): Promise<RestResponse> {
+  if (!deps.browse) return fail(503, "Instagram reads are unavailable on this server");
+  let result: { ok: true } | { ok: false; code: string; retryAfterSec?: number };
+  try {
+    const r = await deps.browse(tenantId, account.id, op, (v) => healthAfter(v.ok ? undefined : v.code));
+    if (!r.ok && r.code === "ACCOUNT_BUSY") return fail(409, "another call is using this account", "ACCOUNT_BUSY");
+    if (!r.ok && r.code === "ACCOUNT_NOT_FOUND") return fail(404, "no such account");
+    result = r.ok ? r.value : { ok: false, code: r.code, ...(r.retryAfterSec ? { retryAfterSec: r.retryAfterSec } : {}) };
+  } catch (err) {
+    console.error(`instagram account ${account.id}: browser failed`, err);
+    result = { ok: false, code: "PROXY_ERROR" };
+  }
+  const after = (await deps.store.get(tenantId, account.id)) ?? account;
+  const state = { health: after.health, cooldownUntil: after.cooldownUntil ? new Date(after.cooldownUntil).toISOString() : null };
+  if (result.ok) return { status: 200, json: { ...result, account: state } };
+  const cooling = result.code === "RATE_LIMITED" && after.cooldownUntil ? Math.ceil((after.cooldownUntil - Date.now()) / 1000) : undefined;
+  return { status: 200, json: { ...igFailure(result.code, result.retryAfterSec ?? cooling), account: state } };
 }
 
 const PREFIX = "/v1/instagram/accounts";
@@ -159,6 +193,11 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     const status = deps.login?.statusFor(rest[1]!, tenantId);
     if (!status || status.label !== account.label) return fail(404, "no such login");
     return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
+  }
+  if (rest[0] === "followers" && rest.length === 1 && req.method === "POST") {
+    const parsed = parseFollowersBody(req.body);
+    if (typeof parsed === "string") return fail(400, parsed, "BAD_REQUEST");
+    return asAccount(deps, tenantId, account, (page) => harvestFollowersPage(page, parsed));
   }
   if (rest[0] === "actions" && rest.length === 1 && req.method === "POST") {
     if (!deps.actions) return fail(503, "Instagram actions are unavailable on this server");
