@@ -66,6 +66,9 @@ function parse(body: unknown): ActionRequest | string {
   if (!ACTION_TYPES.includes(b.type as ActionType)) return `type must be one of ${ACTION_TYPES.join(", ")}`;
   if (typeof t.igUserId !== "string" && typeof t.username !== "string") return "target needs igUserId or username";
   for (const f of ["storyId", "text"]) if (b[f] !== undefined && typeof b[f] !== "string") return `${f} must be a string`;
+  if (String(b.type).startsWith("story_") && !/^[1-9][0-9]{0,31}$/.test(String(b.storyId ?? ""))) {
+    return "Story actions need storyId, the numeric media id from /stories";
+  }
   return {
     type: b.type as ActionType,
     target: { ...(typeof t.igUserId === "string" ? { igUserId: t.igUserId } : {}), ...(typeof t.username === "string" ? { username: t.username } : {}) },

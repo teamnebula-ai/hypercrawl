@@ -1298,9 +1298,24 @@ the page then shows a login wall, and the account is still marked as needing a l
 
 `HYPERCRAWL_INSTAGRAM_DAILY_CEILING`
 (default 1000 per account per UTC day) is a backstop behind HyperScale's own caps and answers
-`ACCOUNT_CAP`. `HYPERCRAWL_INSTAGRAM_ACTIONS` unset is the kill switch. No action type has an
-executor yet, so every action answers `501 ACTION_NOT_IMPLEMENTED` and stores nothing until the
-Story, follow and DM PRs land. Codes: `docs/error-codes.md`.
+`ACCOUNT_CAP`. `HYPERCRAWL_INSTAGRAM_ACTIONS` unset is the kill switch. An action type with no
+executor on this server answers `501 ACTION_NOT_IMPLEMENTED` and stores nothing. Codes:
+`docs/error-codes.md`.
+
+`story_view` and `story_like` (`instagram-story-actions.ts`, design H8) follow EngageMate's
+proven flow rather than a guessed API. A read-only reel check comes first: a Story that is gone
+is `TARGET_UNAVAILABLE` (status `skipped`), and one already seen or liked is `ALREADY_DONE`
+(`ok: true`, nothing sent, not metered). Then the account's page opens the Story at
+`/stories/<handle>/<storyId>/`, which makes Instagram's own web app fire its Seen mutation,
+clicking through the "View story" gate when Instagram shows one. A like then clicks the one
+visible Like control and refuses to click when there is not exactly one. A write is confirmed
+only by Instagram's receipt for it, matched on the GraphQL root and type EngageMate measured
+(`xdt_mark_story_reel_seen` / `XDTMarkSeenResponse`, `xig_send_story_like` /
+`XIGSendStoryLikeResponsePayload`) and on this Story's media id. A rate-limit, login or
+challenge answer stops the action with that code. No receipt within 20 seconds is `UNCERTAIN`.
+`storyId` is required and numeric.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-story-actions.test.ts`.
 
 Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
 

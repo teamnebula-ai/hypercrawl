@@ -38,6 +38,8 @@ import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
 import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
 import type { ReceiptStoreLike } from "./instagram-actions.js";
 import { readViewer } from "./instagram-web.js";
+import type { Browse } from "./instagram-executors.js";
+import { storyActions } from "./instagram-story-actions.js";
 import { pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
@@ -644,6 +646,7 @@ export function buildRestFacadeDeps(
       return { page, close, cookies: () => pageCookies(page) };
     },
   };
+  const browse: Browse = (t, id, op, classify) => withAccountBrowser(accountBrowser, t, id, op, classify);
   return {
     instagramAccounts: (req) => handleInstagramAccounts(req, {
       store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
@@ -657,10 +660,10 @@ export function buildRestFacadeDeps(
         }), (v) => (v.read ? "ok" : "soft"), (v) => v.viewer);
         return out.ok ? { ok: true, value: out.value.read } : out;
       },
-      browse: (t, id, op, classify) => withAccountBrowser(accountBrowser, t, id, op, classify),
-      // No executors yet: each action type arrives with its own PR (H8-H11), so
-      // every action answers 501 until then, behind HYPERCRAWL_INSTAGRAM_ACTIONS.
-      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: {} },
+      browse,
+      // Each action type arrives with its own PR (H8-H11); a type with no
+      // executor answers 501. All behind HYPERCRAWL_INSTAGRAM_ACTIONS.
+      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse) } },
     }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),

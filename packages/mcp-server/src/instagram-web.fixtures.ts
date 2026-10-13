@@ -5,9 +5,13 @@
  * would have sent is recorded in `calls`.
  */
 
-import type { OrgAccount } from "@hypercrawl/registry";
-import type { AccountBrowserDeps } from "./account-browser.js";
-import type { OrgAccountStoreLike } from "./instagram-accounts.js";
+import type { ActionReceipt, OrgAccount } from "@hypercrawl/registry";
+import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
+import type { ActionDeps, ReceiptStoreLike } from "./instagram-actions.js";
+import type { Browse } from "./instagram-executors.js";
+import { handleRest, type RestFacadeDeps } from "./rest-facade.js";
+import { currentTenant } from "./tenant-context.js";
 
 export interface FakeCall { method: string; url: string; path: string; body: string | null; headers: Record<string, string> }
 export type FakeRoute = (call: FakeCall) => { status: number; body?: unknown; text?: string };
@@ -25,15 +29,34 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
     return { status: out.status, text: async () => text };
   };
   const navigations: string[] = [];
+  const listeners = new Set<(r: unknown) => void>();
+  /** Visible elements per selector, for in-page DOM code; clicking one runs `onClick`. */
+  const elements: Record<string, Array<{ text?: string; onClick: () => void }>> = {};
+  /** Push an Instagram GraphQL response to the page's `response` listeners. */
+  const emit = (json: unknown, status = 200) => {
+    const res = { url: () => "https://www.instagram.com/graphql/query", status: () => status,
+      request: () => ({ method: () => "POST" }), text: async () => JSON.stringify(json) };
+    for (const fn of listeners) fn(res);
+  };
+  const hooks: { onGoto?: (url: string) => void } = {};
+  const document = {
+    cookie: "csrftoken=csrf-1; ds_user_id=77",
+    querySelectorAll: (sel: string) => (elements[sel] ?? []).map((e) => ({
+      textContent: e.text ?? "", getBoundingClientRect: () => ({ width: 10, height: 10 }),
+      closest() { return this; }, click: e.onClick,
+    })),
+  };
   const page = {
     url: () => current,
     content: async () => "<main>feed</main>",
-    goto: async (url: string, _opts?: unknown) => { navigations.push(url); current = url; },
+    goto: async (url: string, _opts?: unknown) => { navigations.push(url); current = url; hooks.onGoto?.(url); },
+    on: (_event: "response", fn: (r: unknown) => void) => { listeners.add(fn); },
+    off: (_event: "response", fn: (r: unknown) => void) => { listeners.delete(fn); },
     evaluate: async <A, R>(fn: (arg: A) => Promise<R>, arg: A): Promise<R> => {
       const g = globalThis as Record<string, unknown>;
       const saved = { fetch: g.fetch, document: g.document };
       g.fetch = fakeFetch;
-      g.document = { cookie: "csrftoken=csrf-1; ds_user_id=77" };
+      g.document = document;
       try {
         return await fn(arg);
       } finally {
@@ -42,7 +65,7 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
       }
     },
   };
-  return { page, calls, navigations };
+  return { page, calls, navigations, emit, elements, hooks };
 }
 
 /**
@@ -73,4 +96,47 @@ export function fakeAccount(page: unknown) {
   };
   const store: OrgAccountStoreLike = { enroll: async () => row, remove: async () => 0, listPins: async () => [], get };
   return { browser, store, row: () => row };
+}
+
+/** In-memory receipts with the store's semantics (reserve once, finish, release pending). */
+export function fakeReceipts(): ReceiptStoreLike & { rows: Map<string, ActionReceipt> } {
+  const rows = new Map<string, ActionReceipt>();
+  return {
+    rows,
+    get: async (t, k) => rows.get(`${t}:${k}`) ?? null,
+    reserve: async (i) => {
+      if (rows.has(`${i.tenantId}:${i.key}`)) return false;
+      rows.set(`${i.tenantId}:${i.key}`, { ...i, idempotencyKey: i.key, status: "pending", response: null } as unknown as ActionReceipt);
+      return true;
+    },
+    finish: async (t, k, out) => { Object.assign(rows.get(`${t}:${k}`)!, out); },
+    release: async (t, k) => (rows.get(`${t}:${k}`)?.status === "pending" && rows.delete(`${t}:${k}`) ? 1 : 0),
+    countSince: async (t) => [...rows.keys()].filter((k) => k.startsWith(`${t}:`)).length,
+  };
+}
+
+/**
+ * The whole action path over a fake Instagram: the façade, the route,
+ * handleAction with in-memory receipts, the executors under test, and the real
+ * withAccountBrowser. `act` posts one action as tenant A / org-a by default.
+ */
+export function actionHarness(routes: Record<string, FakeRoute>, executors: (browse: Browse) => ActionDeps["executors"]) {
+  const ig = fakeInstagramPage(routes);
+  const acct = fakeAccount(ig.page);
+  const receipts = fakeReceipts();
+  const browse: Browse = (t, id, op, classify) => withAccountBrowser(acct.browser, t, id, op, classify);
+  const deps: RestFacadeDeps = {
+    resolveTenant: async (key) => (key === "hc_A" ? { tenantId: "A" } : key === "hc_B" ? { tenantId: "B" } : null),
+    crawl: async () => ({}), search: async () => ({}), acquire: async () => ({}), openApiSpec: {},
+    instagramDiscover: async () => ({ profile: {}, candidates: [], authenticated: false }),
+    instagramAccounts: (req) => handleInstagramAccounts(req, {
+      store: acct.store, env: { HYPERCRAWL_INSTAGRAM_ACTIONS: "1" }, tenantId: () => currentTenant() ?? "local",
+      actions: { receipts, executors: executors(browse) },
+    }),
+  };
+  const act = (body: unknown, key = "k1", apiKey = "hc_A", org = "org-a") => handleRest({
+    method: "POST", path: `/v1/instagram/accounts/${FAKE_ACCOUNT_ID}/actions`, body,
+    headers: { authorization: `Bearer ${apiKey}`, "x-hyperscale-org": org, "idempotency-key": key },
+  }, deps);
+  return { ig, acct, receipts, act };
 }

@@ -42,7 +42,7 @@ function setup(env: Record<string, string> = { HYPERCRAWL_INSTAGRAM_ACTIONS: "1"
   return { deps, like, rows };
 }
 
-const body = { type: "story_like", target: { igUserId: "42" }, storyId: "s1" };
+const body = { type: "story_like", target: { igUserId: "42" }, storyId: "9001" };
 const act = (d: RestFacadeDeps, key = "k1", b: unknown = body, apiKey = "hc_A") => handleRest({
   method: "POST", path: `/v1/instagram/accounts/${ID}/actions`, body: b,
   headers: { authorization: `Bearer ${apiKey}`, "x-hyperscale-org": "org-a", ...(key ? { "idempotency-key": key } : {}) },
@@ -65,7 +65,7 @@ describe("Instagram actions", () => {
   it("answers 422 when a key is reused with a different body", async () => {
     const { deps, like } = setup();
     await act(deps);
-    const res = await act(deps, "k1", { ...body, storyId: "s2" });
+    const res = await act(deps, "k1", { ...body, storyId: "9002" });
     expect(res).toMatchObject({ status: 422, json: { code: "IDEMPOTENCY_MISMATCH" } });
     expect(like).toHaveBeenCalledTimes(1);
   });
