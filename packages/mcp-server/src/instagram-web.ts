@@ -101,3 +101,20 @@ export function healthAfter(code: string | undefined): "ok" | "soft" | "rate_lim
 export function igFailure(code: string, retryAfterSec?: number): Record<string, unknown> {
   return { ok: false, code, retryable: code === "PROXY_ERROR" || code === "UNREADABLE", ...(retryAfterSec ? { retryAfterSec } : {}) };
 }
+
+export const IG_ID = /^[1-9][0-9]{0,31}$/;
+export const IG_HANDLE = /^[A-Za-z0-9._]{1,30}$/;
+
+/** A user by handle (`web_profile_info`), or the code for why it cannot be read. */
+export async function lookupUser(page: unknown, username: string): Promise<
+  { ok: true; id: string; username: string; isPrivate: boolean; followedByViewer: boolean } | { ok: false; code: IgCode }
+> {
+  const res = await igRequest(page, { method: "GET", path: `/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}` });
+  const problem = igProblem(res);
+  if (problem) return { ok: false, code: problem };
+  const user = (res.json as { data?: { user?: Record<string, unknown> | null } }).data?.user;
+  if (!user) return { ok: false, code: "TARGET_UNAVAILABLE" };
+  if (typeof user.id !== "string" || !IG_ID.test(user.id)) return { ok: false, code: "UNREADABLE" };
+  return { ok: true, id: user.id, username: typeof user.username === "string" ? user.username : username,
+    isPrivate: user.is_private === true, followedByViewer: user.followed_by_viewer === true };
+}

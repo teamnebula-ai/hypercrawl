@@ -400,6 +400,13 @@ export const REST_OPENAPI_SPEC = {
         responses: { "200": { description: "{ ok, source, candidates: [{ igUserId, username, isPrivate, followsViewer, followedByViewer, hasStory }], nextCursor, exhausted, account } or { ok: false, code, retryable }" },
           "400": { description: "bad source, pageSize or cursor" }, "409": { description: "ACCOUNT_BUSY" } } },
     },
+    "/v1/instagram/accounts/{id}/stories": {
+      post: { summary: "A target's live Stories, read as this account without marking them seen",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["target"],
+          properties: { target: { type: "object", properties: { igUserId: { type: "string" }, username: { type: "string" } } } } } } } },
+        responses: { "200": { description: "{ ok, target, stories: [{ storyId, mediaType, takenAt, seen, caption, accessibilityCaption, stickerText }], account } or { ok: false, code, retryable }" },
+          "400": { description: "bad target" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
     "/v1/instagram/accounts/{id}/actions": {
       post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
         responses: { "200": { description: "{ ok, status, code?, retryable?, receipt? } (codes in docs/error-codes.md)" },

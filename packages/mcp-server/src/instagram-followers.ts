@@ -9,7 +9,7 @@
  * belongs to, so a cursor cannot be replayed against a different source.
  */
 
-import { igProblem, igRequest, type IgCode } from "./instagram-web.js";
+import { IG_HANDLE as HANDLE, IG_ID, igProblem, igRequest, lookupUser, type IgCode } from "./instagram-web.js";
 
 export interface FollowersRequest {
   source: { username?: string; igUserId?: string };
@@ -29,9 +29,6 @@ export interface Candidate {
 export type FollowersOutcome =
   | { ok: true; source: { igUserId: string }; candidates: Candidate[]; nextCursor: string | null; exhausted: boolean }
   | { ok: false; code: IgCode };
-
-const HANDLE = /^[A-Za-z0-9._]{1,30}$/;
-const IG_ID = /^[1-9][0-9]{0,31}$/;
 
 function encodeCursor(sourceId: string, username: string | undefined, maxId: string): string {
   return Buffer.from(JSON.stringify({ s: sourceId, u: username, m: maxId })).toString("base64url");
@@ -78,13 +75,9 @@ function hasStory(reel: unknown, nowMs: number): boolean | null {
 export async function harvestFollowersPage(page: unknown, req: FollowersRequest, nowMs = Date.now()): Promise<FollowersOutcome> {
   let sourceId = req.cursor?.sourceId ?? req.source.igUserId;
   if (!sourceId) {
-    const res = await igRequest(page, { method: "GET", path: `/api/v1/users/web_profile_info/?username=${encodeURIComponent(req.source.username!)}` });
-    const problem = igProblem(res);
-    if (problem) return { ok: false, code: problem };
-    const user = (res.json as { data?: { user?: Record<string, unknown> | null } }).data?.user;
-    if (!user) return { ok: false, code: "TARGET_UNAVAILABLE" };
-    if (typeof user.id !== "string" || !IG_ID.test(user.id)) return { ok: false, code: "UNREADABLE" };
-    if (user.is_private === true && user.followed_by_viewer !== true) return { ok: false, code: "TARGET_UNAVAILABLE" };
+    const user = await lookupUser(page, req.source.username!);
+    if (!user.ok) return user;
+    if (user.isPrivate && !user.followedByViewer) return { ok: false, code: "TARGET_UNAVAILABLE" };
     sourceId = user.id;
   }
 

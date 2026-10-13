@@ -1255,6 +1255,25 @@ list. It is a `POST`, so the `HYPERCRAWL_INSTAGRAM_ACTIONS` kill switch covers i
 Tests: `npm test -- packages/mcp-server/src/instagram-followers.test.ts` (Instagram is a fake
 network behind the real in-page `fetch`).
 
+Before engaging, HyperScale reads a target's live Stories as the account (design H7):
+
+```
+POST /v1/instagram/accounts/:id/stories   { target: { igUserId } | { username } }
+  -> { ok: true, target: { igUserId, username }, stories: [{ storyId, mediaType, takenAt, seen,
+       caption, accessibilityCaption, stickerText }], account }
+```
+
+Reading must not mark a Story seen, or the view would happen before HyperScale decided on it.
+Instagram's web app marks a Story seen only when its viewer opens it, so this route never opens
+the viewer: it makes GET reads only (`feed/reels_media`, after `web_profile_info` for a
+username), through a helper that cannot send anything else. `seen` says whether this account has
+already seen the Story. `stickerText` joins poll, question, quiz and slider prompts and hashtags,
+the text an AI reply can draw on. No reel is `stories: []`; a reel with an item missing its id or
+timestamp is `UNREADABLE`, not a shorter list.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-stories.test.ts` (asserts every recorded
+request is a GET and none touches a seen endpoint).
+
 Actions taken as one of these accounts are safe to retry:
 
 ```

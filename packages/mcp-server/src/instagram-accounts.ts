@@ -15,6 +15,7 @@ import type { LoginStatus } from "./guided-login.js";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
 import { healthAfter, igFailure } from "./instagram-web.js";
 import { harvestFollowersPage, parseFollowersBody } from "./instagram-followers.js";
+import { parseTarget, readStories } from "./instagram-stories.js";
 import { handleAction, type ActionDeps } from "./instagram-actions.js";
 import type { RestRequest, RestResponse } from "./rest-facade.js";
 
@@ -198,6 +199,11 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     const parsed = parseFollowersBody(req.body);
     if (typeof parsed === "string") return fail(400, parsed, "BAD_REQUEST");
     return asAccount(deps, tenantId, account, (page) => harvestFollowersPage(page, parsed));
+  }
+  if (rest[0] === "stories" && rest.length === 1 && req.method === "POST") {
+    const target = parseTarget(req.body);
+    if (typeof target === "string") return fail(400, target, "BAD_REQUEST");
+    return asAccount(deps, tenantId, account, (page) => readStories(page, target));
   }
   if (rest[0] === "actions" && rest.length === 1 && req.method === "POST") {
     if (!deps.actions) return fail(503, "Instagram actions are unavailable on this server");
