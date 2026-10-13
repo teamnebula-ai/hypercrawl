@@ -8,6 +8,7 @@ export interface PublicSearchAnswer {
   query: string;
   provider: string;
   results: SerpResult[];
+  topicRecovery?: { provider: "searxng"; addedCount: number };
 }
 
 /**

@@ -341,6 +341,21 @@ accepted results on `iana.org` (including its subdomains) before lexical mention
 or homonyms. Topic-specific queries keep the normal evidence ranking. This
 preference never inserts a missing source, changes the provider query, or admits
 a row that failed relevance or `site:` filtering.
+
+Publisher-qualified topic queries can also recover an exact page missing from
+SearXNG's first result set. An explicit publisher suffix in a result title must
+match one end of the query, and two distinct result URLs must corroborate its
+host. Only one unambiguous publisher/topic pair is eligible. For that pair, an
+exact topic-title page on the same host precedes broader organization mentions.
+If it is missing, MCP and REST make at most one extra request to the same
+SearXNG node using `site:<observed-host> <topic>`, capped at three seconds and the
+remaining search budget. Only exact topic-title rows on that host are added;
+all existing relevance constraints still apply. Explicit query operators,
+quoted phrases, context hints and other providers skip this recovery. A failed,
+empty or irrelevant extra response preserves the original answer, with no
+browser or paid-provider fallback. `topicRecovery` reports added rows, and
+provider diagnostics mark the supplemental attempt as `topic_recovery`.
+
 For queries with five or more useful words, at least one non-generic query term
 must also appear in each accepted row. Broad overlap such as `running` and
 `local` therefore cannot make an unrelated directory answer a query about local

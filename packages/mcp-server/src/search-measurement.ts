@@ -23,6 +23,7 @@ export interface ProviderAttempt {
   durationMs: number;
   rawCount?: number;
   acceptedCount?: number;
+  purpose?: "topic_recovery";
 }
 
 export interface PublicHttpAttempt extends ProviderAttempt {
@@ -86,10 +87,12 @@ export class SearchMeasurement {
     started?: number,
     rawCount?: number,
     acceptedCount?: number,
+    purpose?: "topic_recovery",
   ): void {
     this.attempts.push({
       provider,
       outcome,
+      ...(purpose ? { purpose } : {}),
       durationMs: started === undefined ? 0 : elapsedMilliseconds(started, this.now()),
       ...(rawCount !== undefined ? { rawCount } : {}),
       ...(acceptedCount !== undefined ? { acceptedCount } : {}),
