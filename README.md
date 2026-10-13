@@ -2477,9 +2477,15 @@ research subset over HTTP MCP. `crawl` allows `hypercrawl_crawl_public` and
 runs within the key's tenant and can use its saved sessions, as REST crawls do. These keys
 cannot use acquisition agents, browser actions, account/session tools, data
 intent, `track=true`, per-call `searxngBaseUrl`, or unreviewed tool arguments.
-Normal request accounting still applies. Other permission names grant no MCP
-access. Search with `scrape=true` also requires `crawl`, since it reads the
+Normal request accounting still applies. Search with `scrape=true` also requires `crawl`, since it reads the
 result pages. Combine `crawl,search` when a research caller needs both operations.
+
+The separate `generate_public` permission is a **write** permission. It permits
+only `hypercrawl_generate_public` and `hypercrawl_tools` for registry readback,
+plus the same MCP setup methods. It does not grant authenticated generation,
+browser actions, account/session operations, or crawl/search permissions.
+`crawl` and `search` do not authorize generation, despite `public` appearing in
+the tool name. Other permission names grant no scoped MCP access.
 
 Research keys support POST requests for initialization, ping, tool discovery,
 and the allowed tool calls. Discovery still describes the full server; permission
@@ -2513,6 +2519,36 @@ The HTTP test uses the real MCP SDK transport for initialize, tool discovery,
 overlapping tenant calls, scoped keys, revoked keys, and Firebase mapping.
 The registry suite checks key storage and tenant mapping in ephemeral Postgres.
 These local checks do not prove the deployed service has this version.
+
+### Anonymous public site-tool generation
+
+`hypercrawl_generate_public({"url":"https://example.com/"})` generates reusable
+**extract-only** definitions and saves them in the authenticated tenant's registry.
+The strict input accepts only `url`, at most 2,048 characters. Existing tools for
+the same hostname and path are replaced, so this is a write operation and is not
+idempotent. It uses the configured generation model and may incur model usage.
+Generated definitions are stored, never executed by this operation.
+
+The page fetch uses the anonymous `fetchPublicText` path: no saved cookies,
+accounts, browser, scripts, proxy/provider recovery, or supplied auth controls.
+It permits public HTTP(S) on default ports, validates the address when opening
+the connection, bounds redirects to the same company host, and enforces the
+existing eight-second and 2 MiB limits. Missing or blocked content fails before
+generation; it never falls back to authenticated browsing. Model output must
+contain extract tools and match the requested hostname and path throughout.
+Invalid or action/API definitions fail before registry storage. Tenant identity
+comes from server authentication, never input or model output.
+
+The original `hypercrawl_generate` retains its existing authenticated browser
+behavior. Callers that need the anonymous boundary must allow the exact new name,
+not all tool names containing `public`. No existing API-key grants are changed.
+
+Local fixture coverage (no model, account, or production calls):
+
+```bash
+npm test -- packages/mcp-server/src/public-generate.test.ts packages/cli/src/mcp-research-auth.test.ts packages/mcp-server/src/public-fetch.test.ts
+npm run typecheck
+```
 
 ### Personal MCP setup through NEBOS
 
