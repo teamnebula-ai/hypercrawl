@@ -9,7 +9,8 @@ const handles: Array<{ client: Client; server: McpServer }> = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(handles.splice(0).map(async ({ client, server }) => { await client.close(); await server.close(); })); });
 function fakes(overrides: Partial<ScheduleToolsDeps> = {}): ScheduleToolsDeps {
   const view = { id, cron: "0 * * * *", timezone: "UTC", runKind: "crawl", enabled: true, nextRunAt: "2026-06-01T00:00:00.000Z", runInput: "fixture-private" };
-  return { tenantId: "A", knownKinds: ["crawl"], createSchedule: vi.fn(async () => view), listSchedules: vi.fn(async () => [view]), onError: vi.fn(), ...overrides };
+  return { tenantId: "A", knownKinds: ["crawl"], createSchedule: vi.fn(async () => view), listSchedules: vi.fn(async () => [view]),
+    setScheduleEnabled: vi.fn(async (_t: string, _id: string, enabled: boolean) => ({ ...view, enabled })), onError: vi.fn(), ...overrides };
 }
 async function connect(deps: ScheduleToolsDeps) {
   const server = new McpServer({ name: "schedule-test", version: "0" }); registerScheduleTools(server, deps);
@@ -65,5 +66,18 @@ describe("schedule MCP controllers", () => {
     const deps = fakes(), client = await connect(deps);
     expect(output(await client.callTool({ name: "hypercrawl_schedule_list", arguments: { limit } })).error).toBe(true);
     expect(deps.listSchedules).not.toHaveBeenCalled();
+  });
+
+  it("pauses and resumes a schedule in the caller's tenant", async () => {
+    const deps = fakes(), client = await connect(deps);
+    const paused = output(await client.callTool({ name: "hypercrawl_schedule_set_enabled", arguments: { scheduleId: id, enabled: false } }));
+    expect(deps.setScheduleEnabled).toHaveBeenCalledWith("A", id, false);
+    expect(paused.error).toBe(false); expect(JSON.parse(paused.text).enabled).toBe(false); expect(paused.text).not.toContain("fixture-private");
+  });
+
+  it("reports a missing schedule as an error instead of a success", async () => {
+    const deps = fakes({ setScheduleEnabled: vi.fn(async () => null) }), client = await connect(deps);
+    const reply = output(await client.callTool({ name: "hypercrawl_schedule_set_enabled", arguments: { scheduleId: id, enabled: true } }));
+    expect(reply.error).toBe(true); expect(reply.text).toContain("not found");
   });
 });
