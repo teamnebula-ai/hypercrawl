@@ -127,6 +127,13 @@
       "when": 1791799748641,
       "tag": "0017_instagram_action_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1791853269005,
+      "tag": "0018_platform_account_proxy_geo",
+      "breakpoints": true
     }
   ]
 }

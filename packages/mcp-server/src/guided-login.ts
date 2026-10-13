@@ -333,26 +333,25 @@ export async function openLoginBrowser(proxyUrl: string | undefined): Promise<Op
   const { page, close } = await withDrivablePage({
     ...(proxyUrl ? { proxy: proxyUrl } : {}), backend: "puppeteer", headless: false, viewport: VIEWPORT,
   });
-  const p = page as unknown as LoginPage & {
+  return { page: page as unknown as LoginPage, close, cookies: () => pageCookies(page) };
+}
+
+/** Every cookie in the page's browser (Puppeteer via CDP, or a Playwright context). */
+export async function pageCookies(page: unknown): Promise<Cookie[]> {
+  const p = page as {
     createCDPSession?: () => Promise<{ send(m: string): Promise<{ cookies: CdpCookie[] }>; detach(): Promise<void> }>;
     context?: () => { cookies(): Promise<CdpCookie[]> };
   };
-  return {
-    page: p,
-    close,
-    cookies: async () => {
-      if (p.createCDPSession) {
-        const cdp = await p.createCDPSession();
-        try {
-          return (await cdp.send("Network.getAllCookies")).cookies.map(toCookie);
-        } finally {
-          await cdp.detach().catch(() => {});
-        }
-      }
-      if (p.context) return (await p.context().cookies()).map(toCookie);
-      throw new Error("login browser exposes no cookie API");
-    },
-  };
+  if (p.createCDPSession) {
+    const cdp = await p.createCDPSession();
+    try {
+      return (await cdp.send("Network.getAllCookies")).cookies.map(toCookie);
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  }
+  if (p.context) return (await p.context().cookies()).map(toCookie);
+  throw new Error("browser exposes no cookie API");
 }
 
 /** The production store: visible browser, sticky native proxy, public live links. */

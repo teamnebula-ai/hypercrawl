@@ -400,6 +400,9 @@ export const platformAccounts = hypercrawlSchema.table(
     // The platform's own id and handle for the logged-in user, once verified.
     platformUserId: text("platform_user_id"),
     platformUsername: text("platform_username"),
+    // The country / region / city its sticky exit was filled with at enrollment,
+    // so callers can show where the account appears from. Null for a fixed exit.
+    proxyGeo: jsonb("proxy_geo").$type<Record<string, string>>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

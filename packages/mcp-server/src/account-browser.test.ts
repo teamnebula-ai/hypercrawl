@@ -5,7 +5,7 @@ import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.j
 const ACCOUNT = { id: "acc-1", platform: "instagram", label: "hs:org-a:dm-1", externalOrgId: "org-a", health: "healthy" as const, proxyUrl: "http://u-s1:pw@proxy:1" };
 const SESSION = { cookies: [{ name: "sessionid", value: "s" }, { name: "ds_user_id", value: "77" }], origins: [] };
 
-function setup(over: { account?: object | null; session?: object | null; url?: string; html?: string } = {}) {
+function setup(over: { account?: object | null; session?: object | null; url?: string; html?: string; jar?: object[] } = {}) {
   const page = { url: () => over.url ?? "https://www.instagram.com/", content: async () => over.html ?? "<main>feed</main>" };
   const close = vi.fn(async () => {});
   const held = new Set<string>();
@@ -15,13 +15,14 @@ function setup(over: { account?: object | null; session?: object | null; url?: s
       getSession: async () => (over.session === undefined ? SESSION : over.session) as never,
       markVerified: vi.fn(async () => {}),
       markLoginRequired: vi.fn(async () => {}),
+      refreshSession: vi.fn(async () => 1),
     },
     lock: async (key, fn) => {
       if (held.has(key)) return { busy: true };
       held.add(key);
       try { return { busy: false, value: await fn() }; } finally { held.delete(key); }
     },
-    open: vi.fn(async () => ({ page, close })),
+    open: vi.fn(async () => ({ page, close, cookies: async () => (over.jar ?? [{ name: "sessionid", value: "rotated" }]) as never })),
     now: () => 1_000,
   };
   return { deps, close };
@@ -75,5 +76,17 @@ describe("withAccountBrowser", () => {
   it("returns ACCOUNT_NOT_FOUND for an id outside the tenant", async () => {
     const { deps } = setup({ account: null });
     expect(await withAccountBrowser(deps, "B", "acc-1", async () => 1, () => "ok")).toEqual({ ok: false, code: "ACCOUNT_NOT_FOUND" });
+  });
+
+  it("writes the browser's refreshed cookies back after each use", async () => {
+    const { deps } = setup();
+    await withAccountBrowser(deps, "A", "acc-1", async () => "read", () => "ok");
+    expect(deps.store.refreshSession).toHaveBeenCalledWith("A", "acc-1", { cookies: [{ name: "sessionid", value: "rotated" }], origins: [] });
+  });
+
+  it("keeps the stored session when the browser's jar has lost its sessionid", async () => {
+    const { deps } = setup({ jar: [{ name: "csrftoken", value: "c" }] });
+    await withAccountBrowser(deps, "A", "acc-1", async () => "read", () => "ok");
+    expect(deps.store.refreshSession).not.toHaveBeenCalled();
   });
 });

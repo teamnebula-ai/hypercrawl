@@ -10,7 +10,9 @@
  *  - inside a cooldown: RATE_LIMITED with retryAfterSec
  *
  * After the op it writes health back: `classify` says ok (healthy) or soft
- * (cooling), and a login wall marks the account as needing a new login.
+ * (cooling), and a login wall marks the account as needing a new login. It
+ * also saves the browser's refreshed cookie jar, because Instagram rotates
+ * cookies as the session is used and a jar never written back goes stale.
  */
 
 import type { OrgAccount, StorageState } from "@hypercrawl/registry";
@@ -31,11 +33,16 @@ export interface AccountBrowserDeps {
     getSession(tenantId: string, id: string): Promise<StorageState | null>;
     markVerified(tenantId: string, id: string, v: { ok: boolean; now: number; cooldownMs: number; platformUserId?: string }): Promise<void>;
     markLoginRequired(tenantId: string, id: string): Promise<void>;
+    refreshSession(tenantId: string, id: string, state: StorageState): Promise<number>;
   };
   /** Run fn while holding `key`; `{ busy: true }` when another holder has it. */
   lock<T>(key: string, fn: () => Promise<T>): Promise<{ busy: true } | { busy: false; value: T }>;
   /** Open a stealth browser with exactly this proxy and storageState. */
-  open(opts: { proxy: string; storageState: StorageState }): Promise<{ page: unknown; close(): Promise<void> }>;
+  open(opts: { proxy: string; storageState: StorageState }): Promise<{
+    page: unknown; close(): Promise<void>;
+    /** The browser's whole cookie jar now, to write back after the op. */
+    cookies?: () => Promise<StorageState["cookies"]>;
+  }>;
   now?: () => number;
 }
 
@@ -49,6 +56,26 @@ export function looksLoggedOut(url: string, html: string): boolean {
 
 function cookie(state: StorageState, name: string): string | undefined {
   return (state.cookies as Array<{ name?: string; value?: string }>).find((c) => c.name === name)?.value || undefined;
+}
+
+/**
+ * Write the browser's jar back, but only one that still holds a session: a jar
+ * that lost `sessionid` would log the account out for every later call. A
+ * failed write is logged, not thrown, because the op's own outcome (possibly a
+ * confirmed write on Instagram) is already true and must reach the caller.
+ */
+async function saveJar(
+  deps: AccountBrowserDeps, tenantId: string, accountId: string, state: StorageState,
+  read: (() => Promise<StorageState["cookies"]>) | undefined,
+): Promise<void> {
+  if (!read) return;
+  try {
+    const jar = await read();
+    if (!cookie({ cookies: jar, origins: [] }, "sessionid")) return;
+    await deps.store.refreshSession(tenantId, accountId, { cookies: jar, origins: state.origins });
+  } catch (err) {
+    console.error(`instagram account ${accountId}: refreshed session not saved`, err);
+  }
 }
 
 export async function withAccountBrowser<T>(
@@ -69,7 +96,7 @@ export async function withAccountBrowser<T>(
     const state = await deps.store.getSession(tenantId, accountId);
     if (!state || !cookie(state, "sessionid")) return { ok: false, code: "LOGIN_REQUIRED" };
 
-    const { page, close } = await deps.open({ proxy: account.proxyUrl, storageState: state });
+    const { page, close, cookies } = await deps.open({ proxy: account.proxyUrl, storageState: state });
     try {
       let value: T;
       try {
@@ -87,6 +114,7 @@ export async function withAccountBrowser<T>(
       await deps.store.markVerified(tenantId, accountId, {
         ok: classify(value) === "ok", now: now(), cooldownMs: ACCOUNT_COOLDOWN_MS, ...(userId ? { platformUserId: userId } : {}),
       });
+      await saveJar(deps, tenantId, accountId, state, cookies);
       return { ok: true, value };
     } finally {
       await close();

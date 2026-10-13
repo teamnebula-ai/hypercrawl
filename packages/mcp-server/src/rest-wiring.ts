@@ -37,6 +37,7 @@ import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-a
 import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
 import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
 import type { ReceiptStoreLike } from "./instagram-actions.js";
+import { pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
 function lazyReceipts(): ReceiptStoreLike {
@@ -617,10 +618,14 @@ export function buildRestFacadeDeps(
       getSession: (t, id) => org().getSession(t, id),
       markVerified: (t, id, v) => org().markVerified(t, id, v),
       markLoginRequired: (t, id) => org().markLoginRequired(t, id),
+      refreshSession: (t, id, state) => org().refreshSession(t, id, state),
     },
     lock: (key, fn) => org().withLock(key, fn),
     // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
-    open: ({ proxy, storageState }) => withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState }),
+    open: async ({ proxy, storageState }) => {
+      const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState });
+      return { page, close, cookies: () => pageCookies(page) };
+    },
   };
   return {
     instagramAccounts: (req) => handleInstagramAccounts(req, {

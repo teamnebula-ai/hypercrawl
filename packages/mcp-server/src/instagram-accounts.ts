@@ -19,7 +19,9 @@ import type { RestRequest, RestResponse } from "./rest-facade.js";
 type Env = Record<string, string | undefined>;
 
 export interface OrgAccountStoreLike {
-  enroll(input: { tenantId: string; platform: string; label: string; externalOrgId: string; proxyUrl: string }): Promise<OrgAccount>;
+  enroll(input: {
+    tenantId: string; platform: string; label: string; externalOrgId: string; proxyUrl: string; proxyGeo?: Record<string, string> | null;
+  }): Promise<OrgAccount>;
   get(tenantId: string, id: string): Promise<OrgAccount | null>;
   remove(tenantId: string, id: string): Promise<number>;
   /** Every exit already pinned in the tenant, so a new account gets its own. */
@@ -82,6 +84,7 @@ function view(a: OrgAccount): Record<string, unknown> {
     username: a.platformUsername ?? null,
     lastOkAt: a.lastOkAt ? new Date(a.lastOkAt).toISOString() : null,
     cooldownUntil: a.cooldownUntil ? new Date(a.cooldownUntil).toISOString() : null,
+    proxyGeo: a.proxyGeo ?? null,
   };
 }
 
@@ -116,7 +119,7 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     } catch (err) {
       return fail(err instanceof Error && err.message.startsWith("geo.") ? 400 : 503, (err as Error).message, "PROXY_ERROR");
     }
-    const account = await deps.store.enroll({ tenantId, platform: "instagram", label, externalOrgId: org, proxyUrl: pinned.proxyUrl });
+    const account = await deps.store.enroll({ tenantId, platform: "instagram", label, externalOrgId: org, proxyUrl: pinned.proxyUrl, proxyGeo: pinned.proxyGeo });
     return { status: 200, json: { accountId: account.id, proxyGeo: pinned.proxyGeo, health: account.health } };
   }
 

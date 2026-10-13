@@ -1168,7 +1168,7 @@ and an `X-HyperScale-Org: <organizationId>` header on every call:
 
 ```
 POST   /v1/instagram/accounts      { externalOrgId, externalRef, geo? } -> { accountId, proxyGeo, health }
-GET    /v1/instagram/accounts/:id                                     -> { accountId, health, igUserId, username, lastOkAt, cooldownUntil }
+GET    /v1/instagram/accounts/:id                                     -> { accountId, health, igUserId, username, lastOkAt, cooldownUntil, proxyGeo }
 DELETE /v1/instagram/accounts/:id                                     -> { deleted: true }
 ```
 
@@ -1176,7 +1176,9 @@ Enrolling labels the row `hs:<org>:<externalRef>`, pins it to its own exit with 
 as guided login (`account-proxy.ts`), and returns it `unverified` with no session; enrolling the
 same pair again returns the same account. When the sticky exit template contains `{country}`,
 `{region}` or `{city}`, they are filled from `geo` and echoed as `proxyGeo`; otherwise
-`proxyGeo` is `null`. A wrong tenant, a wrong org header and an unknown id all answer 404.
+`proxyGeo` is `null`. The geo is stored on the row (`proxy_geo`, migration
+`0018_platform_account_proxy_geo.sql`), so `GET` returns it too and Settings can show where
+the account appears to log in from. A wrong tenant, a wrong org header and an unknown id all answer 404.
 Every `POST` is off unless `HYPERCRAWL_INSTAGRAM_ACTIONS=1` and answers `503 ACTIONS_DISABLED`
 otherwise. `/v1/accounts` lists these rows but never counts them as `available`.
 
@@ -1214,6 +1216,10 @@ purpose: there is no account choice and no anonymous fallback.
 - **Cooldowns hold.** Inside `cooldown_until` it answers `RATE_LIMITED` with `retryAfterSec`.
 - **Health is written back** after every use: `healthy`, or `cooling` for 15 minutes when the
   read fails or throws.
+- **The session is written back** after every use. Instagram rotates cookies as a session is
+  used, so the browser's whole cookie jar is re-encrypted onto the row
+  (`OrgAccountStore.refreshSession`, health untouched). A jar that has lost `sessionid` is
+  never saved over a working one, and a failed save is logged without failing the call.
 
 Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/registry/src/org-accounts.test.ts`.
 

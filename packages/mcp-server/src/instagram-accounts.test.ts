@@ -15,10 +15,11 @@ function fakeStore(): OrgAccountStoreLike {
   const rows = new Map<string, OrgAccount & { tenantId: string }>();
   let n = 0;
   return {
-    enroll: async ({ tenantId, platform, label, externalOrgId, proxyUrl }) => {
+    enroll: async ({ tenantId, platform, label, externalOrgId, proxyUrl, proxyGeo }) => {
       const found = [...rows.values()].find((r) => r.tenantId === tenantId && r.label === label);
       if (found) return found;
-      const row = { id: `00000000-0000-4000-8000-00000000000${++n}`, tenantId, platform, label, externalOrgId, proxyUrl, health: "unverified" as const };
+      const row = { id: `00000000-0000-4000-8000-00000000000${++n}`, tenantId, platform, label, externalOrgId, proxyUrl,
+        ...(proxyGeo ? { proxyGeo } : {}), health: "unverified" as const };
       rows.set(row.id, row);
       return row;
     },
@@ -80,7 +81,8 @@ describe("/v1/instagram/accounts", () => {
     const d = deps();
     const { accountId } = (await call(d, "POST", "/v1/instagram/accounts", "hc_A", "org-a", enrollBody)).json as { accountId: string };
     const got = await call(d, "GET", `/v1/instagram/accounts/${accountId}`);
-    expect(got).toMatchObject({ status: 200, json: { accountId, health: "unverified", igUserId: null, username: null } });
+    expect(got).toMatchObject({ status: 200, json: { accountId, health: "unverified", igUserId: null, username: null,
+      proxyGeo: { country: "us", city: "austin" } } });
     expect(await call(d, "DELETE", `/v1/instagram/accounts/${accountId}`)).toMatchObject({ status: 200, json: { deleted: true } });
     expect((await call(d, "GET", `/v1/instagram/accounts/${accountId}`)).status).toBe(404);
   });

@@ -25,6 +25,8 @@ export interface OrgAccount {
   proxyUrl?: string;
   platformUserId?: string;
   platformUsername?: string;
+  /** country / region / city the sticky exit was filled with; absent for a fixed exit. */
+  proxyGeo?: Record<string, string>;
   lastOkAt?: number;
   cooldownUntil?: number;
 }
@@ -41,6 +43,7 @@ function toOrgAccount(row: PlatformAccountRow): OrgAccount {
     ...(row.proxyUrl ? { proxyUrl: row.proxyUrl } : {}),
     ...(row.platformUserId ? { platformUserId: row.platformUserId } : {}),
     ...(row.platformUsername ? { platformUsername: row.platformUsername } : {}),
+    ...(row.proxyGeo ? { proxyGeo: row.proxyGeo } : {}),
     ...(row.lastOkAt ? { lastOkAt: row.lastOkAt.getTime() } : {}),
     ...(row.cooldownUntil ? { cooldownUntil: row.cooldownUntil.getTime() } : {}),
   };
@@ -58,6 +61,7 @@ export class OrgAccountStore {
    */
   async enroll(input: {
     tenantId: string; platform: string; label: string; externalOrgId: string; proxyUrl: string;
+    proxyGeo?: Record<string, string> | null;
   }): Promise<OrgAccount> {
     const id = randomUUID();
     const inserted = await this.db
@@ -69,6 +73,7 @@ export class OrgAccountStore {
         label: input.label,
         externalOrgId: input.externalOrgId,
         proxyUrl: input.proxyUrl,
+        proxyGeo: input.proxyGeo ?? null,
         storageStateEncrypted: encryptJson({ cookies: [], origins: [] }, id),
         health: "unverified",
       })
@@ -112,6 +117,19 @@ export class OrgAccountStore {
     if (!UUID.test(id)) return 0;
     const rows = await this.db.update(platformAccounts)
       .set({ storageStateEncrypted: encryptJson(state, id), health: "unverified", updatedAt: new Date() })
+      .where(this.owned(tenantId, id)).returning({ id: platformAccounts.id });
+    return rows.length;
+  }
+
+  /**
+   * Replace the session with the browser's refreshed cookie jar after a use.
+   * Instagram rotates cookies as it is used, so a jar that is never written back
+   * goes stale. Health is left alone.
+   */
+  async refreshSession(tenantId: string, id: string, state: StorageState): Promise<number> {
+    if (!UUID.test(id)) return 0;
+    const rows = await this.db.update(platformAccounts)
+      .set({ storageStateEncrypted: encryptJson(state, id), updatedAt: new Date() })
       .where(this.owned(tenantId, id)).returning({ id: platformAccounts.id });
     return rows.length;
   }

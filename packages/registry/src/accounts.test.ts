@@ -17,6 +17,7 @@ function row(over: Partial<PlatformAccountRow> = {}): PlatformAccountRow {
     externalOrgId: null,
     platformUserId: null,
     platformUsername: null,
+    proxyGeo: null,
     createdAt: new Date(0),
     updatedAt: new Date(0),
     ...over,

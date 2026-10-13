@@ -90,6 +90,23 @@ describe.skipIf(!RUN)("OrgAccountStore", () => {
     expect((await store.get("A", a.id))!.health).toBe("unverified");
   });
 
+  it("keeps the geo its exit was filled with", async () => {
+    const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-6", proxyGeo: { country: "us", city: "austin" } });
+    expect(a.proxyGeo).toEqual({ country: "us", city: "austin" });
+    expect(await store.get("A", a.id)).toMatchObject({ proxyGeo: { country: "us", city: "austin" } });
+  });
+
+  it("refreshes the session without touching health, and only for its own tenant", async () => {
+    const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-7" });
+    await store.markVerified("A", a.id, { ok: true, now: 1, cooldownMs: 0 });
+    const fresh = { cookies: [{ name: "sessionid", value: "rotated" }], origins: [] } as never;
+    expect(await store.refreshSession("B", a.id, fresh)).toBe(0);
+    expect(await store.getSession("A", a.id)).toEqual({ cookies: [], origins: [] });
+    expect(await store.refreshSession("A", a.id, fresh)).toBe(1);
+    expect(await store.getSession("A", a.id)).toEqual(fresh);
+    expect((await store.get("A", a.id))!.health).toBe("healthy");
+  });
+
   it("deletes the row for its own tenant", async () => {
     const a = await store.enroll({ ...enrollA, label: "hs:org-a:dm-2" });
     expect(await store.remove("A", a.id)).toBe(1);
