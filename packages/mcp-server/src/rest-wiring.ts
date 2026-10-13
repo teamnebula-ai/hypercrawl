@@ -329,7 +329,7 @@ export const REST_OPENAPI_SPEC = {
                 required: ["query"],
                 properties: {
                   query: { type: "string" },
-                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng", "serper"] },
                   maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
                   cache: {
                     type: "boolean",
@@ -822,6 +822,7 @@ export function buildRestFacadeDeps(
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
       const order = serpProviderOrder(query, {
         searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        serperConfigured: Boolean(serpOpts.serperApiKey),
         ...(provider ? { preferred: provider } : {}),
       });
       const blocked: string[] = [];
@@ -879,7 +880,7 @@ export function buildRestFacadeDeps(
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
           body = await measurement.measure("provider", () => p.json
-            ? fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
+            ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms) }).then((r) => {
               // A provider error page can contain rows; never treat those rows
               // as a successful cache candidate. Keep compatibility with the
               // tiny response doubles used by older callers by rejecting only
