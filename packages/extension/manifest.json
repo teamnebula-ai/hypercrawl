@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HyperCrawl Collector",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Sends the login from your signed-in browser to HyperCrawl, so its crawls run signed in.",
   "permissions": ["cookies", "storage"],
   "host_permissions": ["<all_urls>"],

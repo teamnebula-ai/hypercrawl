@@ -29,10 +29,31 @@ Connects to a HyperCrawl bridge at `ws://localhost:9867` as a client. When the H
 
 ## Allowlist
 
-Open the popup, enter one domain per line, click Save. When the allowlist is non-empty, the Collector refuses `cookies.pull` requests for any domain not on it. An empty allowlist allows all domains.
+Open the popup, enter one domain per line, click Save. The Collector refuses
+`cookies.pull` requests for any domain not explicitly listed. An empty or missing
+allowlist blocks all cookie pulls, including on first install. Existing listed
+domains continue to work. This governs the local bridge; **Send this site's
+login** remains an explicit action for the displayed site and configured server.
+
+## Teammate onboarding and first use
+
+Install once in the browser profile the teammate actually uses for work. Review
+Chrome's cookie/site permissions before loading the extension. Do not enable it
+in incognito or export the browser profile. For a hosted server, use the popup's
+HTTPS push: the server's localhost bridge cannot reach a teammate's laptop.
+Obtain a key for the same tenant used by the subsequent crawl, with `sessions`
+permission when scopes are configured. Enter the key directly into the popup;
+keep keys and cookies out of chat, terminal output, and onboarding documents.
+
+Sign into each agreed work site, check the displayed site and destination, and
+press **Send this site's login**. Verify the saved domain/count/time through
+`hypercrawl_auth_list`, then make one bounded authenticated read. A saved session
+does not prove the site accepted it. If login is blocked or expired, reconnect;
+do not call onboarding complete. Public crawling does not need any login capture.
 
 ## Verify
 
-With the extension loaded and the bridge running:
-    npx tsx packages/cli/src/index.ts cookies sync github.com
-should print JSON cookies for `github.com` from your live Chrome session.
+The popup should say **Connected to bridge** for local use. After authorizing a
+domain, use `hypercrawl_auth_save` through that local server and check the returned
+domain/count, then `hypercrawl_auth_list`. These return metadata, not cookie
+values. Do not use a raw cookie dump as the onboarding check.
