@@ -41,6 +41,7 @@ import { readViewer } from "./instagram-web.js";
 import type { Browse } from "./instagram-executors.js";
 import { storyActions } from "./instagram-story-actions.js";
 import { friendshipActions } from "./instagram-friendship-actions.js";
+import { dmActions } from "./instagram-dm.js";
 import { pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
@@ -413,6 +414,8 @@ export const REST_OPENAPI_SPEC = {
     },
     "/v1/instagram/accounts/{id}/actions": {
       post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
+        description: "story_view, story_like: storyId. story_reply: storyId, text (one line, <= 200). follow, unfollow: " +
+          "target.username. dm: target.igUserId, text (one line, <= 1000). Confirmed only on Instagram's receipt; ALREADY_DONE sends nothing.",
         responses: { "200": { description: "{ ok, status, code?, retryable?, receipt? } (codes in docs/error-codes.md)" },
           "422": { description: "IDEMPOTENCY_MISMATCH" }, "501": { description: "ACTION_NOT_IMPLEMENTED" }, "503": { description: "ACTIONS_DISABLED" } } },
     },
@@ -664,7 +667,7 @@ export function buildRestFacadeDeps(
       browse,
       // Each action type arrives with its own PR (H8-H11); a type with no
       // executor answers 501. All behind HYPERCRAWL_INSTAGRAM_ACTIONS.
-      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse), ...friendshipActions(browse) } },
+      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse), ...friendshipActions(browse), ...dmActions(browse) } },
     }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),

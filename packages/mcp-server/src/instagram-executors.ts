@@ -14,6 +14,7 @@
  * state is sent. Its outcome sets the account's health (healthAfter).
  */
 
+import type { OrgAccount } from "@hypercrawl/registry";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
 import type { ActionExecutor, ActionOutcome, ActionRequest } from "./instagram-actions.js";
 import { healthAfter } from "./instagram-web.js";
@@ -22,7 +23,7 @@ export type Browse = <T>(
   tenantId: string, accountId: string, op: (page: unknown) => Promise<T>, classify: (value: T) => AccountVerdict,
 ) => Promise<AccountBrowserResult<T>>;
 
-export type Write = (page: unknown, action: ActionRequest, fired: () => void) => Promise<ActionOutcome>;
+export type Write = (page: unknown, action: ActionRequest, fired: () => void, account: OrgAccount) => Promise<ActionOutcome>;
 
 const UNCERTAIN: ActionOutcome = { ok: false, status: "uncertain", code: "UNCERTAIN", retryable: false };
 const notAttempted = (code: string, retryAfterSec?: number): ActionOutcome => ({
@@ -42,12 +43,12 @@ export function executor(browse: Browse, write: Write): ActionExecutor {
     try {
       res = await browse(tenantId, account.id, async (page) => {
         try {
-          done = await write(page, action, () => { fired = true; });
+          done = await write(page, action, () => { fired = true; }, account);
         } catch (err) {
           done = failed(err);
         }
         return done;
-      }, (o) => (o.notAttempted ? "soft" : healthAfter(o.ok ? undefined : o.code)));
+      }, (o) => healthAfter(o.ok ? undefined : o.code));
     } catch (err) {
       return done ?? failed(err);
     }

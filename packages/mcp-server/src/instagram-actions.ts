@@ -77,6 +77,10 @@ function parse(body: unknown): ActionRequest | string {
     const text = typeof b.text === "string" ? b.text : "";
     if (!text.trim() || /[\u0000-\u001f\u007f]/.test(text)) return "text is required, on one line";
     if (b.type === "story_reply" && [...text].length > 200) return "a Story reply is at most 200 characters";
+    if (b.type === "dm" && [...text].length > 1000) return "a DM is at most 1000 characters";
+  }
+  if (b.type === "dm" && !/^[1-9][0-9]{0,31}$/.test(String(t.igUserId ?? ""))) {
+    return "dm needs target.igUserId, the recipient's numeric Instagram id";
   }
   return {
     type: b.type as ActionType,

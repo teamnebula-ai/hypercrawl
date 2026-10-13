@@ -1338,6 +1338,18 @@ receipt for anyone else, is `UNCERTAIN`. A missing control sends nothing.
 
 Tests: `npm test -- packages/mcp-server/src/instagram-friendship-actions.test.ts`.
 
+`dm` (`instagram-dm.ts`, design H11) moves Instagram DMs onto the account's own session and
+exit (design decision 6.1), using EngageMate's proven `direct_v2` transport from inside the page.
+It needs `target.igUserId` and one line of `text` up to 1000 characters. First the inbox
+(`direct_v2/inbox/?limit=1`) must name this account as its viewer; any other answer sends
+nothing and frees the key, and a viewer that is not the account's own user id is
+`LOGIN_REQUIRED`. Then `direct_v2/threads/broadcast/text/` is sent once and must answer with an
+item id and a thread id. The message counts only when the thread, read back, is one-to-one with
+the recipient and holds that exact item from this account with this text; the receipt carries
+`itemId` and `threadId`. Anything less after the send is `UNCERTAIN`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-dm.test.ts`.
+
 Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
 
 ### Persistent browser profiles
