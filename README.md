@@ -199,6 +199,20 @@ Note this only fixes the cookie shape — a `cf_clearance` cookie is bound to th
 IP and User-Agent that earned it, so a session captured on a laptop does not by
 itself get a server past Cloudflare; that is what the residential proxy is for.
 
+## Serper answers person lookups when SearXNG misses
+
+Free engines throttle hypercrawl-vm's exits: on 2026-10-13 Bing sent
+first-word-only results, DuckDuckGo sent challenge pages and Brave answered
+429. SearXNG relies on Bing and DuckDuckGo, so name lookups such as
+"Chris Cairns Skylight" failed. Set `HYPERCRAWL_SERPER_API_KEY` to add Serper
+(paid Google results, about $1 per 1,000 searches) right after SearXNG and
+before the public engines. Serper is billed only when SearXNG gives no
+accepted answer.
+The key travels only in the `X-API-KEY` request header, never in a URL, so it
+stays out of logs and error messages. A caller that asks for
+`provider: "serper"` without a key gets a clear error, not an answer from
+another engine. Without the key, search behaves as before.
+
 ## Private SearXNG is the first search engine, when configured
 
 `HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
