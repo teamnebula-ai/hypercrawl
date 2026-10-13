@@ -9,6 +9,8 @@ export interface ScheduleToolsDeps extends ScopedToolDeps {
   listSchedules: (tenantId: string, limit?: number) => Promise<ScheduleView[]>;
   /** Pause or resume one schedule; null when the tenant has no schedule with that ID. */
   setScheduleEnabled: (tenantId: string, scheduleId: string, enabled: boolean) => Promise<ScheduleView | null>;
+  /** Rows removed: 0 when the tenant has no schedule with that ID. */
+  deleteSchedule: (tenantId: string, scheduleId: string) => Promise<number>;
 }
 const view = ({ id, cron, timezone, runKind, enabled, nextRunAt }: ScheduleView) => ({ id, cron, timezone, runKind, enabled, nextRunAt });
 export function registerScheduleTools(server: McpServer, deps: ScheduleToolsDeps): void {
@@ -34,5 +36,12 @@ export function registerScheduleTools(server: McpServer, deps: ScheduleToolsDeps
     const schedule = await deps.setScheduleEnabled(tenant, scheduleId, enabled);
     if (!schedule) return err(`schedule '${scheduleId}' not found`);
     return ok(view(schedule));
+  }));
+  server.registerTool("hypercrawl_schedule_delete", {
+    description: "Delete one of the current tenant's schedules. Runs it already enqueued keep going. To stop it temporarily instead, use hypercrawl_schedule_set_enabled.",
+    inputSchema: { scheduleId: z.string().uuid() },
+  }, async ({ scheduleId }) => scopedTool(deps, "hypercrawl_schedule_delete", async (tenant) => {
+    if ((await deps.deleteSchedule(tenant, scheduleId)) === 0) return err(`schedule '${scheduleId}' not found`);
+    return ok({ scheduleId, deleted: true });
   }));
 }

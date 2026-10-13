@@ -2137,14 +2137,17 @@ The standalone schedule controllers add `hypercrawl_schedule_create` and
 `hypercrawl_schedule_list`. They admit registered run kinds, retain optional
 timezone/input/enabled values, and return the public schedule fields.
 `hypercrawl_schedule_set_enabled` pauses or resumes one schedule and reads it back,
-so a missing or other-tenant schedule ID is reported as not found instead of success. Scope and
+so a missing or other-tenant schedule ID is reported as not found instead of success.
+`hypercrawl_schedule_delete` removes a schedule (runs it already enqueued continue). Scope and
 error handling use the same per-call boundary as the run-data controllers.
 They also remain inactive until process registration.
 The webhook controllers add `hypercrawl_webhook_create` and
 `hypercrawl_webhook_list`. Signing keys require at least 32 UTF-8 bytes, and
 subscription URLs require HTTPS. Both responses select public fields explicitly,
-so extra signing-secret fields returned by a store stay private. `registerRunTools`
-combines all nine standalone controllers with one per-call tenant boundary.
+so extra signing-secret fields returned by a store stay private. `hypercrawl_webhook_set_enabled` pauses or
+resumes a subscription and `hypercrawl_webhook_delete` removes it together with its delivery
+history; both return "not found" rather than success when the tenant has no such webhook. `registerRunTools`
+combines all twelve standalone controllers with one per-call tenant boundary.
 Registration in the application process follows in the integration slice.
 
 

@@ -119,6 +119,8 @@ export function buildRunSeams(
         const s = await scheduleStore.get(t, scheduleId);
         return s ? scheduleView(s) : null;
       }),
+    deleteSchedule: (t, scheduleId) =>
+      inTenant(t, ({ scheduleStore }) => scheduleStore.delete(t, scheduleId)),
     createWebhook: async (t, input) => {
       const prepared = await prepareWebhook(t, input);
       return inTenant(t, async ({ webhookStore }) => {
@@ -135,6 +137,13 @@ export function buildRunSeams(
           enabled: w.enabled,
         })),
       ),
+    setWebhookEnabled: (t, webhookId, enabled) =>
+      inTenant(t, async ({ webhookStore }) => {
+        const w = await webhookStore.setEnabled(t, webhookId, enabled);
+        return w ? { id: w.id, event: w.event, url: w.url, enabled: w.enabled } : null;
+      }),
+    deleteWebhook: (t, webhookId) =>
+      inTenant(t, ({ webhookStore }) => webhookStore.delete(t, webhookId)),
   };
 }
 

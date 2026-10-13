@@ -55,6 +55,11 @@ function validateTenant(tenantId: string): void {
     throw new Error("Webhook tenant must be a non-empty string");
 }
 
+function validateWebhookId(value: string): void {
+  if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
+    throw new Error("Invalid webhook identifier");
+}
+
 function validateDeliveryId(value: string): void {
   if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
     throw new Error("Invalid delivery identifier");
@@ -132,6 +137,33 @@ export class WebhookStore {
       .innerJoin(tenants, eq(tenants.id, webhooks.tenantId))
       .where(and(eq(webhooks.tenantId, tenantId), isNull(tenants.deletedAt)))
       .orderBy(desc(webhooks.createdAt), desc(webhooks.id)).limit(limit);
+  }
+
+  /** Pause or resume one subscription; null when the tenant has no such webhook. Never returns the secret. */
+  async setEnabled(tenantId: string, webhookId: string, enabled: boolean): Promise<PublicWebhook | null> {
+    validateTenant(tenantId);
+    validateWebhookId(webhookId);
+    if (typeof enabled !== "boolean") throw new Error("Webhook enabled must be a boolean");
+    return this.db.transaction(async (tx) => {
+      await this.lockLiveTenant(tx as unknown as Db, tenantId);
+      const [row] = await tx.update(webhooks).set({ enabled })
+        .where(and(eq(webhooks.tenantId, tenantId), eq(webhooks.id, webhookId)))
+        .returning(publicColumns);
+      return row ?? null;
+    });
+  }
+
+  /** Delete one subscription and, by cascade, its delivery history. Returns rows removed. */
+  async delete(tenantId: string, webhookId: string): Promise<number> {
+    validateTenant(tenantId);
+    validateWebhookId(webhookId);
+    return this.db.transaction(async (tx) => {
+      await this.lockLiveTenant(tx as unknown as Db, tenantId);
+      const rows = await tx.delete(webhooks)
+        .where(and(eq(webhooks.tenantId, tenantId), eq(webhooks.id, webhookId)))
+        .returning({ id: webhooks.id });
+      return rows.length;
+    });
   }
 
   /** Nullable run association preserves generic manual admission. */
