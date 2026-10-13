@@ -1535,6 +1535,14 @@ The X provider now waits for either name (`TIMELINE_QUERY`; capture markers acce
 alternatives), and reads the author handle from `user.core.screen_name`, where X moved it, as well as
 the old `user.legacy.screen_name`.
 
+**X post records carry the whole post (October 2026).** X cuts `legacy.full_text` near 280
+characters and keeps a long post's full text in `note_tweet`. The X mapper used to read only
+`full_text`, so long posts arrived cut off mid-sentence. `text` now holds the full post. Each
+post record also says what the words depend on: `mediaTypes` (for example `["video"]`), `urls`
+(expanded links), `cardTitle` and `cardDescription` (the link preview), `isQuote` with
+`quotedText` and `quotedScreenName` (the quoted post, in full), and `isRetweet`. A consumer
+that rewrites posts can now skip one that says "watch below" when it has no video to show.
+
 **No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
 the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
 native provider returns its records or `null` — there is no third-party fallback. For the login-walled

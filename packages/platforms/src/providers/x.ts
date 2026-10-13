@@ -92,7 +92,10 @@ interface XLegacyTweet {
   reply_count?: number;
   quote_count?: number;
   lang?: string;
-  entities?: { hashtags?: Array<{ text?: string }> };
+  is_quote_status?: boolean;
+  entities?: { hashtags?: Array<{ text?: string }>; urls?: Array<{ expanded_url?: string }> };
+  extended_entities?: { media?: Array<{ type?: string }> };
+  retweeted_status_result?: unknown;
 }
 interface XTweetResult {
   __typename?: string;
@@ -100,6 +103,10 @@ interface XTweetResult {
   tweet?: XTweetResult; // TweetWithVisibilityResults wrapper
   legacy?: XLegacyTweet;
   core?: { user_results?: { result?: { legacy?: { screen_name?: string; name?: string }; core?: { screen_name?: string; name?: string } } } };
+  /** Long posts: `legacy.full_text` stops near 280 characters; the whole post lives here. */
+  note_tweet?: { note_tweet_results?: { result?: { text?: string } } };
+  quoted_status_result?: { result?: XTweetResult };
+  card?: { legacy?: { binding_values?: Array<{ key?: string; value?: { string_value?: string } }> } };
 }
 
 /** Unwrap a TweetWithVisibilityResults into the inner tweet result. */
@@ -173,17 +180,50 @@ function pagesForLimit(limit: number | undefined): number {
   return limit ? Math.min(10, Math.max(1, Math.ceil(limit / 20))) : 3;
 }
 
+/** The whole post: the long-form text when X split it out, else `full_text`. */
+function fullText(t: XTweetResult): string | undefined {
+  const note = t.note_tweet?.note_tweet_results?.result?.text;
+  return typeof note === "string" && note.length > 0 ? note : t.legacy?.full_text;
+}
+
+/** X moved screen_name from user.legacy to user.core in October 2026; read both. */
+function authorOf(t: XTweetResult): string | undefined {
+  const user = t.core?.user_results?.result;
+  return user?.core?.screen_name ?? user?.legacy?.screen_name;
+}
+
+/**
+ * What a reader needs besides the words: media, links, the link card and the quoted post.
+ * A post that says "watch below" is unusable on its own; consumers decide with these fields.
+ */
+function contextOf(t: XTweetResult): Record<string, unknown> {
+  const legacy = t.legacy ?? {};
+  const media = legacy.extended_entities?.media ?? [];
+  const urls = legacy.entities?.urls ?? [];
+  const card = t.card?.legacy?.binding_values ?? [];
+  const cardValue = (key: string) => card.find((b) => b?.key === key)?.value?.string_value;
+  const quoted = t.quoted_status_result?.result ? unwrapTweet(t.quoted_status_result.result) : undefined;
+  return {
+    mediaTypes: media.map((m) => m?.type).filter((m): m is string => typeof m === "string"),
+    urls: urls.map((u) => u?.expanded_url).filter((u): u is string => typeof u === "string"),
+    isRetweet: !!legacy.retweeted_status_result,
+    ...(cardValue("title") ? { cardTitle: cardValue("title") } : {}),
+    ...(cardValue("description") ? { cardDescription: cardValue("description") } : {}),
+    ...(legacy.is_quote_status ? { isQuote: true } : {}),
+    ...(quoted && fullText(quoted) ? { quotedText: fullText(quoted) } : {}),
+    ...(quoted && authorOf(quoted) ? { quotedScreenName: authorOf(quoted) } : {}),
+  };
+}
+
 /** Map a collected tweet result to a record. */
 export function mapTweet(t: XTweetResult): PlatformRecord | null {
   const legacy = t.legacy;
   if (!legacy) return null;
   const id = t.rest_id ?? legacy.id_str ?? "";
   if (id.length === 0) return null;
-  // X moved screen_name from user.legacy to user.core in October 2026; read both.
-  const user = t.core?.user_results?.result;
-  const screenName = user?.core?.screen_name ?? user?.legacy?.screen_name;
+  const screenName = authorOf(t);
   const fields: Record<string, unknown> = {
-    text: legacy.full_text,
+    text: fullText(t),
     screenName,
     favoriteCount: legacy.favorite_count,
     retweetCount: legacy.retweet_count,
@@ -191,6 +231,7 @@ export function mapTweet(t: XTweetResult): PlatformRecord | null {
     quoteCount: legacy.quote_count,
     lang: legacy.lang,
     hashtags: hashtagsOf(legacy),
+    ...contextOf(t),
   };
   return {
     id,

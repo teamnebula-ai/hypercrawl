@@ -354,3 +354,51 @@ describe("mapTweet author handle", () => {
     expect(rec?.url).toBe("https://x.com/Altimor/status/42");
   });
 });
+
+describe("mapTweet post context", () => {
+  it("returns the full text of a long post instead of the cut-off legacy text", () => {
+    const full = "Bootstrapping ground truth is the hard part of evals. ".repeat(8).trim();
+    const rec = mapTweet({
+      rest_id: "1",
+      legacy: { full_text: `${full.slice(0, 270)}… https://t.co/abc` },
+      note_tweet: { note_tweet_results: { result: { text: full } } },
+    });
+    expect(rec?.fields.text).toBe(full);
+  });
+
+  it("says whether a post carries media, links, a link card or a quoted post", () => {
+    const rec = mapTweet({
+      rest_id: "2",
+      legacy: {
+        full_text: "Watch the talks below https://t.co/v https://t.co/l",
+        is_quote_status: true,
+        entities: { urls: [{ expanded_url: "https://example.com/talks" }] },
+        extended_entities: { media: [{ type: "video" }, { type: "photo" }] },
+      },
+      card: { legacy: { binding_values: [{ key: "title", value: { string_value: "Agent talks" } }] } },
+      quoted_status_result: {
+        result: {
+          rest_id: "3",
+          core: { user_results: { result: { core: { screen_name: "bob" } } } },
+          legacy: { full_text: "short" },
+          note_tweet: { note_tweet_results: { result: { text: "the quoted post, in full" } } },
+        },
+      },
+    });
+    expect(rec?.fields).toMatchObject({
+      mediaTypes: ["video", "photo"],
+      urls: ["https://example.com/talks"],
+      cardTitle: "Agent talks",
+      quotedText: "the quoted post, in full",
+      quotedScreenName: "bob",
+      isRetweet: false,
+    });
+  });
+
+  it("marks a plain post with empty context fields and a retweet as a retweet", () => {
+    expect(mapTweet({ rest_id: "4", legacy: { full_text: "just text" } })?.fields).toMatchObject({
+      mediaTypes: [], urls: [], isRetweet: false,
+    });
+    expect(mapTweet({ rest_id: "5", legacy: { full_text: "RT @bob: hi", retweeted_status_result: { result: {} } } })?.fields.isRetweet).toBe(true);
+  });
+});
