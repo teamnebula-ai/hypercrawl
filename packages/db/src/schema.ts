@@ -385,8 +385,14 @@ export const platformAccounts = hypercrawlSchema.table(
     platform: text("platform").notNull(),
     label: text("label").notNull(),
     storageStateEncrypted: bytea("storage_state_encrypted").notNull(),
-    // Sticky residential exit this account is pinned to (stable for its lifetime).
+    // LEGACY plaintext exit. The exit URL carries the proxy's username and
+    // password, so it now lives in proxy_url_encrypted; only the backfill
+    // (registry/src/account-proxy-secret.ts) reads this, and it nulls each row
+    // it moves. Dropped by a follow-up migration once every env is backfilled.
     proxyUrl: text("proxy_url"),
+    // Sticky residential exit this account is pinned to (stable for its
+    // lifetime), AES-256-GCM like storage_state_encrypted, bound to tenant + id.
+    proxyUrlEncrypted: bytea("proxy_url_encrypted"),
     // healthy | cooling | banned | unverified — an account is unverified until
     // its first successful use flips it to healthy.
     health: text("health").notNull().default("unverified"),

@@ -1303,10 +1303,24 @@ A full-access key does not imply it, and neither does the loopback auth bypass: 
 that names the scope explicitly. Tenant and org checks match the other account routes (404
 otherwise), the kill switch covers it because it is a `POST`, and nothing logs the
 credentials. An account whose exit has no explicit port or uses another scheme answers
-`503 PROXY_ERROR` instead of a guessed exit. The exit comes from `platform_accounts.proxy_url`,
-which is stored as plain text today, not encrypted.
+`503 PROXY_ERROR` instead of a guessed exit.
 
-Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
+The exit is stored encrypted in `platform_accounts.proxy_url_encrypted`, with the same
+AES-256-GCM key as the session (`SESSION_ENC_KEY`). Each blob is bound to its tenant and
+account id, so a blob copied to another row or read for another tenant fails to decrypt,
+and the app database role cannot select the column. Migration 0019 adds the column.
+Before a process first reads an account's exit, it moves any exit still in the old
+plaintext `proxy_url` column into the encrypted one and blanks the plaintext, one row at
+a time; a second run finds nothing to move. If that move fails (for example
+`SESSION_ENC_KEY` is missing), the read fails with an error instead of treating the
+account as having no exit, and the next read tries again. To deploy: run
+`npm run db:migrate --workspace @hypercrawl/db`, then
+`npm run db:rls-bootstrap --workspace @hypercrawl/db`, then restart the service. Nothing
+reads `proxy_url` any more except that move. A follow-up migration drops the column once
+every environment has run this version.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts
+packages/mcp-server/src/instagram-proxy-store.test.ts packages/registry/src/account-proxy-secret.test.ts`.
 
 Actions taken as one of these accounts are safe to retry:
 

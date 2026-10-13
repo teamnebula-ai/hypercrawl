@@ -6,13 +6,16 @@
  *
  * The storageState is encrypted with the row id as AES-GCM additional data, so
  * a blob copied onto another row does not decrypt there. The id is generated
- * here, before the insert, so the very first blob is already bound to it.
+ * here, before the insert, so the very first blob is already bound to it. The
+ * pinned exit carries the proxy password, so it is encrypted too, bound to the
+ * tenant and the row id (account-proxy-secret.ts).
  */
 
 import { randomUUID } from "node:crypto";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { getDb, platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
 import { decryptJson, encryptJson } from "./crypto.js";
+import { decryptProxyUrl, encryptProxyUrl, ensureProxyUrlsEncrypted } from "./account-proxy-secret.js";
 import type { StorageState } from "./sessions.js";
 import type { AccountHealth } from "./accounts.js";
 
@@ -40,7 +43,7 @@ function toOrgAccount(row: PlatformAccountRow): OrgAccount {
     label: row.label,
     externalOrgId: row.externalOrgId ?? "",
     health: row.health as AccountHealth,
-    ...(row.proxyUrl ? { proxyUrl: row.proxyUrl } : {}),
+    ...(row.proxyUrlEncrypted ? { proxyUrl: decryptProxyUrl(row.tenantId, row.id, row.proxyUrlEncrypted) } : {}),
     ...(row.platformUserId ? { platformUserId: row.platformUserId } : {}),
     ...(row.platformUsername ? { platformUsername: row.platformUsername } : {}),
     ...(row.proxyGeo ? { proxyGeo: row.proxyGeo } : {}),
@@ -63,6 +66,7 @@ export class OrgAccountStore {
     tenantId: string; platform: string; label: string; externalOrgId: string; proxyUrl: string;
     proxyGeo?: Record<string, string> | null;
   }): Promise<OrgAccount> {
+    await ensureProxyUrlsEncrypted(this.db);
     const id = randomUUID();
     const inserted = await this.db
       .insert(platformAccounts)
@@ -72,7 +76,7 @@ export class OrgAccountStore {
         platform: input.platform,
         label: input.label,
         externalOrgId: input.externalOrgId,
-        proxyUrl: input.proxyUrl,
+        proxyUrlEncrypted: encryptProxyUrl(input.tenantId, id, input.proxyUrl),
         proxyGeo: input.proxyGeo ?? null,
         storageStateEncrypted: encryptJson({ cookies: [], origins: [] }, id),
         health: "unverified",
@@ -93,6 +97,7 @@ export class OrgAccountStore {
   /** The tenant's org-dedicated account with this id, or null. */
   async get(tenantId: string, id: string): Promise<OrgAccount | null> {
     if (!UUID.test(id)) return null;
+    await ensureProxyUrlsEncrypted(this.db);
     const rows = await this.db.select().from(platformAccounts)
       .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)));
     const row = rows[0];

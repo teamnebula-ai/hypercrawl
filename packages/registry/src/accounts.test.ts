@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import { rowToMeta } from "./accounts.js";
+import { encryptProxyUrl } from "./account-proxy-secret.js";
 import type { PlatformAccountRow } from "@hypercrawl/db";
 
 function row(over: Partial<PlatformAccountRow> = {}): PlatformAccountRow {
@@ -10,6 +11,7 @@ function row(over: Partial<PlatformAccountRow> = {}): PlatformAccountRow {
     label: "alpha",
     storageStateEncrypted: Buffer.from("cipher"),
     proxyUrl: null,
+    proxyUrlEncrypted: null,
     health: "healthy",
     banCount: 0,
     lastOkAt: null,
@@ -25,6 +27,8 @@ function row(over: Partial<PlatformAccountRow> = {}): PlatformAccountRow {
 }
 
 describe("rowToMeta", () => {
+  beforeAll(() => { process.env.SESSION_ENC_KEY ??= Buffer.alloc(32, 7).toString("base64"); });
+
   it("maps core fields and passes health/banCount through", () => {
     const m = rowToMeta(row({ health: "cooling", banCount: 3, label: "beta" }));
     expect(m.id).toBe("acc-1");
@@ -49,9 +53,14 @@ describe("rowToMeta", () => {
     expect("cooldownUntil" in m).toBe(false);
   });
 
-  it("keeps a present proxyUrl", () => {
-    const m = rowToMeta(row({ proxyUrl: "http://user-session-7:pw@p.example:80" }));
-    expect(m.proxyUrl).toBe("http://user-session-7:pw@p.example:80");
+  it("decrypts a present exit bound to this tenant and row", () => {
+    const url = "http://user-session-7:pw@p.example:80";
+    const m = rowToMeta(row({ proxyUrlEncrypted: encryptProxyUrl("local", "acc-1", url) }));
+    expect(m.proxyUrl).toBe(url);
+  });
+
+  it("never reads the legacy plaintext column", () => {
+    expect("proxyUrl" in rowToMeta(row({ proxyUrl: "http://u:pw@p.example:80" }))).toBe(false);
   });
 
   it("produces metadata the pool can select over (never used → no lastOkAt)", () => {
