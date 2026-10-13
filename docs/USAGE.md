@@ -34,6 +34,7 @@ Tools exposed:
 - `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
 - `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. Providers: `reddit` (posts/search/comments, native), `beehiiv` (posts, native RSS), `linkedin` (profile/company/posts, Apify-backed until milestone 7). Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose.
 - `hypercrawl_tools`
+- `hypercrawl_tool_get` / `hypercrawl_tool_rename` / `hypercrawl_tool_delete` — inspect, rename or delete one generated tool (`domain`, `tool`, optional `url_pattern`); API-request credentials are redacted, and a missing tool is an error
 - `hypercrawl_extract`
 - `hypercrawl_generate`
 - `hypercrawl_cookie_sync`

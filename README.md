@@ -1093,6 +1093,16 @@ have fields, and `hypercrawl_quality` scores each one. API-replay templates (the
 Before this, both reported an API template as zero fields, which made working templates look
 empty.
 
+Saved tools can be inspected and managed one at a time. `hypercrawl_tool_get` shows a tool's
+full definition and its template (URL pattern, version, hit count, timestamps); for a saved API
+request it redacts cookie, auth, token and key headers and reports the body only as a byte count.
+`hypercrawl_tool_rename` renames a tool and refuses a name already used for that domain.
+`hypercrawl_tool_delete` removes one tool and keeps the others in its template, deleting the
+template row only when it held the last tool. All three take `domain` and `tool`, plus
+`url_pattern` when the same name exists in two templates, and return an error when the tool is
+missing instead of reporting success. They only see the calling tenant's registry, so another
+tenant's tool reads as not found.
+
 Two capabilities are wired only when the server is started via `hypercrawl serve` — the
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing

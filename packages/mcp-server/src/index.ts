@@ -3,6 +3,7 @@ import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
+import { registerRegistryTools } from "./registry-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
 import { z } from "zod";
@@ -1505,6 +1506,8 @@ export function createServer(deps: ServerDeps): McpServer {
       return { content: [{ type: "text" as const, text: lines.length ? lines.join("\n") : "No tools in registry." }] };
     },
   );
+
+  registerRegistryTools(server, { registry: deps.registry, tenantId: () => deps.tenantId });
 
   server.registerTool(
     "hypercrawl_extract",
