@@ -751,6 +751,12 @@ default engine is `searxng`: on 2026-10-10 DuckDuckGo and Brave were challenged 
 hypercrawl-vm's 4-exit pool, while SearXNG answered in 1.3 s and Bing in 2.3 s. An explicit
 `provider` is tried first, and a challenged, off-topic, or dead engine falls back to the next one.
 The reply names the answering engine in `provider` and every engine tried in `providerAttempts`.
+Search operators are enforced on the results, not trusted to the engine. `site:` accepts a path
+(`site:linkedin.com/in` keeps only `linkedin.com/in/...` URLs; before 2026-10-13 a path made the
+whole operator ignored, which let Bing's Jeff Bezos pages answer a Hidden Level CEO query). Each
+quoted phrase (`"Jeff Cole"`) must appear unbroken in a result's title, snippet or URL, so a
+shared first name no longer satisfies a person search. Quotes match exactly: `"Jeff Cole"` does
+not match a page that only says "Jeffrey Cole".
 Only the first engine is retried across exits. Each attempt is bounded by
 `HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` and the search by `HYPERCRAWL_SEARCH_BUDGET_MS`. The blocked
 error states the real pool state ("3 of the pool's 4 exits were challenged") and suggests a pool

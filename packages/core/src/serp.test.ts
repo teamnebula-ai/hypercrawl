@@ -283,6 +283,26 @@ describe("site: operator enforcement", () => {
     expect(out.ignored).toBe(false);
   });
 
+  it("enforces a site: operator that carries a path, as in site:linkedin.com/in", () => {
+    // 2026-10-13: "Jeff Cole Hidden Level CEO site:linkedin.com/in" was not
+    // recognised as a site: query, so Bing's Jeff Bezos pages were accepted.
+    expect(siteOperatorHost("Jeff Cole site:linkedin.com/in")).toBe("linkedin.com");
+    const out = enforceSiteOperator("Jeff Cole Hidden Level CEO site:linkedin.com/in", [
+      r("https://en.wikipedia.org/wiki/Jeff_Bezos"),
+      r("https://www.forbes.com/profile/jeff-bezos/"),
+      r("https://www.linkedin.com/company/hidden-level"),
+      r("https://www.linkedin.com/in/jeffrey-cole-b2907836"),
+      r("https://www.linkedin.com/inbox/x"),
+    ]);
+    expect(out.results.map((x) => x.url)).toEqual(["https://www.linkedin.com/in/jeffrey-cole-b2907836"]);
+    expect(out.ignored).toBe(false);
+  });
+
+  it("flags an engine that honoured neither the host nor the path", () => {
+    const out = enforceSiteOperator("x site:linkedin.com/in", [r("https://en.wikipedia.org/wiki/Jeff_Bezos")]);
+    expect(out).toEqual({ results: [], ignored: true });
+  });
+
   it("is not fooled by the host appearing in a path", () => {
     const out = enforceSiteOperator("x site:instagram.com", [r("https://spam.test/instagram.com/")]);
     expect(out.results).toEqual([]);

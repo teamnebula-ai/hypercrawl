@@ -238,4 +238,25 @@ describe("contextual relevance fallback", () => {
     expect(rankContextualSerpResults(query, [generic])).toEqual([]);
     expect(rankContextualSerpResults(query, [generic], "local models offline laptop engineer")).toEqual([]);
   });
+
+  it("requires each quoted phrase, so a shared first name cannot match", () => {
+    // 2026-10-13: a person search returned Jeff Bezos pages because "jeff" and
+    // "ceo" met the two-term minimum while the quoted names were ignored.
+    const query = '"Jeff Cole" "Hidden Level" CEO';
+    const bezos = { title: "Jeff Bezos - Wikipedia", snippet: "founder and former CEO of Amazon", url: "https://en.wikipedia.org/wiki/Jeff_Bezos" };
+    const cole = { title: "Jeffrey Cole - Founder & CEO, Hidden Level | LinkedIn", snippet: "Jeff Cole, CEO of Hidden Level", url: "https://www.linkedin.com/in/jeffrey-cole-b2907836" };
+    const split = { title: "Jeff Smith and Nat Cole at a hidden level", url: "https://example.org/a" };
+    expect(rankRelevantSerpResults(query, [bezos, split, cole])).toEqual([cole]);
+    expect(serpResultsOffTopic(query, [bezos, split])).toBe(true);
+  });
+
+  it("matches a quoted phrase in the URL path as well as in text", () => {
+    const row = { title: "Profile", url: "https://www.linkedin.com/in/jeff-cole-123" };
+    expect(rankRelevantSerpResults('"Jeff Cole" linkedin', [row])).toEqual([row]);
+  });
+
+  it("does not let the contextual fallback admit a row missing a quoted phrase", () => {
+    const row = { title: "Hidden Level drone radar", snippet: "Hidden Level radar for airports", url: "https://example.org/hidden-level" };
+    expect(rankContextualSerpResults('"Jeff Cole" Hidden Level radar', [row], "airports drone")).toEqual([]);
+  });
 });
