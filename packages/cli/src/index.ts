@@ -4,13 +4,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
-import { AccountStore, ApiKeyStore, OAuthTokenStore } from "@hypercrawl/registry";
+import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authDelete, authList, authLoad, authSave, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
+import { authDelete, authList, authLoad, authSave, cookiesToStorageState, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
@@ -471,7 +471,12 @@ async function main(): Promise<void> {
       });
       serveDeps.browserSessions = browserStore;
       // Guided login saves into the tenant that started it, captured at start.
-      const guidedLogin = createGuidedLoginStore(process.env, ({ tenantId, platform, label, cookies, proxyUrl }) =>
+      // A REST login for one org-dedicated account (accountId) writes that row,
+      // bound to its id, and leaves it unverified; the pool path is unchanged.
+      const guidedLogin = createGuidedLoginStore(process.env, ({ tenantId, platform, label, cookies, proxyUrl, accountId }) =>
+        accountId ? new OrgAccountStore().saveSession(tenantId, accountId, cookiesToStorageState(cookies)).then((saved) => {
+          if (saved !== 1) throw new Error("the account was deleted before the login finished");
+        }) :
         accountSave({ ...process.env, HYPERCRAWL_TENANT_ID: tenantId }, {
           platform, label, ...(proxyUrl ? { proxyUrl } : {}), pullCookies: async () => cookies,
         }).then(() => undefined),
