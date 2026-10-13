@@ -27,6 +27,7 @@ function setup(env: Record<string, string> = { HYPERCRAWL_INSTAGRAM_ACTIONS: "1"
       return true;
     },
     finish: async (t, k, out) => { Object.assign(rows.get(`${t}:${k}`)!, out); },
+    release: async (t, k) => (rows.get(`${t}:${k}`)?.status === "pending" && rows.delete(`${t}:${k}`) ? 1 : 0),
     countSince: async (t) => [...rows.keys()].filter((k) => k.startsWith(`${t}:`)).length,
   };
   const like: ActionExecutor = vi.fn(async () => ({ ok: true, status: "confirmed" as const, receipt: { mutation: "like", at: "t" } }));
@@ -92,6 +93,15 @@ describe("Instagram actions", () => {
     expect(await act(deps)).toMatchObject({ status: 200, json: { ok: false, code: "UNCERTAIN", retryable: false } });
     expect(await act(deps)).toMatchObject({ json: { code: "UNCERTAIN" } });
     expect(like).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the key when the action was refused before Instagram was touched", async () => {
+    const { deps, like, rows } = setup();
+    vi.mocked(like).mockResolvedValueOnce({ ok: false, status: "failed", code: "ACCOUNT_BUSY", retryable: true, notAttempted: true });
+    expect(await act(deps)).toEqual({ status: 409, json: { ok: false, status: "failed", code: "ACCOUNT_BUSY", retryable: true } });
+    expect(rows.size).toBe(0);
+    expect(await act(deps)).toMatchObject({ status: 200, json: { ok: true, status: "confirmed" } });
+    expect(like).toHaveBeenCalledTimes(2);
   });
 
   it("answers 501 for an action this server cannot perform yet, storing nothing", async () => {

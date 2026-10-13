@@ -38,6 +38,16 @@ describe.skipIf(!RUN)("InstagramReceiptStore", () => {
     expect(await receipts.countSince("B", accountId, new Date(0))).toBe(0);
   });
 
+  it("releases a still-pending key so a refused action can run later, only for its own tenant", async () => {
+    await reserve("k4");
+    expect(await receipts.release("B", "k4")).toBe(0);
+    expect(await receipts.release("A", "k4")).toBe(1);
+    expect(await receipts.get("A", "k4")).toBeNull();
+    expect(await reserve("k4")).toBe(true);
+    await receipts.finish("A", "k4", { status: "confirmed", response: {} });
+    expect(await receipts.release("A", "k4")).toBe(0);
+  });
+
   it("counts an account's actions since a time", async () => {
     const before = await receipts.countSince("A", accountId, new Date(0));
     await reserve("k3");

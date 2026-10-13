@@ -41,6 +41,18 @@ export class InstagramReceiptStore {
       .where(and(eq(instagramActionReceipts.tenantId, tenantId), eq(instagramActionReceipts.idempotencyKey, key)));
   }
 
+  /**
+   * Drop a key that is still `pending` because the action was refused before
+   * anything reached Instagram (busy, cooling, logged out), so a retry with
+   * the same key can run. A finished key is never released. Returns rows removed.
+   */
+  async release(tenantId: string, key: string): Promise<number> {
+    const rows = await this.db.delete(instagramActionReceipts).where(and(
+      eq(instagramActionReceipts.tenantId, tenantId), eq(instagramActionReceipts.idempotencyKey, key),
+      eq(instagramActionReceipts.status, "pending"))).returning({ id: instagramActionReceipts.id });
+    return rows.length;
+  }
+
   /** Actions attempted as this account since `since` (the daily backstop). */
   async countSince(tenantId: string, accountId: string, since: Date): Promise<number> {
     const [row] = await this.db.select({ n: count() }).from(instagramActionReceipts).where(and(

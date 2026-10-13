@@ -48,6 +48,7 @@ function lazyReceipts(): ReceiptStoreLike {
     get: (t, k) => get().get(t, k),
     reserve: (i) => get().reserve(i),
     finish: (t, k, o) => get().finish(t, k, o),
+    release: (t, k) => get().release(t, k),
     countSince: (t, a, since) => get().countSince(t, a, since),
   };
 }

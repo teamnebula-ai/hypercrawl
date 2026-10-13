@@ -1286,13 +1286,23 @@ The first request with a key reserves it in `instagram_action_receipts` (migrati
 `0017_instagram_action_receipts.sql`, forced RLS, unique per tenant and key). A repeat key
 returns the stored response without touching Instagram, so a retry after a timeout cannot
 like twice; the same key with a different body answers `422 IDEMPOTENCY_MISMATCH`. A write that
-throws is stored as `UNCERTAIN` and never fired again. `HYPERCRAWL_INSTAGRAM_DAILY_CEILING`
+throws is stored as `UNCERTAIN` and never fired again.
+
+Each action type runs through `executor` (`instagram-executors.ts`), which decides what its
+outcome may claim. An action refused before anything reached Instagram (account busy, cooling,
+logged out, no exit, or a browser failure before the write was sent) releases its key
+(`InstagramReceiptStore.release`, pending rows only) instead of storing the refusal, so a retry
+with the same key still runs; busy answers `409 ACCOUNT_BUSY`, the rest 200 with the code. A
+failure after the write was sent is `UNCERTAIN`. A write that completed keeps its outcome even if
+the page then shows a login wall, and the account is still marked as needing a login.
+
+`HYPERCRAWL_INSTAGRAM_DAILY_CEILING`
 (default 1000 per account per UTC day) is a backstop behind HyperScale's own caps and answers
 `ACCOUNT_CAP`. `HYPERCRAWL_INSTAGRAM_ACTIONS` unset is the kill switch. No action type has an
 executor yet, so every action answers `501 ACTION_NOT_IMPLEMENTED` and stores nothing until the
 Story, follow and DM PRs land. Codes: `docs/error-codes.md`.
 
-Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/registry/src/instagram-receipts.test.ts`.
+Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
 
 ### Persistent browser profiles
 

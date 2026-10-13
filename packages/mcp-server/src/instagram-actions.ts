@@ -33,6 +33,12 @@ export interface ActionOutcome {
   retryable?: boolean;
   retryAfterSec?: number;
   receipt?: unknown;
+  /**
+   * Refused before anything reached Instagram (busy, cooling, logged out, no
+   * exit). The key is released instead of stored, so a retry can still run.
+   * Never sent to the caller.
+   */
+  notAttempted?: boolean;
 }
 
 export type ActionExecutor = (tenantId: string, account: OrgAccount, action: ActionRequest) => Promise<ActionOutcome>;
@@ -41,6 +47,7 @@ export interface ReceiptStoreLike {
   get(tenantId: string, key: string): Promise<ActionReceipt | null>;
   reserve(input: { tenantId: string; accountId: string; key: string; requestHash: string; action: string; target: string }): Promise<boolean>;
   finish(tenantId: string, key: string, out: { status: string; code?: string; response: unknown }): Promise<void>;
+  release(tenantId: string, key: string): Promise<number>;
   countSince(tenantId: string, accountId: string, since: Date): Promise<number>;
 }
 
@@ -108,6 +115,11 @@ export async function handleAction(
     // The write may have reached Instagram. Never fire it again for this key.
     console.error(`instagram action ${action.type}: no confirmed outcome`, err);
     outcome = { ok: false, status: "uncertain", code: "UNCERTAIN", retryable: false };
+  }
+  if (outcome.notAttempted) {
+    const { notAttempted: _, ...refused } = outcome;
+    await deps.receipts.release(tenantId, key);
+    return { status: refused.code === "ACCOUNT_BUSY" ? 409 : 200, json: refused };
   }
   await deps.receipts.finish(tenantId, key, { status: outcome.status, ...(outcome.code ? { code: outcome.code } : {}), response: outcome });
   return { status: 200, json: outcome };

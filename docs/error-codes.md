@@ -80,12 +80,13 @@ transport problems.
 | `code` | HTTP | Meaning |
 |--------|------|---------|
 | `ACTIONS_DISABLED` | 503 | `HYPERCRAWL_INSTAGRAM_ACTIONS` is not `1`. Nothing ran. |
-| `ACCOUNT_BUSY` | 409 | Another call holds this account's lock. Retry after it finishes. |
+| `ACCOUNT_BUSY` | 409 | Another call holds this account's lock. Retry after it finishes; for an action the Idempotency-Key is released, so retry with the same key. |
 | `IN_PROGRESS` | 409 | The same Idempotency-Key is still running. |
 | `IDEMPOTENCY_MISMATCH` | 422 | The Idempotency-Key was used with a different request. |
 | `ACTION_NOT_IMPLEMENTED` | 501 | This server has no executor for that action type yet. Nothing was stored. |
 | `ACCOUNT_CAP` | 200 | The per-account daily backstop is spent. The caller's own caps failed; stop for the day. |
 | `UNCERTAIN` | 200 | The write may have reached Instagram but no receipt came back. Never retried for this key. |
+| `ALREADY_DONE` | 200 | `ok: true, status: confirmed`: Instagram already shows the state (seen, liked, following). Nothing was sent; do not meter it. |
 | `LOGIN_REQUIRED` | 200 | No session, or Instagram showed its login wall. The customer must log in again. |
 | `RATE_LIMITED` | 200 | The account is cooling down; `retryAfterSec` says how long. |
 | `PROXY_ERROR` | 200 | The account has no pinned exit, or it is down (or its browser crashed). Retryable. |
