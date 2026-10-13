@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { buildAcquireRunner, createServer, type ServerDeps } from "./index.js";
+import { buildAccountCaptures } from "./account-capture.js";
+import { buildBrowserCapture, buildBrowserCaptureAll, buildBrowserRenderHtml } from "./browser-capture.js";
+import { probeAccount } from "./account-probe.js";
+import { GuidedLoginStore } from "./guided-login.js";
+
+const url = "https://www.linkedin.com/feed/";
+const page = { url, title: "Feed", html: "<main>Profile fixture</main>", text: "Profile fixture", authenticated: true as const, source: "chrome-profile" as const };
+const clients: Client[] = [];
+afterEach(async () => { await Promise.all(clients.splice(0).map((c) => c.close())); });
+async function client(overrides: Partial<ServerDeps> = {}) {
+  const deps = { registry: {}, tenantId: "owner", version: "test", fetchHtml: vi.fn(), ...overrides } as ServerDeps;
+  const server = createServer(deps);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: "test", version: "test" });
+  await Promise.all([server.connect(b), c.connect(a)]);
+  clients.push(c);
+  return c;
+}
+const text = (res: unknown) => (res as { content: Array<{ text: string }> }).content[0]!.text;
+
+describe("LinkedIn profile routing", () => {
+  it("reads the original profile via its explicit MCP tool, omitting raw HTML", async () => {
+    const read = vi.fn(async () => page);
+    const c = await client({ collectorRead: read });
+    const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: {} });
+    expect(res.isError).not.toBe(true);
+    expect(JSON.parse(text(res))).toEqual({ url, title: "Feed", text: "Profile fixture", authenticated: true, source: "chrome-profile" });
+    expect(read).toHaveBeenCalledWith(url);
+  });
+  it("returns a loud MCP failure for a disconnected Collector", async () => {
+    const c = await client({ collectorRead: async () => { throw new Error("Collector is unavailable"); } });
+    const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toContain("Collector is unavailable");
+  });
+  it("acquire bypasses registry replay and all browser rungs", async () => {
+    const remote = vi.fn();
+    const run = buildAcquireRunner({ registry: { findApiTemplate: remote }, tenantId: "owner", version: "test", collectorRead: async () => page,
+      fetchHtml: remote, runAgent: remote, runVisionLoop: remote, runSom: remote } as unknown as ServerDeps);
+    const result = await run(url);
+    expect(result.blocked).toBe(false);
+    expect(result.data).toMatchObject({ authenticated: true, source: "chrome-profile" });
+    expect(remote).not.toHaveBeenCalled();
+  });
+  it("data learn cannot open a recording browser or replay cached LinkedIn API requests", async () => {
+    const learnApi = vi.fn();
+    const c = await client({ collectorRead: async () => page, learnApi });
+    const result = await c.callTool({ name: "hypercrawl_data", arguments: { url, learn: true } });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(text(result)).page.source).toBe("chrome-profile");
+    expect(learnApi).not.toHaveBeenCalled();
+  });
+  it("generic agent and guided login reject LinkedIn before invoking even injected launchers", async () => {
+    const runAgent = vi.fn(); const runVisionLoop = vi.fn(); const start = vi.fn();
+    const c = await client({ runAgent, runVisionLoop, guidedLogin: { start } as unknown as GuidedLoginStore });
+    for (const driver of ["dom", "vision"]) {
+      const result = await c.callTool({ name: "hypercrawl_agent", arguments: { url, goal: "read", driver } });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain("current Chrome profile");
+    }
+    const login = await c.callTool({ name: "hypercrawl_auth_login_start", arguments: { platform: "linkedin", label: "fixture" } });
+    expect(login.isError).toBe(true);
+    expect(start).not.toHaveBeenCalled(); expect(runAgent).not.toHaveBeenCalled(); expect(runVisionLoop).not.toHaveBeenCalled();
+  });
+  it("account capture never selects the LinkedIn pool or falls back to anonymous capture", async () => {
+    const forbidden = vi.fn(async () => { throw new Error("must not run"); });
+    const capture = buildAccountCaptures({ env: {}, tenantId: "owner", store: { listAccounts: forbidden } as never },
+      { capture: forbidden, captureAll: forbidden, renderHtml: forbidden });
+    expect(await capture.browserCapture(url, "voyager")).toBeNull();
+    expect(await capture.browserCaptureAll(url, "voyager")).toEqual([]);
+    await expect(capture.browserRenderHtml(url)).rejects.toThrow(/current Chrome profile/);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(await probeAccount({}, "linkedin", { cookies: [], origins: [] })).toBe(false);
+  });
+  it("anonymous platform capture cannot open a fresh LinkedIn browser", async () => {
+    const env = { HYPERCRAWL_NATIVE_PROXY: "http://fixture.test:8080" };
+    expect(await buildBrowserCapture(env)!(url, "voyager")).toBeNull();
+    expect(await buildBrowserCaptureAll(env)!(url, "voyager")).toEqual([]);
+    await expect(buildBrowserRenderHtml(env)!(url)).rejects.toThrow(/current Chrome profile/);
+  });
+  it("guided-login store rejects LinkedIn before allocating a browser", async () => {
+    const open = vi.fn(); const resolveProxy = vi.fn();
+    const store = new GuidedLoginStore({ open, resolveProxy, save: vi.fn() });
+    await expect(store.start({ platform: "linkedin", label: "fixture", tenantId: "owner" })).rejects.toThrow(/current Chrome profile/);
+    expect(open).not.toHaveBeenCalled(); expect(resolveProxy).not.toHaveBeenCalled();
+  });
+});

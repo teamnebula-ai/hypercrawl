@@ -13,7 +13,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withDrivablePage } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, withDrivablePage } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
@@ -177,6 +177,7 @@ export function buildAccountBrowserCapture(
   anonymous?: BrowserCapture,
 ): BrowserCapture {
   return async (navigateUrl, matchUrlSubstring) => {
+    if (isLinkedInUrl(navigateUrl)) return null;
     let outcome: { used: true; result: unknown | null } | { used: false } = { used: false };
     try {
       outcome = await runOnAccountPage(
@@ -205,6 +206,7 @@ export function buildAccountBrowserCaptureAll(
   anonymous?: BrowserCaptureAll,
 ): BrowserCaptureAll {
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
+    if (isLinkedInUrl(navigateUrl)) return [];
     let outcome: { used: true; result: unknown[] } | { used: false } = { used: false };
     try {
       outcome = await runOnAccountPage(
@@ -234,6 +236,7 @@ export function buildAccountBrowserRenderHtml(
   anonymous?: BrowserRenderHtml,
 ): BrowserRenderHtml {
   return async (navigateUrl) => {
+    if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
     let outcome: { used: true; result: string | null } | { used: false } = { used: false };
     try {
       outcome = await runOnAccountPage(

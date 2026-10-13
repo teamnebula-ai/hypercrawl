@@ -26,6 +26,31 @@ function queryTerms(query: string): string[] {
   return [...new Set(tokens(query).filter(t => t.length >= 2 && !STOPWORDS.has(t)))];
 }
 
+/**
+ * Quoted phrases in a query, as token runs. A quoted name is a hard constraint:
+ * the row must contain its words consecutively in one field.
+ */
+function quotedPhrases(query: string): string[][] {
+  return [...query.normalize("NFKC").matchAll(/["“”]([^"“”]+)["“”]/g)]
+    .map(m => tokens(m[1]!))
+    .filter(phrase => phrase.length > 0);
+}
+
+function containsRun(haystack: readonly string[], phrase: readonly string[]): boolean {
+  outer: for (let i = 0; i + phrase.length <= haystack.length; i++) {
+    for (let j = 0; j < phrase.length; j++) if (haystack[i + j] !== phrase[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+/** Every quoted phrase appears, unbroken, in the title, the snippet or the URL. */
+function hasQuotedPhrases(phrases: readonly string[][], result: SerpResult): boolean {
+  if (phrases.length === 0) return true;
+  const fields = [result.title, result.snippet ?? "", destinationEvidence(result.url)].map(tokens);
+  return phrases.every(phrase => fields.some(field => containsRun(field, phrase)));
+}
+
 function destinationEvidence(url: string): string {
   try { const parsed = new URL(url); return `${parsed.hostname} ${decodeURI(parsed.pathname)}`; }
   catch { return ""; }
@@ -51,6 +76,16 @@ function isSourceHost(url: string, host: string | undefined): boolean {
 function matchedTerms(terms: readonly string[], words: ReadonlySet<string>): string[] {
   return terms.filter(t => words.has(t) || words.has(`${t}s`) ||
     (t.endsWith("s") && words.has(t.slice(0, -1))));
+}
+
+/**
+ * A throttled engine (Bing, seen on hypercrawl-vm on 2026-10-13) answers a
+ * multi-word query with results for its first word only: "Chris Cairns Skylight"
+ * returns "Chris - Wikipedia". A row whose only evidence is that first word is
+ * the degraded answer, not a weak match.
+ */
+function firstWordOnly(terms: readonly string[], matches: readonly string[]): boolean {
+  return terms.length >= 2 && matches.length === 1 && matches[0] === terms[0];
 }
 
 function hasAnchorEvidence(terms: readonly string[], matches: readonly string[]): boolean {
@@ -81,6 +116,52 @@ function hasIdentifierTopicEvidence(
 function fieldMatches(terms: readonly string[], text: string | undefined): string[] {
   if (!text) return [];
   return matchedTerms(terms, new Set(tokens(text)));
+}
+
+export interface SerpNavigation {
+  host: string;
+  topic: string;
+  query: string;
+}
+
+function navigationHost(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || parsed.port) return undefined;
+    return parsed.hostname.toLowerCase().replace(/^www\./, "");
+  } catch { return undefined; }
+}
+
+/** Infer a publisher only from an explicit title suffix, corroborated by another URL. */
+export function inferSerpNavigation(query: string, results: readonly SerpResult[]): SerpNavigation | undefined {
+  // Operators, quoted phrases and punctuation already express intent; never rewrite them.
+  const normalized = query.normalize("NFKC").trim();
+  if (!/^[\p{L}\p{N}\s]+$/u.test(normalized)) return undefined;
+  const words = tokens(normalized);
+  if (words.length < 4 || words.length > 16) return undefined;
+  const hints = new Map<string, SerpNavigation>();
+  for (const result of results) {
+    const host = navigationHost(result.url);
+    if (!host || new Set(results.filter(r => navigationHost(r.url) === host).map(r => r.url)).size < 2) continue;
+    for (const publisher of result.title.split(/\s+[|–—-]\s+/u).slice(1)) {
+      const name = tokens(publisher);
+      if (name.length < 2 || name.length > words.length - 2) continue;
+      const atStart = words.slice(0, name.length).join(" ") === name.join(" ");
+      const atEnd = words.slice(-name.length).join(" ") === name.join(" ");
+      if (!atStart && !atEnd) continue;
+      const topic = (atStart ? words.slice(name.length) : words.slice(0, -name.length)).join(" ");
+      if (queryTerms(topic).length < 2) continue;
+      hints.set(`${host}\n${topic}`, { host, topic, query: `site:${host} ${topic}` });
+    }
+  }
+  // Conflicting publisher evidence is not a reason to choose a site for the user.
+  return hints.size === 1 ? [...hints.values()][0] : undefined;
+}
+
+export function isSerpNavigationTopic(hint: SerpNavigation, result: SerpResult): boolean {
+  const title = result.title.split(/\s+[|–—-]\s+/u)[0] ?? "";
+  return navigationHost(result.url) === hint.host &&
+    queryTerms(title).join(" ") === queryTerms(hint.topic).join(" ");
 }
 
 function identifierFamily(identifier: string): string {
@@ -124,8 +205,10 @@ export function rankContextualSerpResults<T extends SerpResult>(
   // Context is an explicit caller signal. Without it, the strict ranker is
   // the only authority; lexical overlap alone is too weak to rescue a row.
   if (contextTerms.length === 0) return [];
+  const phrases = quotedPhrases(query);
 
   return results
+    .filter(result => hasQuotedPhrases(phrases, result))
     .map((result, index) => {
       const title = fieldMatches(terms, result.title);
       const snippet = fieldMatches(terms, result.snippet);
@@ -199,19 +282,45 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const qualifiers = new Set(["max", "pro", "ultra", "mini", "plus"]);
   const topicTerms = terms.filter(t => !identifiers.has(t) && !qualifiers.has(t));
   const sourceHost = primarySourceHost(query);
+  const phrases = quotedPhrases(query);
+  const degraded = serpResultsDegraded(query, results);
+  const navigation = inferSerpNavigation(query, results);
   return results.map((result, index) => {
     const destination = destinationEvidence(result.url);
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destination}`));
     const matches = matchedTerms(terms, words);
-    const accepted = matches.length >= minimum && hasAnchorEvidence(terms, matches) &&
+    const accepted = matches.length >= minimum && hasQuotedPhrases(phrases, result) &&
+      hasAnchorEvidence(terms, matches) &&
       hasIdentifierTopicEvidence(identifiers, topicTerms, matches, words);
     const score = short
       ? fieldMatches(terms, result.title).length * 4 + fieldMatches(terms, result.snippet).length * 2 + fieldMatches(terms, destination).length
       : matches.reduce((n, t) => n + (identifiers.has(t) ? 3 : 1), 0);
-    return { result, index, accepted, score, primarySource: Number(isSourceHost(result.url, sourceHost)) };
-  }).filter(r => r.accepted)
-    .sort((a, b) => b.primarySource - a.primarySource || b.score - a.score || a.index - b.index)
+    // A primary topic page can tie related news on term coverage. Ignore the
+    // publisher suffix when distinguishing the exact topic from a longer title.
+    const titleTopic = result.title.split(/\s+[|–—-]\s+/u)[0] ?? "";
+    const exactTitle = Number(terms.length >= 2 && queryTerms(titleTopic).join(" ") === terms.join(" "));
+    const navigationTopic = Number(navigation !== undefined && isSerpNavigationTopic(navigation, result));
+    return { result, index, accepted, score, exactTitle, navigationTopic, firstOnly: firstWordOnly(terms, matches), primarySource: Number(isSourceHost(result.url, sourceHost)) };
+  }).filter((r, _i, rows) => r.accepted &&
+    // A throttled engine's whole answer, or its rows mixed into a metasearch
+    // response beside rows that match later query words.
+    !(r.firstOnly && (degraded || rows.some(o => o.accepted && !o.firstOnly))))
+    .sort((a, b) => b.primarySource - a.primarySource || b.navigationTopic - a.navigationTopic || b.score - a.score || b.exactTitle - a.exactTitle || a.index - b.index)
     .map(r => r.result);
+}
+
+/**
+ * True when an engine returned several rows and every one matches only the
+ * query's first word: the engine is throttling this exit, so another exit or
+ * engine may answer properly. Callers report it apart from a genuine miss.
+ */
+export function serpResultsDegraded(query: string, results: readonly SerpResult[]): boolean {
+  const terms = queryTerms(query);
+  if (terms.length < 2 || results.length < 2) return false;
+  return results.every(result => {
+    const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destinationEvidence(result.url)}`));
+    return firstWordOnly(terms, matchedTerms(terms, words));
+  });
 }
 
 /** Use the same row-level rule for provider rejection and ranking. */

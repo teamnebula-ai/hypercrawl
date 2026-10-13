@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
+import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore } from "@hypercrawl/registry";
@@ -10,7 +10,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authDelete, authList, authLoad, authSave, cookiesToStorageState, MAX_COOKIE_BYTES, storeSessionCookies } from "./session.js";
+import { authDelete, authList, authLoad, authSave, cookiesToStorageState, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
@@ -132,12 +132,26 @@ async function main(): Promise<void> {
       const sub = arg;
       if (sub === "save") {
         const domain = positionals[2];
-        if (!domain) throw new Error("usage: hypercrawl auth save <domain> [--from-browser <name>] [--profile <name>]");
+        if (!domain) throw new Error("usage: hypercrawl auth save <domain> [--from-browser <name>] [--profile <name>] [--remote <https-url>]");
         // --from-browser reads the profile's own cookie database instead of
         // waiting on the Collector extension, which is the only route in when
         // the extension is not installed or the browser is not one it loads
         // into. Everything downstream of the pull is the shared path.
         const fromBrowser = values["from-browser"];
+        if (values.remote) {
+          // --remote sends the captured cookies to a HyperCrawl server instead of
+          // the local store, the same as the Collector's "Send this site's login".
+          const cookies = fromBrowser
+            ? await readBrowserCookies(fromBrowser, domain, { profile: values.profile ?? "Default" })
+            : await pullCookiesViaBridge(process.env, domain);
+          const sent = await pushSessionRemote(values.remote, process.env.HYPERCRAWL_API_KEY, domain, cookies);
+          const from = fromBrowser ? ` from ${fromBrowser}` : "";
+          console.log(`Sent session for ${sent.domain}${from} to ${new URL(values.remote).host}: ${sent.cookieCount} cookies (encrypted, per-tenant)`);
+          if (sent.droppedOversized.length > 0) {
+            console.log(`  server skipped ${sent.droppedOversized.length} cookie(s) over ${MAX_COOKIE_BYTES} bytes: ${sent.droppedOversized.join(", ")}`);
+          }
+          return;
+        }
         const result = fromBrowser
           ? await authSave(process.env, domain, {
               pullCookies: async (d) => readBrowserCookies(fromBrowser, d, { profile: values.profile ?? "Default" }),
@@ -446,6 +460,7 @@ async function main(): Promise<void> {
         renderHtml: fetchHtml,
         resolveStorageState,
         getCookies: async (domain: string): Promise<Cookie[]> => {
+          if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
           const raw = await bridge!.callExtension({ type: "cookies.pull", domain });
           return CookieSchema.array().parse(raw);
         },
@@ -459,6 +474,7 @@ async function main(): Promise<void> {
           storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
         authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
+        accountRemove: (input) => accountRemove(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>
           verifyAccount(requestTenantEnv(process.env), {

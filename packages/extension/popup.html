@@ -2,23 +2,49 @@
 <meta charset="utf-8">
 <title>HyperCrawl Collector</title>
 <style>
-  body { font: 13px system-ui, -apple-system, sans-serif; padding: 12px; width: 300px; }
+  body { font: 13px system-ui, -apple-system, sans-serif; padding: 12px; width: 320px; }
   h3 { margin: 0 0 8px; font-size: 14px; }
-  .status { font-size: 12px; margin-bottom: 10px; }
+  h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #555; }
+  label { display: block; font-size: 12px; margin-top: 6px; }
+  input { width: 100%; box-sizing: border-box; padding: 4px 6px; font: 12px ui-monospace, Menlo, monospace; }
+  .status { font-size: 12px; }
   .status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
   .status .dot.on { background: #2ecc71; }
   .status .dot.off { background: #b0b0b0; }
-  textarea { width: 100%; height: 120px; box-sizing: border-box; font: 12px ui-monospace, Menlo, monospace; }
+  textarea { width: 100%; height: 80px; box-sizing: border-box; font: 12px ui-monospace, Menlo, monospace; }
   button { margin-top: 8px; padding: 6px 12px; font: inherit; }
+  #send { width: 100%; font-weight: 600; }
+  #result { font-size: 12px; margin: 6px 0 0; white-space: pre-wrap; }
+  #result.ok { color: #1e7e34; }
+  #result.err { color: #b3261e; }
   .hint { font-size: 11px; color: #666; margin: 6px 0 0; }
 </style>
 <h3>HyperCrawl Collector</h3>
+
+<h4>LinkedIn in this Chrome profile</h4>
+<p class="hint">Sign in at linkedin.com as usual. HyperCrawl reads approved LinkedIn pages through this profile. Your LinkedIn cookies stay in Chrome.</p>
+<button id="linkedin">Connect LinkedIn</button>
+<p id="linkedinState" class="hint">Not connected</p>
+
+<h4>Send a login to HyperCrawl</h4>
+<p class="hint">For other sites, sign in in this tab, then send its cookies. LinkedIn uses the connection above.</p>
+<div>Site: <b id="site">…</b></div>
+<button id="send">Send this site's login</button>
+<p id="result"></p>
+
+<label for="server">HyperCrawl server URL</label>
+<input id="server" placeholder="https://your-hypercrawl-host">
+<label for="key">API key</label>
+<input id="key" type="password" placeholder="hc_…">
+<button id="saveSettings">Save settings</button>
+
+<h4>Local bridge</h4>
 <div class="status">
   <span id="dot" class="dot off"></span>
   <span id="state">Disconnected</span>
 </div>
-<div>Allowlist (one domain per line; empty = allow all):</div>
-<textarea id="allow" placeholder="github.com&#10;linkedin.com"></textarea>
+<div>Allowlist (one domain per line; empty = block all):</div>
+<textarea id="allow" placeholder="github.com"></textarea>
 <button id="save">Save</button>
-<p class="hint">Run <code>hypercrawl serve</code> (or <code>hypercrawl cookies sync &lt;domain&gt;</code>) to start the bridge on ws://localhost:9867.</p>
-<script src="popup.js"></script>
+<p class="hint">Only listed domains can be requested by a local HyperCrawl process over ws://127.0.0.1:9867. LinkedIn cookies are always blocked. The Send button shares the displayed site's login with your configured server.</p>
+<script type="module" src="popup.js"></script>

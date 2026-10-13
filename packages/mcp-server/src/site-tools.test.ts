@@ -77,6 +77,32 @@ async function connectTracked(snapshots?: ReturnType<typeof fakeSnapshots>["seam
 }
 
 describe("site tools", () => {
+  it("recovers a missing publisher topic before the MCP cap without replacing the user's query", async () => {
+    const query = "Internet Assigned Numbers Authority example domains";
+    const server = new McpServer({ name: "topic-recovery", version: "0" });
+    const upstream = vi.fn<(url: string, init?: RequestInit) => Promise<string>>();
+    upstream.mockImplementationOnce(async () => JSON.stringify({ results: [
+      { title: "Root Zone Database - Internet Assigned Numbers Authority", url: "https://www.iana.org/domains/root/db" },
+      { title: "IANA-managed Reserved Domains", url: "https://www.iana.org/domains/reserved", content: "Example domains maintained for documentation." },
+    ] })).mockResolvedValueOnce(JSON.stringify({ results: [
+      { title: "Example Domains", url: "https://www.iana.org/help/example-domains" },
+    ] }));
+    const browser = vi.fn(async () => { throw new Error("browser must not run"); });
+    registerSiteTools(server, { fetchHtml: browser, httpFetch: upstream, registry: { recordRequest: async () => undefined }, tenantId: "t" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const result = parse(await client.callTool({ name: "hypercrawl_search", arguments: { query, provider: "searxng", searxngBaseUrl: "https://sx.test", maxResults: 1 } }));
+      expect(result.results[0].url).toBe("https://www.iana.org/help/example-domains");
+      expect(new URL(upstream.mock.calls[0]![0]).searchParams.get("q")).toBe(query);
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(fetchPublicText).not.toHaveBeenCalled();
+      expect(new URL(upstream.mock.calls[1]![0]).searchParams.get("q")).toBe("site:iana.org example domains");
+      expect(result.topicRecovery).toEqual({ provider: "searxng", addedCount: 1 });
+      expect(browser).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
   it.each([1, 5])("ranks the IANA source before MCP cap %s without changing the query", async maxResults => {
     const server = new McpServer({ name: "iana-ranking", version: "0" });
     let querySent = "";

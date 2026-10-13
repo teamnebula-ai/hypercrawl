@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeSerpContext, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
+import { inferSerpNavigation, normalizeSerpContext, serpResultsDegraded, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
 
 const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
 describe("SERP topic validation", () => {
@@ -184,6 +184,55 @@ describe("short query evidence", () => {
     expect(rankRelevantSerpResults("site:docs.example.org", rows)).toEqual(rows);
     expect(rankRelevantSerpResults("site:docs.example.org asyncio", rows)).toEqual([]);
   });
+  it("prefers the exact topic page over related news while preserving news queries", () => {
+    const news = { title: "Changes to HTTP service for example domains - iana.org",
+      url: "https://www.iana.org/news/2024/example-domain-http-methods", snippet: "Example domains provide HTTP service." };
+    const topic = { title: "Example Domains - iana.org",
+      url: "https://www.iana.org/help/example-domains?a", snippet: "Example domains are reserved for documentation." };
+    const secondTopic = { ...topic, url: "https://www.iana.org/help/example-domains?5" };
+    const rows = Object.freeze([news, topic, secondTopic]);
+    expect(rankRelevantSerpResults("site:iana.org example domains", rows)).toEqual([topic, secondTopic, news]);
+    expect(rankRelevantSerpResults("site:iana.org changes to HTTP service for example domains", rows)[0]).toBe(news);
+    expect(rows[0]).toBe(news);
+  });
+});
+
+describe("publisher-qualified topic navigation", () => {
+  const source = { title: "Root Zone Database - Internet Assigned Numbers Authority", url: "https://www.iana.org/domains/root/db" };
+  const reserved = { title: "IANA-managed Reserved Domains", url: "https://www.iana.org/domains/reserved", snippet: "Example domains maintained for documentation." };
+  const topic = { title: "Example Domains", url: "https://www.iana.org/help/example-domains", snippet: "Domains for illustrative examples." };
+  it("uses an observed publisher to distinguish the exact topic from organization mentions", () => {
+    const mention = { title: "Internet Assigned Numbers Authority example domains overview", url: "https://article.test/overview" };
+    expect(rankRelevantSerpResults("Internet Assigned Numbers Authority example domains", [mention, source, reserved, topic])[0]).toBe(topic);
+  });
+  it("works for another publisher, either query order, without hostname rules", () => {
+    const index = { title: "Reference index | Acme Data Systems", url: "https://docs.acme.test/reference" };
+    const related = { title: "Acme Data Systems connection pooling news", url: "https://docs.acme.test/news" };
+    const exact = { title: "Connection Pooling | Acme Data Systems", url: "https://docs.acme.test/pooling" };
+    for (const query of ["Acme Data Systems connection pooling", "connection pooling Acme Data Systems"])
+      expect(rankRelevantSerpResults(query, [related, index, exact])[0]).toBe(exact);
+    expect(rankRelevantSerpResults("Acme Data Systems connection pooling news", [related, index, exact])[0]).toBe(related);
+  });
+  it("does not infer a publisher from one URL or ambiguous publishers", () => {
+    const query = "Internet Assigned Numbers Authority example domains";
+    expect(inferSerpNavigation(query, [source, source])).toBeUndefined();
+    expect(inferSerpNavigation(query, [source, reserved, { ...source, url: "https://mirror.test/index" },
+      { ...reserved, url: "https://mirror.test/reserved" }])).toBeUndefined();
+  });
+  it.each(['site:iana.org Internet Assigned Numbers Authority example domains',
+    'Internet Assigned Numbers Authority "example domains"', 'Internet Assigned Numbers Authority -example domains'])
+    ("preserves explicit operators in %s", query => {
+      expect(inferSerpNavigation(query, [source, reserved])).toBeUndefined();
+    });
+  it("does not promote a matching title on another host or admit a missing hardware constraint", () => {
+    const spoof = { ...topic, url: "https://iana.org.evil.test/help/example-domains" };
+    const mention = { title: "Internet Assigned Numbers Authority example domains overview", url: "https://article.test/overview" };
+    expect(rankRelevantSerpResults("Internet Assigned Numbers Authority example domains", [mention, source, reserved, spoof])[0]).toBe(mention);
+    expect(rankRelevantSerpResults("Acme M5 Systems connection pooling", [
+      { title: "Reference | Acme M5 Systems", url: "https://acme.test/index" },
+      { title: "Connection Pooling", url: "https://acme.test/pooling" },
+    ])).not.toContainEqual({ title: "Connection Pooling", url: "https://acme.test/pooling" });
+  });
 });
 
 describe("contextual relevance fallback", () => {
@@ -226,5 +275,62 @@ describe("contextual relevance fallback", () => {
     const generic = { title: "loveholidays flight and hotel packages", snippet: "Book your next flight with loveholidays today", url: "https://loveholidays.com/" };
     expect(rankContextualSerpResults(query, [generic])).toEqual([]);
     expect(rankContextualSerpResults(query, [generic], "local models offline laptop engineer")).toEqual([]);
+  });
+
+  it("requires each quoted phrase, so a shared first name cannot match", () => {
+    // 2026-10-13: a person search returned Jeff Bezos pages because "jeff" and
+    // "ceo" met the two-term minimum while the quoted names were ignored.
+    const query = '"Jeff Cole" "Hidden Level" CEO';
+    const bezos = { title: "Jeff Bezos - Wikipedia", snippet: "founder and former CEO of Amazon", url: "https://en.wikipedia.org/wiki/Jeff_Bezos" };
+    const cole = { title: "Jeffrey Cole - Founder & CEO, Hidden Level | LinkedIn", snippet: "Jeff Cole, CEO of Hidden Level", url: "https://www.linkedin.com/in/jeffrey-cole-b2907836" };
+    const split = { title: "Jeff Smith and Nat Cole at a hidden level", url: "https://example.org/a" };
+    expect(rankRelevantSerpResults(query, [bezos, split, cole])).toEqual([cole]);
+    expect(serpResultsOffTopic(query, [bezos, split])).toBe(true);
+  });
+
+  it("matches a quoted phrase in the URL path as well as in text", () => {
+    const row = { title: "Profile", url: "https://www.linkedin.com/in/jeff-cole-123" };
+    expect(rankRelevantSerpResults('"Jeff Cole" linkedin', [row])).toEqual([row]);
+  });
+
+  it("does not let the contextual fallback admit a row missing a quoted phrase", () => {
+    const row = { title: "Hidden Level drone radar", snippet: "Hidden Level radar for airports", url: "https://example.org/hidden-level" };
+    expect(rankContextualSerpResults('"Jeff Cole" Hidden Level radar', [row], "airports drone")).toEqual([]);
+  });
+});
+
+// Captured 2026-10-13 from hypercrawl-vm: Bing answers a throttled exit with
+// results for the query's first word only. Person lookups are 3-4 terms, under
+// the long-query anchor rule above, so these rows used to pass on "chris" alone.
+const bingFirstWordOnly = [
+  { title: "Chris - Wikipedia", url: "https://en.wikipedia.org/wiki/Chris" },
+  { title: "Chris kids show - YouTube", url: "https://www.youtube.com/@Chriskidsshow" },
+  { title: "Chris Hemsworth - Wikipedia", url: "https://en.wikipedia.org/wiki/Chris_Hemsworth" },
+];
+const skylightRows = [
+  { title: "Chris Cairns - CEO at Skylight | The Org", url: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" },
+  { title: "Skylight - Digital government consulting | Team", url: "https://skylight.digital/company/about/" },
+];
+
+describe("first-word-only results from a throttled engine", () => {
+  it("rejects rows that match only the first word of a person lookup", () => {
+    expect(serpResultsOffTopic("Chris Cairns Skylight linkedin", bingFirstWordOnly)).toBe(true);
+    expect(serpResultsOffTopic("Jen Leech Truss", [
+      { title: "Jen - Wikipedia", url: "https://en.wikipedia.org/wiki/Jen" },
+      { title: "Jen & Co. | Vegan Leather Handbags", url: "https://jencohandbag.com/" },
+    ])).toBe(true);
+  });
+  it("keeps real rows and drops the junk when a metasearch node mixes them", () => {
+    const ranked = rankRelevantSerpResults("Chris Cairns Skylight linkedin", [...bingFirstWordOnly, ...skylightRows]);
+    expect(ranked.map(r => r.url)).toEqual(skylightRows.map(r => r.url));
+  });
+  it("names the throttled response as degraded, not as a genuine miss", () => {
+    expect(serpResultsDegraded("Chris Cairns Skylight linkedin", bingFirstWordOnly)).toBe(true);
+    expect(serpResultsDegraded("Chris Cairns Skylight linkedin", [...bingFirstWordOnly, ...skylightRows])).toBe(false);
+    expect(serpResultsDegraded("Chris Cairns Skylight linkedin", bingFirstWordOnly.slice(0, 1))).toBe(false);
+    expect(serpResultsDegraded("Chris", bingFirstWordOnly)).toBe(false);
+  });
+  it("still accepts a row that matches a later query word", () => {
+    expect(serpResultsOffTopic("Chris Cairns Skylight", [skylightRows[1]!])).toBe(false);
   });
 });

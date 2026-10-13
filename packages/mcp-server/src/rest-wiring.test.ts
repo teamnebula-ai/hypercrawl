@@ -42,6 +42,29 @@ function fakeDeps(html: string): ServerDeps {
 }
 
 describe("buildRestFacadeDeps", () => {
+  it("recovers a missing publisher topic before the REST cap with one extra SearXNG read", async () => {
+    const query = "Internet Assigned Numbers Authority example domains";
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+    const upstream = vi.fn<(url: string) => Promise<Response>>();
+    upstream.mockImplementationOnce(async () => new Response(JSON.stringify({ results: [
+      { title: "Root Zone Database - Internet Assigned Numbers Authority", url: "https://www.iana.org/domains/root/db" },
+      { title: "IANA-managed Reserved Domains", url: "https://www.iana.org/domains/reserved", content: "Example domains maintained for documentation." },
+    ] }))).mockResolvedValueOnce(new Response(JSON.stringify({ results: [
+      { title: "Example Domains", url: "https://www.iana.org/help/example-domains" },
+    ] })));
+    vi.stubGlobal("fetch", upstream);
+    const deps = fakeDeps(""); deps.fetchHtml = vi.fn(async () => { throw new Error("browser must not run"); });
+    try {
+      const result = await buildRestFacadeDeps(deps, {}).search(query, { maxResults: 1, cache: false }) as { query: string; results: Array<{ url: string }>; providerAttempts: Array<{ purpose?: string }> };
+      expect(result.results[0]!.url).toBe("https://www.iana.org/help/example-domains");
+      expect(result.query).toBe(query);
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(fetchPublicText).not.toHaveBeenCalled();
+      expect(new URL(upstream.mock.calls[1]![0]).searchParams.get("q")).toBe("site:iana.org example domains");
+      expect(result.providerAttempts.map(attempt => attempt.purpose)).toEqual([undefined, "topic_recovery"]);
+      expect(deps.fetchHtml).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
   it.each([1, 5])("ranks the IANA source ahead of lexical mentions before REST cap %s", async maxResults => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
     const fetcher = vi.fn(async (_url: string) => new Response(JSON.stringify({ results: [
@@ -870,12 +893,12 @@ describe("buildRestFacadeDeps sessions", () => {
         path: "/v1/sessions",
         headers: {},
         remoteAddress: "127.0.0.1",
-        body: { domain: "linkedin.com", cookies: [{ name: "li_at", value: "t", domain: ".linkedin.com", path: "/" }] },
+        body: { domain: "example.test", cookies: [{ name: "session_id", value: "t", domain: ".example.test", path: "/" }] },
       },
       rest,
     );
     expect(res.status).toBe(200);
-    expect(saved).toEqual([["linkedin.com", 1]]);
+    expect(saved).toEqual([["example.test", 1]]);
     expect(Object.keys((REST_OPENAPI_SPEC as { paths: object }).paths)).toContain("/v1/sessions");
   });
 
@@ -961,6 +984,36 @@ describe("search rejects unrelated research", () => {
     const deps = fakeDeps("");
     deps.fetchHtml = async url => new URL(url).hostname === "www.bing.com" ? junk : empty;
     await expect(buildRestFacadeDeps(deps, {}).search(query, {})).rejects.toThrow(/off-topic results: bing/);
+  });
+
+  it("asks Serper with the key in a header when it is configured", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    vi.stubEnv("HYPERCRAWL_SERPER_API_KEY", "serper-test-key");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ organic: [
+        { title: "Chris Cairns - CEO at Skylight | The Org", link: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" },
+      ] }));
+    }));
+    const out = await buildRestFacadeDeps(fakeDeps(empty), {}).search("Chris Cairns Skylight", {});
+    expect(out).toMatchObject({ provider: "serper", results: [{ url: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" }] });
+    expect(calls[0]!.url).toBe("https://google.serper.dev/search?q=Chris%20Cairns%20Skylight");
+    expect(calls[0]!.url).not.toContain("serper-test-key");
+    expect((calls[0]!.init?.headers as Record<string, string>)["X-API-KEY"]).toBe("serper-test-key");
+  });
+
+  it("names a first-word-only answer as throttling, not as off-topic", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const deps = fakeDeps("");
+    // Bing's answer to "Chris Cairns Skylight" from hypercrawl-vm on 2026-10-13.
+    const firstWordOnly = [
+      ["https://en.wikipedia.org/wiki/Chris", "Chris - Wikipedia"],
+      ["https://www.youtube.com/@Chriskidsshow", "Chris kids show - YouTube"],
+    ].map(([url, title]) => `<li class="b_algo"><h2><a href="${url}">${title}</a></h2></li>`).join("");
+    deps.fetchHtml = async url => new URL(url).hostname === "www.bing.com" ? firstWordOnly : empty;
+    await expect(buildRestFacadeDeps(deps, {}).search("Chris Cairns Skylight", {}))
+      .rejects.toThrow(/first-word-only results, likely throttling this exit: bing/);
   });
 
   it("keeps an empty result when every configured provider returns no hits", async () => {
@@ -1050,5 +1103,35 @@ describe("org-dedicated accounts in /v1/accounts", () => {
     const out = await rest.accounts!() as { platforms: Array<{ total: number; available: boolean }>; authenticatedCaptureAvailable: boolean };
     expect(out.platforms[0]).toMatchObject({ total: 1, available: false });
     expect(out.authenticatedCaptureAvailable).toBe(false);
+  });
+});
+
+describe("LinkedIn current-profile REST boundary", () => {
+  it("blocks platform captures before any provider runs", async () => {
+    const before = platformMocks.platformFetch.mock.calls.length;
+    const rest = buildRestFacadeDeps(fakeDeps(""), {});
+    expect(await rest.platform!({ platform: "linkedin", capability: "profile", url: "https://www.linkedin.com/in/fixture/" }))
+      .toMatchObject({ blocked: true, reason: expect.stringContaining("hypercrawl_linkedin_read") });
+    expect(await rest.platform!({ platform: "x", capability: "posts", url: "https://www.linkedin.com/feed/" }))
+      .toMatchObject({ blocked: true });
+    expect(platformMocks.platformFetch.mock.calls.length).toBe(before);
+  });
+  it("rejects imported LinkedIn cookies, including mislabeled accounts and domains", async () => {
+    const put = vi.fn(); const save = vi.fn(); const listAllMeta = vi.fn();
+    const rest = buildRestFacadeDeps({ ...fakeDeps(""), authImport: save, authList: async () => [], authDelete: async () => 1 },
+      { accountStore: { listAllMeta, put, deleteAccount: vi.fn() } as never });
+    const storageState = { cookies: [{ name: "li_at", value: "fixture", domain: ".linkedin.com", path: "/" }], origins: [] };
+    await expect(rest.enrollAccount!({ platform: "linkedin", label: "fixture", storageState: { cookies: [], origins: [] } })).rejects.toThrow(/current Chrome profile/);
+    await expect(rest.enrollAccount!({ platform: "x", label: "fixture", storageState })).rejects.toThrow(/current Chrome profile/);
+    await expect(rest.sessions!.save("linkedin.com", storageState.cookies)).rejects.toThrow(/current Chrome profile/);
+    await expect(rest.sessions!.save("example.test", storageState.cookies)).rejects.toThrow(/current Chrome profile/);
+    expect(put).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled(); expect(listAllMeta).not.toHaveBeenCalled();
+  });
+  it("does not advertise historical LinkedIn pool copies as usable", async () => {
+    const rest = buildRestFacadeDeps(fakeDeps(""), { accountStore: {
+      listAllMeta: async () => [{ tenantId: "t", platform: "linkedin", label: "fixture", health: "healthy", banCount: 0 }],
+      put: vi.fn(), deleteAccount: vi.fn(),
+    } as never });
+    expect(await rest.accounts!()).toMatchObject({ authenticatedCaptureAvailable: false, platforms: [{ platform: "linkedin", available: false }] });
   });
 });

@@ -111,6 +111,7 @@ export function usageText(): string {
     "         [--max-steps N] [--max-usd N] [--model <id>]",
     "  cookies sync <domain>                   pull cookies from the Collector extension",
     "  auth save <domain>                      capture a logged-in session (storageState) locally",
+    "    --remote <https-url>                  send it to a HyperCrawl server instead (needs HYPERCRAWL_API_KEY)",
     "  auth list                               list saved sessions (domain, cookies, mtime)",
     "  auth push <domain>                      upload a saved session to Secret Manager",
     "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",

@@ -43,6 +43,8 @@ export async function probeAccount(
   storageState: StorageState,
   proxyUrl?: string,
 ): Promise<boolean> {
+  // The pool contains exported cookies; never replay a LinkedIn account to probe it.
+  if (platform.toLowerCase() === "linkedin") return false;
   const url = CANONICAL_URL[platform];
   if (!url) return false;
 

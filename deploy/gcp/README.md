@@ -131,16 +131,56 @@ printf '%s' "$ANTHROPIC_API_KEY" | gcloud secrets create ANTHROPIC_API_KEY \
     --project=<project> --data-file=-
 ```
 
-Sessions are authored on the Mac and pushed (this is the engineering work in Units A/B):
+For sites that support exported sessions, author on the Mac and push:
 
 ```bash
 # log in to the target in Chrome with the Collector extension loaded, then:
-hypercrawl auth save linkedin.com
-HYPERCRAWL_GCP_PROJECT=<project> hypercrawl auth push linkedin.com
+hypercrawl auth save example.com
+HYPERCRAWL_GCP_PROJECT=<project> hypercrawl auth push example.com
 ```
 
-This writes `session/linkedin.com` to Secret Manager; the VM reads the latest version at boot and on
+This writes `session/example.com` to Secret Manager; the VM reads the latest version at boot and on
 `auth_required`.
+
+### LinkedIn: keep the session in the current Chrome profile
+
+LinkedIn reads use Collector in the Chrome profile where the teammate normally
+signs in. Cookie export and hosted browser replay are blocked for LinkedIn.
+The local broker and SSH transport carry only the requested rendered page.
+
+1. Load the reviewed Collector extension into that Chrome profile and enable
+   its LinkedIn page-reading permission in the popup.
+2. Create `~/.config/hypercrawl/collector.json` as an owned mode `0600` file,
+   with `extensionId` (the installed extension ID), `token` (32–128 random
+   base64url characters), `tenant: "local"`, and `port: 9867`. Generate the token
+   directly into that file; do not paste it into chat, shell arguments, or logs.
+3. Run the persistent local broker from the reviewed checkout:
+
+   ```bash
+   node --import tsx packages/bridge/src/collector-main.ts
+   ```
+
+   `--config PATH` or `HYPERCRAWL_COLLECTOR_CONFIG` selects another config file.
+   Keep this broker running through the machine's service manager. It binds only
+   `127.0.0.1:9867`, accepts the configured extension origin, and sends 20-second
+   heartbeats so Chrome's extension worker remains available.
+4. Use this release's `deploy/gcp/remote-stdio.py` as the local MCP launcher.
+   It detects the config, allocates an SSH reverse port on the VM, verifies the
+   remote listener is loopback-only, and passes the token through stdin into
+   that client's process environment. Each client gets its own tunnel; stopping
+   a client closes its tunnel without stopping the local broker.
+5. Sign in at `https://www.linkedin.com/` normally. Read an allowed LinkedIn page
+   through the MCP client and confirm both repeated reads and the original Chrome
+   session remain authenticated. If Collector is unavailable or sign-in is
+   needed, the read fails without falling back to cookie replay.
+
+Allowed pages are `/feed/`, `/in/<slug>/`, `/company/<slug>/`, `/school/<slug>/`,
+`/mynetwork/`, and `/mynetwork/grow/`, with no query, fragment, or custom port.
+This local profile connection is scoped to the existing `local` tenant and the
+SSH stdio client. The public hosted MCP endpoint cannot use a teammate's Chrome
+profile. An absent local config preserves hosted behavior for other sites;
+an invalid config fails closed. Do not copy the Collector token into the hosted
+service's environment or configure a public reverse listener.
 
 ## 7. Point openclaw at the endpoint
 

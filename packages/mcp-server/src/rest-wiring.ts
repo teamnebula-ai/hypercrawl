@@ -1,3 +1,4 @@
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * rest-wiring — build the REST façade's operations from the server deps, and the
  * OpenAPI document it serves. Keeps createRestFacade decoupled from the engine:
@@ -7,6 +8,7 @@
  */
 
 import { assignAccountProxy } from "./account-proxy.js";
+import { recoverSerpTopic } from "./topic-recovery.js";
 import {
   withDrivablePage,
   htmlToMarkdown,
@@ -16,6 +18,7 @@ import {
   rankContextualSerpResults,
   normalizeSerpContext,
   serpResultsOffTopic,
+  serpResultsDegraded,
   enforceSiteOperator,
   serpOptsFromEnv,
   searchBudgetFromEnv,
@@ -152,7 +155,7 @@ export const REST_OPENAPI_SPEC = {
                 type: "object",
                 required: ["platform", "label", "storageState"],
                 properties: {
-                  platform: { type: "string", description: "instagram | x | facebook | tiktok | linkedin" },
+                  platform: { type: "string", description: "instagram | x | facebook | tiktok (LinkedIn uses current Chrome profile)" },
                   label: { type: "string", description: "distinguishes accounts of one platform" },
                   storageState: {
                     type: "object",
@@ -449,7 +452,7 @@ export const REST_OPENAPI_SPEC = {
                 required: ["query"],
                 properties: {
                   query: { type: "string" },
-                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng", "serper"] },
                   maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
                   cache: {
                     type: "boolean",
@@ -694,7 +697,11 @@ export function buildRestFacadeDeps(
     // The Collector extension's push target. All three or none: a store that
     // can write but not list or delete would leave a login nobody can revoke.
     ...(deps.authImport && deps.authList && deps.authDelete
-      ? { sessions: { save: deps.authImport, list: deps.authList, remove: deps.authDelete } }
+      ? { sessions: { save: async (domain, cookies) => {
+          if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+          assertNoLinkedInStorageState({ cookies });
+          return deps.authImport!(domain, cookies);
+        }, list: deps.authList, remove: deps.authDelete } }
       : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
@@ -735,6 +742,9 @@ export function buildRestFacadeDeps(
       return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
     },
     platform: async ({ platform, capability, url, limit }) => {
+      if (platform.toLowerCase() === "linkedin" || (url && isLinkedInUrl(url))) {
+        return { blocked: true, reason: "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." };
+      }
       const provider = resolveProviderById(platform);
       if (!provider) return { blocked: true, reason: `no provider "${platform}"` };
       if (!(provider.capabilities as readonly string[]).includes(capability)) {
@@ -855,7 +865,7 @@ export function buildRestFacadeDeps(
             platform,
             total: forPlatform.length,
             health: counts,
-            available: selectAccount(forPlatform.filter((m) => !m.dedicated) as readonly PoolAccount[], platform, now) !== null,
+            available: platform !== "linkedin" && selectAccount(forPlatform.filter((m) => !m.dedicated) as readonly PoolAccount[], platform, now) !== null,
             accounts: forPlatform.map((m) => ({
               label: m.label,
               health: m.health,
@@ -868,7 +878,7 @@ export function buildRestFacadeDeps(
         }),
         // Stated plainly so an empty pool reads as a cause, not an absence.
         authenticatedCaptureAvailable: platforms.some(
-          (p) =>
+          (p) => p !== "linkedin" &&
             selectAccount(
               pooled.filter((m) => m.platform === p) as readonly PoolAccount[],
               p,
@@ -879,6 +889,8 @@ export function buildRestFacadeDeps(
     },
 
     enrollAccount: async (input) => {
+      if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
+      assertNoLinkedInStorageState(input.storageState);
       // storageState is encrypted at rest inside put() (SESSION_ENC_KEY, AES),
       // so it never reaches the database in the clear and is never logged here.
       //
@@ -999,10 +1011,12 @@ export function buildRestFacadeDeps(
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
       const order = serpProviderOrder(query, {
         searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        serperConfigured: Boolean(serpOpts.serperApiKey),
         ...(provider ? { preferred: provider } : {}),
       });
       const blocked: string[] = [];
       const offTopic: string[] = [];
+      const degraded: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
@@ -1055,7 +1069,7 @@ export function buildRestFacadeDeps(
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
           body = await measurement.measure("provider", () => p.json
-            ? fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
+            ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms) }).then((r) => {
               // A provider error page can contain rows; never treat those rows
               // as a successful cache candidate. Keep compatibility with the
               // tiny response doubles used by older callers by rejecting only
@@ -1098,15 +1112,22 @@ export function buildRestFacadeDeps(
         if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
           contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
           blocked.push(id);
-          offTopic.push(id);
+          (serpResultsDegraded(query, scoped.results) ? degraded : offTopic).push(id);
           measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
           continue;
         }
         if (results.length > 0) {
-          recordDataPathResult("search", true);
           measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
+          const recovered = contextHint || p.id !== "searxng" ? { results, addedCount: 0 }
+            : await recoverSerpTopic(query, results, engineBudget(), measurement, async (query, signal) => {
+              const response = await fetch(p.searchUrl(query, serpOpts), { signal });
+              if (response.ok === false) throw new Error("SearXNG recovery unavailable");
+              return response.text();
+            });
+          recordDataPathResult("search", true);
           return finish(
-            { query, provider: p.id, results: results.slice(0, maxResults) },
+            { query, provider: p.id, results: recovered.results.slice(0, maxResults),
+              ...(recovered.addedCount > 0 ? { topicRecovery: { provider: "searxng" as const, addedCount: recovered.addedCount } } : {}) },
             p.id === "searxng" && p.json === true,
           );
         }
@@ -1172,6 +1193,7 @@ export function buildRestFacadeDeps(
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
         offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
+        degraded.length ? `first-word-only results, likely throttling this exit: ${degraded.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",
