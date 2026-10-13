@@ -59,3 +59,45 @@ export async function readViewer(page: unknown): Promise<{ igUserId: string; use
   if (typeof viewer.pk !== "string" && typeof viewer.pk !== "number") return null;
   return { igUserId: String(viewer.pk), username: viewer.username };
 }
+
+/** Instagram outcomes, as section 4.1 of the design names them. */
+export type IgCode = "RATE_LIMITED" | "CHALLENGE" | "CHECKPOINT" | "LOGIN_REQUIRED" | "TARGET_UNAVAILABLE" | "UNREADABLE";
+
+/**
+ * What went wrong with an Instagram answer, or null when it is a plain success.
+ * The signals are the ones EngageMate learned (its `_restriction`): Instagram
+ * often answers a block as HTTP 400 with a message, not as a 429.
+ */
+export function igProblem(res: IgResponse): IgCode | null {
+  if (res.status === 429) return "RATE_LIMITED";
+  if (res.status === 401) return "LOGIN_REQUIRED";
+  const j = (res.json && typeof res.json === "object" ? res.json : {}) as Record<string, unknown>;
+  if (j.require_login === true) return "LOGIN_REQUIRED";
+  if (j.checkpoint_url) return "CHECKPOINT";
+  if (j.challenge) return "CHALLENGE";
+  const said = ["message", "error_type", "error_user_title", "error_user_msg"]
+    .map((k) => (typeof j[k] === "string" ? (j[k] as string).slice(0, 512).toLowerCase() : "")).join(" ");
+  if (said.includes("checkpoint")) return "CHECKPOINT";
+  if (said.includes("challenge_required")) return "CHALLENGE";
+  if (/login_required|login required/.test(said)) return "LOGIN_REQUIRED";
+  if (/please wait|rate limit|feedback_required/.test(said) || j.spam === true) return "RATE_LIMITED";
+  if (res.status === 404 || /not authorized to view|user not found|not found/.test(said)) return "TARGET_UNAVAILABLE";
+  if (res.status !== 200 || j.status !== "ok") return "UNREADABLE";
+  return null;
+}
+
+/** A rate-limited account rests a full day before it is used again (design 4.1). */
+export const RATE_LIMIT_COOLDOWN_MS = 24 * 3_600_000;
+
+/** How an Instagram outcome should change the account's health. */
+export function healthAfter(code: string | undefined): "ok" | "soft" | "rate_limited" | "login" {
+  if (!code || code === "TARGET_UNAVAILABLE" || code === "ALREADY_DONE") return "ok";
+  if (code === "RATE_LIMITED") return "rate_limited";
+  if (code === "LOGIN_REQUIRED" || code === "CHALLENGE" || code === "CHECKPOINT") return "login";
+  return "soft";
+}
+
+/** The failure half of the envelope. Only transient transport-like problems are retryable. */
+export function igFailure(code: string, retryAfterSec?: number): Record<string, unknown> {
+  return { ok: false, code, retryable: code === "PROXY_ERROR" || code === "UNREADABLE", ...(retryAfterSec ? { retryAfterSec } : {}) };
+}

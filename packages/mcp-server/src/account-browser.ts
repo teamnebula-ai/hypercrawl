@@ -9,13 +9,21 @@
  *  - no pinned exit: PROXY_ERROR (never the shared crawling exit)
  *  - inside a cooldown: RATE_LIMITED with retryAfterSec
  *
- * After the op it writes health back: `classify` says ok (healthy) or soft
- * (cooling), and a login wall marks the account as needing a new login. It
+ * After the op it writes health back: `classify` says ok (healthy), soft
+ * (cooling 15 min), rate_limited (cooling a day) or login (needs a new login),
+ * and a login wall on the page also marks the account as needing a new login. It
  * also saves the browser's refreshed cookie jar, because Instagram rotates
  * cookies as the session is used and a jar never written back goes stale.
  */
 
 import type { OrgAccount, StorageState } from "@hypercrawl/registry";
+import { RATE_LIMIT_COOLDOWN_MS } from "./instagram-web.js";
+
+/**
+ * What an op's result says about the account: healthy, a soft failure (short
+ * cooldown), rate-limited by Instagram (a day's cooldown), or logged out.
+ */
+export type AccountVerdict = "ok" | "soft" | "rate_limited" | "login";
 
 export type AccountBrowserCode = "ACCOUNT_BUSY" | "ACCOUNT_NOT_FOUND" | "LOGIN_REQUIRED" | "PROXY_ERROR" | "RATE_LIMITED";
 export type AccountBrowserResult<T> =
@@ -85,7 +93,7 @@ export async function withAccountBrowser<T>(
   tenantId: string,
   accountId: string,
   op: (page: unknown) => Promise<T>,
-  classify: (value: T) => "ok" | "soft",
+  classify: (value: T) => AccountVerdict,
   /**
    * Who the op saw logged in. The username is kept only when that id is this
    * session's own `ds_user_id`, so a confused read cannot rename the account.
@@ -117,11 +125,16 @@ export async function withAccountBrowser<T>(
         await deps.store.markLoginRequired(tenantId, accountId);
         return { ok: false, code: "LOGIN_REQUIRED" };
       }
+      const verdict = classify(value);
+      if (verdict === "login") {
+        await deps.store.markLoginRequired(tenantId, accountId);
+        return { ok: true, value };
+      }
       const userId = cookie(state, "ds_user_id");
       const seen = identity?.(value);
       const name = seen && userId && seen.igUserId === userId ? seen.username : undefined;
       await deps.store.markVerified(tenantId, accountId, {
-        ok: classify(value) === "ok", now: now(), cooldownMs: ACCOUNT_COOLDOWN_MS,
+        ok: verdict === "ok", now: now(), cooldownMs: verdict === "rate_limited" ? RATE_LIMIT_COOLDOWN_MS : ACCOUNT_COOLDOWN_MS,
         ...(userId ? { platformUserId: userId } : {}), ...(name ? { platformUsername: name } : {}),
       });
       await saveJar(deps, tenantId, accountId, state, cookies);

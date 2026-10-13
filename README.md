@@ -1217,7 +1217,11 @@ purpose: there is no account choice and no anonymous fallback.
   `/accounts/login/` links also answers `LOGIN_REQUIRED` and marks the account `unverified`.
 - **Cooldowns hold.** Inside `cooldown_until` it answers `RATE_LIMITED` with `retryAfterSec`.
 - **Health is written back** after every use: `healthy`, or `cooling` for 15 minutes when the
-  read fails or throws.
+  read fails or throws. When Instagram itself pushes back, the outcome decides: a rate limit
+  (HTTP 429, or a 400 saying "please wait" or `feedback_required`) cools the account for 24
+  hours, and a challenge, checkpoint or lost login marks it `unverified` so the customer logs in
+  again. A private or missing target leaves the account healthy. `igProblem` in
+  `instagram-web.ts` maps each Instagram answer to the design's codes (`docs/error-codes.md`).
 - **The session is written back** after every use. Instagram rotates cookies as a session is
   used, so the browser's whole cookie jar is re-encrypted onto the row
   (`OrgAccountStore.refreshSession`, health untouched). A jar that has lost `sessionid` is

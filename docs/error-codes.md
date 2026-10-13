@@ -88,7 +88,15 @@ transport problems.
 | `UNCERTAIN` | 200 | The write may have reached Instagram but no receipt came back. Never retried for this key. |
 | `LOGIN_REQUIRED` | 200 | No session, or Instagram showed its login wall. The customer must log in again. |
 | `RATE_LIMITED` | 200 | The account is cooling down; `retryAfterSec` says how long. |
-| `PROXY_ERROR` | 200 | The account has no pinned exit, or it is down. No account pause. |
+| `PROXY_ERROR` | 200 | The account has no pinned exit, or it is down (or its browser crashed). Retryable. |
+| `TARGET_UNAVAILABLE` | 200 | The other account is private, deleted, blocking us, or has no Story. Skip it; the account is fine. |
+| `CHALLENGE`, `CHECKPOINT` | 200 | Instagram wants the customer to verify. The account is marked as needing a login. Never retry. |
+| `UNREADABLE` | 200 | Instagram answered, but not in a shape we can trust (for example "more pages" with no cursor). Retryable; never an empty result. |
+
+`RATE_LIMITED` from Instagram itself (HTTP 429, or a 400 saying "please wait" or
+`feedback_required`) cools the account for 24 hours, and every call as that account
+answers `RATE_LIMITED` until then. Read routes as the account (followers, Stories) use the
+same codes, with the account's `health` and `cooldownUntil` alongside.
 
 ## Rules for adding a new code
 

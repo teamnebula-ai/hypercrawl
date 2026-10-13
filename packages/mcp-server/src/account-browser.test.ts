@@ -101,4 +101,17 @@ describe("withAccountBrowser", () => {
     await withAccountBrowser(deps, "A", "acc-1", async () => ({ igUserId: "88", username: "other" }), () => "ok", (v) => v);
     expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.not.objectContaining({ platformUsername: "other" }));
   });
+
+  it("cools the account for a day when the op reports an Instagram rate limit", async () => {
+    const { deps } = setup();
+    await withAccountBrowser(deps, "A", "acc-1", async () => "limited", () => "rate_limited");
+    expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.objectContaining({ ok: false, cooldownMs: 86_400_000 }));
+  });
+
+  it("marks the account logged out when the op reports a challenge or lost login", async () => {
+    const { deps } = setup();
+    expect(await withAccountBrowser(deps, "A", "acc-1", async () => "challenge", () => "login")).toEqual({ ok: true, value: "challenge" });
+    expect(deps.store.markLoginRequired).toHaveBeenCalledWith("A", "acc-1");
+    expect(deps.store.markVerified).not.toHaveBeenCalled();
+  });
 });

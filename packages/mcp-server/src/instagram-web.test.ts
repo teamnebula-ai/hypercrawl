@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { fakeInstagramPage } from "./instagram-web.fixtures.js";
-import { igRequest, readViewer } from "./instagram-web.js";
+import { healthAfter, igFailure, igProblem, igRequest, readViewer } from "./instagram-web.js";
 
 describe("igRequest", () => {
   it("sends Instagram's web headers and the page's CSRF token, from the Instagram origin", async () => {
@@ -32,5 +32,38 @@ describe("readViewer", () => {
   it("answers null when Instagram does not say who is logged in", async () => {
     const ig = fakeInstagramPage({ "GET /api/v1/direct_v2/inbox/?limit=1": () => ({ status: 401, body: { require_login: true } }) });
     expect(await readViewer(ig.page)).toBeNull();
+  });
+});
+
+describe("igProblem", () => {
+  const at = (status: number, json: unknown) => igProblem({ status, json });
+  it("reads Instagram's rate-limit signals, including a 400 that says please wait", () => {
+    expect(at(429, null)).toBe("RATE_LIMITED");
+    expect(at(400, { status: "fail", message: "Please wait a few minutes before you try again." })).toBe("RATE_LIMITED");
+    expect(at(400, { status: "fail", message: "feedback_required", spam: true })).toBe("RATE_LIMITED");
+  });
+  it("tells a lost login from a challenge and a checkpoint", () => {
+    expect(at(401, null)).toBe("LOGIN_REQUIRED");
+    expect(at(200, { require_login: true })).toBe("LOGIN_REQUIRED");
+    expect(at(400, { message: "challenge_required", challenge: { url: "x" } })).toBe("CHALLENGE");
+    expect(at(400, { message: "checkpoint_required", checkpoint_url: "x" })).toBe("CHECKPOINT");
+  });
+  it("calls a missing or hidden user TARGET_UNAVAILABLE and an odd answer UNREADABLE, never success", () => {
+    expect(at(404, null)).toBe("TARGET_UNAVAILABLE");
+    expect(at(400, { status: "fail", message: "Not authorized to view user" })).toBe("TARGET_UNAVAILABLE");
+    expect(at(200, { status: "fail" })).toBe("UNREADABLE");
+    expect(at(500, null)).toBe("UNREADABLE");
+    expect(at(200, { status: "ok" })).toBeNull();
+  });
+});
+
+describe("healthAfter and igFailure", () => {
+  it("cools on a rate limit, logs out on a challenge, and leaves the account healthy for a missing target", () => {
+    expect(["RATE_LIMITED", "CHALLENGE", "TARGET_UNAVAILABLE", "UNREADABLE", undefined].map(healthAfter))
+      .toEqual(["rate_limited", "login", "ok", "soft", "ok"]);
+  });
+  it("marks only transient problems retryable", () => {
+    expect(igFailure("RATE_LIMITED", 60)).toEqual({ ok: false, code: "RATE_LIMITED", retryable: false, retryAfterSec: 60 });
+    expect(igFailure("PROXY_ERROR")).toEqual({ ok: false, code: "PROXY_ERROR", retryable: true });
   });
 });
