@@ -1,5 +1,7 @@
-/** Read-only MCP subset of the existing REST `crawl` and `search` permissions. */
+/** Exact MCP operations for scoped keys; public generation requires its own write permission. */
 const researchTools = new Map([
+  ["hypercrawl_generate_public", { permission: "generate_public", args: new Set(["url"]) }],
+  ["hypercrawl_tools", { permission: "generate_public", args: new Set(["domain"]) }],
   ["hypercrawl_crawl_public", { permission: "crawl", args: new Set(["url"]) }],
   ["hypercrawl_crawl_site", { permission: "crawl", args: new Set([
     "url", "maxPages", "maxDepth", "sameOrigin", "includePaths", "excludePaths",
@@ -18,12 +20,12 @@ function record(value: unknown): value is Record<string, unknown> {
 /**
  * Runs on every request, before the MCP server is constructed. Full MCP keys
  * bypass this subset at the auth gate. All other tools, methods, batches, and
- * newly added arguments fail closed until their research semantics are reviewed.
+ * newly added arguments fail closed until their permission semantics are reviewed.
  * Tool schemas still validate argument types and required fields after admission.
  */
 export function permitsResearchRequest(permissions: string[], method: string | undefined, body: unknown): boolean {
   if (method !== "POST" || !record(body) || body.jsonrpc !== "2.0") return false;
-  if (!permissions.includes("crawl") && !permissions.includes("search")) return false;
+  if (!["crawl", "search", "generate_public"].some((permission) => permissions.includes(permission))) return false;
   switch (body.method) {
     case "initialize":
     case "notifications/initialized":

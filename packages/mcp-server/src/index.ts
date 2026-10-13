@@ -4,6 +4,7 @@ import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
+import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
@@ -1556,6 +1557,25 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   server.registerTool(
+    "hypercrawl_generate_public",
+    {
+      description:
+        "Generate extract-only tools from one anonymous public HTTP(S) page and save them in the " +
+        "authenticated tenant's registry, replacing tools for the same site and path. Uses bounded " +
+        "HTTP GET and the configured LLM, which may incur model usage. No browser, saved sessions, " +
+        "scripts, actions, private destinations, or recovery providers. Does not execute generated tools.",
+      inputSchema: publicGenerateInput,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async (input) => {
+      const template = await generatePublicTemplate(input, deps);
+      return { content: [{ type: "text" as const,
+        text: `Generated ${template.tools.length} public extract tools for ${template.domain}: ${template.tools.map((tool) => tool.name).join(", ")}.`,
+      }] };
+    },
+  );
+
+  server.registerTool(
     "hypercrawl_generate",
     {
       description: "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry.",
@@ -1821,6 +1841,7 @@ export function createServer(deps: ServerDeps): McpServer {
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
+export { publicGenerateInput } from "./public-generate.js";
 
 export { buildRunStores, buildRunSeams, startRunWorkers } from "./run-wiring.js";
 export type { RunStores, RunWorkers, RunWorkerIntervals } from "./run-wiring.js";
