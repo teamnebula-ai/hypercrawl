@@ -23,7 +23,7 @@ import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl 
 import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 import { SearchFailure } from "./search-measurement.js";
-import { isInstagramAccountsPath } from "./instagram-accounts.js";
+import { isInstagramAccountsPath, isInstagramProxyPath } from "./instagram-accounts.js";
 
 /** REST search returns a small, predictable page unless the caller opts in to more. */
 export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
@@ -237,7 +237,12 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
 
   // Per-route permission scope (the loopback bypass is unrestricted / full).
   // Acting AS an Instagram account is its own scope, separate from reading it.
-  const scope = isInstagramAccountsPath(path) ? "instagram_actions" : ROUTE_SCOPE[path];
+  // Reading an account's exit hands out proxy credentials, so it needs a key that
+  // names instagram_proxy_read: never a full-access key, never the loopback bypass.
+  if (isInstagramProxyPath(path) && !permissions?.includes("instagram_proxy_read")) {
+    return fail(403, "api key not permitted for instagram_proxy_read");
+  }
+  const scope = isInstagramProxyPath(path) ? undefined : isInstagramAccountsPath(path) ? "instagram_actions" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
   }

@@ -42,7 +42,9 @@ const verify = vi.fn(async (): Promise<AccountBrowserResult<boolean>> => ({ ok: 
 function deps(env: Record<string, string | undefined> = ON, store = fakeStore()): RestFacadeDeps {
   return {
     resolveTenant: async (key) => (key === "hc_A" ? { tenantId: "A" } : key === "hc_B" ? { tenantId: "B" }
-      : key === "hc_crawl" ? { tenantId: "A", permissions: ["crawl"] } : null),
+      : key === "hc_crawl" ? { tenantId: "A", permissions: ["crawl"] }
+      : key === "hc_exit" ? { tenantId: "A", permissions: ["instagram_proxy_read"] }
+      : key === "hc_exit_B" ? { tenantId: "B", permissions: ["instagram_proxy_read"] } : null),
     crawl: async () => ({}), search: async () => ({}), acquire: async () => ({}),
     instagramDiscover: async () => ({ profile: {}, candidates: [], authenticated: false }),
     openApiSpec: {},
@@ -157,5 +159,64 @@ describe("/v1/instagram/accounts/:id login and verify", () => {
     const { d, accountId } = await enrolled();
     expect((await call(d, "POST", `/v1/instagram/accounts/${accountId}/login`, "hc_B", "org-a", {})).status).toBe(404);
     expect((await call(d, "POST", `/v1/instagram/accounts/${accountId}/verify`, "hc_B", "org-a", {})).status).toBe(404);
+  });
+});
+
+describe("POST /v1/instagram/accounts/:id/proxy", () => {
+  const EXIT = { HYPERCRAWL_INSTAGRAM_ACTIONS: "1", HYPERCRAWL_PROXY: "http://u-{session}-country-{country}:s3cr3t%2Fexit@proxy.test:12321" };
+  async function enrolled(env: Record<string, string | undefined> = EXIT) {
+    const store = fakeStore();
+    const { accountId } = (await call(deps(env, store), "POST", "/v1/instagram/accounts", "hc_A", "org-a",
+      { externalOrgId: "org-a", externalRef: "dm-1", geo: { country: "US" } })).json as { accountId: string };
+    return { d: deps(env, store), store, path: `/v1/instagram/accounts/${accountId}/proxy` };
+  }
+
+  it("returns the account's pinned exit to a key with instagram_proxy_read", async () => {
+    const { d, path } = await enrolled();
+    const res = await call(d, "POST", path, "hc_exit");
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ protocol: "http", host: "proxy.test", port: 12321,
+      username: expect.stringMatching(/^u-[0-9a-f]{12}-country-us$/), password: "s3cr3t/exit" });
+  });
+
+  it("answers 403 to every key without the scope, including a full-access key", async () => {
+    const { d, path } = await enrolled();
+    for (const key of ["hc_A", "hc_crawl"]) {
+      const res = await call(d, "POST", path, key);
+      expect(res.status).toBe(403);
+      expect(JSON.stringify(res.json)).not.toContain("s3cr3t");
+    }
+  });
+
+  it("answers 404 to tenant B and to a wrong org header", async () => {
+    const { d, path } = await enrolled();
+    expect((await call(d, "POST", path, "hc_exit_B", "org-a")).status).toBe(404);
+    expect((await call(d, "POST", path, "hc_exit", "org-b")).status).toBe(404);
+  });
+
+  it("is off with the other writes unless HYPERCRAWL_INSTAGRAM_ACTIONS=1", async () => {
+    const { store, path } = await enrolled();
+    const res = await call(deps({ HYPERCRAWL_PROXY: EXIT.HYPERCRAWL_PROXY }, store), "POST", path, "hc_exit");
+    expect(res).toMatchObject({ status: 503, json: { code: "ACTIONS_DISABLED" } });
+  });
+
+  it("refuses an exit Unipile cannot use without echoing it", async () => {
+    const { d, path } = await enrolled({ HYPERCRAWL_INSTAGRAM_ACTIONS: "1", HYPERCRAWL_PROXY: "ftp://u:s3cr3t@proxy.test:21" });
+    const res = await call(d, "POST", path, "hc_exit");
+    expect(res).toMatchObject({ status: 503, json: { code: "PROXY_ERROR" } });
+    expect(JSON.stringify(res.json)).not.toContain("s3cr3t");
+  });
+
+  it("never writes the password to the console", async () => {
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    try {
+      const { d, path } = await enrolled();
+      await call(d, "POST", path, "hc_exit");
+      await call(d, "POST", path, "hc_A");
+      const printed = spies.flatMap((s) => s.mock.calls).map((args) => args.map(String).join(" ")).join("\n");
+      expect(printed).not.toContain("s3cr3t");
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
   });
 });

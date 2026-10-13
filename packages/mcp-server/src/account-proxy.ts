@@ -72,6 +72,41 @@ export function assignAccountProxy(input: {
   return least[parseInt(id, 16) % least.length]!;
 }
 
+/** An exit as Unipile's account connect takes it (`proxy` on POST /api/v1/accounts). */
+export interface ExitCredentials {
+  protocol: "http" | "https" | "socks5";
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}
+
+const EXIT_PROTOCOLS: Record<string, ExitCredentials["protocol"]> = {
+  "http:": "http", "https:": "https", "socks5:": "socks5", "socks5h:": "socks5",
+};
+
+/**
+ * Split a pinned exit URL into its parts, or null when it is not one Unipile can
+ * use (unknown scheme, no host, no explicit port). Never guesses a default port:
+ * a wrong one would send the account out of some other door.
+ */
+export function exitCredentials(proxyUrl: string): ExitCredentials | null {
+  let u: URL;
+  try {
+    u = new URL(proxyUrl);
+  } catch {
+    return null;
+  }
+  const protocol = EXIT_PROTOCOLS[u.protocol];
+  const port = Number(u.port);
+  if (!protocol || !u.hostname || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return {
+    protocol, host: u.hostname, port,
+    ...(u.username ? { username: decodeURIComponent(u.username) } : {}),
+    ...(u.password ? { password: decodeURIComponent(u.password) } : {}),
+  };
+}
+
 /** Too many login attempts for one account; the REST surface answers 429. */
 export class LoginLimitError extends Error {
   constructor(message: string) {

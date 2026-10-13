@@ -10,7 +10,7 @@
  */
 
 import type { OrgAccount } from "@hypercrawl/registry";
-import { assignAccountProxy, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
+import { assignAccountProxy, exitCredentials, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
 import type { LoginStatus } from "./guided-login.js";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
 import { healthAfter, igFailure } from "./instagram-web.js";
@@ -94,6 +94,14 @@ const GEO = /^[A-Za-z][A-Za-z ._-]{0,39}$/;
 
 const fail = (status: number, error: string, code?: string): RestResponse =>
   ({ status, json: { error, ...(code ? { code } : {}) } });
+
+/**
+ * POST /v1/instagram/accounts/:id/proxy hands out the exit's credentials, so the
+ * façade lets only a key that names `instagram_proxy_read` reach it.
+ */
+export function isInstagramProxyPath(path: string): boolean {
+  return /^\/v1\/instagram\/accounts\/[^/]+\/proxy$/.test(path);
+}
 
 /** True when this path belongs to this module. */
 export function isInstagramAccountsPath(path: string): boolean {
@@ -195,6 +203,14 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     const status = deps.login?.statusFor(rest[1]!, tenantId);
     if (!status || status.label !== account.label) return fail(404, "no such login");
     return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
+  }
+  if (rest[0] === "proxy" && rest.length === 1 && req.method === "POST") {
+    // HyperScale connects Unipile's Instagram session through this same exit,
+    // so the account is seen from one IP (design 3.3). The answer carries the
+    // password: nothing here logs it, and a bad exit is refused without echoing it.
+    const exit = account.proxyUrl ? exitCredentials(account.proxyUrl) : null;
+    if (!exit) return fail(503, "this account has no usable pinned exit", "PROXY_ERROR");
+    return { status: 200, json: exit };
   }
   if (rest[0] === "followers" && rest.length === 1 && req.method === "POST") {
     const parsed = parseFollowersBody(req.body);

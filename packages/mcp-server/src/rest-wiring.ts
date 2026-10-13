@@ -419,6 +419,14 @@ export const REST_OPENAPI_SPEC = {
         responses: { "200": { description: "{ ok, statuses: [{ igUserId, followsViewer, followedByViewer }], account } or { ok: false, code, retryable }" },
           "400": { description: "bad igUserIds" }, "409": { description: "ACCOUNT_BUSY" } } },
     },
+    "/v1/instagram/accounts/{id}/proxy": {
+      post: { summary: "The account's pinned exit, for HyperScale's Unipile connect only",
+        description: "Scope `instagram_proxy_read`, which a full-access key does not imply. Returns the exit's " +
+          "credentials so Unipile's session uses the same IP. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1.",
+        responses: { "200": { description: "{ protocol: http | https | socks5, host, port, username?, password? }" },
+          "403": { description: "key lacks instagram_proxy_read" }, "404": { description: "unknown account, tenant or org" },
+          "503": { description: "ACTIONS_DISABLED, or PROXY_ERROR when the account has no usable exit" } } },
+    },
     "/v1/instagram/accounts/{id}/actions": {
       post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
         description: "story_view, story_like: storyId. story_reply: storyId, text (one line, <= 200). follow, unfollow: " +

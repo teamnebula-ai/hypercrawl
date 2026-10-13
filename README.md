@@ -1291,6 +1291,23 @@ account for a day like the other reads. It is a `POST`, so the kill switch cover
 
 Tests: `npm test -- packages/mcp-server/src/instagram-friendship-status.test.ts`.
 
+HyperScale connects the same Instagram account to Unipile for DMs. So Instagram sees one
+account on one IP, HyperScale reads the account's pinned exit and hands it to Unipile:
+
+```
+POST /v1/instagram/accounts/:id/proxy   {}  -> { protocol: "http" | "https" | "socks5", host, port, username?, password? }
+```
+
+The answer carries the exit's password, so the route has its own scope, `instagram_proxy_read`.
+A full-access key does not imply it, and neither does the loopback auth bypass: create a key
+that names the scope explicitly. Tenant and org checks match the other account routes (404
+otherwise), the kill switch covers it because it is a `POST`, and nothing logs the
+credentials. An account whose exit has no explicit port or uses another scheme answers
+`503 PROXY_ERROR` instead of a guessed exit. The exit comes from `platform_accounts.proxy_url`,
+which is stored as plain text today, not encrypted.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
+
 Actions taken as one of these accounts are safe to retry:
 
 ```
