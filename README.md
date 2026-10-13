@@ -1274,6 +1274,23 @@ timestamp is `UNREADABLE`, not a shorter list.
 Tests: `npm test -- packages/mcp-server/src/instagram-stories.test.ts` (asserts every recorded
 request is a GET and none touches a seen endpoint).
 
+For follow-back checks, HyperScale reads the relationship between the account and up to 25
+users in one call:
+
+```
+POST /v1/instagram/accounts/:id/friendships   { igUserIds: ["123", ...] }   (1-25 numeric ids, duplicates dropped)
+  -> { ok: true, statuses: [{ igUserId, followsViewer, followedByViewer }], account: { health, cooldownUntil } }
+```
+
+`followsViewer` is Instagram's `followed_by` (the user follows this account) and
+`followedByViewer` is `following` (this account follows the user), the same names the follower
+harvest uses. It is one `friendships/show_many` call from the logged-in page. If any requested id
+comes back without a plain true or false, the whole call is `UNREADABLE` (retryable), never a
+guessed `false`, because a wrong "not following back" would unfollow someone. Rate limits cool the
+account for a day like the other reads. It is a `POST`, so the kill switch covers it.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-friendship-status.test.ts`.
+
 Actions taken as one of these accounts are safe to retry:
 
 ```
