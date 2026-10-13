@@ -3,14 +3,13 @@ import os
 
 
 def configure(settings, env):
-    # Google is intentionally absent here. The generic SearXNG Google engine is
-    # denied from the production egress, which reports a suspended upstream on
-    # every request and needlessly degrades the node. Keep two independent
-    # public engines so a Google access policy cannot take the private fallback
-    # path down with it. HyperCrawl applies its deterministic per-row relevance
-    # gate after this ladder, so Bing and DuckDuckGo remain safe fallbacks for
-    # broad queries.
+    # Google CSE is SearXNG's public, keyless Custom Search scraper, distinct
+    # from its generic Google engine (which remains excluded). Bing can return
+    # first-word-only results while DuckDuckGo fails parsing; CSE provides an
+    # independent candidate pool without introducing a paid API fallback.
+    # HyperCrawl still applies its deterministic scope and relevance filters.
     settings['engines'] = [
+        {'name': 'google cse', 'engine': 'google_cse', 'shortcut': 'gcs', 'language_support': True, 'disabled': False},
         {'name': 'bing', 'engine': 'bing', 'shortcut': 'bi', 'language_support': True, 'disabled': False},
         {'name': 'duckduckgo', 'engine': 'duckduckgo_web', 'shortcut': 'ddg', 'language_support': True, 'disabled': False},
     ]
