@@ -929,6 +929,36 @@ describe("search rejects unrelated research", () => {
     await expect(buildRestFacadeDeps(deps, {}).search(query, {})).rejects.toThrow(/off-topic results: bing/);
   });
 
+  it("asks Serper with the key in a header when it is configured", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    vi.stubEnv("HYPERCRAWL_SERPER_API_KEY", "serper-test-key");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ organic: [
+        { title: "Chris Cairns - CEO at Skylight | The Org", link: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" },
+      ] }));
+    }));
+    const out = await buildRestFacadeDeps(fakeDeps(empty), {}).search("Chris Cairns Skylight", {});
+    expect(out).toMatchObject({ provider: "serper", results: [{ url: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" }] });
+    expect(calls[0]!.url).toBe("https://google.serper.dev/search?q=Chris%20Cairns%20Skylight");
+    expect(calls[0]!.url).not.toContain("serper-test-key");
+    expect((calls[0]!.init?.headers as Record<string, string>)["X-API-KEY"]).toBe("serper-test-key");
+  });
+
+  it("names a first-word-only answer as throttling, not as off-topic", async () => {
+    vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+    const deps = fakeDeps("");
+    // Bing's answer to "Chris Cairns Skylight" from hypercrawl-vm on 2026-10-13.
+    const firstWordOnly = [
+      ["https://en.wikipedia.org/wiki/Chris", "Chris - Wikipedia"],
+      ["https://www.youtube.com/@Chriskidsshow", "Chris kids show - YouTube"],
+    ].map(([url, title]) => `<li class="b_algo"><h2><a href="${url}">${title}</a></h2></li>`).join("");
+    deps.fetchHtml = async url => new URL(url).hostname === "www.bing.com" ? firstWordOnly : empty;
+    await expect(buildRestFacadeDeps(deps, {}).search("Chris Cairns Skylight", {}))
+      .rejects.toThrow(/first-word-only results, likely throttling this exit: bing/);
+  });
+
   it("keeps an empty result when every configured provider returns no hits", async () => {
     vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
     expect(await buildRestFacadeDeps(fakeDeps(empty), {}).search(query, {})).toMatchObject({ results: [] });

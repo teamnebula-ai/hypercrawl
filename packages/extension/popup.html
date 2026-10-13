@@ -38,8 +38,8 @@
   <span id="dot" class="dot off"></span>
   <span id="state">Disconnected</span>
 </div>
-<div>Allowlist (one domain per line; empty = allow all):</div>
+<div>Allowlist (one domain per line; empty = block all):</div>
 <textarea id="allow" placeholder="github.com&#10;linkedin.com"></textarea>
 <button id="save">Save</button>
-<p class="hint">For HyperCrawl running on this machine: <code>hypercrawl serve</code> or <code>hypercrawl cookies sync &lt;domain&gt;</code> pull cookies over ws://localhost:9867.</p>
+<p class="hint">Only listed domains can be requested by a local HyperCrawl process over ws://localhost:9867. Add only sites whose login you want to share. The Send button above shares just the displayed site with your configured server.</p>
 <script type="module" src="popup.js"></script>

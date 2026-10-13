@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeSerpContext, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
+import { normalizeSerpContext, serpResultsDegraded, serpResultsOffTopic, rankContextualSerpResults, rankRelevantSerpResults } from "./serp-relevance.js";
 
 const junk = [{ url: "https://www.pkmn.help/", title: "Pokémon Type Calculator" }];
 describe("SERP topic validation", () => {
@@ -258,5 +258,41 @@ describe("contextual relevance fallback", () => {
   it("does not let the contextual fallback admit a row missing a quoted phrase", () => {
     const row = { title: "Hidden Level drone radar", snippet: "Hidden Level radar for airports", url: "https://example.org/hidden-level" };
     expect(rankContextualSerpResults('"Jeff Cole" Hidden Level radar', [row], "airports drone")).toEqual([]);
+  });
+});
+
+// Captured 2026-10-13 from hypercrawl-vm: Bing answers a throttled exit with
+// results for the query's first word only. Person lookups are 3-4 terms, under
+// the long-query anchor rule above, so these rows used to pass on "chris" alone.
+const bingFirstWordOnly = [
+  { title: "Chris - Wikipedia", url: "https://en.wikipedia.org/wiki/Chris" },
+  { title: "Chris kids show - YouTube", url: "https://www.youtube.com/@Chriskidsshow" },
+  { title: "Chris Hemsworth - Wikipedia", url: "https://en.wikipedia.org/wiki/Chris_Hemsworth" },
+];
+const skylightRows = [
+  { title: "Chris Cairns - CEO at Skylight | The Org", url: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" },
+  { title: "Skylight - Digital government consulting | Team", url: "https://skylight.digital/company/about/" },
+];
+
+describe("first-word-only results from a throttled engine", () => {
+  it("rejects rows that match only the first word of a person lookup", () => {
+    expect(serpResultsOffTopic("Chris Cairns Skylight linkedin", bingFirstWordOnly)).toBe(true);
+    expect(serpResultsOffTopic("Jen Leech Truss", [
+      { title: "Jen - Wikipedia", url: "https://en.wikipedia.org/wiki/Jen" },
+      { title: "Jen & Co. | Vegan Leather Handbags", url: "https://jencohandbag.com/" },
+    ])).toBe(true);
+  });
+  it("keeps real rows and drops the junk when a metasearch node mixes them", () => {
+    const ranked = rankRelevantSerpResults("Chris Cairns Skylight linkedin", [...bingFirstWordOnly, ...skylightRows]);
+    expect(ranked.map(r => r.url)).toEqual(skylightRows.map(r => r.url));
+  });
+  it("names the throttled response as degraded, not as a genuine miss", () => {
+    expect(serpResultsDegraded("Chris Cairns Skylight linkedin", bingFirstWordOnly)).toBe(true);
+    expect(serpResultsDegraded("Chris Cairns Skylight linkedin", [...bingFirstWordOnly, ...skylightRows])).toBe(false);
+    expect(serpResultsDegraded("Chris Cairns Skylight linkedin", bingFirstWordOnly.slice(0, 1))).toBe(false);
+    expect(serpResultsDegraded("Chris", bingFirstWordOnly)).toBe(false);
+  });
+  it("still accepts a row that matches a later query word", () => {
+    expect(serpResultsOffTopic("Chris Cairns Skylight", [skylightRows[1]!])).toBe(false);
   });
 });

@@ -15,6 +15,7 @@ import {
   rankContextualSerpResults,
   normalizeSerpContext,
   serpResultsOffTopic,
+  serpResultsDegraded,
   enforceSiteOperator,
   serpOptsFromEnv,
   searchBudgetFromEnv,
@@ -328,7 +329,7 @@ export const REST_OPENAPI_SPEC = {
                 required: ["query"],
                 properties: {
                   query: { type: "string" },
-                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng"] },
+                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng", "serper"] },
                   maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
                   cache: {
                     type: "boolean",
@@ -821,10 +822,12 @@ export function buildRestFacadeDeps(
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
       const order = serpProviderOrder(query, {
         searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        serperConfigured: Boolean(serpOpts.serperApiKey),
         ...(provider ? { preferred: provider } : {}),
       });
       const blocked: string[] = [];
       const offTopic: string[] = [];
+      const degraded: string[] = [];
       const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
@@ -877,7 +880,7 @@ export function buildRestFacadeDeps(
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
           body = await measurement.measure("provider", () => p.json
-            ? fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => {
+            ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms) }).then((r) => {
               // A provider error page can contain rows; never treat those rows
               // as a successful cache candidate. Keep compatibility with the
               // tiny response doubles used by older callers by rejecting only
@@ -920,7 +923,7 @@ export function buildRestFacadeDeps(
         if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
           contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
           blocked.push(id);
-          offTopic.push(id);
+          (serpResultsDegraded(query, scoped.results) ? degraded : offTopic).push(id);
           measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
           continue;
         }
@@ -994,6 +997,7 @@ export function buildRestFacadeDeps(
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
         offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
+        degraded.length ? `first-word-only results, likely throttling this exit: ${degraded.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",

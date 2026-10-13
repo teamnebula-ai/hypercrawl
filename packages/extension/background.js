@@ -14,8 +14,8 @@ async function handleRequest(req) {
   if (req.type === "ping") return { pong: true };
   if (req.type === "cookies.pull") {
     const stored = await chrome.storage.local.get("allow");
-    const allow = stored.allow || [];
-    if (allow.length && !allow.includes(req.domain)) {
+    const allow = Array.isArray(stored.allow) ? stored.allow : [];
+    if (typeof req.domain !== "string" || !allow.includes(req.domain)) {
       throw new Error(`domain ${req.domain} not on Collector allowlist`);
     }
     const raw = await chrome.cookies.getAll({ domain: req.domain });

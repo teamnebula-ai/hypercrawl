@@ -78,6 +78,16 @@ function matchedTerms(terms: readonly string[], words: ReadonlySet<string>): str
     (t.endsWith("s") && words.has(t.slice(0, -1))));
 }
 
+/**
+ * A throttled engine (Bing, seen on hypercrawl-vm on 2026-10-13) answers a
+ * multi-word query with results for its first word only: "Chris Cairns Skylight"
+ * returns "Chris - Wikipedia". A row whose only evidence is that first word is
+ * the degraded answer, not a weak match.
+ */
+function firstWordOnly(terms: readonly string[], matches: readonly string[]): boolean {
+  return terms.length >= 2 && matches.length === 1 && matches[0] === terms[0];
+}
+
 function hasAnchorEvidence(terms: readonly string[], matches: readonly string[]): boolean {
   if (terms.length < 5) return true;
   const anchors = terms.filter(t => /\d/.test(t) || !GENERIC_RELEVANCE_TERMS.has(t));
@@ -227,6 +237,7 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
   const topicTerms = terms.filter(t => !identifiers.has(t) && !qualifiers.has(t));
   const sourceHost = primarySourceHost(query);
   const phrases = quotedPhrases(query);
+  const degraded = serpResultsDegraded(query, results);
   return results.map((result, index) => {
     const destination = destinationEvidence(result.url);
     const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destination}`));
@@ -241,10 +252,27 @@ export function rankRelevantSerpResults<T extends SerpResult>(query: string, res
     // publisher suffix when distinguishing the exact topic from a longer title.
     const titleTopic = result.title.split(/\s+[|–—-]\s+/u)[0] ?? "";
     const exactTitle = Number(terms.length >= 2 && queryTerms(titleTopic).join(" ") === terms.join(" "));
-    return { result, index, accepted, score, exactTitle, primarySource: Number(isSourceHost(result.url, sourceHost)) };
-  }).filter(r => r.accepted)
+    return { result, index, accepted, score, exactTitle, firstOnly: firstWordOnly(terms, matches), primarySource: Number(isSourceHost(result.url, sourceHost)) };
+  }).filter((r, _i, rows) => r.accepted &&
+    // A throttled engine's whole answer, or its rows mixed into a metasearch
+    // response beside rows that match later query words.
+    !(r.firstOnly && (degraded || rows.some(o => o.accepted && !o.firstOnly))))
     .sort((a, b) => b.primarySource - a.primarySource || b.score - a.score || b.exactTitle - a.exactTitle || a.index - b.index)
     .map(r => r.result);
+}
+
+/**
+ * True when an engine returned several rows and every one matches only the
+ * query's first word: the engine is throttling this exit, so another exit or
+ * engine may answer properly. Callers report it apart from a genuine miss.
+ */
+export function serpResultsDegraded(query: string, results: readonly SerpResult[]): boolean {
+  const terms = queryTerms(query);
+  if (terms.length < 2 || results.length < 2) return false;
+  return results.every(result => {
+    const words = new Set(tokens(`${result.title} ${result.snippet ?? ""} ${destinationEvidence(result.url)}`));
+    return firstWordOnly(terms, matchedTerms(terms, words));
+  });
 }
 
 /** Use the same row-level rule for provider rejection and ranking. */

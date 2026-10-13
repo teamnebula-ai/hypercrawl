@@ -13,11 +13,12 @@ describe("HTTP MCP research permissions", () => {
     ["crawl", `hc_${"1".repeat(48)}`], ["search", `hc_${"2".repeat(48)}`],
     ["both", `hc_${"3".repeat(48)}`], ["accounts", `hc_${"4".repeat(48)}`],
     ["mcp", `hc_${"5".repeat(48)}`], ["full", `hc_${"6".repeat(48)}`],
+    ["generate_public", `hc_${"7".repeat(48)}`],
   ]);
   const calls: string[] = [];
   const handler = createStatelessHttpMcpHandler(() => {
     const mcp = new McpServer({ name: "research-auth-test", version: "1" });
-    for (const name of ["hypercrawl_crawl_public", "hypercrawl_crawl_site", "hypercrawl_search", "hypercrawl_agent", "hypercrawl_acquire", "hypercrawl_account_list", "browser_click", "dynamic_tool"]) {
+    for (const name of ["hypercrawl_generate_public", "hypercrawl_generate", "hypercrawl_tools", "hypercrawl_crawl_public", "hypercrawl_crawl_site", "hypercrawl_search", "hypercrawl_agent", "hypercrawl_acquire", "hypercrawl_account_list", "browser_click", "dynamic_tool"]) {
       mcp.registerTool(name, { inputSchema: { url: z.string().optional(), query: z.string().optional(), intent: z.string().optional(), track: z.boolean().optional() } }, async () => {
         calls.push(name);
         await new Promise((resolve) => setTimeout(resolve, 5));
@@ -81,10 +82,28 @@ describe("HTTP MCP research permissions", () => {
       rpc("tools/list"), rpc("ping"), { jsonrpc: "2.0", method: "notifications/initialized" },
     ]) expect([200, 202]).toContain((await request("crawl", body)).status);
   });
+  it("requires the explicit public-generation write scope and keeps its tenant on generation and discovery", async () => {
+    expect((await request("generate_public", rpc("tools/list"))).status).toBe(200);
+    expect(await allowed("generate_public", "hypercrawl_generate_public", { url: "https://example.com" })).toEqual({
+      tenant: "tenant-generate_public", name: "hypercrawl_generate_public",
+    });
+    expect(await allowed("generate_public", "hypercrawl_tools", { domain: "example.com" })).toEqual({
+      tenant: "tenant-generate_public", name: "hypercrawl_tools",
+    });
+  });
   const rejectedRequests: Array<[string, unknown]> = [
     ["crawl", tool("hypercrawl_search", { query: "example" })],
     ["search", tool("hypercrawl_crawl_site", { url: "https://example.com" })],
     ["accounts", tool("hypercrawl_crawl_public", { url: "https://example.com" })],
+    ...["crawl", "search", "both", "accounts"].map((scope): [string, unknown] =>
+      [scope, tool("hypercrawl_generate_public", { url: "https://example.com" })]),
+    ["both", tool("hypercrawl_tools")],
+    ...["hypercrawl_generate", "hypercrawl_crawl_public", "hypercrawl_agent", "hypercrawl_account_list", "browser_click"].map((name): [string, unknown] =>
+      ["generate_public", tool(name, { url: "https://example.com" })]),
+    ["generate_public", tool("hypercrawl_generate_public", { url: "https://example.com", tenantId: "other" })],
+    ["generate_public", tool("hypercrawl_generate_public", { url: "https://example.com", actions: [] })],
+    ["generate_public", tool("hypercrawl_generate_public", { url: "https://example.com", headers: {} })],
+    ["generate_public", tool("hypercrawl_tools", { domain: "example.com", tenantId: "other" })],
     ...["hypercrawl_agent", "hypercrawl_acquire", "hypercrawl_account_list", "browser_click", "dynamic_tool", "toString", "__proto__"].map((name): [string, unknown] => ["both", tool(name)]),
     ["crawl", tool("hypercrawl_crawl_site", { url: "https://example.com", intent: "data" })],
     ["crawl", tool("hypercrawl_crawl_site", { url: "https://example.com", track: true })],

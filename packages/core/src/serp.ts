@@ -163,6 +163,29 @@ export function parseBraveHtml(baseUrl: string, html: string): SerpResult[] {
   return out;
 }
 
+/** Parse a Serper (google.serper.dev) JSON response into organic results. Pure. */
+export function parseSerperJson(body: string): SerpResult[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const organic = (data as { organic?: unknown[] }).organic;
+  if (!Array.isArray(organic)) return [];
+  const out: SerpResult[] = [];
+  const seen = new Set<string>();
+  for (const r of organic) {
+    const rec = r as { link?: unknown; title?: unknown; snippet?: unknown };
+    if (typeof rec.link !== "string" || !/^https?:\/\//i.test(rec.link) || seen.has(rec.link)) continue;
+    seen.add(rec.link);
+    const title = typeof rec.title === "string" ? rec.title : "";
+    const snippet = typeof rec.snippet === "string" ? rec.snippet.trim() : "";
+    out.push({ url: rec.link, title, ...(snippet ? { snippet } : {}) });
+  }
+  return out;
+}
+
 /** Parse a SearXNG JSON response (`?format=json`) into organic results. Pure. */
 export function parseSearxngJson(body: string): SerpResult[] {
   let data: unknown;
@@ -371,6 +394,8 @@ export function enforceSiteOperator(
 /** Extra config a provider may need (e.g. a self-hosted SearXNG instance URL). */
 export interface SerpProviderOpts {
   searxngBaseUrl?: string;
+  /** Serper (paid Google results). Sent only as a request header, never in a URL. */
+  serperApiKey?: string;
 }
 
 /**
@@ -382,7 +407,10 @@ export interface SerpProviderOpts {
  * A provider's configuration is resolved here so a new one is wired once.
  */
 export function serpOptsFromEnv(env: Record<string, string | undefined>): SerpProviderOpts {
-  return env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {};
+  return {
+    ...(env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {}),
+    ...(env.HYPERCRAWL_SERPER_API_KEY ? { serperApiKey: env.HYPERCRAWL_SERPER_API_KEY } : {}),
+  };
 }
 
 /** Wall-clock limits on a search: the whole escalation, and any single engine. */
@@ -426,6 +454,8 @@ export interface SerpProvider {
   /** Fixed public HTML endpoint that can be read without a browser or proxy session. */
   publicSearchUrl?: (query: string) => string;
   searchUrl(query: string, opts?: SerpProviderOpts): string;
+  /** Extra fetch options for a JSON provider, such as an API key header kept out of the URL. */
+  request?(query: string, opts?: SerpProviderOpts): RequestInit;
   parse(body: string, baseUrl: string): SerpResult[];
 }
 
@@ -460,8 +490,25 @@ const searxng: SerpProvider = {
   parse: (body) => parseSearxngJson(body),
 };
 
+/**
+ * Paid Google results through Serper. Free engines throttle hypercrawl-vm's exits
+ * (Bing answers with first-word-only results, DuckDuckGo challenges, Brave 429s;
+ * measured 2026-10-13), so person lookups need one source that answers reliably.
+ * It runs after the private SearXNG node, so it is billed only when SearXNG misses.
+ */
+const serper: SerpProvider = {
+  id: "serper",
+  json: true,
+  searchUrl: (q, opts) => {
+    if (!opts?.serperApiKey) throw new Error("serper provider requires HYPERCRAWL_SERPER_API_KEY");
+    return `https://google.serper.dev/search?q=${encodeURIComponent(q)}`;
+  },
+  request: (_q, opts) => ({ headers: { "X-API-KEY": opts?.serperApiKey ?? "" } }),
+  parse: (body) => parseSerperJson(body),
+};
+
 /** All built-in search providers, keyed by id. */
-export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng } satisfies Record<string, SerpProvider>;
+export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng, serper } satisfies Record<string, SerpProvider>;
 
 /** Look up a provider by id (undefined when unknown). */
 export function getSerpProvider(id: string): SerpProvider | undefined {
@@ -476,13 +523,16 @@ export function getSerpProvider(id: string): SerpProvider | undefined {
  */
 export function serpProviderOrder(
   query: string,
-  opts: { searxngConfigured: boolean; preferred?: string },
+  opts: { searxngConfigured: boolean; serperConfigured?: boolean; preferred?: string },
 ): string[] {
-  const all = Object.keys(SERP_PROVIDERS);
+  const all = Object.keys(SERP_PROVIDERS).filter((id) => id !== "serper");
   const publicOrder = siteOperatorHost(query) ? ["bing", "duckduckgo", ...all.filter((id) => !["bing", "duckduckgo"].includes(id))] : all;
-  const fallback = opts.searxngConfigured
-    ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
-    : publicOrder.filter((id) => id !== "searxng");
+  const engines = publicOrder.filter((id) => id !== "searxng");
+  const fallback = [
+    ...(opts.searxngConfigured ? ["searxng"] : []),
+    ...(opts.serperConfigured ? ["serper"] : []),
+    ...engines,
+  ];
   return opts.preferred ? [opts.preferred, ...fallback.filter((id) => id !== opts.preferred)] : fallback;
 }
 

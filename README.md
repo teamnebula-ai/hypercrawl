@@ -199,6 +199,20 @@ Note this only fixes the cookie shape — a `cf_clearance` cookie is bound to th
 IP and User-Agent that earned it, so a session captured on a laptop does not by
 itself get a server past Cloudflare; that is what the residential proxy is for.
 
+## Serper answers person lookups when SearXNG misses
+
+Free engines throttle hypercrawl-vm's exits: on 2026-10-13 Bing sent
+first-word-only results, DuckDuckGo sent challenge pages and Brave answered
+429. SearXNG relies on Bing and DuckDuckGo, so name lookups such as
+"Chris Cairns Skylight" failed. Set `HYPERCRAWL_SERPER_API_KEY` to add Serper
+(paid Google results, about $1 per 1,000 searches) right after SearXNG and
+before the public engines. Serper is billed only when SearXNG gives no
+accepted answer.
+The key travels only in the `X-API-KEY` request header, never in a URL, so it
+stays out of logs and error messages. A caller that asks for
+`provider: "serper"` without a key gets a clear error, not an answer from
+another engine. Without the key, search behaves as before.
+
 ## Private SearXNG is the first search engine, when configured
 
 `HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
@@ -879,6 +893,15 @@ The server encrypts them under the API key's tenant, and every later crawl, acqu
 `hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
 
+From the command line, read the cookies from a local browser profile and send them in
+one step, with no extension:
+
+    HYPERCRAWL_API_KEY=hc_... hypercrawl auth save instagram.com --from-browser chrome --remote https://<server>
+
+`--profile <name>` picks a Chrome profile other than `Default`. Without `--from-browser`
+it pulls through the Collector bridge as `auth save` normally does. It prints the domain
+and cookie count the server saved and refuses an empty capture before sending.
+
 Until this route existed, the Collector could only answer the local WebSocket bridge
 on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
 HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
@@ -1086,6 +1109,16 @@ have fields, and `hypercrawl_quality` scores each one. API-replay templates (the
 `hypercrawl_extract` refuses them with a pointer to `hypercrawl_data`, which replays them.
 Before this, both reported an API template as zero fields, which made working templates look
 empty.
+
+Saved tools can be inspected and managed one at a time. `hypercrawl_tool_get` shows a tool's
+full definition and its template (URL pattern, version, hit count, timestamps); for a saved API
+request it redacts cookie, auth, token and key headers and reports the body only as a byte count.
+`hypercrawl_tool_rename` renames a tool and refuses a name already used for that domain.
+`hypercrawl_tool_delete` removes one tool and keeps the others in its template, deleting the
+template row only when it held the last tool. All three take `domain` and `tool`, plus
+`url_pattern` when the same name exists in two templates, and return an error when the tool is
+missing instead of reporting success. They only see the calling tenant's registry, so another
+tenant's tool reads as not found.
 
 Two capabilities are wired only when the server is started via `hypercrawl serve` — the
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
@@ -2494,9 +2527,15 @@ research subset over HTTP MCP. `crawl` allows `hypercrawl_crawl_public` and
 runs within the key's tenant and can use its saved sessions, as REST crawls do. These keys
 cannot use acquisition agents, browser actions, account/session tools, data
 intent, `track=true`, per-call `searxngBaseUrl`, or unreviewed tool arguments.
-Normal request accounting still applies. Other permission names grant no MCP
-access. Search with `scrape=true` also requires `crawl`, since it reads the
+Normal request accounting still applies. Search with `scrape=true` also requires `crawl`, since it reads the
 result pages. Combine `crawl,search` when a research caller needs both operations.
+
+The separate `generate_public` permission is a **write** permission. It permits
+only `hypercrawl_generate_public` and `hypercrawl_tools` for registry readback,
+plus the same MCP setup methods. It does not grant authenticated generation,
+browser actions, account/session operations, or crawl/search permissions.
+`crawl` and `search` do not authorize generation, despite `public` appearing in
+the tool name. Other permission names grant no scoped MCP access.
 
 Research keys support POST requests for initialization, ping, tool discovery,
 and the allowed tool calls. Discovery still describes the full server; permission
@@ -2530,6 +2569,36 @@ The HTTP test uses the real MCP SDK transport for initialize, tool discovery,
 overlapping tenant calls, scoped keys, revoked keys, and Firebase mapping.
 The registry suite checks key storage and tenant mapping in ephemeral Postgres.
 These local checks do not prove the deployed service has this version.
+
+### Anonymous public site-tool generation
+
+`hypercrawl_generate_public({"url":"https://example.com/"})` generates reusable
+**extract-only** definitions and saves them in the authenticated tenant's registry.
+The strict input accepts only `url`, at most 2,048 characters. Existing tools for
+the same hostname and path are replaced, so this is a write operation and is not
+idempotent. It uses the configured generation model and may incur model usage.
+Generated definitions are stored, never executed by this operation.
+
+The page fetch uses the anonymous `fetchPublicText` path: no saved cookies,
+accounts, browser, scripts, proxy/provider recovery, or supplied auth controls.
+It permits public HTTP(S) on default ports, validates the address when opening
+the connection, bounds redirects to the same company host, and enforces the
+existing eight-second and 2 MiB limits. Missing or blocked content fails before
+generation; it never falls back to authenticated browsing. Model output must
+contain extract tools and match the requested hostname and path throughout.
+Invalid or action/API definitions fail before registry storage. Tenant identity
+comes from server authentication, never input or model output.
+
+The original `hypercrawl_generate` retains its existing authenticated browser
+behavior. Callers that need the anonymous boundary must allow the exact new name,
+not all tool names containing `public`. No existing API-key grants are changed.
+
+Local fixture coverage (no model, account, or production calls):
+
+```bash
+npm test -- packages/mcp-server/src/public-generate.test.ts packages/cli/src/mcp-research-auth.test.ts packages/mcp-server/src/public-fetch.test.ts
+npm run typecheck
+```
 
 ### Personal MCP setup through NEBOS
 
@@ -2859,6 +2928,15 @@ A REST search with failed providers and an empty answer from another provider
 reports failure, because the providers have not agreed on an empty result.
 Short or ambiguous queries are preserved because word overlap alone cannot
 establish their relevance.
+
+A throttled engine can answer a multi-word query with results for its first
+word only: on 2026-10-13 Bing returned "Chris - Wikipedia" for "Chris Cairns
+Skylight" from hypercrawl-vm. When two or more rows all match only the first
+word, the whole answer is rejected and the error says
+`first-word-only results, likely throttling this exit` instead of "off-topic",
+so the cause is visible. When a metasearch answer mixes those rows with rows
+that match later words, the first-word-only rows are dropped. A single row
+that matches only the first word is still kept.
 
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
