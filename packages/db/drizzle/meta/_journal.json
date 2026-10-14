@@ -141,6 +141,13 @@
       "when": 1791867870759,
       "tag": "0019_platform_account_proxy_url_encrypted",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1791957943092,
+      "tag": "0020_sessions_per_account",
+      "breakpoints": true
     }
   ]
 }

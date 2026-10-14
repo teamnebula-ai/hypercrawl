@@ -243,13 +243,19 @@ export const sessions = hypercrawlSchema.table(
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
     domain: text("domain").notNull(),
+    /** The site's own user id for the saved login ("" for sites without an
+     *  account rule), so several accounts' logins for one domain sit side by side. */
+    account: text("account").notNull().default(""),
     storageStateEncrypted: bytea("storage_state_encrypted").notNull(),
+    /** Set when a crawl with this login landed on the login page. The row is kept;
+     *  lookups just try it last. A fresh save clears it. */
+    failedAt: timestamp("failed_at", { withTimezone: true }),
     createdBy: text("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    unique("uq_sessions_tenant_domain").on(table.tenantId, table.domain),
+    unique("uq_sessions_tenant_domain_account").on(table.tenantId, table.domain, table.account),
     pgPolicy("hc_sessions", {
       as: "permissive",
       for: "all",
