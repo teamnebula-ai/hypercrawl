@@ -2864,6 +2864,19 @@ or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
 
+### Stored cookies through MCP
+
+`hypercrawl_cookie_sync` reports the cookie source and count without returning
+cookie values. It prefers a connected Collector, then uses the caller's saved
+session when the Collector is unavailable or has no cookies. A missing live
+extension therefore does not imply that the server has no saved login.
+Permission refusals and session-store failures remain errors.
+
+Use `hypercrawl_auth_list` to inspect saved domains, and `hypercrawl_crawl` or
+`hypercrawl_browser_open` with `authDomain` to use the login on the server.
+Saved lookups remain tenant scoped. LinkedIn retains its current Chrome profile
+reader. Regression coverage: `npm test -- packages/mcp-server/src/cookie-access.test.ts`.
+
 ### HTTP MCP account credentials
 
 A per-user `hc_` API key works on the HTTP MCP endpoint with

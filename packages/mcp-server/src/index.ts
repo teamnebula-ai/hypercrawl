@@ -143,6 +143,7 @@ function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): 
 
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
+import { cookieAccess } from "./cookie-access.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { TenantEventRings, registerOpsTools } from "./ops-tools.js";
@@ -1670,28 +1671,19 @@ export function createServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "hypercrawl_cookie_sync",
     {
-      description: "Pull fresh cookies for a domain from the connected Collector browser (via the WS bridge).",
+      description: "Check cookie access for a domain. Prefer the connected Collector; if unavailable or empty, use the caller's saved session. Returns source and count, never cookie values. Stored sessions are used automatically by authenticated crawls and browser_open.",
       inputSchema: { domain: z.string().min(1) },
     },
     async ({ domain }) => {
-      if (!deps.getCookies) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: "Cookie bridge not configured. Run `hypercrawl serve` and load the Collector extension.",
-            },
-          ],
-        };
-      }
-      const cookies = await deps.getCookies(domain);
-      const names = cookies.map((c) => c.name).join(", ");
+      const access = await cookieAccess(domain, deps);
       return {
         content: [
           {
             type: "text" as const,
-            text: `Synced ${cookies.length} cookies for ${domain}: ${names || "(none)"}.`,
+            text: JSON.stringify({ domain, ...access,
+              usage: access.source === "stored"
+                ? "Use hypercrawl_crawl or hypercrawl_browser_open with authDomain; the saved cookies are applied on the server."
+                : "Live Collector cookies are available. Use hypercrawl_auth_save to persist this login for later crawls." }),
           },
         ],
       };
