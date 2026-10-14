@@ -153,7 +153,7 @@ describe.skipIf(!RUN)("createServer", () => {
     expect(await reg.findByDomain(tenant, "www.reddit.com")).toHaveLength(1);
   });
 
-  it("hypercrawl_cookie_sync returns the cookies pulled via getCookies", async () => {
+  it("hypercrawl_cookie_sync reports live cookie access without exposing values", async () => {
     const client = await connectedClient({
       fetchHtml: async () => "",
       version: "1.0.0",
@@ -164,13 +164,12 @@ describe.skipIf(!RUN)("createServer", () => {
     });
     const res = await client.callTool({ name: "hypercrawl_cookie_sync", arguments: { domain: "github.com" } });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
-    expect(text).toContain("github.com");
-    expect(text).toContain("2");
-    expect(text).toContain("session");
-    expect(text).toContain("csrf");
+    expect(JSON.parse(text)).toMatchObject({ domain: "github.com", cookieCount: 2, source: "collector" });
+    expect(text).not.toContain("abc");
+    expect(text).not.toContain("xyz");
   });
 
-  it("hypercrawl_cookie_sync returns isError when no bridge is configured", async () => {
+  it("hypercrawl_cookie_sync returns isError when no cookie source is configured", async () => {
     const client = await connectedClient({
       fetchHtml: async () => "",
       version: "1.0.0",
@@ -178,7 +177,7 @@ describe.skipIf(!RUN)("createServer", () => {
     const res = await client.callTool({ name: "hypercrawl_cookie_sync", arguments: { domain: "github.com" } });
     expect(res.isError).toBe(true);
     const text = (res.content as { type: string; text: string }[])[0]!.text;
-    expect(text).toMatch(/bridge/i);
+    expect(text).toMatch(/No cookies available/i);
   });
 
   it("hypercrawl_data fast-path replays a stored API template browserlessly", async () => {
