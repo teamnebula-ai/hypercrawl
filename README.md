@@ -1,6 +1,6 @@
 # HyperCrawl
 
-LinkedIn uses the signed-in Chrome profile through Collector. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled.
+LinkedIn uses the signed-in Chrome profile through Collector. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled. Collector 0.6.1 needs no settings for hosted saves: the team installer bundles the hosted server URL and the teammate's key as `hosted.json`, and the extension uses it while its Settings are empty (see `packages/extension/README.md`).
 
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 

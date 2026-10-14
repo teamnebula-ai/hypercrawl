@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "116",
   "name": "HyperCrawl Collector",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Save the open site's login for HyperCrawl in one tap. LinkedIn is read through your Chrome session.",
   "permissions": ["cookies", "storage"],
   "optional_permissions": ["scripting"],

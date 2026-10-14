@@ -1,6 +1,7 @@
 // Symmetric protocol with @hypercrawl/bridge. LinkedIn reads stay in Chrome.
 import { mapCookie, refuseLinkedInCookies } from "./src/capture.js";
 import { createLinkedInReader } from "./src/linkedin-reader.js";
+import { applyHostedDefaults } from "./src/hosted-defaults.js";
 
 const BRIDGE_URL = "ws://127.0.0.1:9867";
 let ws = null;
@@ -41,6 +42,8 @@ function connect() {
     ws = new WebSocket(BRIDGE_URL);
   } catch (err) {
     scheduleReconnect();
+// Installer-provided hosted server and key, used only while the popup Settings are empty.
+void applyHostedDefaults({ storage: chrome.storage.local, getURL: p => chrome.runtime.getURL(p) }).catch(() => {});
     return;
   }
   const socket = ws;
