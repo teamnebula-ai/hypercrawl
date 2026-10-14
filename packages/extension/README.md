@@ -83,6 +83,30 @@ name it reads the visible lines in order: degree, headline, then location.
 fixture pages with fake names, including a results pane that loads more leads
 on scroll. No request reaches LinkedIn.
 
+## Scrape this page
+
+1. Set the hosted server URL and API key under **Settings**. Scraping saves only
+   to that server; with no server set, the button shows an error and saves nothing.
+2. Open a page with a list or table, then press **Scrape this page**.
+3. The first time, approve Chrome's optional scripting permission. It is the
+   same permission **Connect LinkedIn** uses, and **Disconnect LinkedIn** removes
+   it again.
+
+The popup answers `Saved N rows as dataset <id>, deleted <date and time>`. The
+server deletes the dataset 72 hours after it is saved; until then an agent reads
+it with `hypercrawl_dataset_get`. The key needs the `datasets` scope when scopes
+are configured.
+
+The background worker injects a self-contained function (`src/page-extract.js`)
+into the clicked tab's isolated world, only after the press. It reads a table
+by its header row, or else the largest group of at least three sibling cards
+with the same shape, skipping navigation, headers and footers. Each card gives
+`title`, `url`, `text_1`... and `link_2`...; each table row gives one field per
+column plus `<column>_url`. Links keep only origin and path. It skips scripts,
+form fields, hidden and `aria-hidden` elements and editable regions, and never
+reads cookies or storage. Only the rows, page URL and title are sent, at most
+2,000 rows.
+
 ## Local bridge
 
 Connects to a HyperCrawl bridge at `ws://127.0.0.1:9867` as a client. A `page.read`
@@ -143,6 +167,9 @@ The popup should say **Local HyperCrawl connected** for local use. After authori
 domain, use `hypercrawl_auth_save` through that local server and check the returned
 domain/count, then `hypercrawl_auth_list`. These return metadata, not cookie
 values. Do not use a raw cookie dump as the onboarding check.
+
+`src/page-extract.test.ts` runs the scrape extractor in headless Chromium
+(Playwright) on hand-written fixture pages.
 
 For development, `npx vitest run packages/extension/src` exercises permissions,
 cookie refusal, redirects, tab ownership, deadlines, and disconnects with mocked
