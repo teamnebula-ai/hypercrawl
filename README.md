@@ -946,8 +946,18 @@ key's tenant to that process setting. For the default `local` tenant:
 The server refuses a push with no cookies, more than 500, or any cookie that belongs
 to another site (`.google.com` in an `example.com` push). It answers with counts only
 and never returns cookie values. A key with a `permissions` list needs the `sessions`
-scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
-`{"domain": "linkedin.com"}` removes one.
+scope. `GET /v1/sessions` lists domains, accounts and save times; `DELETE /v1/sessions`
+with `{"domain": "example.com"}` removes every login saved for that domain.
+
+### Session storage per account
+
+The `sessions` table holds one row per tenant, domain and account (migration 0020).
+For X, Instagram, Facebook and TikTok the account is the site's own user id, read
+from `twid`, `ds_user_id`, `c_user` or `uid_tt`; other sites use `""`, one login per
+domain as before. A save for one account never replaces another account's row.
+Lookups return a domain's logins newest first, with any marked failed (it reached
+the login page) last. Marking a login failed keeps its cookies. Rows saved before
+this change sit under `""`; saving the same account under its id drops that copy.
 
 ## Browser sessions
 

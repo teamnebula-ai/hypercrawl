@@ -204,3 +204,67 @@ describe.skipIf(!RUN)("SessionStore.deleteSession", () => {
     expect(await store.deleteSession("local", "delete-me.com")).toBe(0);
   });
 });
+
+function xLogin(id: string, token: string): StorageState {
+  return {
+    cookies: [
+      { name: "auth_token", value: token, domain: ".x.com", path: "/" },
+      { name: "twid", value: `u%3D${id}`, domain: ".x.com", path: "/" },
+    ],
+    origins: [],
+  };
+}
+const tokenOf = (s: StorageState | null) => (s?.cookies[0] as { value?: string } | undefined)?.value;
+
+describe.skipIf(!RUN)("SessionStore: several accounts per domain", () => {
+  it("keeps each account's login side by side; a resave only replaces that account", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "acct.x.com", xLogin("1", "shawn-1"), undefined, "1");
+    await store.putSession("local", "acct.x.com", xLogin("2", "yuni-1"), undefined, "2");
+    await store.putSession("local", "acct.x.com", xLogin("1", "shawn-2"), undefined, "1");
+    const all = await store.getSessions("local", "acct.x.com");
+    expect(all.map((s) => [s.account, tokenOf(s.state)])).toEqual([["1", "shawn-2"], ["2", "yuni-1"]]);
+  });
+
+  it("tries a login that hit the login wall last, keeps it, and a fresh save clears the mark", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "wall.x.com", xLogin("1", "a"), undefined, "1");
+    await store.putSession("local", "wall.x.com", xLogin("2", "b"), undefined, "2");
+    expect(await store.markSessionFailed("local", "wall.x.com", "2")).toBe(1);
+    expect(tokenOf(await store.getSession("local", "wall.x.com"))).toBe("a");
+    expect(await store.markSessionFailed("local", "wall.x.com", "1")).toBe(1);
+    const failed = await store.getSessions("local", "wall.x.com");
+    expect(failed).toHaveLength(2);
+    expect(failed.every((s) => s.failedAt instanceof Date)).toBe(true);
+    await store.putSession("local", "wall.x.com", xLogin("2", "b2"), undefined, "2");
+    const after = await store.getSessions("local", "wall.x.com");
+    expect(after[0]).toMatchObject({ account: "2", failedAt: null });
+    expect(tokenOf(after[0]!.state)).toBe("b2");
+  });
+
+  it("drops the pre-account copy of the same login once it is saved under its id, never another account's", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "legacy.x.com", xLogin("1", "old"));
+    await store.putSession("local", "legacy.x.com", xLogin("2", "yuni"), undefined, "2");
+    expect((await store.getSessions("local", "legacy.x.com")).map((s) => s.account).sort()).toEqual(["", "2"]);
+    await store.putSession("local", "legacy.x.com", xLogin("1", "new"), undefined, "1");
+    expect((await store.getSessions("local", "legacy.x.com")).map((s) => s.account).sort()).toEqual(["1", "2"]);
+  });
+
+  it("deletes one account's login, or every account's for the domain", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "del.x.com", xLogin("1", "a"), undefined, "1");
+    await store.putSession("local", "del.x.com", xLogin("2", "b"), undefined, "2");
+    expect(await store.deleteSession("local", "del.x.com", "1")).toBe(1);
+    expect((await store.getSessions("local", "del.x.com")).map((s) => s.account)).toEqual(["2"]);
+    await store.putSession("local", "del.x.com", xLogin("1", "a"), undefined, "1");
+    expect(await store.deleteSession("local", "del.x.com")).toBe(2);
+  });
+
+  it("keeps another tenant's accounts out of the list", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("other", "iso.x.com", xLogin("9", "theirs"), undefined, "9");
+    expect(await store.getSessions("local", "iso.x.com")).toEqual([]);
+    expect(await store.markSessionFailed("local", "iso.x.com", "9")).toBe(0);
+  });
+});
