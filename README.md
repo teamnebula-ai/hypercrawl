@@ -989,7 +989,9 @@ A save from a browser that has been signed out is refused with a 400, because it
 cookies lack the site's login cookie (`auth_token`, `sessionid`, or `c_user` plus `xs`).
 Nothing is written, so it can never replace a working login.
 
-Crawls try the newest working login first. When a page opened with one login ends on
+Crawls try the newest working login first. "Newest" uses the database clock at
+microsecond precision, so two saves within the same millisecond still keep their order.
+When a page opened with one login ends on
 the site's login page, HyperCrawl marks that login failed and retries the same URL with
 the next account. A failed login keeps its cookies and is tried last; the next save for
 that account clears the mark. `hypercrawl_auth_list` shows each account with `failedAt`.

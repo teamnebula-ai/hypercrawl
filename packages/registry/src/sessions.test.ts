@@ -5,7 +5,7 @@
  * decrypt (GCM auth-tag mismatch); tenant A's session is invisible to tenant B.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { SessionStore, type StorageState } from "./sessions.js";
 import {
@@ -224,6 +224,20 @@ describe.skipIf(!RUN)("SessionStore: several accounts per domain", () => {
     await store.putSession("local", "acct.x.com", xLogin("1", "shawn-2"), undefined, "1");
     const all = await store.getSessions("local", "acct.x.com");
     expect(all.map((s) => [s.account, tokenOf(s.state)])).toEqual([["1", "shawn-2"], ["2", "yuni-1"]]);
+  });
+
+  it("orders resaves by the database clock, so saves in the same millisecond keep their order", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    // Freeze JavaScript's clock: every save below happens "in the same millisecond".
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-14T12:00:00.000Z") });
+    try {
+      await store.putSession("local", "tie.x.com", xLogin("1", "a1"), undefined, "1");
+      await store.putSession("local", "tie.x.com", xLogin("2", "b1"), undefined, "2");
+      await store.putSession("local", "tie.x.com", xLogin("1", "a2"), undefined, "1");
+      expect((await store.getSessions("local", "tie.x.com")).map((s) => s.account)).toEqual(["1", "2"]);
+      await store.putSession("local", "tie.x.com", xLogin("2", "b2"), undefined, "2");
+      expect((await store.getSessions("local", "tie.x.com")).map((s) => s.account)).toEqual(["2", "1"]);
+    } finally { vi.useRealTimers(); }
   });
 
   it("tries a login that hit the login wall last, keeps it, and a fresh save clears the mark", async () => {

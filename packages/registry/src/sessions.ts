@@ -168,13 +168,16 @@ export class SessionStore {
         domain: host,
         account,
         storageStateEncrypted: blob,
+        // The database clock, at microsecond precision: getSessions orders by this,
+        // and two saves in one JavaScript millisecond used to tie in arbitrary order.
+        updatedAt: sql`clock_timestamp()`,
         ...(createdBy ? { createdBy } : {}),
       })
       .onConflictDoUpdate({
         target: [sessions.tenantId, sessions.domain, sessions.account],
         set: {
           storageStateEncrypted: blob,
-          updatedAt: new Date(),
+          updatedAt: sql`clock_timestamp()`,
           failedAt: null,
           ...(createdBy ? { createdBy } : {}),
         },
