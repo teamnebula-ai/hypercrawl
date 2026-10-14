@@ -157,6 +157,7 @@ The local broker and SSH transport carry only the requested rendered page.
 3. Run the persistent local broker from the reviewed checkout:
 
    ```bash
+   node --import tsx packages/bridge/src/cache-catalog.ts
    node --import tsx packages/bridge/src/collector-main.ts
    ```
 
@@ -164,11 +165,14 @@ The local broker and SSH transport carry only the requested rendered page.
    Keep this broker running through the machine's service manager. It binds only
    `127.0.0.1:9867`, accepts the configured extension origin, and sends 20-second
    heartbeats so Chrome's extension worker remains available.
-4. Use this release's `deploy/gcp/remote-stdio.py` as the local MCP launcher.
-   It detects the config, allocates an SSH reverse port on the VM, verifies the
-   remote listener is loopback-only, and passes the token through stdin into
-   that client's process environment. Each client gets its own tunnel; stopping
-   a client closes its tunnel without stopping the local broker.
+4. Use this release's `deploy/gcp/local-stdio.ts` through its installed local wrapper. See `docs/linkedin-current-profile.md` for
+   the installed-plugin update helper. Chat initialization and LinkedIn reads
+   use the broker's authenticated loopback MCP endpoint, without starting a VM
+   engine per chat. Other tools acquire their own lazy SSH client only when used.
+   That client's adapter allocates a private reverse port, verifies its listener
+   is loopback-only and passes the token through stdin. Each chat retains its own remote session state, cancellation and progress;
+   closing a peer releases its sessions. An idle-close notice does not drop the
+   local LinkedIn connection, and actions are not retried silently.
 5. Sign in at `https://www.linkedin.com/` normally. Read an allowed LinkedIn page
    through the MCP client and confirm both repeated reads and the original Chrome
    session remain authenticated. If Collector is unavailable or sign-in is

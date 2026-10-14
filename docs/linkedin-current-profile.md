@@ -11,9 +11,11 @@ into a hosted browser or change the browser's network configuration.
 2. Open `https://www.linkedin.com/` in that profile and sign in normally.
 3. Open Collector and choose **Connect LinkedIn**. Chrome requests the optional
    scripting permission, which lets Collector read the approved page's DOM.
-4. Start the local Collector broker with a private configuration file:
+4. Prepare the private configuration file described below, discover the actual
+   remote tool catalog once, then start the local Collector broker:
 
    ```sh
+   node --import tsx packages/bridge/src/cache-catalog.ts /absolute/path/collector.json
    node --import tsx packages/bridge/src/collector-main.ts --config /absolute/path/collector.json
    ```
 
@@ -22,11 +24,22 @@ into a hosted browser or change the browser's network configuration.
    9867). Keep the file mode 0600. Never put its token in a command argument,
    onboarding document, ticket, or chat. The broker accepts only the configured
    extension's WebSocket origin and authenticated HTTP requests on loopback.
-5. For the existing SSH MCP connection, set `HYPERCRAWL_COLLECTOR_CONFIG` to that
-   file, or use `~/.config/hypercrawl/collector.json`. Restart the MCP connection.
-   The existing SSH adapter supports its established `local` tenant only.
-   The supported `deploy/gcp/remote-stdio.py` creates a loopback-only reverse SSH
-   tunnel and passes its credential through stdin, then closes it on exit.
+5. Use `deploy/gcp/local-stdio.ts` as the MCP launcher through the installed
+   plugin wrapper. It runs against the checkout and its Node dependencies. To update the installed HyperCrawl plugin:
+
+   ```sh
+   bash deploy/gcp/install-collector-stdio.sh /absolute/path/to/installed/hypercrawl/plugin
+   ```
+
+   Set `HYPERCRAWL_COLLECTOR_CONFIG` to the configuration file, or use the default
+   `~/.config/hypercrawl/collector.json`. Each chat connects to the authenticated
+   loopback `/mcp` endpoint on the existing broker. Initialization, discovery and
+   LinkedIn reads need no VM engine. Other tools acquire a separate SSH client only when used, preserving each
+   chat's browser/auth session ownership; the two-client VM memory limit remains
+   enforced. Each HTTP MCP session carries cancellation/progress through the
+   standard SDK. Closing the stdio peer terminates its own HTTP and SSH sessions.
+   The SSH adapter supports its established `local` tenant only and still
+   passes the Collector credential through stdin, never command arguments.
 6. Call `hypercrawl_linkedin_read` with `https://www.linkedin.com/feed/`. Confirm
    `authenticated: true`, `source: chrome-profile`, and the requested final URL.
    Make a second bounded read and confirm the normal Chrome tab remains signed in.
@@ -38,6 +51,13 @@ and restart it afterward; two bridge servers cannot own the same port.
 A running browser, connected extension, and broker are required while reading.
 This is a connection to that machine, not an unattended hosted session. A generic
 hosted caller without this connection reports that Collector is required.
+
+`tool-catalog.json` beside the config contains schemas discovered from the real
+server, not account data. Keep it mode 0600 and refresh it after deploying a
+release that changes tools. Restart the broker after refreshing the catalog.
+Remote actions are never automatically replayed after a connection failure.
+If the existing remote idle policy closes an engine, the peer receives a notice
+and can open a new browser session; its local LinkedIn connection remains usable.
 
 ## Boundaries
 
