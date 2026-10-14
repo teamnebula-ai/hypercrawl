@@ -17,7 +17,7 @@ let env: RegistryTestEnv;
 
 if (RUN) {
   beforeAll(async () => {
-    env = await startRegistryTestDb(["sess-save", "sess-list", "sess-empty", "sess-push", "sess-push-other", "sess-del"]);
+    env = await startRegistryTestDb(["sess-save", "sess-list", "sess-empty", "sess-push", "sess-push-other", "sess-del", "sess-two"]);
     process.env.SESSION_ENC_KEY = randomBytes(32).toString("hex");
   }, 180_000);
 
@@ -131,16 +131,32 @@ describe.skipIf(!RUN)("authList", () => {
     const tenant = "sess-list";
     await authSave({ HYPERCRAWL_TENANT_ID: tenant }, "x.com", {
       pullCookies: async () => [
-        { name: "a", value: "1", domain: "x.com", path: "/" },
-        { name: "b", value: "2", domain: "x.com", path: "/" },
+        { name: "auth_token", value: "1", domain: "x.com", path: "/" },
+        { name: "twid", value: "u%3D42", domain: "x.com", path: "/" },
       ],
     });
     const out = await authList({ HYPERCRAWL_TENANT_ID: tenant });
     expect(out).toHaveLength(1);
     expect(out[0]!.domain).toBe("x.com");
+    expect(out[0]!.account).toBe("42");
     expect(out[0]!.cookieCount).toBe(2);
     expect(typeof out[0]!.savedAt).toBe("string");
     expect(Number.isNaN(Date.parse(out[0]!.savedAt))).toBe(false);
+  });
+
+  it("lists two people's x.com logins side by side, and a signed-out save changes neither", async () => {
+    const env = { HYPERCRAWL_TENANT_ID: "sess-two" };
+    const login = (id: string) => [
+      { name: "auth_token", value: `tok-${id}`, domain: ".x.com", path: "/" },
+      { name: "twid", value: `u%3D${id}`, domain: ".x.com", path: "/" },
+    ];
+    await storeSessionCookies(env, "x.com", login("1"));
+    await storeSessionCookies(env, "x.com", login("2"));
+    await expect(
+      storeSessionCookies(env, "x.com", [{ name: "guest_id", value: "g", domain: ".x.com", path: "/" }]),
+    ).rejects.toThrow(/signed out.*unchanged/);
+    const out = await authList(env);
+    expect(out.map((e) => [e.account, e.cookieCount]).sort()).toEqual([["1", 2], ["2", 2]]);
   });
 });
 
@@ -151,7 +167,7 @@ describe.skipIf(!RUN)("storeSessionCookies (the extension push path)", () => {
       { name: "session", value: "tok", domain: ".example.com", path: "/", httpOnly: true, secure: true, sameSite: "None" },
       { name: "cf_blob", value: "x".repeat(5000), domain: ".example.com", path: "/" },
     ]);
-    expect(result).toEqual({ domain: "example.com", cookieCount: 1, droppedOversized: ["cf_blob"] });
+    expect(result).toEqual({ domain: "example.com", account: "", cookieCount: 1, droppedOversized: ["cf_blob"] });
     const got = await getSession(tenant, "www.example.com");
     expect((got!.cookies as Array<{ name: string; sameSite: string }>).map((c) => [c.name, c.sameSite])).toEqual([
       ["session", "None"],

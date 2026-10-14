@@ -219,7 +219,10 @@ export const REST_OPENAPI_SPEC = {
         description:
           "What the Collector extension's \"Save <site> login\" button calls. Later crawls " +
           "of the domain and its subdomains load these cookies. Every cookie must belong to " +
-          "the domain; an empty list is refused. Encrypted at rest and never returned.",
+          "the domain; an empty list is refused. For X, Instagram, Facebook and TikTok each " +
+          "account is stored separately (by the site's user id), so one person's save never " +
+          "replaces another's, and cookies without the site's login cookie are refused. " +
+          "Encrypted at rest and never returned.",
         requestBody: {
           required: true,
           content: {
@@ -237,18 +240,18 @@ export const REST_OPENAPI_SPEC = {
         },
         responses: {
           "200": { description: "saved (domain and counts only)" },
-          "400": { description: "empty, malformed, or foreign cookies" },
+          "400": { description: "empty, malformed, foreign, or signed-out cookies" },
           "401": { description: "bad API key" },
           "403": { description: "key lacks the sessions scope" },
           "503": { description: "no session store is configured" },
         },
       },
       get: {
-        summary: "List stored sessions (domain, cookie count, saved time; never the cookies)",
+        summary: "List stored sessions (domain, account, cookie count, saved and failed times; never the cookies)",
         responses: { "200": { description: "the sessions" }, "401": { description: "bad API key" } },
       },
       delete: {
-        summary: "Delete the stored session for one domain",
+        summary: "Delete every stored login for one domain",
         requestBody: {
           required: true,
           content: {

@@ -67,4 +67,28 @@ describe("parseSessionImport", () => {
     const many = Array.from({ length: MAX_IMPORT_COOKIES + 1 }, (_, i) => li({ name: `c${i}` }));
     expect(parseSessionImport({ domain: "linkedin.com", cookies: many }).ok).toBe(false);
   });
+
+  it("refuses a signed-out X or Instagram save so it never displaces a saved login", () => {
+    const x = parseSessionImport({
+      domain: "x.com",
+      cookies: [{ name: "guest_id", value: "g", domain: ".x.com", path: "/" }],
+    });
+    expect(x).toMatchObject({ ok: false });
+    expect(!x.ok && x.error).toMatch(/signed out.*auth_token.*unchanged/);
+    const ig = parseSessionImport({
+      domain: "instagram.com",
+      cookies: [{ name: "csrftoken", value: "t", domain: ".instagram.com", path: "/" }],
+    });
+    expect(!ig.ok && ig.error).toMatch(/sessionid/);
+  });
+
+  it("accepts a signed-in X save", () => {
+    expect(parseSessionImport({
+      domain: "x.com",
+      cookies: [
+        { name: "auth_token", value: "a", domain: ".x.com", path: "/" },
+        { name: "twid", value: "u%3D1", domain: ".x.com", path: "/" },
+      ],
+    })).toMatchObject({ ok: true, domain: "x.com" });
+  });
 });

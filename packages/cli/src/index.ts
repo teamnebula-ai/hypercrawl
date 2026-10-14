@@ -1,10 +1,10 @@
 #!/usr/bin/env tsx
 import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
+import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
-import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore } from "@hypercrawl/registry";
+import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
@@ -19,6 +19,7 @@ import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { pushSession } from "./secrets.js";
 import { resolveAuthedSession } from "./session-resolve.js";
+import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
 import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
@@ -419,6 +420,8 @@ async function main(): Promise<void> {
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
+      // The tenant each request runs under (same resolution as deps.tenantId).
+      const serveTenant = () => currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
       const resolveStorageState = async (u: string) => {
         let domain: string;
         try {
@@ -434,7 +437,7 @@ async function main(): Promise<void> {
         // candidate walk in getSession/resolveAuthedSession already tries the
         // exact host before falling back to apex, so stripping www here would
         // hide www-saved sessions from their own serve requests.
-        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
+        const tenantId = serveTenant();
         const { storageState } = await resolveAuthedSession({
           domain,
           tenantId,
@@ -443,14 +446,41 @@ async function main(): Promise<void> {
         });
         return storageState;
       };
+      // Every saved login for the host, best first, so a signed-out one can be
+      // skipped for the next account's. Falls back to the single legacy source.
+      const loginCandidates = async (host: string): Promise<LoginCandidate[]> => {
+        if (isLinkedInDomain(host)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+        const tenantId = serveTenant();
+        if (process.env.DATABASE_URL) {
+          try {
+            const saved = await getSessions(tenantId, host);
+            if (saved.length > 0) return saved.map(({ domain, account, state }) => ({ domain, account, state }));
+          } catch (err) {
+            console.error(`hypercrawl: DB session lookup failed for ${host} (tenant ${tenantId}): ${(err as Error).message}`);
+          }
+        }
+        const storageState = await resolveStorageState(`https://${host}/`);
+        return storageState ? [{ domain: host, account: "", state: storageState }] : [];
+      };
       const fetchHtml = async (
         u: string,
         // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
         // backend/headless selectors) into the rendered fetch.
         fopts?: FetchOptions,
       ): Promise<string> => {
-        const storageState = await resolveStorageState(u);
-        return fetchRenderedHtml(u, storageState ? { ...fopts, storageState } : fopts);
+        let parsed: URL;
+        try {
+          parsed = new URL(u);
+        } catch {
+          return fetchRenderedHtml(u, fopts);
+        }
+        const tenantId = serveTenant();
+        const page = await fetchWithLoginFallback(parsed.href, {
+          candidates: loginCandidates,
+          fetch: (url, storageState) => fetchRenderedDocument(url, storageState ? { ...fopts, storageState } : fopts),
+          markFailed: async (c) => { await markSessionFailed(tenantId, c.domain, c.account); },
+        });
+        return page.html;
       };
       // Shared base wiring (registry + generate gated on the key) comes from
       // buildServerDeps; keep the session-seeded browser inside its recovery pipeline
