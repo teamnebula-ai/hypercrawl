@@ -936,10 +936,10 @@ export function createServer(deps: ServerDeps): McpServer {
   const readLinkedIn = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
   server.registerTool("hypercrawl_linkedin_read", {
     description: "Read a LinkedIn page in your current Chrome profile through HyperCrawl Collector. " +
+      "A profile read returns that member's connectionsUrl; reading it (/search/results/people/?connectionOf=[\"<member id>\"], " +
+      "optional network and page 1-100) returns people[] with name, headline, location, degree and profile URL. " +
       "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
-      "Supports feed, profile, company, school and network pages, plus one member's connections list " +
-      "(/search/results/people/?connectionOf=[\"<member id>\"], optional network and page 1-100), which also returns people[] " +
-      "with name, headline, location, degree and profile URL. No browser actions or cookie replay.",
+      "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
     inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {
     try {
