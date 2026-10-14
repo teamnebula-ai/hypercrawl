@@ -1678,6 +1678,32 @@ rather than a bare `"error"`. It is off by default since it needs outbound netwo
 ```bash
 HYPERCRAWL_E2E_LIVE=1 npm test
 ```
+
+## Dependency security alerts
+
+Dependabot alerts live under the repo's Security tab. To list the open high and critical
+ones from a terminal:
+
+```bash
+gh api "repos/teamnebula-ai/hypercrawl/dependabot/alerts?state=open&per_page=100" --paginate \
+  --jq '.[] | select(.security_advisory.severity=="high" or .security_advisory.severity=="critical")
+        | [.dependency.package.name, .security_vulnerability.first_patched_version.identifier] | @tsv'
+```
+
+Most alerts are for packages pulled in by other packages. Fix them with
+`npm update <package>` when the patched version fits the existing range, so only
+`package-lock.json` changes, then run `npm run typecheck` and `npm test`. Use `overrides`
+in the root `package.json` only when the parent package pins an older range.
+
+The October 2026 pass moved `proxy-addr` to 2.0.8 (critical), `@modelcontextprotocol/sdk`
+to 1.32.1, `@grpc/grpc-js` to 1.14.6, `@fastify/busboy` to 3.2.3 and `source-map-js` to
+1.2.2. Two remain open on purpose:
+
+- `basic-ftp` (via puppeteer → proxy-agent → get-uri) is fixed only in 6.x. That major
+  version changes FTP behavior, and `get-uri` asks for `^5`, so it waits for an upstream
+  `get-uri` release.
+- `extract-zip` (via `@puppeteer/browsers`) has no patched release.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
