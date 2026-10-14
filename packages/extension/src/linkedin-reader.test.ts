@@ -33,6 +33,37 @@ describe("LinkedIn current-profile URL boundary", () => {
   ])("denies %s", url => expect(() => linkedInReadUrl(url)).toThrow());
 });
 
+const URN = "ACoAAAExampleMemberUrn0001";
+const enc = (v: unknown) => encodeURIComponent(JSON.stringify(v));
+const SEARCH = `https://www.linkedin.com/search/results/people/?connectionOf=${enc([URN])}&network=${enc(["F", "S"])}`;
+
+describe("LinkedIn connections search boundary", () => {
+  it("canonicalises one member's connections list", () => {
+    expect(linkedInReadUrl(`https://www.linkedin.com/search/results/people/?origin=MEMBER_PROFILE_CANNED_SEARCH&network=${enc(["F", "S"])}&connectionOf=${enc([URN])}`)).toBe(SEARCH);
+    expect(linkedInReadUrl(`${SEARCH}&page=2`)).toBe(`${SEARCH}&page=2`);
+  });
+  it.each([
+    `https://www.linkedin.com/search/results/people/?keywords=ceo`,
+    `${SEARCH}&keywords=ceo`, `${SEARCH}&sid=abc`, `${SEARCH}&page=101`,
+    `https://www.linkedin.com/search/results/people/?connectionOf=${enc([URN, URN])}`,
+    `https://www.linkedin.com/search/results/all/?connectionOf=${enc([URN])}`,
+  ])("denies %s", url => expect(() => linkedInReadUrl(url)).toThrow());
+  it("lets an open tab carry LinkedIn's own extra parameters but not a different member", () => {
+    expect(linkedInReadUrl(`${SEARCH}&sid=xyz`, { lenient: true })).toBe(SEARCH);
+    expect(linkedInReadUrl(`https://www.linkedin.com/search/results/people/?connectionOf=${enc(["ACoAAAOtherMember00002"])}&sid=x`, { lenient: true })).not.toBe(SEARCH);
+  });
+  it("reads a connections page whose tab URL gained a tracking parameter", async () => {
+    const { api } = fixture();
+    const tab = { id: 7, url: `${SEARCH}&sid=abc`, status: "complete", incognito: false };
+    api.tabs.query.mockResolvedValue([tab]);
+    api.tabs.get.mockResolvedValue({ ...tab });
+    api.scripting.executeScript.mockResolvedValue([{ frameId: 0, result: { ...snapshot(), url: tab.url } }]);
+    const reader = createLinkedInReader(api, { timeoutMs: 50, pollMs: 2 });
+    expect((await reader.read(SEARCH)).url).toBe(SEARCH);
+    expect(api.tabs.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("LinkedIn current-profile reads", () => {
   it("reads an existing matching tab without navigating or closing it", async () => {
     const { api, reader } = fixture();

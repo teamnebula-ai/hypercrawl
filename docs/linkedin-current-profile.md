@@ -61,7 +61,8 @@ and can open a new browser session; its local LinkedIn connection remains usable
 
 ## Boundaries
 
-Only HTTPS LinkedIn feed, My Network, profile, company and school pages are
+Only HTTPS LinkedIn feed, My Network, profile, company and school pages, plus one
+member's connections list (see "Connections lists" below), are
 supported. Query strings, redirect parameters, login, logout, settings and
 messaging pages are refused. The reader never accepts executable JavaScript or
 click/type instructions. It prefers an already open exact page and otherwise
@@ -86,3 +87,16 @@ Chrome's [scripting API](https://developer.chrome.com/docs/extensions/reference/
 requires permission plus site access. Collector requests its new permission
 through an explicit user action, following Chrome's
 [optional permission guidance](https://developer.chrome.com/docs/extensions/develop/concepts/declare-permissions).
+
+## Connections lists
+
+`hypercrawl_linkedin_read` also reads one member's connections list, the page behind
+"500+ connections" on a 1st-degree profile:
+`https://www.linkedin.com/search/results/people/?connectionOf=["<member id>"]`.
+Only `connectionOf` (exactly one member), `network` (`F`, `S`, `O`), `page` (1-100) and
+LinkedIn's own `origin` marker are accepted; keywords, tracking tokens and other filters
+are refused. The open tab may carry parameters LinkedIn adds itself (such as `sid`) as
+long as the member, network and page match. The result adds `people[]`: name, headline,
+location, degree and a canonical `https://www.linkedin.com/in/<slug>/` profile URL, ten
+per page. LinkedIn shows a member's connections only when they are your 1st-degree
+connection and have not hidden their list.
