@@ -1,0 +1,146 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { OpenedBrowser } from "./guided-login.js";
+import { createLinkedInVmProfiles } from "./guided-login.js";
+import { LinkedInProfileBusyError, LinkedInVmProfiles, linkedInProfileRoot } from "./linkedin-vm-profile.js";
+
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true }))); });
+
+async function root(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "hc-li-profile-"));
+  roots.push(dir);
+  return dir;
+}
+
+function fakeBrowser(): OpenedBrowser {
+  return {
+    page: { goto: vi.fn(), screenshot: vi.fn(), mouse: { click: vi.fn() }, keyboard: { type: vi.fn(), press: vi.fn() }, evaluate: vi.fn() },
+    cookies: async () => [],
+    close: vi.fn(async () => {}),
+  };
+}
+
+async function profiles(exits: Record<string, string> = { A: "http://u:p@exit-a:1", B: "http://u:p@exit-b:1" }) {
+  const dir = await root();
+  const launch = vi.fn(async (_input: { userDataDir: string; proxyUrl: string; headless: boolean }) => fakeBrowser());
+  const resolveExit = vi.fn((tenantId: string) => {
+    const exit = exits[tenantId];
+    if (!exit) throw new Error("no residential proxy is configured");
+    return exit;
+  });
+  return { dir, launch, resolveExit, store: new LinkedInVmProfiles({ root: dir, resolveExit, launch }) };
+}
+
+describe("LinkedIn server profile", () => {
+  it("gives each tenant its own hashed directory under the root", async () => {
+    const { store, dir } = await profiles();
+    const a = store.dirFor("A");
+    const b = store.dirFor("B");
+    expect(a).not.toBe(b);
+    for (const p of [a, b, store.dirFor("../../etc"), store.dirFor("A/../B")]) {
+      expect(p.startsWith(`${dir}/tenant-`)).toBe(true);
+      expect(p.slice(dir.length + 1)).toMatch(/^tenant-[0-9a-f]{32}$/);
+    }
+    expect(() => store.dirFor("")).toThrow(/tenant/);
+  });
+
+  it("logs in through the tenant's sticky exit in a visible persistent profile and pins that exit", async () => {
+    const { store, launch, dir } = await profiles();
+    const opened = await store.open("A", { mode: "login", headless: false, wait: false });
+    expect(launch).toHaveBeenCalledWith({ userDataDir: store.dirFor("A"), proxyUrl: "http://u:p@exit-a:1", headless: false });
+    expect((await stat(store.dirFor("A"))).mode & 0o777).toBe(0o700);
+    const pin = await readFile(`${store.dirFor("A")}.exit.json`, "utf8");
+    expect(pin).not.toContain("exit-a");
+    expect(pin).not.toContain("u:p");
+    await opened.close();
+    await opened.close();
+    expect(opened.browser.close).toHaveBeenCalledTimes(1);
+    expect((await readdir(dir)).sort()).toHaveLength(2);
+  });
+
+  it("refuses a read before any sign-in, without launching a browser", async () => {
+    const { store, launch } = await profiles();
+    await expect(store.open("A", { mode: "read", headless: true, wait: true })).rejects.toThrow(/LinkedIn guided login/);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a read when the exit changed since sign-in", async () => {
+    const exits = { A: "http://u:p@exit-a:1" };
+    const { store, launch } = await profiles(exits);
+    await (await store.open("A", { mode: "login", headless: false, wait: false })).close();
+    exits.A = "http://u:p@exit-z:1";
+    await expect(store.open("A", { mode: "read", headless: true, wait: true })).rejects.toThrow(/exit .* changed/);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("tenant B can never open tenant A's profile, even when A has signed in", async () => {
+    const { store, launch } = await profiles();
+    await (await store.open("A", { mode: "login", headless: false, wait: false })).close();
+    await expect(store.open("B", { mode: "read", headless: true, wait: true })).rejects.toThrow(/no LinkedIn sign-in/);
+    const b = await store.open("B", { mode: "login", headless: false, wait: false });
+    expect(launch.mock.calls.at(-1)![0]).toMatchObject({ userDataDir: store.dirFor("B"), proxyUrl: "http://u:p@exit-b:1" });
+    expect(store.dirFor("B")).not.toBe(store.dirFor("A"));
+    await b.close();
+  });
+
+  it("is single-writer per tenant: a login fails fast, a read queues, other tenants are free", async () => {
+    const { store } = await profiles();
+    await (await store.open("A", { mode: "login", headless: false, wait: false })).close();
+    const first = await store.open("A", { mode: "read", headless: true, wait: true });
+    await expect(store.open("A", { mode: "login", headless: false, wait: false })).rejects.toBeInstanceOf(LinkedInProfileBusyError);
+    const other = await store.open("B", { mode: "login", headless: false, wait: false });
+    let second: Awaited<ReturnType<typeof store.open>> | undefined;
+    const queued = store.open("A", { mode: "read", headless: true, wait: true }).then((p) => (second = p));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(second).toBeUndefined();
+    await first.close();
+    await queued;
+    expect(second).toBeDefined();
+    await second!.close();
+    await other.close();
+  });
+
+  it("a queued read gives up after its wait budget", async () => {
+    const { store } = await profiles();
+    const held = await store.open("A", { mode: "login", headless: false, wait: false });
+    await expect(store.open("A", { mode: "read", headless: true, wait: true, waitMs: 5 })).rejects.toBeInstanceOf(LinkedInProfileBusyError);
+    await held.close();
+  });
+
+  it("releases the lock and launches nothing when there is no exit", async () => {
+    const { store, launch } = await profiles({});
+    await expect(store.open("A", { mode: "login", headless: false, wait: false })).rejects.toThrow(/no residential proxy/);
+    await expect(store.open("A", { mode: "login", headless: false, wait: false })).rejects.toThrow(/no residential proxy/);
+    expect(launch).not.toHaveBeenCalled();
+  });
+});
+
+describe("LinkedIn profile configuration", () => {
+  it("is off when unset and fails loudly on a relative path", () => {
+    expect(linkedInProfileRoot({})).toBeUndefined();
+    expect(linkedInProfileRoot({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: "  " })).toBeUndefined();
+    expect(linkedInProfileRoot({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: "/var/lib/hc/li" })).toBe("/var/lib/hc/li");
+    expect(() => linkedInProfileRoot({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: "profiles" })).toThrow(/absolute path/);
+    expect(createLinkedInVmProfiles({}, async () => [])).toBeUndefined();
+  });
+
+  it("uses the real sticky-exit assignment and refuses the server's own IP", async () => {
+    const dir = await root();
+    const none = createLinkedInVmProfiles({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: dir }, async () => [])!;
+    await expect(none.open("A", { mode: "login", headless: false, wait: false })).rejects.toThrow(/no residential proxy/);
+
+    const env = { HYPERCRAWL_LINKEDIN_PROFILE_DIR: dir, HYPERCRAWL_PROXIES: "http://u:p@res.test:12321,http://u:p@res2.test:12322" };
+    const sticky = createLinkedInVmProfiles({ ...env, HYPERCRAWL_PROXIES: "http://user-{session}:p@sticky.test:9000" }, async () => [])!;
+    const resolveA = (sticky as unknown as { deps: { resolveExit(t: string): Promise<string> } }).deps.resolveExit;
+    const a1 = await resolveA("A");
+    expect(a1).toMatch(/^http:\/\/user-[0-9a-f]{12}:p@sticky\.test:9000$/);
+    expect(await resolveA("A")).toBe(a1);
+    expect(await resolveA("B")).not.toBe(a1);
+    const fixed = createLinkedInVmProfiles(env, async () => [])!;
+    const resolveFixed = (fixed as unknown as { deps: { resolveExit(t: string): Promise<string> } }).deps.resolveExit;
+    expect(["http://u:p@res.test:12321", "http://u:p@res2.test:12322"]).toContain(await resolveFixed("A"));
+  });
+});

@@ -54,17 +54,26 @@ describe("LinkedIn profile routing", () => {
     expect(JSON.parse(text(result)).page.source).toBe("chrome-profile");
     expect(learnApi).not.toHaveBeenCalled();
   });
-  it("generic agent and guided login reject LinkedIn before invoking even injected launchers", async () => {
-    const runAgent = vi.fn(); const runVisionLoop = vi.fn(); const start = vi.fn();
-    const c = await client({ runAgent, runVisionLoop, guidedLogin: { start } as unknown as GuidedLoginStore });
+  it("generic agent rejects LinkedIn before invoking even injected launchers", async () => {
+    const runAgent = vi.fn(); const runVisionLoop = vi.fn();
+    const c = await client({ runAgent, runVisionLoop });
     for (const driver of ["dom", "vision"]) {
       const result = await c.callTool({ name: "hypercrawl_agent", arguments: { url, goal: "read", driver } });
       expect(result.isError).toBe(true);
       expect(text(result)).toContain("current Chrome profile");
     }
-    const login = await c.callTool({ name: "hypercrawl_auth_login_start", arguments: { platform: "linkedin", label: "fixture" } });
-    expect(login.isError).toBe(true);
-    expect(start).not.toHaveBeenCalled(); expect(runAgent).not.toHaveBeenCalled(); expect(runVisionLoop).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled(); expect(runVisionLoop).not.toHaveBeenCalled();
+  });
+  it("MCP guided login hands LinkedIn to the store in the caller's tenant, and reports a refusal loudly", async () => {
+    const start = vi.fn(async () => ({ loginId: "l", platform: "linkedin", label: "fixture", state: "waiting", expiresAt: "t", liveUrl: "https://hc/live/l" }));
+    const ok = await client({ guidedLogin: { start } as unknown as GuidedLoginStore });
+    const res = await ok.callTool({ name: "hypercrawl_auth_login_start", arguments: { platform: "linkedin", label: "fixture" } });
+    expect(res.isError).not.toBe(true);
+    expect(start).toHaveBeenCalledWith({ platform: "linkedin", label: "fixture", tenantId: "owner" });
+    const off = await client({ guidedLogin: new GuidedLoginStore({ open: vi.fn(), resolveProxy: vi.fn(), save: vi.fn() }) });
+    const refused = await off.callTool({ name: "hypercrawl_auth_login_start", arguments: { platform: "linkedin", label: "fixture" } });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/HYPERCRAWL_LINKEDIN_PROFILE_DIR/);
   });
   it("account capture never selects the LinkedIn pool or falls back to anonymous capture", async () => {
     const forbidden = vi.fn(async () => { throw new Error("must not run"); });
