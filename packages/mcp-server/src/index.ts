@@ -1119,14 +1119,16 @@ export function createServer(deps: ServerDeps): McpServer {
         "private liveUrl. Give the person the liveUrl; they log in there (including any code or " +
         "captcha), and the session is saved to the account pool automatically the moment the " +
         "platform sets its login cookie. No Chrome extension. The link expires in 10 minutes. " +
-        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify.",
+        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify. " +
+        "LinkedIn is different: the login runs in this tenant's own persistent browser profile on the " +
+        "server and its cookies are never exported or pooled; hypercrawl_linkedin_read then reads " +
+        "through that profile when the Collector is not connected.",
       inputSchema: {
         platform: z.string().describe("Platform id: x | linkedin | instagram | facebook | tiktok"),
         label: z.string().describe("Label for this account in the pool, e.g. shawn"),
       },
     },
     async ({ platform, label }) => {
-      if (platform.toLowerCase() === "linkedin") return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       if (!deps.guidedLogin) {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }

@@ -207,3 +207,71 @@ describe("guided login for one named account", () => {
     expect(() => limiter.take("k", 0)).toThrow(LoginLimitError);
   });
 });
+
+describe("guided login for LinkedIn into the tenant's server profile", () => {
+  function linkedInSetup(now = { t: 0 }) {
+    const jar: Cookie[] = [{ name: "bcookie", value: "b", domain: ".linkedin.com", path: "/" }];
+    const { browser, page } = fakeBrowser(jar);
+    const profileClose = vi.fn(async () => {});
+    const profileOpen = vi.fn(async (_tenantId: string, _opts: unknown) => ({ browser, proxyUrl: "http://u:p@sticky:1", close: profileClose }));
+    const open = vi.fn(); const resolveProxy = vi.fn(); const save = vi.fn(async () => {});
+    const store = new GuidedLoginStore({
+      open, resolveProxy, save, linkedInProfile: { open: profileOpen }, publicBaseUrl: "https://hc.example",
+      now: () => now.t, token: () => TOKEN, pollMs: 60_000,
+    });
+    return { store, jar, page, profileOpen, profileClose, open, resolveProxy, save, now };
+  }
+
+  it("opens the tenant's persistent profile (not a throwaway browser) at the LinkedIn login page", async () => {
+    const { store, page, profileOpen, open, resolveProxy } = linkedInSetup();
+    const started = await store.start({ platform: "LinkedIn", label: "shawn", tenantId: "A" });
+    expect(profileOpen).toHaveBeenCalledWith("A", { mode: "login", headless: false, wait: false });
+    expect(open).not.toHaveBeenCalled();
+    expect(resolveProxy).not.toHaveBeenCalled();
+    expect(page.goto).toHaveBeenCalledWith("https://www.linkedin.com/login");
+    expect(started).toMatchObject({ platform: "linkedin", state: "waiting", liveUrl: `https://hc.example/live/${TOKEN}` });
+  });
+
+  it("finishes on li_at without exporting or pooling a single cookie", async () => {
+    const { store, jar, save, profileClose } = linkedInSetup();
+    await store.start({ platform: "linkedin", label: "shawn", tenantId: "A" });
+    const login = store.live(TOKEN)!;
+    await store.check(login, "http://u:p@sticky:1");
+    expect(store.status(TOKEN)?.state).toBe("waiting");
+    jar.push({ name: "li_at", value: "secret", domain: ".www.linkedin.com", path: "/" });
+    await store.check(login, "http://u:p@sticky:1");
+    await store.check(login, "http://u:p@sticky:1");
+    expect(save).not.toHaveBeenCalled();
+    const status = store.status(TOKEN)!;
+    expect(status.state).toBe("saved");
+    expect(status.detail).toMatch(/no cookies were exported/);
+    expect(JSON.stringify(status)).not.toContain("secret");
+    expect(profileClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes and unlocks the profile when the login expires", async () => {
+    const { store, profileClose, now } = linkedInSetup();
+    await store.start({ platform: "linkedin", label: "shawn", tenantId: "A" });
+    now.t = 11 * 60_000;
+    expect(store.live(TOKEN)).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(profileClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a tenant's LinkedIn login private to that tenant", async () => {
+    const { store, profileOpen } = linkedInSetup();
+    await store.start({ platform: "linkedin", label: "b-user", tenantId: "B" });
+    expect(profileOpen.mock.calls[0]![0]).toBe("B");
+    expect(store.statusFor(TOKEN, "B")).toMatchObject({ platform: "linkedin" });
+    expect(store.statusFor(TOKEN, "A")).toBeUndefined();
+  });
+
+  it("stays refused without a server LinkedIn profile directory, and for a REST org account", async () => {
+    const plain = setup();
+    await expect(plain.store.start({ platform: "linkedin", label: "x", tenantId: "A" })).rejects.toThrow(/HYPERCRAWL_LINKEDIN_PROFILE_DIR/);
+    expect(plain.open).not.toHaveBeenCalled();
+    const { store, profileOpen } = linkedInSetup();
+    await expect(store.start({ platform: "linkedin", label: "x", tenantId: "A", accountId: "acc-1" })).rejects.toThrow(/not enabled/);
+    expect(profileOpen).not.toHaveBeenCalled();
+  });
+});

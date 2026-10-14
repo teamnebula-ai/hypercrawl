@@ -1269,7 +1269,17 @@ proxy layers are for; this only gets a real session in.
 
 ### Guided login: log in through HyperCrawl and save the session
 
-This flow excludes LinkedIn, which requires the current Chrome Collector connection.
+LinkedIn works differently. Its guided login runs only when the server sets
+`HYPERCRAWL_LINKEDIN_PROFILE_DIR` to an absolute path. When it does, the login opens in
+the tenant's own persistent browser profile under that directory, behind the tenant's sticky
+residential exit. The browser never uses the server's own IP. When `li_at` appears the login
+reports `saved` and closes the browser. The session stays in that profile on disk. No cookie
+is exported, pooled or returned. LinkedIn then sees the server as one more signed-in device.
+It does not see a copied cookie, which it ends within a few requests. Each tenant gets a
+hashed directory and a lock, so one tenant cannot open another tenant's profile and two
+logins cannot write one profile at once. The exit used is pinned as a hash next to the
+profile. Run the login again if the proxy settings change. Without the setting, LinkedIn
+still needs the current Chrome Collector connection.
 
 `hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
 browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in

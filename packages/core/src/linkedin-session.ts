@@ -1,7 +1,9 @@
 /** LinkedIn sessions stay in the browser profile where the user signed in. */
 export const LINKEDIN_PROFILE_REQUIRED =
-  "LinkedIn requires the current Chrome profile. Enable LinkedIn page access in HyperCrawl Collector, " +
-  "keep Chrome signed in at linkedin.com, then use hypercrawl_linkedin_read. " +
+  "LinkedIn requires a signed-in browser profile, never copied cookies. Either use your current Chrome profile: " +
+  "enable LinkedIn page access in HyperCrawl Collector and keep Chrome signed in at linkedin.com; " +
+  "or sign the hosted server in as its own device: run hypercrawl_auth_login_start with platform linkedin " +
+  "and finish the login at the liveUrl. Then use hypercrawl_linkedin_read. " +
   "Saved LinkedIn cookies and separate browser sessions are disabled to protect your login.";
 
 export function isLinkedInDomain(value: string): boolean {
