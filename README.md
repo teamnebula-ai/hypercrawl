@@ -1,6 +1,6 @@
 # HyperCrawl
 
-LinkedIn uses the signed-in Chrome profile through Collector. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled.
+LinkedIn uses the signed-in Chrome profile through Collector. When the Collector is offline, `hypercrawl_linkedin_read` reads through the tenant's own LinkedIn profile on the server (`source: "vm-profile"`), set up once with LinkedIn guided login. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled.
 
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
@@ -519,7 +519,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
 | ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
 | `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
 | `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
@@ -1937,7 +1937,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
-| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |

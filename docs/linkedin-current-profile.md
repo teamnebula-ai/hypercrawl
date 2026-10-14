@@ -49,8 +49,10 @@ For the older local CLI cookie-pull flow, stop the page broker for that operatio
 and restart it afterward; two bridge servers cannot own the same port.
 
 A running browser, connected extension, and broker are required while reading.
-This is a connection to that machine, not an unattended hosted session. A generic
-hosted caller without this connection reports that Collector is required.
+This is a connection to that machine, not an unattended hosted session. Without
+this connection, a hosted caller reads through the server's own LinkedIn profile
+when one is set up (below). Otherwise it reports that a Collector or a server
+sign-in is required.
 
 `tool-catalog.json` beside the config contains schemas discovered from the real
 server, not account data. Keep it mode 0600 and refresh it after deploying a
@@ -58,6 +60,33 @@ release that changes tools. Restart the broker after refreshing the catalog.
 Remote actions are never automatically replayed after a connection failure.
 If the existing remote idle policy closes an engine, the peer receives a notice
 and can open a new browser session; its local LinkedIn connection remains usable.
+
+## Hosted server profile (works when the Mac is off)
+
+The hosted server can sign in to LinkedIn as its own device. It never copies a
+Chrome cookie, because LinkedIn ends a copied `li_at` within a few requests.
+
+1. Set `HYPERCRAWL_LINKEDIN_PROFILE_DIR` on the server to an absolute directory
+   that only the service user can read, and configure a residential exit
+   (`HYPERCRAWL_PROXIES` or `HYPERCRAWL_NATIVE_PROXY`). Without an exit the server
+   refuses to open LinkedIn from its own IP.
+2. Call `hypercrawl_auth_login_start` with `platform: "linkedin"`. Open the
+   returned `liveUrl` and sign in, including any code or check. The login
+   reports `saved` once LinkedIn sets `li_at`. The session stays in the tenant's
+   profile directory, and no cookie is exported or pooled.
+3. Call `hypercrawl_linkedin_read`. When the Collector is not configured or not
+   reachable for the tenant, the read opens that tenant's profile through the
+   same exit and returns `source: "vm-profile"`.
+
+Each tenant has its own hashed profile directory. One tenant can never read
+through another tenant's profile. A profile serves one login or read at a time.
+Further reads wait their turn, up to two minutes. Each read is bounded to one
+minute and closes its browser afterward. A read that lands on a login, authwall
+or checkpoint page fails with a message to run the LinkedIn guided login again.
+It never returns an empty page. A read also refuses to start when the exit
+differs from the one the login used. Sign in again after changing proxy settings.
+Reads open a visible window, like the login, so the server needs the display
+it already uses for guided login (`xvfb-run` on the VM).
 
 ## Boundaries
 
@@ -71,8 +100,9 @@ response size and duration. Form values, scripts, storage and cookies are absent
 from snapshots.
 
 LinkedIn authentication barriers, mismatched URLs, lost permissions, an unavailable
-broker, and tenant mismatches fail explicitly. They never fall back to an
-anonymous browser, a cookie-seeded browser, an account-pool probe or another
+broker, and tenant mismatches fail explicitly. The only fallback is the tenant's
+own server profile above, and only when the Collector is not configured or not
+reachable. They never fall back to an anonymous browser, a cookie-seeded browser, an account-pool probe or another
 network route. Legacy LinkedIn cookie capture/import/replay is refused even when
 an old saved session remains in the database. Other websites retain their normal
 supported authentication flow.

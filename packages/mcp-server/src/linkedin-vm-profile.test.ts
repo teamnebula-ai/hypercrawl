@@ -124,23 +124,26 @@ describe("LinkedIn profile configuration", () => {
     expect(linkedInProfileRoot({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: "  " })).toBeUndefined();
     expect(linkedInProfileRoot({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: "/var/lib/hc/li" })).toBe("/var/lib/hc/li");
     expect(() => linkedInProfileRoot({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: "profiles" })).toThrow(/absolute path/);
-    expect(createLinkedInVmProfiles({}, async () => [])).toBeUndefined();
+    expect(createLinkedInVmProfiles({})).toBeUndefined();
+  });
+
+  it("shares one instance (and so one lock) per root across logins and reads", async () => {
+    const dir = await root();
+    const env = { HYPERCRAWL_LINKEDIN_PROFILE_DIR: dir, HYPERCRAWL_PROXIES: "http://u:p@res.test:12321" };
+    expect(createLinkedInVmProfiles(env)).toBe(createLinkedInVmProfiles({ ...env }));
   });
 
   it("uses the real sticky-exit assignment and refuses the server's own IP", async () => {
-    const dir = await root();
-    const none = createLinkedInVmProfiles({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: dir }, async () => [])!;
+    const resolver = (p: unknown) => (p as { deps: { resolveExit(t: string): Promise<string> | string } }).deps.resolveExit;
+    const none = createLinkedInVmProfiles({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: await root() })!;
     await expect(none.open("A", { mode: "login", headless: false, wait: false })).rejects.toThrow(/no residential proxy/);
 
-    const env = { HYPERCRAWL_LINKEDIN_PROFILE_DIR: dir, HYPERCRAWL_PROXIES: "http://u:p@res.test:12321,http://u:p@res2.test:12322" };
-    const sticky = createLinkedInVmProfiles({ ...env, HYPERCRAWL_PROXIES: "http://user-{session}:p@sticky.test:9000" }, async () => [])!;
-    const resolveA = (sticky as unknown as { deps: { resolveExit(t: string): Promise<string> } }).deps.resolveExit;
-    const a1 = await resolveA("A");
+    const sticky = resolver(createLinkedInVmProfiles({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: await root(), HYPERCRAWL_PROXIES: "http://user-{session}:p@sticky.test:9000" }));
+    const a1 = await sticky("A");
     expect(a1).toMatch(/^http:\/\/user-[0-9a-f]{12}:p@sticky\.test:9000$/);
-    expect(await resolveA("A")).toBe(a1);
-    expect(await resolveA("B")).not.toBe(a1);
-    const fixed = createLinkedInVmProfiles(env, async () => [])!;
-    const resolveFixed = (fixed as unknown as { deps: { resolveExit(t: string): Promise<string> } }).deps.resolveExit;
-    expect(["http://u:p@res.test:12321", "http://u:p@res2.test:12322"]).toContain(await resolveFixed("A"));
+    expect(await sticky("A")).toBe(a1);
+    expect(await sticky("B")).not.toBe(a1);
+    const fixed = resolver(createLinkedInVmProfiles({ HYPERCRAWL_LINKEDIN_PROFILE_DIR: await root(), HYPERCRAWL_PROXIES: "http://u:p@res.test:12321,http://u:p@res2.test:12322" }));
+    expect(["http://u:p@res.test:12321", "http://u:p@res2.test:12322"]).toContain(await fixed("A"));
   });
 });

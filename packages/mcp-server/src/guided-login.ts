@@ -406,7 +406,7 @@ export function createGuidedLoginStore(
   save: GuidedLoginDeps["save"],
   listAccounts: (tenantId: string) => Promise<PinnedAccount[]>,
 ): GuidedLoginStore {
-  const linkedInProfile = createLinkedInVmProfiles(env, listAccounts);
+  const linkedInProfile = createLinkedInVmProfiles(env);
   const publicBaseUrl = env.HYPERCRAWL_PUBLIC_URL?.trim() || (env.HYPERCRAWL_DOMAIN?.trim() ? `https://${env.HYPERCRAWL_DOMAIN.trim()}` : undefined);
   return new GuidedLoginStore({
     open: openLoginBrowser,
@@ -422,17 +422,22 @@ export function createGuidedLoginStore(
  * HYPERCRAWL_LINKEDIN_PROFILE_DIR is unset. The exit is the account-proxy
  * sticky exit for (tenant, linkedin, vm-profile), so it stays put while the
  * proxy settings do, and assignAccountProxy refuses when none is configured.
+ * LinkedIn is never in the account pool, so there are no existing pins to weigh.
+ *
+ * One instance per root for the whole process: logins and reads must share
+ * its per-tenant lock, because a profile directory is single-writer.
  */
-export function createLinkedInVmProfiles(
-  env: Env,
-  listAccounts: (tenantId: string) => Promise<PinnedAccount[]>,
-): LinkedInVmProfiles | undefined {
+const profilesByRoot = new Map<string, LinkedInVmProfiles>();
+export function createLinkedInVmProfiles(env: Env): LinkedInVmProfiles | undefined {
   const root = linkedInProfileRoot(env);
   if (!root) return undefined;
-  return new LinkedInVmProfiles({
-    root,
-    resolveExit: async (tenantId) => assignAccountProxy({
-      env, tenantId, platform: "linkedin", label: LINKEDIN_PROFILE_LABEL, existing: await listAccounts(tenantId),
-    }),
-  });
+  let profiles = profilesByRoot.get(root);
+  if (!profiles) {
+    profiles = new LinkedInVmProfiles({
+      root,
+      resolveExit: (tenantId) => assignAccountProxy({ env, tenantId, platform: "linkedin", label: LINKEDIN_PROFILE_LABEL, existing: [] }),
+    });
+    profilesByRoot.set(root, profiles);
+  }
+  return profiles;
 }
