@@ -917,6 +917,12 @@ The server encrypts them under the API key's tenant, and every later crawl, acqu
 `hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
 
+The easiest capture is the Collector popup. Open it on the signed-in site and press
+**Save <site> login**. The button names the open tab's site and switches to
+**Connect LinkedIn** on LinkedIn. Save adds the site to the local bridge allowlist,
+so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
+and also posts to `/v1/sessions` when a server URL and key are set under Settings.
+
 From the command line, read the cookies from a local browser profile and send them in
 one step, with no extension:
 

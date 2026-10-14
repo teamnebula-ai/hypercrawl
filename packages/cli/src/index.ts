@@ -140,7 +140,7 @@ async function main(): Promise<void> {
         const fromBrowser = values["from-browser"];
         if (values.remote) {
           // --remote sends the captured cookies to a HyperCrawl server instead of
-          // the local store, the same as the Collector's "Send this site's login".
+          // the local store, the same as the Collector's "Save <site> login" button.
           const cookies = fromBrowser
             ? await readBrowserCookies(fromBrowser, domain, { profile: values.profile ?? "Default" })
             : await pullCookiesViaBridge(process.env, domain);

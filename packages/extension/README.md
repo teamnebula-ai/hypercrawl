@@ -32,18 +32,30 @@ and remove scripting permission.
 The snapshot contains readable DOM and text, with form contents, scripts,
 hidden elements, arbitrary attributes, and URL query parameters removed. It is
 limited to 1 MiB. Collector never sends LinkedIn cookies through either the
-popup's Send button or `cookies.pull`, even if LinkedIn was previously allowlisted.
+popup's Save button or `cookies.pull`, even if LinkedIn was previously allowlisted.
 
-## Send a login to a HyperCrawl server
+## Save a site's login (one tap)
 
 1. Sign in to the site in Chrome.
-2. Open the Collector popup and press **Send this site's login**.
+2. Open the Collector popup. It shows the open tab's site and a button named
+   for it, such as **Save x.com login**.
+3. Press it.
 
-The popup reads the site's cookies (the domain, its subdomains, and parent-domain
-cookies Chrome sends to the page) and posts them to `<server>/v1/sessions` with your
-API key. Set the server URL and key once under the button. The URL must be https,
-except `http://localhost`. See "Signed-in crawls" in the repo README for the key's
-tenant and what the server refuses.
+Save reads the site's cookies (the domain, its subdomains, and parent-domain
+cookies Chrome sends to the page) and then:
+
+- adds the site to the local bridge allowlist, so a HyperCrawl process on this
+  machine can pull it with `hypercrawl auth save <site>`;
+- posts the cookies to `<server>/v1/sessions` with your API key, when a server
+  URL and key are set under **Settings**. The URL must be https, except
+  `http://localhost`. See "Signed-in crawls" in the repo README for the key's
+  tenant and what the server refuses.
+
+A site with no cookies, or a server that refuses the push, fails with the reason
+and changes nothing. The popup shows when the open site was last saved.
+
+The popup adapts to the tab: on LinkedIn the button becomes **Connect LinkedIn**
+(see above), and on a non-web page it is disabled.
 
 ## Local bridge
 
@@ -61,16 +73,16 @@ RPC implemented by `@hypercrawl/bridge`.
 2. Visit `chrome://extensions` in Chrome.
 3. Toggle **Developer mode** (top-right).
 4. Click **Load unpacked** and select this `packages/extension` directory.
-5. Click the puzzle-piece icon, pin "HyperCrawl Collector", and open it to verify the status indicator says "Connected to bridge".
+5. Click the puzzle-piece icon, pin "HyperCrawl Collector", and open it to verify the status line says "Local HyperCrawl connected".
 
 ## Allowlist
 
-Open the popup, enter one domain per line, click Save. The Collector refuses
+Pressing Save on a site adds it here. To edit the list by hand, open
+**Settings** in the popup, enter one domain per line, and click **Save list**. The Collector refuses
 `cookies.pull` requests for any domain not explicitly listed. An empty or missing
 allowlist blocks all cookie pulls, including on first install. Existing listed
 domains continue to work, except LinkedIn, whose cookies are always blocked.
-This governs cookie sharing over the local bridge; **Send this site's login**
-remains an explicit action for other displayed sites and the configured server.
+This governs cookie sharing over the local bridge.
 
 ## Teammate onboarding and first use
 
@@ -86,14 +98,14 @@ keep keys and cookies out of chat, terminal output, and onboarding documents.
 For LinkedIn, sign in on the normal website, connect Collector, and make a bounded
 authenticated page read. Confirm the original tab remains signed in. For other
 agreed work sites, sign in, check the displayed site and destination, and
-press **Send this site's login**. Verify the saved domain/count/time through
+press the site's **Save** button. Verify the saved domain/count/time through
 `hypercrawl_auth_list`, then make one bounded authenticated read. A saved session
 does not prove the site accepted it. If login is blocked or expired, reconnect;
 do not call onboarding complete. Public crawling does not need any login capture.
 
 ## Verify
 
-The popup should say **Connected to bridge** for local use. After authorizing a
+The popup should say **Local HyperCrawl connected** for local use. After authorizing a
 domain, use `hypercrawl_auth_save` through that local server and check the returned
 domain/count, then `hypercrawl_auth_list`. These return metadata, not cookie
 values. Do not use a raw cookie dump as the onboarding check.

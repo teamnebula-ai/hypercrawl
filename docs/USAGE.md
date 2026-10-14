@@ -84,7 +84,7 @@ The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chr
 
 1. Start the bridge: `npx tsx packages/cli/src/index.ts serve` (ws://localhost:9867).
 2. `chrome://extensions` → Developer mode → "Load unpacked" → select `packages/extension/`.
-3. Open the popup to verify "Connected to bridge" and (optionally) set a per-domain allowlist.
+3. Open the popup to verify "Local HyperCrawl connected". Press Save on a signed-in site to allow it, or edit the list under Settings.
 
 `hypercrawl_cookie_sync` (MCP) and `hypercrawl cookies sync <domain>` (CLI) then return live cookies for any domain you're signed into.
 

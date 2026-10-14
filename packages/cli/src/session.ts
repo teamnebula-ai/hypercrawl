@@ -120,7 +120,7 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
     throw new Error(
       `${reason}. The Collector bridge only reaches a browser on the same machine as HyperCrawl. ` +
         `For a hosted server, sign in to ${domain} in Chrome and use the Collector's ` +
-        `"Send this site's login" button, which pushes the cookies to POST /v1/sessions.`,
+        `"Save <site> login" button, which pushes the cookies to POST /v1/sessions.`,
     );
   } finally {
     await bridge.stop();
@@ -158,7 +158,7 @@ export async function storeSessionCookies(env: Env, domain: string, cookies: Coo
 /**
  * Send cookies captured on THIS machine to a HyperCrawl server's
  * POST /v1/sessions, so its crawls of `domain` run signed in. This is the
- * command-line twin of the Collector's "Send this site's login" button: the
+ * command-line twin of the Collector's "Save <site> login" button: the
  * server stores them encrypted under the API key's tenant. Refuses an empty
  * capture before sending, because an empty session reads as saved but logs
  * nothing in.
