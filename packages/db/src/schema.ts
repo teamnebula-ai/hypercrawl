@@ -546,8 +546,11 @@ export const datasets = hypercrawlSchema.table("datasets", {
   runId: uuid("run_id").notNull(),
   itemCount: integer("item_count").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Set for page scrapes from the Collector: reads hide the row after this, and a sweep deletes it. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
 }, (table) => [
   unique("uq_datasets_tenant_id").on(table.tenantId, table.id),
+  index("idx_datasets_expires_at").on(table.expiresAt).where(sql`expires_at IS NOT NULL`),
   unique("uq_datasets_run").on(table.runId),
   index("idx_datasets_tenant_created").on(table.tenantId, table.createdAt.desc()),
   foreignKey({ name: "datasets_tenant_run_fk", columns: [table.tenantId, table.runId], foreignColumns: [runs.tenantId, runs.id] }).onDelete("cascade"),
