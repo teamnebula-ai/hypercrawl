@@ -1,4 +1,4 @@
-import { buildCollectorReader, type CollectorPage } from "./collector-client.js";
+import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
@@ -195,7 +195,7 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   /** Read-only page access in the tenant's original Chrome profile. */
-  collectorRead?: (url: string) => Promise<CollectorPage>;
+  collectorRead?: LinkedInReader;
   /** Process-built stores, scoped to each verified MCP caller. */
   runTools?: RunToolsDeps;
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
@@ -631,7 +631,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
     if (isLinkedInUrl(url)) {
-      const read = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
+      const read = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
       const { html, ...page } = await read(url);
       const matched = !opts.needle || page.text.toLowerCase().includes(opts.needle.toLowerCase());
       return { data: page, markdown: htmlToMarkdown(html), tier: 0, costUsd: 0, slotSeconds: 0,
@@ -932,10 +932,12 @@ export function createServer(deps: ServerDeps): McpServer {
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, { resolveSession: deps.authLoad });
 
-  const readLinkedIn = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
+  const readLinkedIn = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
   server.registerTool("hypercrawl_linkedin_read", {
     description: "Read a LinkedIn page in your current Chrome profile through HyperCrawl Collector. " +
       "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
+      "When the Collector is not connected, reads the page in this tenant's LinkedIn profile on the server " +
+      "(source: vm-profile), set up once with hypercrawl_auth_login_start platform linkedin. " +
       "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
     inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {

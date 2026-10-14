@@ -1,4 +1,4 @@
-import { buildCollectorReader } from "./collector-client.js";
+import { buildLinkedInReader } from "./linkedin-vm-read.js";
 import { isLinkedInUrl } from "@hypercrawl/core";
 /**
  * buildServerDeps — the single source of the MCP server's default wiring.
@@ -104,7 +104,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // login-wall anonymous browsers) route through the AccountPool: the account-aware
   // capture picks a healthy pooled session, drives it, and writes the health
   // transition back, falling through to the anonymous capture when no account applies.
-  const collectorRead = buildCollectorReader(env, () => currentTenant() ?? defaultTenant);
+  const collectorRead = buildLinkedInReader(env, () => currentTenant() ?? defaultTenant);
   const anonCapture = buildBrowserCapture(env);
   const anonCaptureAll = buildBrowserCaptureAll(env);
   const anonRenderHtml = buildBrowserRenderHtml(env);
@@ -217,7 +217,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const fetchPage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     if (isLinkedInUrl(u)) {
       if (fopts?.actions?.length) throw new Error("LinkedIn Collector supports page reads only; browser actions are disabled.");
-      return { html: (await collectorRead(u)).html, blocked: false, via: "chrome-profile" };
+      const page = await collectorRead(u);
+      return { html: page.html, blocked: false, via: page.source };
     }
     return regularFetchPage(u, fopts);
   };

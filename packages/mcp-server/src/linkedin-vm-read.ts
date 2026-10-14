@@ -1,0 +1,99 @@
+/**
+ * hypercrawl_linkedin_read's fallback: when the Collector (the person's own
+ * Chrome) is not connected, read the page in the tenant's LinkedIn server
+ * profile (see linkedin-vm-profile.ts). Same URL allowlist, same result shape,
+ * `source: "vm-profile"`. A signed-out profile fails loudly; it never returns
+ * an empty page.
+ */
+
+import { normalizeLinkedInReadUrl } from "@hypercrawl/bridge";
+import { buildCollectorReader, CollectorUnavailableError, type CollectorPage } from "./collector-client.js";
+import { createLinkedInVmProfiles } from "./guided-login.js";
+import type { LinkedInVmProfiles } from "./linkedin-vm-profile.js";
+
+export type LinkedInPage = Omit<CollectorPage, "source"> & { source: CollectorPage["source"] | "vm-profile" };
+export type LinkedInReader = (url: string) => Promise<LinkedInPage>;
+
+/** The subset of a Playwright page a read uses. */
+interface ReadPage {
+  goto(url: string, opts: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown>;
+  waitForLoadState?(state: "load", opts: { timeout: number }): Promise<unknown>;
+  url(): string;
+  title(): Promise<string>;
+  content(): Promise<string>;
+  evaluate<T>(fn: () => T): Promise<T>;
+}
+
+const RELOGIN = "This server's LinkedIn session is signed out or being checked. " +
+  "Run LinkedIn guided login again (hypercrawl_auth_login_start with platform linkedin) and finish it at the liveUrl.";
+const SIGNED_OUT_PATH = /^\/(?:login|authwall|checkpoint|uas\/|signup|m\/login|reauthentication)/i;
+const MAX_HTML = 2 * 1024 * 1024;
+
+/** True when LinkedIn answered with a sign-in, join or security-check page instead of content. */
+export function looksSignedOut(finalUrl: string, title: string): boolean {
+  let path = "";
+  try { path = new URL(finalUrl).pathname; } catch { return true; }
+  return SIGNED_OUT_PATH.test(path) || /^(?:LinkedIn Login|Sign Up|Security Verification)\b/i.test(title.trim());
+}
+
+export function buildVmProfileReader(
+  profiles: Pick<LinkedInVmProfiles, "open">,
+  tenantId: () => string,
+  opts: { navTimeoutMs?: number; settleMs?: number; totalMs?: number } = {},
+): LinkedInReader {
+  return async (input) => {
+    const url = normalizeLinkedInReadUrl(input);
+    // Same display and window as the login, so LinkedIn sees one device.
+    const profile = await profiles.open(tenantId(), { mode: "read", headless: false, wait: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const page = profile.browser.page as unknown as ReadPage;
+      const read = async (): Promise<LinkedInPage> => {
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: opts.navTimeoutMs ?? 30_000 });
+        await page.waitForLoadState?.("load", { timeout: opts.settleMs ?? 10_000 }).catch(() => {});
+        const finalUrl = page.url();
+        const title = await page.title();
+        if (looksSignedOut(finalUrl, title)) throw new Error(RELOGIN);
+        let landed: string | undefined;
+        try { landed = normalizeLinkedInReadUrl(finalUrl); } catch { /* reported below */ }
+        if (landed !== url) throw new Error("LinkedIn redirected the read to a different page; nothing was returned.");
+        const html = await page.content();
+        if (html.length > MAX_HTML) throw new Error("LinkedIn page exceeds the response limit.");
+        const text = await page.evaluate(() => (globalThis as unknown as { document: { body?: { innerText?: string } } }).document.body?.innerText ?? "");
+        if (!text.trim() || !html.trim()) throw new Error(`LinkedIn returned an empty page. ${RELOGIN}`);
+        return { url: finalUrl, title, html, text, authenticated: true, source: "vm-profile" };
+      };
+      const reading = read();
+      reading.catch(() => {}); // a read still running at the deadline fails into the closed profile
+      return await Promise.race([reading, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("LinkedIn read timed out on the server profile.")), opts.totalMs ?? 60_000);
+      })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      await profile.close();
+    }
+  };
+}
+
+/**
+ * Collector first. Only when it is not configured or not reachable for this
+ * tenant does the read move to the server profile; a Collector that answered
+ * with a bad page is a real failure and stays one.
+ */
+export function withVmProfileFallback(collector: LinkedInReader, vm: LinkedInReader | undefined): LinkedInReader {
+  if (!vm) return collector;
+  return async (url) => {
+    try {
+      return await collector(url);
+    } catch (err) {
+      if (!(err instanceof CollectorUnavailableError)) throw err;
+      return vm(url);
+    }
+  };
+}
+
+/** The production reader: Collector, then this tenant's server profile when one is configured. */
+export function buildLinkedInReader(env: Record<string, string | undefined>, tenantId: () => string): LinkedInReader {
+  const profiles = createLinkedInVmProfiles(env);
+  return withVmProfileFallback(buildCollectorReader(env, tenantId), profiles ? buildVmProfileReader(profiles, tenantId) : undefined);
+}
