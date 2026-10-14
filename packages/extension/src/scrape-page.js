@@ -3,6 +3,7 @@
 // tenant. The server deletes it 72 hours later. Plain ES module, no build step.
 import { checkServerUrl, sessionDomainForUrl } from "./capture.js";
 import { extractPageRows } from "./page-extract.js";
+import { extractLinkedInRows, isLinkedInListUrl } from "./linkedin-extract.js";
 
 const defaultTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -14,7 +15,12 @@ export async function scrapePage({ scripting, storage, tabId, tabUrl, fetchFn = 
     throw new Error("Scrape this page saves to a hosted HyperCrawl server. Set the server URL and API key under Settings.");
   }
   const base = checkServerUrl(s.serverUrl);
-  const frames = await scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: extractPageRows });
+  // LinkedIn result lists (Sales Navigator searches and lead lists, people search)
+  // load as you scroll and hide names from the generic reader, so they get their own.
+  const injection = isLinkedInListUrl(tabUrl)
+    ? { target: { tabId }, world: "ISOLATED", func: extractLinkedInRows, args: [{}] }
+    : { target: { tabId }, world: "ISOLATED", func: extractPageRows };
+  const frames = await scripting.executeScript(injection);
   const page = frames && frames[0] && frames[0].result;
   if (!page || !Array.isArray(page.rows) || page.rows.length === 0) {
     throw new Error("No list or table found on this page.");

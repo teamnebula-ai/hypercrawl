@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createScrapeHandler, scrapePage } from "./scrape-page.js";
 import { extractPageRows } from "./page-extract.js";
+import { extractLinkedInRows } from "./linkedin-extract.js";
 
 const rows = [{ title: "Ada Example", url: "https://example.test/in/ada" }, { title: "Bo Sample" }];
 function fakes(stored: Record<string, unknown> = { serverUrl: "https://hc.example.test/", apiKey: "hc_key" }, result: unknown = {
@@ -33,6 +34,22 @@ describe("scrapePage", () => {
     expect(JSON.parse(init.body as string)).toEqual({ sourceUrl: "https://example.test/list", title: "List", kind: "cards", rows });
   });
 
+  it.each([
+    "https://www.linkedin.com/sales/search/people?query=(x)&sessionId=abc",
+    "https://www.linkedin.com/sales/lists/people/7300000000000000000",
+    "https://www.linkedin.com/search/results/people/?keywords=founder",
+  ])("uses the LinkedIn list extractor on %s", async (tabUrl) => {
+    const f = fakes();
+    await run(f, tabUrl);
+    expect(f.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 7 }, world: "ISOLATED", func: extractLinkedInRows, args: [{}] });
+  });
+  it("keeps the generic extractor on other LinkedIn pages and other sites", async () => {
+    for (const tabUrl of ["https://www.linkedin.com/in/someone/", "https://example.test/list"]) {
+      const f = fakes();
+      await run(f, tabUrl);
+      expect(f.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 7 }, world: "ISOLATED", func: extractPageRows });
+    }
+  });
   it("refuses to run without a hosted server and never saves locally", async () => {
     for (const stored of [{}, { apiKey: "hc_key" }, { serverUrl: "https://hc.example.test" }]) {
       const f = fakes(stored);

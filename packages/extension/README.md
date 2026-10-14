@@ -59,6 +59,9 @@ The popup adapts to the tab: on LinkedIn the button becomes **Connect LinkedIn**
 
 ## LinkedIn list extractor (for Scrape this page)
 
+**Scrape this page** picks this extractor automatically when the tab is one of the
+LinkedIn list pages below, and the generic one everywhere else.
+
 `src/linkedin-extract.js` reads LinkedIn result lists for the **Scrape this page**
 button: Sales Navigator people search (`/sales/search/people`), account search
 (`/sales/search/company`), lead lists (`/sales/lists/people`), and LinkedIn people

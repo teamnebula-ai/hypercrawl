@@ -915,8 +915,9 @@ Navigator lead lists, and LinkedIn people search. It scrolls Sales Navigator's
 results pane until no new results load (at most 8 seconds and 100 rows), then
 returns one row per person with name, title, company, location, degree and a
 canonical profile URL, or one row per account. It runs inside the signed-in
-Chrome tab and never reads or sends LinkedIn cookies. Details are in
-`packages/extension/README.md`.
+Chrome tab and never reads or sends LinkedIn cookies. The button picks it
+automatically on those pages and uses the generic table/card reader everywhere else.
+Details are in `packages/extension/README.md`.
 
 ## Scrape this page (Collector)
 
