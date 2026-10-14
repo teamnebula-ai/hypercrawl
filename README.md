@@ -3253,3 +3253,5 @@ SearXNG node runs next, before the remaining public browser engines.
 After installing a reviewed release, run `sudo bash deploy/searxng/install.sh`
 on the host to update the entrypoint and restart SearXNG. Check actual result
 content through the caller's connection after deployment.
+
+Prepare a private, schema-only MCP catalog for the current-profile Collector with `node --import tsx packages/bridge/src/cache-catalog.ts`. This discovers the live server's tools over the existing SSH connection and writes an owned mode-0600 file beside the Collector config; it never stores account/page data.
