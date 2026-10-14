@@ -42,8 +42,6 @@ function connect() {
     ws = new WebSocket(BRIDGE_URL);
   } catch (err) {
     scheduleReconnect();
-// Installer-provided hosted server and key, used only while the popup Settings are empty.
-void applyHostedDefaults({ storage: chrome.storage.local, getURL: p => chrome.runtime.getURL(p) }).catch(() => {});
     return;
   }
   const socket = ws;
@@ -87,3 +85,5 @@ function scheduleReconnect() {
 }
 
 connect();
+// Installer-provided hosted server and key, used only while the popup Settings are empty.
+void applyHostedDefaults({ storage: chrome.storage.local, getURL: p => chrome.runtime.getURL(p) }).catch(() => {});
