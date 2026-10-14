@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { buildRunSeams, buildRunStores, startRunWorkers, type RunStores, type WithTenantStores } from "./run-wiring.js";
+import { buildPageDatasets, buildRunSeams, buildRunStores, startRunWorkers, type RunStores, type WithTenantStores } from "./run-wiring.js";
 import { createServer } from "./index.js";
 import { BrowserSessionStore } from "./browser-sessions.js";
 
@@ -15,9 +15,23 @@ function deferred<T>() {
 function stores() {
   return { runStore: { claimNext: vi.fn(async () => null) },
     scheduleStore: { fireDue: vi.fn(async () => 0) },
-    webhookStore: { claimDue: vi.fn(async () => []) }, datasetStore: {} } as unknown as RunStores;
+    webhookStore: { claimDue: vi.fn(async () => []) },
+    datasetStore: { purgeExpired: vi.fn(async () => 0) } } as unknown as RunStores;
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+describe("page-scrape dataset seam", () => {
+  it("writes under the request tenant and reports the stored expiry", async () => {
+    const createdAt = new Date("2026-10-14T00:00:00Z"), expiresAt = new Date("2026-10-17T00:00:00Z");
+    const createPageScrape = vi.fn(async () => ({ id, itemCount: 2, createdAt, expiresAt }));
+    const inTenant = vi.fn(((tenant, fn) => fn({ datasetStore: { createPageScrape } } as unknown as RunStores)) as WithTenantStores);
+    const sink = buildPageDatasets(() => "tenant-a", inTenant as unknown as WithTenantStores);
+    const input = { name: "List", sourceUrl: "https://example.com", title: "List", kind: "table", rows: [{ a: "1" }, { a: "2" }] };
+    expect(await sink.create(input)).toEqual({ datasetId: id, itemCount: 2, expiresAt: "2026-10-17T00:00:00.000Z" });
+    expect(inTenant).toHaveBeenCalledWith("tenant-a", expect.any(Function));
+    expect(createPageScrape).toHaveBeenCalledWith("tenant-a", input);
+  });
+});
 
 describe("process-owned worker lifecycle", () => {
   it.each([0, -1, NaN, Infinity, 1.5, 2_147_483_648])("refuses interval %s before claiming", async (delay) => {
@@ -26,6 +40,18 @@ describe("process-owned worker lifecycle", () => {
     expect(deps.runStore.claimNext).not.toHaveBeenCalled();
     expect(deps.scheduleStore.fireDue).not.toHaveBeenCalled();
     expect(deps.webhookStore.claimDue).not.toHaveBeenCalled();
+    expect(deps.datasetStore.purgeExpired).not.toHaveBeenCalled();
+  });
+  it("sweeps expired page-scrape datasets at startup and on its interval", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const deps = stores();
+    const workers = await startRunWorkers(deps, { crawl: handler }, { retentionMs: 50 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.datasetStore.purgeExpired).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(deps.datasetStore.purgeExpired).toHaveBeenCalledTimes(2);
+    await workers.stopAndWait();
   });
   it("fences all loops and awaits active claims before resolving one memoized drain", async () => {
     vi.useFakeTimers();

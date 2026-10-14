@@ -32,7 +32,7 @@ import { ServeLifetime, installServeShutdown } from "./serve-lifetime.js";
 import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
-import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, startRunWorkers, type RunWorkers } from "@hypercrawl/mcp-server";
+import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, buildPageDatasets, startRunWorkers, type RunWorkers, type RestFacadeDeps } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
 async function main(): Promise<void> {
@@ -531,6 +531,8 @@ async function main(): Promise<void> {
       lifetime.afterDrain(() => guidedLogin.closeAll());
       // Build each job's recovery/acquisition dependencies inside its claimed tenant.
       let startWorkers: (() => Promise<void>) | undefined;
+      // "Scrape this page" uploads need the same run storage (and its retention sweep).
+      let pageDatasets: RestFacadeDeps["pageDatasets"];
       if (process.env.HYPERCRAWL_RUNS_ENABLED === "1") {
         if (!process.env.DATABASE_URL || !process.env.APP_DATABASE_URL)
           throw new Error("Run workers require DATABASE_URL and APP_DATABASE_URL");
@@ -539,6 +541,7 @@ async function main(): Promise<void> {
           return { fetchHtml: jobDeps.fetchHtml, runAcquire: buildAcquireRunner(jobDeps) };
         });
         serveDeps.runTools = buildRunSeams(() => serveDeps.tenantId, handlers);
+        pageDatasets = buildPageDatasets(serveTenant);
         startWorkers = async () => { workers = await startRunWorkers(buildRunStores(), handlers); };
       }
       const serveOpts = buildServeOptions(process.env, {
@@ -617,6 +620,7 @@ async function main(): Promise<void> {
         const restFacade = createRestFacade(
           buildRestFacadeDeps(serveDeps, {
             health,
+            ...(pageDatasets ? { pageDatasets } : {}),
             ...(authDisabled ? { authDisabled: true } : {}),
             ...(apiKeyStore
               ? {

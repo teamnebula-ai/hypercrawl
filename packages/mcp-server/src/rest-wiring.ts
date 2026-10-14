@@ -94,6 +94,8 @@ export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
+  /** "Scrape this page" uploads; wired by the server only when run storage is enabled. */
+  pageDatasets?: RestFacadeDeps["pageDatasets"];
   /** Override the readiness reporter (tests, or a deployment with extra probes). */
   health?: () => Promise<HealthReport>;
 }
@@ -210,6 +212,28 @@ export const REST_OPENAPI_SPEC = {
           "401": { description: "bad API key" },
           "403": { description: "key lacks the accounts scope" },
           "503": { description: "no account registry is configured" },
+        },
+      },
+    },
+    "/v1/datasets": {
+      post: {
+        summary: "Save rows scraped from one page as a dataset (deleted after 72 hours)",
+        description:
+          "What the Collector's \"Scrape this page\" button calls. The rows become a dataset of the " +
+          "key's tenant, readable with hypercrawl_dataset_get. It expires 72 hours later: reads treat " +
+          "it as gone at once and an hourly sweep deletes it. Rows are flat records of short " +
+          "scalars; at most 2,000 rows of 64 fields, and the body at most 1 MiB.",
+        requestBody: { required: true, content: { "application/json": { schema: {
+          type: "object", required: ["sourceUrl", "title", "kind", "rows"],
+          properties: { sourceUrl: { type: "string" }, title: { type: "string" }, kind: { type: "string" },
+            rows: { type: "array", items: { type: "object" } } },
+        } } } },
+        responses: {
+          "200": { description: "saved: datasetId, itemCount and expiresAt" },
+          "400": { description: "malformed or oversized rows" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "503": { description: "run storage is not enabled on this server" },
         },
       },
     },
@@ -695,6 +719,7 @@ export function buildRestFacadeDeps(
     // rather than a misleading 401 or an omitted-resolver 500.
     ...(opts.resolveTenant ? { resolveTenant: opts.resolveTenant } : {}),
     ...(opts.authDisabled ? { authDisabled: true } : {}),
+    ...(opts.pageDatasets ? { pageDatasets: opts.pageDatasets } : {}),
     health: opts.health ?? buildHealthReporter({ ...(deps.version ? { version: deps.version } : {}) }),
     openApiSpec: REST_OPENAPI_SPEC,
     // The Collector extension's push target. All three or none: a store that

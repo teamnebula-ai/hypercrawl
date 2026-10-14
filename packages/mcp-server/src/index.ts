@@ -1896,7 +1896,7 @@ export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SP
 export { runWithTenant, currentTenant } from "./tenant-context.js";
 export { publicGenerateInput } from "./public-generate.js";
 
-export { buildRunStores, buildRunSeams, startRunWorkers } from "./run-wiring.js";
+export { buildRunStores, buildRunSeams, buildPageDatasets, startRunWorkers } from "./run-wiring.js";
 export type { RunStores, RunWorkers, RunWorkerIntervals } from "./run-wiring.js";
 
 export { buildRunHandlers } from "./run-handlers.js";

@@ -971,6 +971,33 @@ again, and the server then drops the older copy.
 Logins stay inside the tenant whose API key saved them. To share accounts across the
 team, save them with keys for the same tenant.
 
+## Page scrapes: POST /v1/datasets (kept 72 hours)
+
+`POST /v1/datasets` saves rows that the Collector's **Scrape this page** button read from
+the open tab. The server stores them as a dataset of the API key's tenant, and an agent
+reads them with `hypercrawl_dataset_get`:
+
+    {"sourceUrl": "https://example.com/list", "title": "Example list", "kind": "table",
+     "rows": [{"name": "Ada Example", "url": "https://example.com/a"}]}
+
+The answer is `{"datasetId": "...", "itemCount": 1, "expiresAt": "..."}`.
+
+**Page scrapes are deleted 72 hours after they are saved.** The window is fixed in code
+(`PAGE_SCRAPE_TTL_MS`) and a request cannot change it. Once `expiresAt` passes,
+`hypercrawl_dataset_get`, `hypercrawl_run_get` and `hypercrawl_run_list` treat the
+dataset and its `page_scrape` run as gone. The run workers then hard-delete expired
+rows at startup and every hour, and log how many they removed. Migration
+`0021_dataset_expiry.sql` adds `datasets.expires_at`; datasets that runs produce have no
+expiry and are untouched.
+
+Rows must be flat records of strings (at most 4,000 characters), numbers, booleans or
+null: 1 to 2,000 rows, at most 64 fields each, and the whole body at most 1 MiB.
+`sourceUrl` must be http(s) and `kind` names the extractor (`table`, `cards`, ...). Any
+other field, such as cookies or HTML, is refused with a 400. A key with a
+`permissions` list needs the `datasets` scope. The route needs run storage
+(`HYPERCRAWL_RUNS_ENABLED=1` with `DATABASE_URL` and `APP_DATABASE_URL`); without it the
+server answers 503.
+
 ## Browser sessions
 
 The GCP SSH stdio bridge admits two client engines at a time and one browser
