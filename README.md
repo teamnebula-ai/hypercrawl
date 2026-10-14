@@ -907,6 +907,17 @@ including SBIR's own documented examples and a plain residential connection. Tha
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Collector: LinkedIn list extractor
+
+The Collector extension has an extractor for LinkedIn result lists, used by its
+**Scrape this page** button: Sales Navigator lead and account searches, Sales
+Navigator lead lists, and LinkedIn people search. It scrolls Sales Navigator's
+results pane until no new results load (at most 8 seconds and 100 rows), then
+returns one row per person with name, title, company, location, degree and a
+canonical profile URL, or one row per account. It runs inside the signed-in
+Chrome tab and never reads or sends LinkedIn cookies. Details are in
+`packages/extension/README.md`.
+
 ## Scrape this page (Collector)
 
 The Collector popup has a **Scrape this page** button. Press it on a page with a
