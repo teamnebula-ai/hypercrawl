@@ -46,6 +46,13 @@ export function extractLinkedInPeople(html: string): LinkedInPerson[] {
     });
     const name = nameCopy ? clean(nameCopy.text()) : "";
     const after = nameIndex >= 0 ? paragraphs.slice(nameIndex + 1).map(p => clean($(p).text())).filter(Boolean) : [];
+    // Some cards (e.g. creator-mode members) lead with a mutual-connections line
+    // instead of the name. Leave the text fields empty rather than mislabel them;
+    // the profile URL is still right and enrichment fills the rest.
+    if (/\bmutual connections?\b|\bare mutual\b/i.test(name)) {
+      people.push({ name: "", headline: "", location: "", degree, profileUrl: link });
+      return;
+    }
     people.push({ name, headline: after[0] ?? "", location: after[1] ?? "", degree, profileUrl: link });
   });
   return people;

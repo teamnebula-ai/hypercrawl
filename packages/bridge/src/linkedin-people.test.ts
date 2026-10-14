@@ -87,6 +87,10 @@ describe("extractLinkedInPeople", () => {
     ]);
   });
 
+  it("blanks the text fields when a card leads with a mutual-connections line", () => {
+    const html = page(`<div role="listitem"><a href="https://www.linkedin.com/in/creator/"><p><a href="https://www.linkedin.com/in/creator/">Alex Roe, Sam Poe &amp; 23 other mutual connections</a></p><p>· 25,266 followers</p></a></div>`);
+    expect(extractLinkedInPeople(html)).toEqual([{ name: "", headline: "", location: "", degree: "", profileUrl: "https://www.linkedin.com/in/creator/" }]);
+  });
   it("returns an empty list for a page with no result cards", () => {
     expect(extractLinkedInPeople("<main><p>No results found</p></main>")).toEqual([]);
   });
