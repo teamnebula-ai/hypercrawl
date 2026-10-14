@@ -907,6 +907,23 @@ including SBIR's own documented examples and a plain residential connection. Tha
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Scrape this page (Collector)
+
+The Collector popup has a **Scrape this page** button. Press it on a page with a
+list or table, such as a search result list, and the extension reads the rows
+in your signed-in Chrome and saves them on the hosted server as a dataset for
+your API key's tenant. The popup answers `Saved N rows as dataset <id>, deleted
+<date and time>`, and an agent reads the rows with `hypercrawl_dataset_get`.
+**The server deletes every page scrape 72 hours after it is saved.**
+
+The extension reads only what the page shows: table cells by column, or the
+largest group of three or more matching cards, with their visible text and
+links. Links lose their query string. It never reads cookies, browser storage,
+form fields or hidden elements, and never sends HTML. Scraping runs only when
+you press the button. It needs a server URL and API key under Settings, and the
+server route `POST /v1/datasets`; with no server set the popup shows an error
+and saves nothing. See `packages/extension/README.md`.
+
 ## Signed-in crawls: push a session to POST /v1/sessions
 
 `POST /v1/sessions` stores cookies for supported sites other than LinkedIn. LinkedIn cookie imports are refused; use [the current Chrome connection](docs/linkedin-current-profile.md). For example:
