@@ -420,6 +420,8 @@ async function main(): Promise<void> {
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
       const gcpProject = process.env.HYPERCRAWL_GCP_PROJECT;
+      // The tenant each request runs under (same resolution as deps.tenantId).
+      const serveTenant = () => currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
       const resolveStorageState = async (u: string) => {
         let domain: string;
         try {
@@ -435,7 +437,7 @@ async function main(): Promise<void> {
         // candidate walk in getSession/resolveAuthedSession already tries the
         // exact host before falling back to apex, so stripping www here would
         // hide www-saved sessions from their own serve requests.
-        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
+        const tenantId = serveTenant();
         const { storageState } = await resolveAuthedSession({
           domain,
           tenantId,
@@ -448,7 +450,7 @@ async function main(): Promise<void> {
       // skipped for the next account's. Falls back to the single legacy source.
       const loginCandidates = async (host: string): Promise<LoginCandidate[]> => {
         if (isLinkedInDomain(host)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
-        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
+        const tenantId = serveTenant();
         if (process.env.DATABASE_URL) {
           try {
             const saved = await getSessions(tenantId, host);
@@ -472,7 +474,7 @@ async function main(): Promise<void> {
         } catch {
           return fetchRenderedHtml(u, fopts);
         }
-        const tenantId = currentTenant() ?? process.env.HYPERCRAWL_TENANT_ID ?? "local";
+        const tenantId = serveTenant();
         const page = await fetchWithLoginFallback(parsed.href, {
           candidates: loginCandidates,
           fetch: (url, storageState) => fetchRenderedDocument(url, storageState ? { ...fopts, storageState } : fopts),
