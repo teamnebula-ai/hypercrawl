@@ -8,13 +8,6 @@
  * that keeps its profile on disk, and later reads reopen that same profile.
  * To LinkedIn the server is one more device of that member, always on the same
  * residential exit.
- *
- * Rules this file enforces:
- *  - the profile directory is derived from a hash of the tenant id, so no
- *    tenant can name, guess or reach another tenant's directory;
- *  - a profile is single-writer: one login or read at a time per tenant;
- *  - every open goes through the tenant's sticky exit, never the server's IP,
- *    and a read refuses an exit that differs from the one the login used.
  */
 
 import { createHash } from "node:crypto";
