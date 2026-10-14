@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { isLinkedInPeopleSearchUrl, normalizeLinkedInReadUrl, PageReadResultSchema, type PageReadResult } from "./protocol.js";
-import { extractLinkedInPeople } from "./linkedin-people.js";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople } from "./linkedin-people.js";
 import type { RemoteClient, ToolCatalog } from "./collector-mcp-remote.js";
 export type PageReader = (url: string, cancelled: () => boolean) => Promise<PageReadResult>;
 interface Peer {
@@ -29,6 +29,7 @@ export function createCollectorMcpGateway(catalog: ToolCatalog, readPage: PageRe
       "A connections list (/search/results/people/?connectionOf=[\"<member id>\"], optional network and page 1-100) also returns people[] with profile URLs.",
     inputSchema: { type: "object" as const, properties: { url: { type: "string", format: "uri" } }, additionalProperties: false },
     outputSchema: { type: "object" as const, properties: { url: { type: "string" }, title: { type: "string" }, text: { type: "string" }, authenticated: { const: true }, source: { const: "chrome-profile" },
+      connectionsUrl: { type: ["string", "null"] },
       people: { type: "array", items: { type: "object", properties: { name: { type: "string" }, headline: { type: "string" }, location: { type: "string" }, degree: { type: "string" }, profileUrl: { type: "string" } }, required: ["name", "headline", "location", "degree", "profileUrl"], additionalProperties: false } } },
     required: ["url", "title", "text", "authenticated", "source"], additionalProperties: false },
   } : tool);
@@ -85,7 +86,8 @@ export function createCollectorMcpGateway(catalog: ToolCatalog, readPage: PageRe
           const page = PageReadResultSchema.parse(await readPage(target, () => extra.signal.aborted || closing || peer.closed));
           if (normalizeLinkedInReadUrl(page.url) !== target) throw new Error("Collector navigation changed");
           const safe = { url: page.url, title: page.title, text: page.text, authenticated: page.authenticated, source: page.source,
-            ...(isLinkedInPeopleSearchUrl(target) ? { people: extractLinkedInPeople(page.html) } : {}) };
+            ...(isLinkedInPeopleSearchUrl(target) ? { people: extractLinkedInPeople(page.html) } : {}),
+            ...(/\/in\/[\w-]+\/$/.test(target) ? { connectionsUrl: extractLinkedInConnectionsUrl(page.html) } : {}) };
           return { content: [{ type: "text", text: JSON.stringify(safe) }], structuredContent: safe };
         } catch { return { isError: true, content: [{ type: "text", text: "LinkedIn read failed. Keep Chrome signed in and Collector connected with LinkedIn page reads enabled; cookies are never replayed." }] }; }
         finally { peer.active -= 1; peer.lastActivity = now(); }

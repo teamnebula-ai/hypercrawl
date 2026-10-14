@@ -954,6 +954,11 @@ The easiest capture is the Collector popup. Open it on the signed-in site and pr
 so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
 and also posts to `/v1/sessions` when a server URL and key are set under Settings.
 
+After **Connect LinkedIn**, the extension also reads a 1st-degree member's connections
+list in the open Chrome session. It opens the list in a background tab, waits for it to
+load, and keeps the result-card markers the server needs to return `people[]` (reload the
+extension after updating it).
+
 From the command line, read the cookies from a local browser profile and send them in
 one step, with no extension:
 

@@ -1,5 +1,5 @@
 import * as cheerio from "cheerio";
-import type { LinkedInPerson } from "./protocol.js";
+import { isLinkedInPeopleSearchUrl, normalizeLinkedInReadUrl, type LinkedInPerson } from "./protocol.js";
 
 const PROFILE_PATH = /^\/in\/[\w%-]+\/?$/;
 const DEGREE = /^(?:•\s*)?(1st|2nd|3rd\+?)$/;
@@ -56,4 +56,21 @@ export function extractLinkedInPeople(html: string): LinkedInPerson[] {
     people.push({ name, headline: after[0] ?? "", location: after[1] ?? "", degree, profileUrl: link });
   });
   return people;
+}
+
+/**
+ * The member's own connections list on a profile snapshot: the people-search link
+ * whose text names a connection count ("500+ connections"), not the
+ * mutual-connections link. Returns the canonical read URL, or null when the
+ * profile hides its list.
+ */
+export function extractLinkedInConnectionsUrl(html: string): string | null {
+  const $ = cheerio.load(html);
+  for (const a of $("a[href]").toArray()) {
+    const text = clean($(a).text());
+    const href = $(a).attr("href") ?? "";
+    if (!/\bconnections?\b/i.test(text) || /\bmutual\b/i.test(text) || !isLinkedInPeopleSearchUrl(href)) continue;
+    return normalizeLinkedInReadUrl(href);
+  }
+  return null;
 }

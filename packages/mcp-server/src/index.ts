@@ -151,6 +151,7 @@ import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@h
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
@@ -936,13 +937,17 @@ export function createServer(deps: ServerDeps): McpServer {
   const readLinkedIn = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
   server.registerTool("hypercrawl_linkedin_read", {
     description: "Read a LinkedIn page in your current Chrome profile through HyperCrawl Collector. " +
+      "A profile read returns that member's connectionsUrl; reading it (/search/results/people/?connectionOf=[\"<member id>\"], " +
+      "optional network and page 1-100) returns people[] with name, headline, location, degree and profile URL. " +
       "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
       "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
     inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {
     try {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
-      return { content: [{ type: "text" as const, text: JSON.stringify(page) }] };
+      const result = isLinkedInPeopleSearchUrl(page.url) ? { ...page, people: extractLinkedInPeople(html) }
+        : /\/in\/[\w-]+\/$/.test(page.url) ? { ...page, connectionsUrl: extractLinkedInConnectionsUrl(html) } : page;
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text" as const, text: (error as Error).message }] };
     }

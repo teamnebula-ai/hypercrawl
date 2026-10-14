@@ -31,6 +31,25 @@ describe("LinkedIn profile routing", () => {
     expect(JSON.parse(text(res))).toEqual({ url, title: "Feed", text: "Profile fixture", authenticated: true, source: "chrome-profile" });
     expect(read).toHaveBeenCalledWith(url);
   });
+  it("returns people with profile URLs for one member's connections list", async () => {
+    const search = `https://www.linkedin.com/search/results/people/?connectionOf=${encodeURIComponent(JSON.stringify(["ACoAAAExampleMemberUrn0001"]))}`;
+    const html = `<main><div role="list"><div role="listitem"><a href="https://www.linkedin.com/in/jane-doe/"><p><a href="https://www.linkedin.com/in/jane-doe/">Jane Doe</a><span> • 2nd</span></p><p>Founder</p><p>Portland</p></a></div></div></main>`;
+    const read = vi.fn(async () => ({ ...page, url: search, title: "Search | LinkedIn", html }));
+    const c = await client({ collectorRead: read });
+    const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url: search } });
+    expect(JSON.parse(text(res)).people).toEqual([
+      { name: "Jane Doe", headline: "Founder", location: "Portland", degree: "2nd", profileUrl: "https://www.linkedin.com/in/jane-doe/" },
+    ]);
+    expect(JSON.parse(text(res))).not.toHaveProperty("html");
+  });
+  it("returns the profile's own connections link as connectionsUrl", async () => {
+    const profile = "https://www.linkedin.com/in/example-member/";
+    const list = `https://www.linkedin.com/search/results/people/?connectionOf=${encodeURIComponent(JSON.stringify(["ACoAAAExampleMemberUrn0001"]))}`;
+    const html = `<main><a href="${list}&network=${encodeURIComponent('["F"]')}">Alex and 3 other mutual connections</a><a href="${list}">500+ connections</a></main>`;
+    const c = await client({ collectorRead: vi.fn(async () => ({ ...page, url: profile, html })) });
+    const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url: profile } });
+    expect(JSON.parse(text(res)).connectionsUrl).toBe(list);
+  });
   it("returns a loud MCP failure for a disconnected Collector", async () => {
     const c = await client({ collectorRead: async () => { throw new Error("Collector is unavailable"); } });
     const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url } });

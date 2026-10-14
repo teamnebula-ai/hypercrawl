@@ -2,19 +2,51 @@
 // imports, writes, or exports cookies, and never performs page actions.
 const MAX_BYTES = 1024 * 1024;
 const READ_PATH = /^\/(?:feed\/?|mynetwork(?:\/grow)?\/?|(?:in|company|school)\/[\w-]+\/?)$/;
+const PEOPLE_SEARCH_PATH = /^\/search\/results\/people\/?$/;
+const SEARCH_KEYS = new Set(["connectionOf", "network", "page", "origin"]);
 const failure = (code, message) => Object.assign(new Error(message), { code });
+const notAllowed = () => failure("collector_url_not_allowed",
+  "Only LinkedIn feed, network, profile, company, and school pages, or one member's connections search, can be read.");
 
-export function linkedInReadUrl(raw) {
+// Mirrors normalizeLinkedInReadUrl in @hypercrawl/bridge. A requested URL must
+// be strict; `lenient` only lets the open tab carry extra parameters LinkedIn
+// adds itself (such as sid) while the member, network and page stay identical.
+function canonicalPeopleSearch(url, lenient) {
+  const keys = [...url.searchParams.keys()];
+  if (!lenient && (keys.some(key => !SEARCH_KEYS.has(key)) || new Set(keys).size !== keys.length)) throw notAllowed();
+  const json = raw => {
+    if (raw === null) return undefined;
+    try { return JSON.parse(raw); } catch { throw notAllowed(); }
+  };
+  const members = json(url.searchParams.get("connectionOf"));
+  if (!Array.isArray(members) || members.length !== 1 || typeof members[0] !== "string" || !/^[A-Za-z0-9_-]{10,64}$/.test(members[0])) throw notAllowed();
+  const network = json(url.searchParams.get("network"));
+  if (network !== undefined && (!Array.isArray(network) || network.length === 0 || network.length > 3
+      || new Set(network).size !== network.length || network.some(n => !["F", "S", "O"].includes(n)))) throw notAllowed();
+  const rawPage = url.searchParams.get("page");
+  const page = rawPage === null ? 1 : /^\d{1,3}$/.test(rawPage) ? Number(rawPage) : 0;
+  if (page < 1 || page > 100) throw notAllowed();
+  const origin = url.searchParams.get("origin");
+  if (origin !== null && !/^[A-Z_]{1,64}$/.test(origin)) throw notAllowed();
+  let query = `connectionOf=${encodeURIComponent(JSON.stringify(members))}`;
+  if (network !== undefined) query += `&network=${encodeURIComponent(JSON.stringify(network))}`;
+  if (page > 1) query += `&page=${page}`;
+  return `https://www.linkedin.com/search/results/people/?${query}`;
+}
+
+export function linkedInReadUrl(raw, { lenient = false } = {}) {
   let url;
   try { url = new URL(raw); } catch { throw failure("collector_url_not_allowed", "LinkedIn read requires a valid URL."); }
   if (url.protocol !== "https:" || !["linkedin.com", "www.linkedin.com"].includes(url.hostname)
-      || url.port || url.username || url.password || url.search || url.hash || !READ_PATH.test(url.pathname)) {
-    throw failure("collector_url_not_allowed", "Only LinkedIn feed, network, profile, company, and school pages can be read; remove query parameters.");
-  }
+      || url.port || url.username || url.password || url.hash) throw notAllowed();
+  if (PEOPLE_SEARCH_PATH.test(url.pathname)) return canonicalPeopleSearch(url, lenient);
+  if (url.search || !READ_PATH.test(url.pathname)) throw notAllowed();
   url.hostname = "www.linkedin.com";
   url.pathname = url.pathname.replace(/\/?$/, "/");
   return url.href;
 }
+
+const tabUrl = raw => linkedInReadUrl(raw, { lenient: true });
 
 // Chrome copies this function into an isolated world. Keep it self-contained;
 // returning DOM text does not expose the page's JS variables or browser cookies.
@@ -62,6 +94,9 @@ export function snapshotLinkedInPage() {
     const style = getComputedStyle(node);
     if (style.display === "none" || style.visibility === "hidden") return null;
     const out = document.createElement(tags.has(node.tagName) ? node.tagName.toLowerCase() : "div");
+    // List roles mark result cards on search pages; no other attribute is copied.
+    const role = node.getAttribute("role");
+    if (role === "list" || role === "listitem") out.setAttribute("role", role);
     if (node.tagName === "A") {
       try {
         const href = new URL(node.getAttribute("href"), location.href);
@@ -70,6 +105,17 @@ export function snapshotLinkedInPage() {
             && /^\/(?:(?:in|company|school)\/[\w-]+|feed|mynetwork(?:\/grow)?)\/?$/.test(href.pathname)) {
           href.search = ""; href.hash = "";
           out.setAttribute("href", href.href);
+        } else if (href.protocol === "https:" && ["linkedin.com", "www.linkedin.com"].includes(href.hostname)
+            && !href.username && !href.password && !href.port && /^\/search\/results\/people\/?$/.test(href.pathname)
+            && href.searchParams.has("connectionOf")) {
+          // A profile's "N connections" link. Keep only the member and network
+          // filters; tracking parameters are dropped like every other link.
+          const kept = new URL("https://www.linkedin.com/search/results/people/");
+          for (const key of ["connectionOf", "network"]) {
+            const value = href.searchParams.get(key);
+            if (value !== null) kept.searchParams.set(key, value);
+          }
+          out.setAttribute("href", kept.href);
         }
       } catch { /* Leave unsupported links as text. */ }
     }
@@ -131,7 +177,7 @@ export function createLinkedInReader(api, { timeoutMs = 20000, pollMs = 200 } = 
         const tabs = await api.tabs.query({ url: ["https://www.linkedin.com/*", "https://linkedin.com/*"] });
         check();
         let tab = tabs.find(candidate => {
-          try { return candidate.id !== undefined && !candidate.incognito && linkedInReadUrl(candidate.url) === url; }
+          try { return candidate.id !== undefined && !candidate.incognito && tabUrl(candidate.url) === url; }
           catch { return false; }
         });
         if (!tab) {
@@ -146,10 +192,10 @@ export function createLinkedInReader(api, { timeoutMs = 20000, pollMs = 200 } = 
           if (current.incognito) throw new Error("LinkedIn reads do not use incognito tabs.");
           // The requested page must stay put. Reject login, checkpoints, and any
           // redirect before injecting or returning data.
-          if (current.url && current.url !== "about:blank" && linkedInReadUrl(current.url) !== url) {
+          if (current.url && current.url !== "about:blank" && tabUrl(current.url) !== url) {
             throw failure("collector_navigation_changed", "LinkedIn navigated away from the requested page. Sign in on the normal website.");
           }
-          if (current.pendingUrl && linkedInReadUrl(current.pendingUrl) !== url) {
+          if (current.pendingUrl && tabUrl(current.pendingUrl) !== url) {
             throw failure("collector_navigation_changed", "LinkedIn is redirecting away from the requested page.");
           }
           if (current.status !== "complete" || !current.url || current.url === "about:blank") { await pause(); continue; }
@@ -160,7 +206,7 @@ export function createLinkedInReader(api, { timeoutMs = 20000, pollMs = 200 } = 
             throw new Error("Chrome returned an invalid LinkedIn snapshot.");
           }
           const result = frames[0].result;
-          if (!result || linkedInReadUrl(result.url) !== url) throw failure("collector_navigation_changed", "LinkedIn snapshot URL changed.");
+          if (!result || tabUrl(result.url) !== url) throw failure("collector_navigation_changed", "LinkedIn snapshot URL changed.");
           if (result.authRequired) throw failure("collector_auth_required", "LinkedIn needs sign-in. Open linkedin.com in your normal Chrome profile.");
           if (result.authenticated !== true) { await pause(); continue; }
           if (result.source !== "chrome-profile" || typeof result.title !== "string" || typeof result.html !== "string"
@@ -169,7 +215,7 @@ export function createLinkedInReader(api, { timeoutMs = 20000, pollMs = 200 } = 
           }
           if (new TextEncoder().encode(JSON.stringify(result)).length > MAX_BYTES) throw failure("collector_page_too_large", "Chrome returned an oversized LinkedIn snapshot.");
           const finalTab = await api.tabs.get(tab.id); check();
-          if (linkedInReadUrl(finalTab.url) !== url || finalTab.pendingUrl || finalTab.incognito) {
+          if (tabUrl(finalTab.url) !== url || finalTab.pendingUrl || finalTab.incognito) {
             throw failure("collector_navigation_changed", "LinkedIn navigated during the read.");
           }
           await consent(); check();
