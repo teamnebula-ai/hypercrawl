@@ -57,6 +57,32 @@ and changes nothing. The popup shows when the open site was last saved.
 The popup adapts to the tab: on LinkedIn the button becomes **Connect LinkedIn**
 (see above), and on a non-web page it is disabled.
 
+## LinkedIn list extractor (for Scrape this page)
+
+`src/linkedin-extract.js` reads LinkedIn result lists for the **Scrape this page**
+button: Sales Navigator people search (`/sales/search/people`), account search
+(`/sales/search/company`), lead lists (`/sales/lists/people`), and LinkedIn people
+search (`/search/results/people`). `isLinkedInListUrl` says whether a URL is one of
+these. It runs in the tab's isolated world, through the signed-in Chrome page,
+and never touches LinkedIn cookies.
+
+Sales Navigator loads results as its results pane scrolls, so the extractor
+scrolls that pane first. It stops when no new result appears for 1.5 seconds,
+after 8 seconds, or at 100 rows, then puts the pane back where it was.
+
+People rows carry `name`, `title`, `company`, `location`, `degree` and
+`profileUrl`, plus `accountName` and `accountUrl` on Sales Navigator. Account
+rows carry `name`, `accountUrl`, `industry`, `location` and `employees`. Profile
+links keep only the canonical path: `https://www.linkedin.com/in/<slug>/` or
+`https://www.linkedin.com/sales/lead/<id>`, with the search tokens after the
+first comma removed. The saved page URL drops `sessionId` and tracking
+parameters. LinkedIn people search changes its class names often, so after the
+name it reads the visible lines in order: degree, headline, then location.
+
+`src/linkedin-extract.test.ts` runs it in headless Chromium on hand-written
+fixture pages with fake names, including a results pane that loads more leads
+on scroll. No request reaches LinkedIn.
+
 ## Local bridge
 
 Connects to a HyperCrawl bridge at `ws://127.0.0.1:9867` as a client. A `page.read`
