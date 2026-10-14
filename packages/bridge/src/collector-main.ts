@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readCollectorConfig, startCollectorBroker } from "./collector.js";
+import { createCollectorMcpGateway } from "./mcp-gateway.js";
+import { connectRemote, readToolCatalog } from "./collector-mcp-remote.js";
 
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== "--config")) {
@@ -8,10 +10,13 @@ if (args.length && (args.length !== 2 || args[0] !== "--config")) {
   process.exit(1);
 }
 try {
-  const config = await readCollectorConfig(args[1] ?? process.env.HYPERCRAWL_COLLECTOR_CONFIG ?? join(homedir(), ".config/hypercrawl/collector.json"));
-  const broker = await startCollectorBroker(config);
+  const path = args[1] ?? process.env.HYPERCRAWL_COLLECTOR_CONFIG ?? join(homedir(), ".config/hypercrawl/collector.json");
+  const config = await readCollectorConfig(path);
+  const catalog = await readToolCatalog(join(dirname(path), "tool-catalog.json")).catch(() => undefined);
+  if (!catalog) console.error("Collector page broker is available; MCP catalog must be refreshed before using the local MCP gateway");
+  const broker = await startCollectorBroker(config, catalog ? { mcp: read => createCollectorMcpGateway(catalog, read, signal => connectRemote(path, signal)) } : {});
   console.error(`HyperCrawl Collector listening on 127.0.0.1:${broker.port}`);
-  const stop = () => { void broker.stop().then(() => process.exit(0)); };
+  const stop = () => { void broker.stop().then(() => process.exit(0), () => process.exit(1)); };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 } catch {

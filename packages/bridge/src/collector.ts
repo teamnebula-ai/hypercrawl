@@ -6,6 +6,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { normalizeLinkedInReadUrl, PageReadResultSchema, ResponseSchema, type PageReadResult } from "./protocol.js";
+import type { PageReader } from "./mcp-gateway.js";
+import type { IncomingMessage as Request, ServerResponse as Response } from "node:http";
 
 export const CollectorConfigSchema = z.object({
   extensionId: z.string().regex(/^[a-p]{32}$/),
@@ -43,12 +45,12 @@ function reply(res: ServerResponse, status: number, value: unknown): void {
   res.end(JSON.stringify(value));
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readBody(req: IncomingMessage, limit = REQUEST_BYTES): Promise<unknown> {
   let bytes = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > REQUEST_BYTES) throw new Error("request_too_large");
+    if (bytes > limit) throw new Error("request_too_large");
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -61,7 +63,8 @@ export interface CollectorBroker {
 }
 
 /** One local broker survives MCP reconnects; each SSH client authenticates independently. */
-export async function startCollectorBroker(config: CollectorConfig, opts: { port?: number; timeoutMs?: number; heartbeatMs?: number } = {}): Promise<CollectorBroker> {
+export async function startCollectorBroker(config: CollectorConfig, opts: { port?: number; timeoutMs?: number; heartbeatMs?: number;
+  mcp?: (read: PageReader) => { handle(req: Request, res: Response, body: unknown): Promise<void>; stop(): Promise<void> } } = {}): Promise<CollectorBroker> {
   CollectorConfigSchema.parse(config);
   const timeoutMs = opts.timeoutMs ?? 25_000;
   const token = Buffer.from(`Bearer ${config.token}`);
@@ -113,6 +116,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
     queue = result.catch(() => undefined);
     return result.finally(() => { outstanding -= 1; });
   }
+  const mcp = opts.mcp?.(readPage);
 
   server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
   server.requestTimeout = 10_000;
@@ -128,6 +132,15 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
       }
       if (req.method === "GET" && req.url === "/health") {
         reply(res, 200, { connected: Boolean(current && current.readyState === current.OPEN), tenant: config.tenant }); return;
+      }
+      if (req.url === "/mcp" && mcp) {
+        if (!["POST", "GET", "DELETE"].includes(req.method ?? "") || (req.method === "POST" && req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json")) {
+          reply(res, 400, { error: "invalid_request" }); return;
+        }
+        let body: unknown;
+        try { body = req.method === "POST" ? await readBody(req, 1024 * 1024) : undefined; }
+        catch { reply(res, 400, { error: "invalid_request" }); return; }
+        await mcp.handle(req, res, body); return;
       }
       if (req.method !== "POST" || req.url !== "/page") { reply(res, 404, { error: "not_found" }); return; }
       if (req.headers["content-type"] !== "application/json" || Number(req.headers["content-length"] ?? 0) > REQUEST_BYTES) {
@@ -198,7 +211,8 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
       clearInterval(heartbeat);
       current = undefined;
       rejectPending();
-      stopped = new Promise<void>(resolve => server.close(() => resolve()));
+      const httpStopped = new Promise<void>(resolve => server.close(() => resolve()));
+      stopped = (async () => { try { await mcp?.stop(); } finally { await httpStopped; } })();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       for (const socket of sockets) socket.destroy();
