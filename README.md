@@ -3280,6 +3280,8 @@ CDP-attached profiles keep one browser context alive across captures. Stealth an
 
 The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_WS_HOST` and reports the address it actually bound. The CLI passes the configured host to the bridge instead of relying on a hardcoded address, so operators can keep the extension listener on loopback or place it behind an intentional network boundary.
 
+The Collector extension (0.7.0 and later) reconnects to that bridge after a reboot without any Chrome activity. Chrome stops an idle extension worker and its retry timer, so the worker wakes every 30 seconds on a `chrome.alarms` alarm, and on Chrome startup and install, and opens a socket when none is open or connecting. A broker that starts after Chrome reports `connected: true` within about 30 seconds. Details: [packages/extension/README.md](packages/extension/README.md#local-bridge).
+
 ## Search result validation
 
 REST and MCP searches reject a result set when a query has at least three
