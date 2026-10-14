@@ -150,7 +150,7 @@ import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@h
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
-import { extractLinkedInPeople, isLinkedInPeopleSearchUrl } from "@hypercrawl/bridge";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
@@ -944,7 +944,8 @@ export function createServer(deps: ServerDeps): McpServer {
   }, async ({ url }) => {
     try {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
-      const result = isLinkedInPeopleSearchUrl(page.url) ? { ...page, people: extractLinkedInPeople(html) } : page;
+      const result = isLinkedInPeopleSearchUrl(page.url) ? { ...page, people: extractLinkedInPeople(html) }
+        : /\/in\/[\w-]+\/$/.test(page.url) ? { ...page, connectionsUrl: extractLinkedInConnectionsUrl(html) } : page;
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text" as const, text: (error as Error).message }] };

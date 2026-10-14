@@ -42,6 +42,14 @@ describe("LinkedIn profile routing", () => {
     ]);
     expect(JSON.parse(text(res))).not.toHaveProperty("html");
   });
+  it("returns the profile's own connections link as connectionsUrl", async () => {
+    const profile = "https://www.linkedin.com/in/example-member/";
+    const list = `https://www.linkedin.com/search/results/people/?connectionOf=${encodeURIComponent(JSON.stringify(["ACoAAAExampleMemberUrn0001"]))}`;
+    const html = `<main><a href="${list}&network=${encodeURIComponent('["F"]')}">Alex and 3 other mutual connections</a><a href="${list}">500+ connections</a></main>`;
+    const c = await client({ collectorRead: vi.fn(async () => ({ ...page, url: profile, html })) });
+    const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url: profile } });
+    expect(JSON.parse(text(res)).connectionsUrl).toBe(list);
+  });
   it("returns a loud MCP failure for a disconnected Collector", async () => {
     const c = await client({ collectorRead: async () => { throw new Error("Collector is unavailable"); } });
     const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url } });

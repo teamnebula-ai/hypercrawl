@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeLinkedInReadUrl, isLinkedInPeopleSearchUrl } from "./protocol.js";
-import { extractLinkedInPeople } from "./linkedin-people.js";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople } from "./linkedin-people.js";
 
 const URN = "ACoAAAExampleMemberUrn0001";
 const enc = (v: unknown) => encodeURIComponent(JSON.stringify(v));
@@ -93,5 +93,18 @@ describe("extractLinkedInPeople", () => {
   });
   it("returns an empty list for a page with no result cards", () => {
     expect(extractLinkedInPeople("<main><p>No results found</p></main>")).toEqual([]);
+  });
+});
+
+describe("extractLinkedInConnectionsUrl", () => {
+  const list = search(`connectionOf=${enc([URN])}&network=${enc(["F", "S"])}`);
+  it("finds the member's own connections link on a profile, not the mutual-connections link", () => {
+    const html = `<main><a href="${search(`connectionOf=${enc([URN])}&network=${enc(["F"])}`)}">Alex and 695 other mutual connections</a>` +
+      `<a href="${list}">500+ connections</a></main>`;
+    expect(extractLinkedInConnectionsUrl(html)).toBe(list);
+  });
+  it("returns null when the profile hides its connections or has no link", () => {
+    expect(extractLinkedInConnectionsUrl(`<main><span>500+ connections</span></main>`)).toBeNull();
+    expect(extractLinkedInConnectionsUrl(`<main><a href="${search("keywords=ceo")}">500+ connections</a></main>`)).toBeNull();
   });
 });

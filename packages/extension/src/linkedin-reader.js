@@ -105,6 +105,17 @@ export function snapshotLinkedInPage() {
             && /^\/(?:(?:in|company|school)\/[\w-]+|feed|mynetwork(?:\/grow)?)\/?$/.test(href.pathname)) {
           href.search = ""; href.hash = "";
           out.setAttribute("href", href.href);
+        } else if (href.protocol === "https:" && ["linkedin.com", "www.linkedin.com"].includes(href.hostname)
+            && !href.username && !href.password && !href.port && /^\/search\/results\/people\/?$/.test(href.pathname)
+            && href.searchParams.has("connectionOf")) {
+          // A profile's "N connections" link. Keep only the member and network
+          // filters; tracking parameters are dropped like every other link.
+          const kept = new URL("https://www.linkedin.com/search/results/people/");
+          for (const key of ["connectionOf", "network"]) {
+            const value = href.searchParams.get(key);
+            if (value !== null) kept.searchParams.set(key, value);
+          }
+          out.setAttribute("href", kept.href);
         }
       } catch { /* Leave unsupported links as text. */ }
     }
