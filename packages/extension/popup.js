@@ -4,6 +4,7 @@ import { siteView, saveSite } from "./src/save-site.js";
 const $ = id => document.getElementById(id);
 const siteEl = $("site");
 const primary = $("primary");
+const scrape = $("scrape");
 const hintEl = $("hint");
 const resultEl = $("result");
 const dot = $("dot");
@@ -13,6 +14,7 @@ const keyInput = $("key");
 const allowInput = $("allow");
 
 let tabUrl = null;
+let tabId = null;
 let domain = null;
 let view = siteView(null);
 let linkedinConnected = false;
@@ -34,12 +36,14 @@ async function refresh() {
   siteEl.textContent = domain || "not a website";
   primary.textContent = view.button;
   primary.disabled = !view.enabled;
+  scrape.disabled = !domain;
   hintEl.textContent = view.hint;
 }
 
 async function loadTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabUrl = tab && tab.url ? tab.url : null;
+  tabId = tab && typeof tab.id === "number" ? tab.id : null;
   domain = tabUrl ? sessionDomainForUrl(tabUrl) : null;
   await refresh();
 }
@@ -66,6 +70,25 @@ primary.addEventListener("click", async () => {
       const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain });
       show(message, "ok");
     }
+  } catch (err) {
+    show(err && err.message ? err.message : String(err), "err");
+  } finally {
+    await refresh();
+  }
+});
+
+scrape.addEventListener("click", async () => {
+  scrape.disabled = true;
+  try {
+    // Asked from this click, before any other await, so Chrome sees the gesture.
+    // Already granted (for example by Connect LinkedIn) resolves without a prompt.
+    if (!await chrome.permissions.request({ permissions: ["scripting"] })) {
+      throw new Error("Chrome permission was declined. Scrape this page needs it to read the tab.");
+    }
+    show("Scraping…", "");
+    const reply = await chrome.runtime.sendMessage({ type: "scrape.page", tabId, tabUrl });
+    if (!reply || !reply.ok) throw new Error(reply && reply.error ? reply.error : "The Collector worker did not answer.");
+    show(reply.message, "ok");
   } catch (err) {
     show(err && err.message ? err.message : String(err), "err");
   } finally {

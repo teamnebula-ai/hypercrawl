@@ -1,6 +1,7 @@
 // Symmetric protocol with @hypercrawl/bridge. LinkedIn reads stay in Chrome.
 import { mapCookie, refuseLinkedInCookies } from "./src/capture.js";
 import { createLinkedInReader } from "./src/linkedin-reader.js";
+import { createScrapeHandler } from "./src/scrape-page.js";
 
 const BRIDGE_URL = "ws://127.0.0.1:9867";
 // Chrome stops an idle MV3 worker and drops its setTimeout retries with it.
@@ -105,6 +106,14 @@ async function ensureReconnectAlarm() {
   if (await chrome.alarms.get(RECONNECT_ALARM)) return;
   await chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
 }
+
+// "Scrape this page" runs here, so the upload finishes if the popup closes.
+const handleScrape = createScrapeHandler(chrome);
+chrome.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "scrape.page") return false;
+  handleScrape(msg, sender).then(sendResponse);
+  return true;
+});
 
 // Registered at top level so Chrome can wake a stopped worker for these events.
 chrome.alarms?.onAlarm.addListener(alarm => {
