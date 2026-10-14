@@ -65,6 +65,14 @@ For other allowlisted domains, `cookies.pull` returns matching cookies from
 `chrome.cookies.getAll({domain})`. The protocol is the same symmetric WebSocket
 RPC implemented by `@hypercrawl/bridge`.
 
+Collector reconnects on its own. Chrome stops an idle extension worker, and a
+pending retry timer stops with it, so the worker also wakes on three events:
+a 30-second `chrome.alarms` alarm (`collector-reconnect`, Chrome's shortest
+period), Chrome startup, and install or update. Each wake-up opens a socket only
+when none is open or connecting. If Chrome starts before the broker is
+listening, Collector connects within about 30 seconds of the broker coming up.
+The `alarms` permission, added in 0.7.0, allows this.
+
 ## Load it (Chrome / Chromium)
 
 1. Start the bridge:
