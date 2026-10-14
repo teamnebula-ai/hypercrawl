@@ -519,10 +519,12 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
 | ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages; one member's connections list (`/search/results/people/?connectionOf=["<member id>"]`, optional `network`, `page` 1-100) returns `people[]` with name, headline, location, degree and profile URL | **yes** — requires connected Chrome |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
 | `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
 | `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
 | `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
+
+`hypercrawl_linkedin_read` also reads one member's connections list (`/search/results/people/?connectionOf=["<member id>"]`, optional `network`, `page` 1-100) and returns `people[]` with name, headline, location, degree and profile URL, ten per page. Profile reads return that member's `connectionsUrl` when the list is visible. See [connect LinkedIn](docs/linkedin-current-profile.md#connections-lists).
 
 The new `contact` capability returns ONLY explicitly published contact data (host/organizer emails,
 public partner emails, official registration emails) found on event pages. This is categorically
@@ -1867,7 +1869,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
-| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages; one member's connections list (`/search/results/people/?connectionOf=["<member id>"]`, optional `network`, `page` 1-100) returns `people[]` with name, headline, location, degree and profile URL | **yes** — requires connected Chrome |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
