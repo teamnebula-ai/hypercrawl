@@ -217,7 +217,7 @@ export const REST_OPENAPI_SPEC = {
       post: {
         summary: "Store a signed-in browser's cookies for a domain",
         description:
-          "What the Collector extension's \"Send this site's login\" button calls. Later crawls " +
+          "What the Collector extension's \"Save <site> login\" button calls. Later crawls " +
           "of the domain and its subdomains load these cookies. Every cookie must belong to " +
           "the domain; an empty list is refused. Encrypted at rest and never returned.",
         requestBody: {

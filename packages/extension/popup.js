@@ -1,21 +1,21 @@
-import { collectSiteCookies, pushSession, sessionDomainForUrl, isLinkedInDomain } from "./src/capture.js";
+import { sessionDomainForUrl, isLinkedInDomain } from "./src/capture.js";
+import { siteView, saveSite } from "./src/save-site.js";
 
-const ta = document.getElementById("allow");
-const dot = document.getElementById("dot");
-const state = document.getElementById("state");
-const saveBtn = document.getElementById("save");
-const serverInput = document.getElementById("server");
-const keyInput = document.getElementById("key");
-const saveSettingsBtn = document.getElementById("saveSettings");
-const siteEl = document.getElementById("site");
-const sendBtn = document.getElementById("send");
-const resultEl = document.getElementById("result");
-const linkedinBtn = document.getElementById("linkedin");
-const linkedinState = document.getElementById("linkedinState");
-let linkedinConnected = false;
+const $ = id => document.getElementById(id);
+const siteEl = $("site");
+const primary = $("primary");
+const hintEl = $("hint");
+const resultEl = $("result");
+const dot = $("dot");
+const state = $("state");
+const serverInput = $("server");
+const keyInput = $("key");
+const allowInput = $("allow");
 
 let tabUrl = null;
 let domain = null;
+let view = siteView(null);
+let linkedinConnected = false;
 
 function show(text, kind) {
   resultEl.textContent = text;
@@ -23,78 +23,71 @@ function show(text, kind) {
 }
 
 async function refresh() {
-  const s = await chrome.storage.local.get(["allow", "connected", "serverUrl", "apiKey", "linkedinConnected"]);
-  ta.value = (Array.isArray(s.allow) ? s.allow : []).filter(domain => !isLinkedInDomain(domain)).join("\n");
-  const connected = !!s.connected;
-  dot.className = "dot " + (connected ? "on" : "off");
-  state.textContent = connected ? "Connected to bridge" : "Disconnected";
+  const s = await chrome.storage.local.get(["allow", "connected", "serverUrl", "apiKey", "linkedinConnected", "savedAt"]);
+  allowInput.value = (Array.isArray(s.allow) ? s.allow : []).filter(d => !isLinkedInDomain(d)).join("\n");
+  dot.className = "dot " + (s.connected ? "on" : "off");
+  state.textContent = s.connected ? "Local HyperCrawl connected" : "Local HyperCrawl not running";
   serverInput.value = s.serverUrl || "";
   keyInput.value = s.apiKey || "";
   linkedinConnected = s.linkedinConnected === true && await chrome.permissions.contains({ permissions: ["scripting"] });
-  linkedinBtn.textContent = linkedinConnected ? "Disconnect LinkedIn" : "Connect LinkedIn";
-  linkedinState.textContent = linkedinConnected ? "Page reads enabled. Cookies stay in Chrome." : "Not connected";
+  view = siteView(domain, { linkedinConnected, savedAt: s.savedAt });
+  siteEl.textContent = domain || "not a website";
+  primary.textContent = view.button;
+  primary.disabled = !view.enabled;
+  hintEl.textContent = view.hint;
 }
 
 async function loadTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabUrl = tab && tab.url ? tab.url : null;
   domain = tabUrl ? sessionDomainForUrl(tabUrl) : null;
-  siteEl.textContent = domain || "not a website";
-  sendBtn.disabled = !domain || isLinkedInDomain(domain);
-  if (isLinkedInDomain(domain)) show("Use Connect LinkedIn above. LinkedIn cookies stay in Chrome.", "");
+  await refresh();
 }
 
-linkedinBtn.addEventListener("click", async () => {
-  try {
-    if (linkedinConnected) {
-      await chrome.storage.local.set({ linkedinConnected: false });
-      await chrome.permissions.remove({ permissions: ["scripting"] });
-    } else {
-      // Must be requested directly from this user gesture, before async storage.
-      const granted = await chrome.permissions.request({ permissions: ["scripting"] });
-      await chrome.storage.local.set({ linkedinConnected: granted });
-      if (!granted) show("Chrome permission was declined. LinkedIn remains disconnected.", "err");
-    }
-    await refresh();
-  } catch (err) { show(err.message || String(err), "err"); }
-});
+async function toggleLinkedIn() {
+  if (linkedinConnected) {
+    await chrome.storage.local.set({ linkedinConnected: false });
+    await chrome.permissions.remove({ permissions: ["scripting"] });
+  } else {
+    // Must be requested directly from this user gesture, before async storage.
+    const granted = await chrome.permissions.request({ permissions: ["scripting"] });
+    await chrome.storage.local.set({ linkedinConnected: granted });
+    if (!granted) show("Chrome permission was declined. LinkedIn remains disconnected.", "err");
+  }
+}
 
-sendBtn.addEventListener("click", async () => {
-  sendBtn.disabled = true;
-  show("Sending…", "");
+primary.addEventListener("click", async () => {
+  primary.disabled = true;
   try {
-    const { serverUrl, apiKey } = await chrome.storage.local.get(["serverUrl", "apiKey"]);
-    const cookies = await collectSiteCookies(chrome.cookies, tabUrl, domain);
-    if (cookies.length === 0) throw new Error(`No cookies for ${domain}. Sign in to the site first.`);
-    const saved = await pushSession({ serverUrl, apiKey, domain, cookies });
-    const dropped = saved.droppedOversized.length
-      ? `\nLeft out (over 4 KB): ${saved.droppedOversized.join(", ")}`
-      : "";
-    const noun = saved.cookieCount === 1 ? "cookie" : "cookies";
-    show(`Saved ${saved.cookieCount} ${noun} for ${saved.domain}.${dropped}`, "ok");
+    if (view.mode === "linkedin") {
+      await toggleLinkedIn();
+    } else if (view.mode === "site") {
+      show("Saving…", "");
+      const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain });
+      show(message, "ok");
+    }
   } catch (err) {
     show(err && err.message ? err.message : String(err), "err");
   } finally {
-    sendBtn.disabled = !domain || isLinkedInDomain(domain);
+    await refresh();
   }
 });
 
-saveSettingsBtn.addEventListener("click", async () => {
+$("saveSettings").addEventListener("click", async e => {
   await chrome.storage.local.set({ serverUrl: serverInput.value.trim(), apiKey: keyInput.value.trim() });
-  saveSettingsBtn.textContent = "Saved";
-  setTimeout(() => (saveSettingsBtn.textContent = "Save settings"), 1200);
+  e.target.textContent = "Saved";
+  setTimeout(() => (e.target.textContent = "Save settings"), 1200);
 });
 
-saveBtn.addEventListener("click", async () => {
-  const lines = ta.value.split("\n").map((s) => s.trim()).filter(s => s && !isLinkedInDomain(s));
+$("saveAllow").addEventListener("click", async e => {
+  const lines = allowInput.value.split("\n").map(s => s.trim()).filter(s => s && !isLinkedInDomain(s));
   await chrome.storage.local.set({ allow: lines });
-  saveBtn.textContent = "Saved";
-  setTimeout(() => (saveBtn.textContent = "Save"), 1200);
+  e.target.textContent = "Saved";
+  setTimeout(() => (e.target.textContent = "Save list"), 1200);
 });
 
-chrome.storage.onChanged.addListener((changes) => {
+chrome.storage.onChanged.addListener(changes => {
   if (changes.connected || changes.allow || changes.linkedinConnected) refresh();
 });
 
-refresh();
 loadTab();
