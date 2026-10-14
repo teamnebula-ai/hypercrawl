@@ -92,6 +92,19 @@ describe("Collector MCP sessions", () => {
     }
     expect(visited).toHaveLength(3); expect(f.createRemote).not.toHaveBeenCalled();
   });
+  it("adds people[] for a connections list and keeps HTML out of the result", async () => {
+    const f = await fixture(); const ws = await extension(f.broker);
+    const search = `https://www.linkedin.com/search/results/people/?connectionOf=${encodeURIComponent(JSON.stringify(["ACoAAAExampleMemberUrn0001"]))}`;
+    const html = `<main><div role="list"><div role="listitem"><a href="https://www.linkedin.com/in/jane-doe/"><p><a href="https://www.linkedin.com/in/jane-doe/">Jane Doe</a><span> • 2nd</span></p><p>Founder</p><p>Portland</p></a></div></div></main>`;
+    ws.on("message", raw => { const req = JSON.parse(String(raw)); ws.send(JSON.stringify({ id: req.id, ok: true, result: { ...page(req.url), html } })); });
+    const { client } = await f.connect();
+    const r = await client.callTool({ name: "hypercrawl_linkedin_read", arguments: { url: `${search}&origin=MEMBER_PROFILE_CANNED_SEARCH` } });
+    const body = JSON.parse((r.content as Array<{ text: string }>)[0]!.text);
+    expect(body.url).toBe(search);
+    expect(body.people).toEqual([{ name: "Jane Doe", headline: "Founder", location: "Portland", degree: "2nd", profileUrl: "https://www.linkedin.com/in/jane-doe/" }]);
+    expect(body).not.toHaveProperty("html");
+    expect(f.createRemote).not.toHaveBeenCalled();
+  });
   it("keeps a long-running peer and its retained engine after the call finishes", async () => {
     let clock = 0; const f = await fixture({ now: () => clock, idleMs: 100, sweepMs: 5 });
     let start!: () => void; const ready = new Promise<void>(resolve => { start = resolve; });
