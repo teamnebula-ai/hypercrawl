@@ -949,15 +949,27 @@ and never returns cookie values. A key with a `permissions` list needs the `sess
 scope. `GET /v1/sessions` lists domains, accounts and save times; `DELETE /v1/sessions`
 with `{"domain": "example.com"}` removes every login saved for that domain.
 
-### Session storage per account
+### Several accounts per site, and logged-out saves
 
-The `sessions` table holds one row per tenant, domain and account (migration 0020).
-For X, Instagram, Facebook and TikTok the account is the site's own user id, read
-from `twid`, `ds_user_id`, `c_user` or `uid_tt`; other sites use `""`, one login per
-domain as before. A save for one account never replaces another account's row.
-Lookups return a domain's logins newest first, with any marked failed (it reached
-the login page) last. Marking a login failed keeps its cookies. Rows saved before
-this change sit under `""`; saving the same account under its id drops that copy.
+For X, Instagram, Facebook and TikTok the server stores each account's login
+separately, keyed by the site's own user id (`twid`, `ds_user_id`, `c_user`,
+`uid_tt`; migration 0020). Two teammates saving `x.com` under one tenant keep both
+logins, and a resave only replaces that same account's row. Other sites keep one
+login per domain.
+
+A save from a browser that has been signed out is refused with a 400, because its
+cookies lack the site's login cookie (`auth_token`, `sessionid`, or `c_user` plus `xs`).
+Nothing is written, so it can never replace a working login.
+
+Crawls try the newest working login first. When a page opened with one login ends on
+the site's login page, HyperCrawl marks that login failed and retries the same URL with
+the next account. A failed login keeps its cookies and is tried last; the next save for
+that account clears the mark. `hypercrawl_auth_list` shows each account with `failedAt`.
+Logins saved before this change sit under account `""` until the same account is saved
+again, and the server then drops the older copy.
+
+Logins stay inside the tenant whose API key saved them. To share accounts across the
+team, save them with keys for the same tenant.
 
 ## Browser sessions
 

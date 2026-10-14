@@ -264,7 +264,7 @@ export interface ServerDeps {
    * exactly as it wires getCookies. Unwired, the tools say so.
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
-  authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  authList?: () => Promise<Array<{ domain: string; account?: string; cookieCount: number; savedAt: string; failedAt?: string }>>;
   /** Store cookies the Collector extension pushed over REST (already validated). */
   authImport?: (
     domain: string,
@@ -983,7 +983,9 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_auth_list",
     {
       description:
-        "List the domains with a stored authenticated session, and when each was saved.",
+        "List the stored authenticated sessions: one entry per saved account (the site's user id, " +
+        "for X, Instagram, Facebook and TikTok), when each was saved, and failedAt when a crawl " +
+        "with it last landed on the login page. Crawls try working logins first.",
       inputSchema: {},
     },
     async () => {

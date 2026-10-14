@@ -1,6 +1,6 @@
 import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { deleteSession, getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
+import { deleteSession, getSession, getSessions, putSession, listSessions, signedOutError, sessionAccount, type StorageState } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
@@ -86,6 +86,8 @@ export interface AuthSaveOpts {
 
 export interface AuthSaveResult {
   domain: string;
+  /** The site's user id the login was saved under ("" for sites without an account rule). */
+  account?: string;
   cookieCount: number;
   /** Names of cookies left out for exceeding the 4096-byte browser limit. */
   droppedOversized: string[];
@@ -149,10 +151,15 @@ export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}
 export async function storeSessionCookies(env: Env, domain: string, cookies: Cookie[]): Promise<AuthSaveResult> {
   if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   assertNoLinkedInStorageState({ cookies });
+  // A signed-out browser must never replace a working login, so refuse it here,
+  // before anything is written. Each signed-in account gets its own row.
+  const who = sessionAccount(domain, cookies);
+  if (who.known && !who.signedIn) throw new Error(signedOutError(domain, who.missing));
+  const account = who.known ? who.account : "";
   const { dropped } = splitOversizedCookies(cookies);
   const state = cookiesToStorageState(cookies);
-  await putSession(tenantOf(env), domain, state);
-  return { domain, cookieCount: state.cookies.length, droppedOversized: dropped };
+  await putSession(tenantOf(env), domain, state, undefined, account);
+  return { domain, account, cookieCount: state.cookies.length, droppedOversized: dropped };
 }
 
 /**
@@ -188,15 +195,22 @@ export async function pushSessionRemote(
   return body.saved;
 }
 
-/** Delete the current tenant's session for exactly `domain`. Returns rows deleted. */
-export function authDelete(env: Env, domain: string): Promise<number> {
-  return deleteSession(tenantOf(env), domain);
+/**
+ * Delete the current tenant's saved logins for exactly `domain`: one account's
+ * when `account` is given, otherwise every account's. Returns rows deleted.
+ */
+export function authDelete(env: Env, domain: string, account?: string): Promise<number> {
+  return deleteSession(tenantOf(env), domain, account);
 }
 
 export interface AuthListEntry {
   domain: string;
+  /** The site's user id for this login ("" for sites without an account rule). */
+  account: string;
   cookieCount: number;
   savedAt: string;
+  /** When a crawl with this login last landed on the login page. */
+  failedAt?: string;
 }
 
 /** Load a stored host session under the caller's tenant; absence returns null. */
@@ -213,12 +227,16 @@ export async function authList(env: Env): Promise<AuthListEntry[]> {
   const tenantId = tenantOf(env);
   const rows = await listSessions(tenantId);
   const entries: AuthListEntry[] = [];
+  const decrypted = new Map<string, Awaited<ReturnType<typeof getSessions>>>();
   for (const row of rows) {
-    const state = await getSession(tenantId, row.domain);
+    if (!decrypted.has(row.domain)) decrypted.set(row.domain, await getSessions(tenantId, row.domain));
+    const saved = decrypted.get(row.domain)!.find((s) => s.domain === row.domain && s.account === row.account);
     entries.push({
       domain: row.domain,
-      cookieCount: state && Array.isArray(state.cookies) ? state.cookies.length : 0,
+      account: row.account,
+      cookieCount: saved && Array.isArray(saved.state.cookies) ? saved.state.cookies.length : 0,
       savedAt: row.updatedAt.toISOString(),
+      ...(row.failedAt ? { failedAt: row.failedAt.toISOString() } : {}),
     });
   }
   return entries;
