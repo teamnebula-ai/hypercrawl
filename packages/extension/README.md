@@ -1,7 +1,7 @@
 # HyperCrawl Collector (Chrome MV3 extension)
 
-Reads LinkedIn through your current Chrome profile. Other approved sites can
-still share a login with HyperCrawl.
+Reads LinkedIn through your current Chrome profile, and saves the open site's
+login (LinkedIn included) to HyperCrawl in one tap.
 
 ## LinkedIn: keep the session in Chrome
 
@@ -31,8 +31,26 @@ and remove scripting permission.
 
 The snapshot contains readable DOM and text, with form contents, scripts,
 hidden elements, arbitrary attributes, and URL query parameters removed. It is
-limited to 1 MiB. Collector never sends LinkedIn cookies through either the
-popup's Save button or `cookies.pull`, even if LinkedIn was previously allowlisted.
+limited to 1 MiB. Page reads never send LinkedIn cookies, and `cookies.pull`
+refuses LinkedIn even if it was previously allowlisted.
+
+## LinkedIn: save the login to the hosted server
+
+On linkedin.com the main button is **Save LinkedIn login**; **Connect LinkedIn**
+(page reads, above) sits below it. Save needs a server URL and key under
+**Settings**. One click sends every linkedin.com cookie (`li_at` required; `li_a`
+for Sales Navigator, `JSESSIONID`, `bcookie` and the rest) plus Chrome's user
+agent to `<server>/v1/sessions`. The server keeps them only in your tenant's
+LinkedIn browser profile and checks that the feed loads signed in. LinkedIn is
+never added to the local allowlist. `src/linkedin-save.js` is the only code that
+reads LinkedIn cookies.
+
+Chrome and the server then share one LinkedIn session, and LinkedIn may sign
+both out. After a save, the worker watches Chrome's `li_at` and `li_a` and
+re-sends the login when either changes, at most once every 10 minutes (a
+`linkedin-refresh` alarm covers changes inside that window). If a server read
+reports "LinkedIn signed this session out", open linkedin.com in Chrome, sign in
+if needed, and press **Save LinkedIn login** again.
 
 ## Save a site's login (one tap)
 
@@ -54,8 +72,9 @@ cookies Chrome sends to the page) and then:
 A site with no cookies, or a server that refuses the push, fails with the reason
 and changes nothing. The popup shows when the open site was last saved.
 
-The popup adapts to the tab: on LinkedIn the button becomes **Connect LinkedIn**
-(see above), and on a non-web page it is disabled.
+The popup adapts to the tab: on LinkedIn the button becomes **Save LinkedIn
+login**, with **Connect LinkedIn** below it (see above), and on a non-web page it
+is disabled.
 
 ## LinkedIn list extractor (for Scrape this page)
 
@@ -149,7 +168,7 @@ This governs cookie sharing over the local bridge.
 
 Install once in the browser profile the teammate actually uses for work. Review
 Chrome's cookie/site permissions before loading the extension. Do not enable it
-in incognito or export the browser profile. LinkedIn requires **Connect LinkedIn**
+in incognito or export the browser profile. LinkedIn page reads need **Connect LinkedIn**
 and the local Collector broker. For other sites on a hosted server, use the popup's
 HTTPS push: the server's localhost bridge cannot reach a teammate's laptop.
 Obtain a key for the same tenant used by the subsequent crawl, with `sessions`

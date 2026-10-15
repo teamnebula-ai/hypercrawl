@@ -955,8 +955,11 @@ The server encrypts them under the API key's tenant, and every later crawl, acqu
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
 
 The easiest capture is the Collector popup. Open it on the signed-in site and press
-**Save <site> login**. The button names the open tab's site and switches to
-**Connect LinkedIn** on LinkedIn. Save adds the site to the local bridge allowlist,
+**Save <site> login**. The button names the open tab's site. On LinkedIn it reads
+**Save LinkedIn login** and sends the login (cookies plus Chrome's user agent) only to the
+hosted server's LinkedIn profile, with **Connect LinkedIn** (page reads) as a second button;
+after that save, Chrome's `li_at`/`li_a` changes are re-sent at most every 10 minutes. For
+other sites, Save adds the site to the local bridge allowlist,
 so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
 and also posts to `/v1/sessions` when a server URL and key are set under Settings.
 

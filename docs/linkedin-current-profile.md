@@ -61,10 +61,37 @@ Remote actions are never automatically replayed after a connection failure.
 If the existing remote idle policy closes an engine, the peer receives a notice
 and can open a new browser session; its local LinkedIn connection remains usable.
 
+## Three ways to connect LinkedIn
+
+1. **Collector page reads** (above): reads run in your own Chrome. Nothing leaves Chrome.
+2. **Save LinkedIn login** from the Collector (below): one click on linkedin.com puts
+   your Chrome login into the hosted server's own LinkedIn profile.
+3. **Guided login on the server** (below): you sign the server in as its own device.
+
+## Save LinkedIn login from the Collector
+
+On linkedin.com, the Collector popup's **Save LinkedIn login** button sends that
+tab's linkedin.com cookies (`li_at` is required; `li_a` for Sales Navigator,
+`JSESSIONID`, `bcookie` and the rest go too) and Chrome's user agent to
+`POST /v1/sessions`. The server puts them only into the tenant's persistent
+LinkedIn profile, never into the session table or the account pool. It opens
+that profile through the tenant's sticky residential exit with Chrome's user
+agent, loads `https://www.linkedin.com/feed/`, and keeps the login only when the
+feed loads signed in. Otherwise it answers 422, removes the cookies it added,
+and pins nothing. Every later server read uses the same exit and user agent.
+
+**Risk:** Chrome and the server then share one LinkedIn session. LinkedIn has
+ended copied sessions before, and it may sign both out. The single persistent
+profile, the fixed exit and the matching user agent reduce that risk; they do
+not remove it. If a read reports "LinkedIn signed this session out", open
+linkedin.com in Chrome, sign in if needed, and press Save LinkedIn login again.
+After the first save, the Collector re-sends the login (at most every 10 minutes)
+when Chrome's `li_at` or `li_a` changes, so the server keeps the current session.
+
 ## Hosted server profile (works when the Mac is off)
 
-The hosted server can sign in to LinkedIn as its own device. It never copies a
-Chrome cookie, because LinkedIn ends a copied `li_at` within a few requests.
+The hosted server can also sign in to LinkedIn as its own device, with a
+session separate from Chrome's.
 
 1. Set `HYPERCRAWL_LINKEDIN_PROFILE_DIR` on the server to an absolute directory
    that only the service user can read, and configure a residential exit
@@ -82,7 +109,8 @@ Each tenant has its own hashed profile directory. One tenant can never read
 through another tenant's profile. A profile serves one login or read at a time.
 Further reads wait their turn, up to two minutes. Each read is bounded to one
 minute and closes its browser afterward. A read that lands on a login, authwall
-or checkpoint page fails with a message to run the LinkedIn guided login again.
+or checkpoint page fails with "LinkedIn signed this session out" and asks for a
+new Save LinkedIn login (or guided login).
 It never returns an empty page. A read also refuses to start when the exit
 differs from the one the login used. Sign in again after changing proxy settings.
 Reads open a visible window, like the login, so the server needs the display

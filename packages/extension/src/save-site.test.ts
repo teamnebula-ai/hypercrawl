@@ -35,9 +35,14 @@ describe("siteView", () => {
     expect(siteView("x.com")).toMatchObject({ mode: "site", button: "Save x.com login", enabled: true });
   });
 
-  it("switches to the LinkedIn connection on LinkedIn", () => {
-    expect(siteView("linkedin.com")).toMatchObject({ mode: "linkedin", button: "Connect LinkedIn" });
-    expect(siteView("linkedin.com", { linkedinConnected: true })).toMatchObject({ button: "Disconnect LinkedIn" });
+  it("keeps Save as the main button on LinkedIn, with Connect LinkedIn second and a shared-session note", () => {
+    expect(siteView("linkedin.com", { hasServer: true })).toMatchObject({
+      mode: "linkedin", button: "Save LinkedIn login", enabled: true, secondary: "Connect LinkedIn",
+      hint: expect.stringMatching(/Chrome and the server share this LinkedIn session/),
+    });
+    expect(siteView("linkedin.com", { linkedinConnected: true, hasServer: true })).toMatchObject({ secondary: "Disconnect LinkedIn" });
+    // No hosted server: Save cannot work, so it is off and says why.
+    expect(siteView("linkedin.com")).toMatchObject({ button: "Save LinkedIn login", enabled: false, hint: expect.stringMatching(/Settings/) });
   });
 
   it("disables Save off the web", () => {
