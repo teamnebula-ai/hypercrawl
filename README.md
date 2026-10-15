@@ -1357,6 +1357,20 @@ crawl tries the next saved login; when none is left the crawl fails with "the sa
 <site> login stopped working on the server; press Save on <site> again in the Collector".
 A fresh Save clears the mark. `hypercrawl_browser_open` sessions still inject cookies.
 
+Profile storage cleanup (`profile-cleanup.ts`) runs at startup and hourly once `hypercrawl
+serve` starts it (next change), across both profile directories. The budget is the stricter of
+`HYPERCRAWL_PROFILE_BUDGET_BYTES` (default 4 GiB) and keeping
+`HYPERCRAWL_PROFILE_MIN_FREE_BYTES` (default 2 GiB) free on the disk. Over budget, tier 1
+deletes only cache directories inside profiles (`Cache`, `Code Cache`, `GPUCache`,
+`Service Worker/CacheStorage`, `ShaderCache`, `GrShaderCache`, `blob_storage`), least
+recently used profiles first, so every login survives. Only if that is not enough, tier 2
+evicts whole profiles unused for `HYPERCRAWL_PROFILE_IDLE_EVICT_DAYS` (default 30), oldest
+first, never one in use (cleanup takes the profile's lock first) and never one saved in the
+last 7 days. Each eviction is logged with its tenant, site and account, and that person has
+to press Save again. Any one profile whose caches pass `HYPERCRAWL_PROFILE_CACHE_CAP_BYTES`
+(default 150 MiB) has them trimmed regardless. A setting that is not a whole number stops
+startup.
+
 Each saved login row in the sessions table records `profile_seeded_at` (migration
 `0022_sessions_profile`) once that exact (tenant, domain, account) login also lives in a
 server browser profile. `hypercrawl auth list` and `GET /v1/sessions` report it as

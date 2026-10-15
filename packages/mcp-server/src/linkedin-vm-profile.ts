@@ -82,4 +82,9 @@ export class LinkedInVmProfiles {
   seed(tenantId: string, input: SeedInput, opts?: { navTimeoutMs?: number }): Promise<void> {
     return this.sites.seed(this.key(tenantId), input, opts);
   }
+
+  /** Lock a profile directory only when free (storage cleanup). */
+  tryLock(dir: string): (() => void) | undefined {
+    return this.sites.tryLock(dir);
+  }
 }
