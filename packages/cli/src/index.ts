@@ -32,7 +32,7 @@ import { ServeLifetime, installServeShutdown } from "./serve-lifetime.js";
 import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
-import { buildProfileCrawler, createSiteProfiles } from "@hypercrawl/mcp-server";
+import { buildProfileCrawler, createSiteProfiles, createProfileCleanup, siteProfileRoot, createLinkedInVmProfiles, linkedInProfileRoot } from "@hypercrawl/mcp-server";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, buildPageDatasets, startRunWorkers, type RunWorkers, type RestFacadeDeps } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
@@ -466,6 +466,11 @@ async function main(): Promise<void> {
       // A saved login with a persistent server profile crawls through that
       // profile (sticky exit, stored user agent) instead of injected cookies.
       const siteProfiles = createSiteProfiles(process.env);
+      // Profile storage cleanup: at startup and hourly. Bad settings stop startup here.
+      const profileCleanup = createProfileCleanup(process.env, [siteProfiles, createLinkedInVmProfiles(process.env)],
+        [siteProfileRoot(process.env), linkedInProfileRoot(process.env)]);
+      profileCleanup?.start();
+      lifetime.onStop(async () => { await profileCleanup?.stopAndWait(); });
       const profileCrawler = siteProfiles && buildProfileCrawler(siteProfiles, {
         tenantId: serveTenant,
         markProfile: (domain, account) => markProfileSeeded(serveTenant(), domain, account),
@@ -626,7 +631,7 @@ async function main(): Promise<void> {
         // /v1/health used to be independent constants, so "verify the deploy with
         // GET /health" checked nothing at all; sharing the reporter means the
         // documented deploy check is the same check the façade answers.
-        const health = buildHealthReporter({ version: VERSION });
+        const health = buildHealthReporter({ version: VERSION, ...(profileCleanup ? { profileStorage: () => profileCleanup.lastResult() } : {}) });
         const restFacade = createRestFacade(
           buildRestFacadeDeps(serveDeps, {
             health,

@@ -821,6 +821,18 @@ describe("the data paths report their real outcomes to health", () => {
 describe("buildHealthReporter", () => {
   beforeEach(__resetDataPathObservations);
 
+  it("reports profile bytes, count and the last cleanup, degraded while still over budget", async () => {
+    const last = { ok: true as const, at: "2026-10-15T12:00:00.000Z", profileCount: 3, totalBytes: 5_000, budgetBytes: 4_000,
+      cacheTrimmedBytes: 700, evicted: [{ tenantId: "A", domain: "x.com", account: "42" }], overBudget: true };
+    const report = await buildHealthReporter({ ttlMs: 0, probes: {}, profileStorage: () => last })();
+    expect(report.checks.profiles).toMatchObject({ status: "degraded", detail: expect.stringMatching(/3 profiles, 5000 of 4000 bytes.*evicted 1/) });
+    expect(report.profileStorage).toMatchObject({ profileCount: 3, totalBytes: 5_000, lastCleanup: last });
+    const failed = await buildHealthReporter({ ttlMs: 0, probes: {}, profileStorage: () => ({ ok: false, at: last.at, error: "statfs failed" }) })();
+    expect(failed.checks.profiles).toMatchObject({ status: "degraded", detail: expect.stringMatching(/statfs failed/) });
+    const none = await buildHealthReporter({ ttlMs: 0, probes: {} })();
+    expect(none.checks.profiles).toBeUndefined();
+  });
+
   it("fails the report when egress is down", async () => {
     const report = await buildHealthReporter({
       ttlMs: 0,
