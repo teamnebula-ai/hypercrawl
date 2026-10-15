@@ -11,7 +11,10 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     crawl: async () => ({}), search: async () => ({}), acquire: async () => ({}),
     instagramDiscover: async () => ({ profile: {}, candidates: [], authenticated: true }),
     openApiSpec: {},
-    pageDatasets: { create: vi.fn(async (input) => ({ datasetId: "d1", itemCount: input.rows.length, expiresAt, tenant: currentTenant() })) },
+    pageDatasets: {
+      create: vi.fn(async (input) => ({ datasetId: "d1", itemCount: input.rows.length, expiresAt, tenant: currentTenant() })),
+      get: vi.fn(async () => null), items: vi.fn(async () => null),
+    },
     ...overrides,
   };
 }

@@ -1022,7 +1022,7 @@ team, save them with keys for the same tenant.
 
 `POST /v1/datasets` saves rows that the Collector's **Scrape this page** button read from
 the open tab. The server stores them as a dataset of the API key's tenant, and an agent
-reads them with `hypercrawl_dataset_get`:
+reads them with `hypercrawl_dataset_get` or the GET routes below:
 
     {"sourceUrl": "https://example.com/list", "title": "Example list", "kind": "table",
      "rows": [{"name": "Ada Example", "url": "https://example.com/a"}]}
@@ -1044,6 +1044,26 @@ other field, such as cookies or HTML, is refused with a 400. A key with a
 `permissions` list needs the `datasets` scope. The route needs run storage
 (`HYPERCRAWL_RUNS_ENABLED=1` with `DATABASE_URL` and `APP_DATABASE_URL`); without it the
 server answers 503.
+
+### Reading a dataset: GET /v1/datasets/:id and /v1/datasets/:id/items
+
+Scripts can read any dataset of their key's tenant over REST, so they do not need MCP.
+This covers page scrapes and the datasets that runs produce.
+
+    GET /v1/datasets/<datasetId>
+    -> {"datasetId": "...", "name": "Example list", "runId": "...", "itemCount": 3,
+        "expiresAt": "2026-10-17T12:00:00.000Z", "createdAt": "2026-10-14T12:00:00.000Z"}
+
+    GET /v1/datasets/<datasetId>/items?limit=100&offset=0
+    -> {"datasetId": "...", "itemCount": 3, "items": [{"seq": 1, "data": {"name": "Ada Example"}}]}
+
+`expiresAt` is null for a dataset that never expires. Items come back in `seq` order.
+`limit` defaults to 100 and must be 1 to 1,000; `offset` defaults to 0 and must be a
+whole number of zero or more. Anything else answers 400. To read everything, add `limit`
+to `offset` until a page comes back shorter than `limit`. An unknown id, another tenant's
+dataset and an expired page scrape all answer 404, so a key cannot learn whether another
+tenant's id exists. Both routes need the same `datasets` scope as the POST, and answer
+503 without run storage. `GET /v1/openapi.json` describes both.
 
 ## Browser sessions
 

@@ -59,6 +59,25 @@ export const pageDatasetInput = z.object({
 
 export type PageDatasetInput = z.infer<typeof pageDatasetInput>;
 
+/** GET /v1/datasets/:id/items pages: 100 items unless the caller asks, never more than 1,000. */
+export const REST_DATASET_ITEMS_DEFAULT_LIMIT = 100;
+export const REST_DATASET_ITEMS_MAX_LIMIT = 1_000;
+
+/** A dataset as GET /v1/datasets/:id reports it. expiresAt is null for datasets that never expire. */
+export interface DatasetMeta {
+  datasetId: string; name: string; runId: string; itemCount: number; expiresAt: string | null; createdAt: string;
+}
+
+const DATASET_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const DATASET_PATH = /^\/v1\/datasets\/([^/]+)(\/items)?$/;
+
+/** A non-negative decimal integer query value, or undefined when it is not one. */
+function queryInt(raw: string): number | undefined {
+  if (!/^\d{1,10}$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n <= 2_147_483_647 ? n : undefined;
+}
+
 /** The upload as stored: the dataset name is the page title, or its URL when untitled. */
 export function parsePageDataset(body: unknown):
   { ok: true; value: PageDatasetInput & { name: string } } | { ok: false; error: string } {
@@ -109,12 +128,17 @@ export interface RestFacadeDeps {
    */
   linkedInSession?: LinkedInSessionSeeder;
   /**
-   * The Collector's "Scrape this page" uploads, saved as a dataset of the
-   * ambient (API-key) tenant that expires 72 hours later. Absent -> 503.
+   * Datasets of the ambient (API-key) tenant. `create` saves the Collector's
+   * "Scrape this page" upload, which expires 72 hours later; `get` and `items`
+   * read any of the tenant's datasets and answer null for one that is missing,
+   * another tenant's, or expired. Absent -> 503.
    */
   pageDatasets?: {
     create: (input: PageDatasetInput & { name: string }) =>
       Promise<{ datasetId: string; itemCount: number; expiresAt: string }>;
+    get: (datasetId: string) => Promise<DatasetMeta | null>;
+    items: (datasetId: string, page: { limit: number; offset: number }) =>
+      Promise<{ itemCount: number; items: Array<{ seq: number; data: unknown }> } | null>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
   /** Anonymous public GET only; absence fails closed without falling back to crawl. */
@@ -170,6 +194,8 @@ export interface RestRequest {
   path: string;
   headers: Record<string, string | undefined>;
   body: unknown;
+  /** Parsed query string; a repeated key keeps its first value. */
+  query?: Record<string, string | undefined>;
   /** Peer address (req.socket.remoteAddress); gates the authDisabled bypass. */
   remoteAddress?: string;
   /** Aborts queued and in-flight work when the HTTP client disconnects. */
@@ -297,7 +323,9 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (isInstagramProxyPath(path) && !permissions?.includes("instagram_proxy_read")) {
     return fail(403, "api key not permitted for instagram_proxy_read");
   }
-  const scope = isInstagramProxyPath(path) ? undefined : isInstagramAccountsPath(path) ? "instagram_actions" : ROUTE_SCOPE[path];
+  const scope = isInstagramProxyPath(path) ? undefined
+    : isInstagramAccountsPath(path) ? "instagram_actions"
+    : DATASET_PATH.test(path) ? "datasets" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
   }
@@ -421,6 +449,28 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const pageDatasets = deps.pageDatasets;
     const { datasetId, itemCount, expiresAt } = await run(() => pageDatasets.create(parsed.value));
     return ok({ datasetId, itemCount, expiresAt });
+  }
+
+  const datasetRead = method === "GET" ? DATASET_PATH.exec(path) : null;
+  if (datasetRead) {
+    if (!deps.pageDatasets) return fail(503, "dataset store unavailable");
+    const datasets = deps.pageDatasets;
+    const datasetId = datasetRead[1]!;
+    // A malformed id names no dataset; answer like any other unknown id.
+    if (!DATASET_ID.test(datasetId)) return fail(404, "no such dataset");
+    if (!datasetRead[2]) {
+      const found = await run(() => datasets.get(datasetId));
+      return found ? ok(found) : fail(404, "no such dataset");
+    }
+    const rawLimit = req.query?.limit, rawOffset = req.query?.offset;
+    const limit = rawLimit === undefined ? REST_DATASET_ITEMS_DEFAULT_LIMIT : queryInt(rawLimit);
+    if (limit === undefined || limit < 1 || limit > REST_DATASET_ITEMS_MAX_LIMIT) {
+      return fail(400, `'limit' must be an integer from 1 to ${REST_DATASET_ITEMS_MAX_LIMIT}`);
+    }
+    const offset = rawOffset === undefined ? 0 : queryInt(rawOffset);
+    if (offset === undefined) return fail(400, "'offset' must be a non-negative integer");
+    const page = await run(() => datasets.items(datasetId, { limit, offset }));
+    return page ? ok({ datasetId, itemCount: page.itemCount, items: page.items }) : fail(404, "no such dataset");
   }
 
   if (method === "POST" && path === "/v1/crawl/public") {
@@ -598,7 +648,12 @@ export function createRestFacade(
             return;
           }
         }
-        const path = (req.url ?? "").split("?")[0] ?? "";
+        const rawUrl = req.url ?? "";
+        const q = rawUrl.indexOf("?");
+        const path = q === -1 ? rawUrl : rawUrl.slice(0, q);
+        const search = q === -1 ? "" : rawUrl.slice(q + 1);
+        const query: Record<string, string> = Object.create(null);
+        for (const [k, v] of new URLSearchParams(search)) if (!Object.hasOwn(query, k)) query[k] = v;
         try {
           const result = await handleRest(
             {
@@ -606,6 +661,7 @@ export function createRestFacade(
               path,
               headers: req.headers as Record<string, string | undefined>,
               body,
+              query,
               ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
               signal: requestAbort.signal,
             },
