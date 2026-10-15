@@ -1,6 +1,6 @@
 # HyperCrawl
 
-LinkedIn uses the signed-in Chrome profile through Collector. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled. Collector 0.6.1 needs no settings for hosted saves: the team installer bundles the hosted server URL and the teammate's key as `hosted.json`, and the extension uses it while its Settings are empty (see `packages/extension/README.md`).
+LinkedIn uses the signed-in Chrome profile through Collector. When the Collector is offline, `hypercrawl_linkedin_read` reads through the tenant's own LinkedIn profile on the server (`source: "vm-profile"`), set up once with LinkedIn guided login or the Collector's **Save LinkedIn login** (which shares the Chrome session with the server). See [connect LinkedIn](docs/linkedin-current-profile.md); LinkedIn cookies never go into the session store or account pool. Collector needs no settings for hosted saves: the team installer bundles the hosted server URL and the teammate's key as `hosted.json`, and the extension uses it while its Settings are empty (see `packages/extension/README.md`).
 
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
@@ -519,10 +519,12 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
 | ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
 | `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
 | `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
+
+`hypercrawl_linkedin_read` also reads one member's connections list (`/search/results/people/?connectionOf=["<member id>"]`, optional `network`, `page` 1-100) and returns `people[]` with name, headline, location, degree and profile URL, ten per page. Profile reads return that member's `connectionsUrl` when the list is visible. See [connect LinkedIn](docs/linkedin-current-profile.md#connections-lists).
 
 The new `contact` capability returns ONLY explicitly published contact data (host/organizer emails,
 public partner emails, official registration emails) found on event pages. This is categorically
@@ -907,9 +909,44 @@ including SBIR's own documented examples and a plain residential connection. Tha
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Collector: LinkedIn list extractor
+
+The Collector extension has an extractor for LinkedIn result lists, used by its
+**Scrape this page** button: Sales Navigator lead and account searches, Sales
+Navigator lead lists, and LinkedIn people search. It scrolls Sales Navigator's
+results pane until no new results load (at most 8 seconds and 100 rows), then
+returns one row per person with name, title, company, location, degree and a
+canonical profile URL, or one row per account. It runs inside the signed-in
+Chrome tab and never reads or sends LinkedIn cookies. The button picks it
+automatically on those pages and uses the generic table/card reader everywhere else.
+Details are in `packages/extension/README.md`.
+
+## Scrape this page (Collector)
+
+The Collector popup has a **Scrape this page** button. Press it on a page with a
+list or table, such as a search result list, and the extension reads the rows
+in your signed-in Chrome and saves them on the hosted server as a dataset for
+your API key's tenant. The popup answers `Saved N rows as dataset <id>, deleted
+<date and time>`, and an agent reads the rows with `hypercrawl_dataset_get`.
+**The server deletes every page scrape 72 hours after it is saved.**
+
+The extension reads only what the page shows: table cells by column, or the
+largest group of three or more matching cards, with their visible text and
+links. Links lose their query string. It never reads cookies, browser storage,
+form fields or hidden elements, and never sends HTML. Scraping runs only when
+you press the button. It needs a server URL and API key under Settings, and the
+server route `POST /v1/datasets`; with no server set the popup shows an error
+and saves nothing. See `packages/extension/README.md`.
+
 ## Signed-in crawls: push a session to POST /v1/sessions
 
-`POST /v1/sessions` stores cookies for supported sites other than LinkedIn. LinkedIn cookie imports are refused; use [the current Chrome connection](docs/linkedin-current-profile.md). For example:
+`POST /v1/sessions` stores cookies for supported sites other than LinkedIn. A LinkedIn save
+(`domain: "linkedin.com"`, `li_at` required, optional `userAgent`) never reaches that store:
+it goes only into the tenant's persistent LinkedIn server profile, behind the tenant's sticky
+residential exit, and is kept only when the server then loads the LinkedIn feed signed in
+(otherwise 422 and the added cookies are removed). Chrome and the server then share that
+LinkedIn session, and LinkedIn may sign both out. It needs `HYPERCRAWL_LINKEDIN_PROFILE_DIR`;
+see [connect LinkedIn](docs/linkedin-current-profile.md). For example:
 
     {"domain": "example.com", "cookies": [{"name": "session", "value": "...", "domain": ".example.com", "path": "/"}]}
 
@@ -918,10 +955,18 @@ The server encrypts them under the API key's tenant, and every later crawl, acqu
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
 
 The easiest capture is the Collector popup. Open it on the signed-in site and press
-**Save <site> login**. The button names the open tab's site and switches to
-**Connect LinkedIn** on LinkedIn. Save adds the site to the local bridge allowlist,
+**Save <site> login**. The button names the open tab's site. On LinkedIn it reads
+**Save LinkedIn login** and sends the login (cookies plus Chrome's user agent) only to the
+hosted server's LinkedIn profile, with **Connect LinkedIn** (page reads) as a second button;
+after that save, Chrome's `li_at`/`li_a` changes are re-sent at most every 10 minutes. For
+other sites, Save adds the site to the local bridge allowlist,
 so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
 and also posts to `/v1/sessions` when a server URL and key are set under Settings.
+
+After **Connect LinkedIn**, the extension also reads a 1st-degree member's connections
+list in the open Chrome session. It opens the list in a background tab, waits for it to
+load, and keeps the result-card markers the server needs to return `people[]` (reload the
+extension after updating it).
 
 From the command line, read the cookies from a local browser profile and send them in
 one step, with no extension:
@@ -946,8 +991,59 @@ key's tenant to that process setting. For the default `local` tenant:
 The server refuses a push with no cookies, more than 500, or any cookie that belongs
 to another site (`.google.com` in an `example.com` push). It answers with counts only
 and never returns cookie values. A key with a `permissions` list needs the `sessions`
-scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
-`{"domain": "linkedin.com"}` removes one.
+scope. `GET /v1/sessions` lists domains, accounts and save times; `DELETE /v1/sessions`
+with `{"domain": "example.com"}` removes every login saved for that domain.
+
+### Several accounts per site, and logged-out saves
+
+For X, Instagram, Facebook and TikTok the server stores each account's login
+separately, keyed by the site's own user id (`twid`, `ds_user_id`, `c_user`,
+`uid_tt`; migration 0020). Two teammates saving `x.com` under one tenant keep both
+logins, and a resave only replaces that same account's row. Other sites keep one
+login per domain.
+
+A save from a browser that has been signed out is refused with a 400, because its
+cookies lack the site's login cookie (`auth_token`, `sessionid`, or `c_user` plus `xs`).
+Nothing is written, so it can never replace a working login.
+
+Crawls try the newest working login first. "Newest" uses the database clock at
+microsecond precision, so two saves within the same millisecond still keep their order.
+When a page opened with one login ends on
+the site's login page, HyperCrawl marks that login failed and retries the same URL with
+the next account. A failed login keeps its cookies and is tried last; the next save for
+that account clears the mark. `hypercrawl_auth_list` shows each account with `failedAt`.
+Logins saved before this change sit under account `""` until the same account is saved
+again, and the server then drops the older copy.
+
+Logins stay inside the tenant whose API key saved them. To share accounts across the
+team, save them with keys for the same tenant.
+
+## Page scrapes: POST /v1/datasets (kept 72 hours)
+
+`POST /v1/datasets` saves rows that the Collector's **Scrape this page** button read from
+the open tab. The server stores them as a dataset of the API key's tenant, and an agent
+reads them with `hypercrawl_dataset_get`:
+
+    {"sourceUrl": "https://example.com/list", "title": "Example list", "kind": "table",
+     "rows": [{"name": "Ada Example", "url": "https://example.com/a"}]}
+
+The answer is `{"datasetId": "...", "itemCount": 1, "expiresAt": "..."}`.
+
+**Page scrapes are deleted 72 hours after they are saved.** The window is fixed in code
+(`PAGE_SCRAPE_TTL_MS`) and a request cannot change it. Once `expiresAt` passes,
+`hypercrawl_dataset_get`, `hypercrawl_run_get` and `hypercrawl_run_list` treat the
+dataset and its `page_scrape` run as gone. The run workers then hard-delete expired
+rows at startup and every hour, and log how many they removed. Migration
+`0021_dataset_expiry.sql` adds `datasets.expires_at`; datasets that runs produce have no
+expiry and are untouched.
+
+Rows must be flat records of strings (at most 4,000 characters), numbers, booleans or
+null: 1 to 2,000 rows, at most 64 fields each, and the whole body at most 1 MiB.
+`sourceUrl` must be http(s) and `kind` names the extractor (`table`, `cards`, ...). Any
+other field, such as cookies or HTML, is refused with a 400. A key with a
+`permissions` list needs the `datasets` scope. The route needs run storage
+(`HYPERCRAWL_RUNS_ENABLED=1` with `DATABASE_URL` and `APP_DATABASE_URL`); without it the
+server answers 503.
 
 ## Browser sessions
 
@@ -1182,7 +1278,26 @@ proxy layers are for; this only gets a real session in.
 
 ### Guided login: log in through HyperCrawl and save the session
 
-This flow excludes LinkedIn, which requires the current Chrome Collector connection.
+LinkedIn works differently. Its guided login runs only when the server sets
+`HYPERCRAWL_LINKEDIN_PROFILE_DIR` to an absolute path. When it does, the login opens in
+the tenant's own persistent browser profile under that directory, behind the tenant's sticky
+residential exit. The browser never uses the server's own IP. When `li_at` appears the login
+reports `saved` and closes the browser. The session stays in that profile on disk. No cookie
+is exported, pooled or returned. LinkedIn then sees the server as one more signed-in device.
+It does not see a copied cookie, which it ends within a few requests. Each tenant gets a
+hashed directory and a lock, so one tenant cannot open another tenant's profile and two
+logins cannot write one profile at once. The exit used is pinned as a hash next to the
+profile. Run the login again if the proxy settings change. Without the setting, LinkedIn
+still needs the current Chrome Collector connection.
+
+Server browser profiles are being generalized past LinkedIn. `site-profiles.ts` keeps one
+persistent profile per tenant, site domain and account under `HYPERCRAWL_PROFILE_DIR`
+(default: the LinkedIn directory), each in a hashed 0700 directory with its own lock,
+sticky exit and stored user agent. `seed()` puts a saved login (cookies, user agent,
+optional localStorage) into a profile, keeps it only when a site check confirms the
+sign-in, and otherwise takes back what it added. LinkedIn's server profile runs on it and
+keeps its own `HYPERCRAWL_LINKEDIN_PROFILE_DIR` and folder names, so existing sign-ins carry
+over. A later change moves the Collector's **Save <site> login** for every other site onto it.
 
 `hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
 browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
@@ -1840,7 +1955,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
-| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
@@ -2842,6 +2957,19 @@ or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
 
+### Stored cookies through MCP
+
+`hypercrawl_cookie_sync` reports the cookie source and count without returning
+cookie values. It prefers a connected Collector, then uses the caller's saved
+session when the Collector is unavailable or has no cookies. A missing live
+extension therefore does not imply that the server has no saved login.
+Permission refusals and session-store failures remain errors.
+
+Use `hypercrawl_auth_list` to inspect saved domains, and `hypercrawl_crawl` or
+`hypercrawl_browser_open` with `authDomain` to use the login on the server.
+Saved lookups remain tenant scoped. LinkedIn retains its current Chrome profile
+reader. Regression coverage: `npm test -- packages/mcp-server/src/cookie-access.test.ts`.
+
 ### HTTP MCP account credentials
 
 A per-user `hc_` API key works on the HTTP MCP endpoint with
@@ -3244,6 +3372,8 @@ CDP-attached profiles keep one browser context alive across captures. Stealth an
 ## WebSocket bridge binding
 
 The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_WS_HOST` and reports the address it actually bound. The CLI passes the configured host to the bridge instead of relying on a hardcoded address, so operators can keep the extension listener on loopback or place it behind an intentional network boundary.
+
+The Collector extension (0.7.0 and later) reconnects to that bridge after a reboot without any Chrome activity. Chrome stops an idle extension worker and its retry timer, so the worker wakes every 30 seconds on a `chrome.alarms` alarm, and on Chrome startup and install, and opens a socket when none is open or connecting. A broker that starts after Chrome reports `connected: true` within about 30 seconds. Details: [packages/extension/README.md](packages/extension/README.md#local-bridge).
 
 ## Search result validation
 

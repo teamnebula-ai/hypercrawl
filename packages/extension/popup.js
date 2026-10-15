@@ -1,9 +1,12 @@
 import { sessionDomainForUrl, isLinkedInDomain } from "./src/capture.js";
 import { siteView, saveSite } from "./src/save-site.js";
+import { saveLinkedInLogin } from "./src/linkedin-save.js";
 
 const $ = id => document.getElementById(id);
 const siteEl = $("site");
 const primary = $("primary");
+const secondary = $("secondary");
+const scrape = $("scrape");
 const hintEl = $("hint");
 const resultEl = $("result");
 const dot = $("dot");
@@ -13,6 +16,7 @@ const keyInput = $("key");
 const allowInput = $("allow");
 
 let tabUrl = null;
+let tabId = null;
 let domain = null;
 let view = siteView(null);
 let linkedinConnected = false;
@@ -30,16 +34,21 @@ async function refresh() {
   serverInput.value = s.serverUrl || "";
   keyInput.value = s.apiKey || "";
   linkedinConnected = s.linkedinConnected === true && await chrome.permissions.contains({ permissions: ["scripting"] });
-  view = siteView(domain, { linkedinConnected, savedAt: s.savedAt });
+  view = siteView(domain, { linkedinConnected, hasServer: Boolean(s.serverUrl && s.apiKey), savedAt: s.savedAt });
   siteEl.textContent = domain || "not a website";
   primary.textContent = view.button;
   primary.disabled = !view.enabled;
+  secondary.hidden = !view.secondary;
+  secondary.textContent = view.secondary || "";
+  secondary.disabled = false;
+  scrape.disabled = !domain;
   hintEl.textContent = view.hint;
 }
 
 async function loadTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabUrl = tab && tab.url ? tab.url : null;
+  tabId = tab && typeof tab.id === "number" ? tab.id : null;
   domain = tabUrl ? sessionDomainForUrl(tabUrl) : null;
   await refresh();
 }
@@ -60,12 +69,44 @@ primary.addEventListener("click", async () => {
   primary.disabled = true;
   try {
     if (view.mode === "linkedin") {
-      await toggleLinkedIn();
+      show("Saving…", "");
+      const { message } = await saveLinkedInLogin({ cookiesApi: chrome.cookies, storage: chrome.storage.local, userAgent: navigator.userAgent });
+      show(message, "ok");
     } else if (view.mode === "site") {
       show("Saving…", "");
       const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain });
       show(message, "ok");
     }
+  } catch (err) {
+    show(err && err.message ? err.message : String(err), "err");
+  } finally {
+    await refresh();
+  }
+});
+
+secondary.addEventListener("click", async () => {
+  secondary.disabled = true;
+  try {
+    await toggleLinkedIn();
+  } catch (err) {
+    show(err && err.message ? err.message : String(err), "err");
+  } finally {
+    await refresh();
+  }
+});
+
+scrape.addEventListener("click", async () => {
+  scrape.disabled = true;
+  try {
+    // Asked from this click, before any other await, so Chrome sees the gesture.
+    // Already granted (for example by Connect LinkedIn) resolves without a prompt.
+    if (!await chrome.permissions.request({ permissions: ["scripting"] })) {
+      throw new Error("Chrome permission was declined. Scrape this page needs it to read the tab.");
+    }
+    show("Scraping…", "");
+    const reply = await chrome.runtime.sendMessage({ type: "scrape.page", tabId, tabUrl });
+    if (!reply || !reply.ok) throw new Error(reply && reply.error ? reply.error : "The Collector worker did not answer.");
+    show(reply.message, "ok");
   } catch (err) {
     show(err && err.message ? err.message : String(err), "err");
   } finally {
@@ -87,7 +128,7 @@ $("saveAllow").addEventListener("click", async e => {
 });
 
 chrome.storage.onChanged.addListener(changes => {
-  if (changes.connected || changes.allow || changes.linkedinConnected) refresh();
+  if (changes.connected || changes.allow || changes.linkedinConnected || changes.serverUrl || changes.apiKey) refresh();
 });
 
 loadTab();

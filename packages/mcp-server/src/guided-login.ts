@@ -19,6 +19,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
 import { withDrivablePage } from "@hypercrawl/core";
 import { assignAccountProxy, LoginAttemptLimiter, type PinnedAccount } from "./account-proxy.js";
+import { LINKEDIN_PROFILE_DIR_ENV, LINKEDIN_PROFILE_LABEL, LinkedInVmProfiles, linkedInProfileRoot, type OpenedProfile } from "./linkedin-vm-profile.js";
 
 /** Where each platform logs in, and the cookie that only exists once it has. */
 export const LOGIN_TARGETS: Record<string, { url: string; cookie: string; domain: string }> = {
@@ -47,6 +48,10 @@ export interface OpenedBrowser {
   /** Every cookie the browser holds, across domains. */
   cookies(): Promise<Cookie[]>;
   close(): Promise<void>;
+  /** Persistent LinkedIn profiles only: add cookies to the profile (see linkedin-seed.ts). */
+  addCookies?(cookies: Cookie[]): Promise<void>;
+  /** Persistent LinkedIn profiles only: remove exactly these cookies again. */
+  removeCookies?(cookies: Array<Pick<Cookie, "name" | "domain" | "path">>): Promise<void>;
 }
 
 export interface GuidedLoginDeps {
@@ -57,6 +62,12 @@ export interface GuidedLoginDeps {
   limiter?: LoginAttemptLimiter;
   /** Persist the captured cookies; receives the proxy the login used. */
   save(input: { tenantId: string; platform: string; label: string; cookies: Cookie[]; proxyUrl?: string; accountId?: string }): Promise<void>;
+  /**
+   * LinkedIn's login runs in the tenant's persistent server profile and its
+   * cookies are never exported (see linkedin-vm-profile.ts). Absent = LinkedIn
+   * guided login is off on this server.
+   */
+  linkedInProfile?: Pick<LinkedInVmProfiles, "open">;
   publicBaseUrl?: string;
   now?: () => number;
   token?: () => string;
@@ -76,6 +87,8 @@ interface Login {
   detail?: string;
   expiresAt: number;
   browser?: OpenedBrowser;
+  /** Set for a LinkedIn login: the tenant's profile, closed (and unlocked) on finish. */
+  profile?: OpenedProfile;
   timer?: ReturnType<typeof setInterval>;
 }
 
@@ -108,8 +121,11 @@ export class GuidedLoginStore {
 
   /** `tenantId` is captured here because the save runs later, outside the request. */
   async start(input: { platform: string; label: string; tenantId: string; accountId?: string }): Promise<LoginStatus & { liveUrl: string }> {
-    if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
-    const platform = input.platform === "twitter" ? "x" : input.platform;
+    const lower = input.platform.toLowerCase();
+    const platform = lower === "linkedin" ? "linkedin" : input.platform === "twitter" ? "x" : input.platform;
+    if (platform === "linkedin" && (!this.deps.linkedInProfile || input.accountId)) {
+      throw new Error(`LinkedIn guided login is not enabled on this server (${LINKEDIN_PROFILE_DIR_ENV} is unset). ${LINKEDIN_PROFILE_REQUIRED}`);
+    }
     const target = LOGIN_TARGETS[platform];
     if (!target) throw new Error(`no guided login for '${input.platform}'; supported: ${Object.keys(LOGIN_TARGETS).join(", ")}`);
     if (!input.label.trim()) throw new Error("label is required");
@@ -119,6 +135,7 @@ export class GuidedLoginStore {
     // Spend an attempt before launching anything: retrying an account fast is
     // exactly what makes a platform lock it.
     this.limiter.take(`${input.tenantId}:${platform}:${input.label}`, this.now());
+    if (platform === "linkedin") return this.startProfileLogin({ ...input, platform });
     const proxyUrl = await this.deps.resolveProxy({ tenantId: input.tenantId, platform, label: input.label });
     if (!proxyUrl) throw new Error("no residential proxy is configured; refusing a social login from the server's own IP");
     const token = this.deps.token?.() ?? randomBytes(32).toString("base64url");
@@ -135,6 +152,30 @@ export class GuidedLoginStore {
       throw err;
     }
     login.timer = setInterval(() => void this.check(login, proxyUrl), this.deps.pollMs ?? 2000);
+    login.timer.unref?.();
+    const base = (this.deps.publicBaseUrl ?? "").replace(/\/$/, "");
+    return { ...this.view(login), liveUrl: `${base}/live/${token}` };
+  }
+
+  /**
+   * LinkedIn: open the tenant's own persistent profile (sticky exit, locked for
+   * the whole login) and leave the session there. Nothing is saved to the pool.
+   */
+  private async startProfileLogin(input: { platform: string; label: string; tenantId: string }): Promise<LoginStatus & { liveUrl: string }> {
+    const profile = await this.deps.linkedInProfile!.open(input.tenantId, { mode: "login", headless: false, wait: false });
+    const token = this.deps.token?.() ?? randomBytes(32).toString("base64url");
+    const login: Login = {
+      token, tenantId: input.tenantId, platform: input.platform, label: input.label, state: "waiting",
+      expiresAt: this.now() + TTL_MS, browser: profile.browser, profile,
+    };
+    this.logins.set(token, login);
+    try {
+      await profile.browser.page.goto(LOGIN_TARGETS.linkedin!.url);
+    } catch (err) {
+      await this.finish(login, "failed", `could not open the login page: ${(err as Error).message}`);
+      throw err;
+    }
+    login.timer = setInterval(() => void this.check(login, profile.proxyUrl), this.deps.pollMs ?? 2000);
     login.timer.unref?.();
     const base = (this.deps.publicBaseUrl ?? "").replace(/\/$/, "");
     return { ...this.view(login), liveUrl: `${base}/live/${token}` };
@@ -175,6 +216,10 @@ export class GuidedLoginStore {
     }
     if (!cookies.some((c) => c.name === target.cookie && c.value)) return;
     login.state = "saved"; // claim before the await so a second poll cannot save twice
+    if (login.profile) {
+      // The session stays in the profile on disk; closing the browser flushes it.
+      return this.finish(login, "saved", "signed in; the session stays in this server's LinkedIn profile for your tenant (no cookies were exported)");
+    }
     try {
       await this.deps.save({
         tenantId: login.tenantId, platform: login.platform, label: login.label, cookies,
@@ -195,8 +240,11 @@ export class GuidedLoginStore {
     if (detail) login.detail = detail;
     if (login.timer) clearInterval(login.timer);
     const browser = login.browser;
+    const profile = login.profile;
     login.browser = undefined;
-    await browser?.close().catch(() => {});
+    login.profile = undefined;
+    if (profile) await profile.close();
+    else await browser?.close().catch(() => {});
   }
 
   private view(login: Login): LoginStatus {
@@ -362,11 +410,38 @@ export function createGuidedLoginStore(
   save: GuidedLoginDeps["save"],
   listAccounts: (tenantId: string) => Promise<PinnedAccount[]>,
 ): GuidedLoginStore {
+  const linkedInProfile = createLinkedInVmProfiles(env);
   const publicBaseUrl = env.HYPERCRAWL_PUBLIC_URL?.trim() || (env.HYPERCRAWL_DOMAIN?.trim() ? `https://${env.HYPERCRAWL_DOMAIN.trim()}` : undefined);
   return new GuidedLoginStore({
     open: openLoginBrowser,
     resolveProxy: async (account) => assignAccountProxy({ env, ...account, existing: await listAccounts(account.tenantId) }),
     save,
+    ...(linkedInProfile ? { linkedInProfile } : {}),
     ...(publicBaseUrl ? { publicBaseUrl } : {}),
   });
+}
+
+/**
+ * The tenant's LinkedIn server profile, or undefined when
+ * HYPERCRAWL_LINKEDIN_PROFILE_DIR is unset. The exit is the account-proxy
+ * sticky exit for (tenant, linkedin, vm-profile), so it stays put while the
+ * proxy settings do, and assignAccountProxy refuses when none is configured.
+ * LinkedIn is never in the account pool, so there are no existing pins to weigh.
+ *
+ * One instance per root for the whole process: logins and reads must share
+ * its per-tenant lock, because a profile directory is single-writer.
+ */
+const profilesByRoot = new Map<string, LinkedInVmProfiles>();
+export function createLinkedInVmProfiles(env: Env): LinkedInVmProfiles | undefined {
+  const root = linkedInProfileRoot(env);
+  if (!root) return undefined;
+  let profiles = profilesByRoot.get(root);
+  if (!profiles) {
+    profiles = new LinkedInVmProfiles({
+      root,
+      resolveExit: (tenantId) => assignAccountProxy({ env, tenantId, platform: "linkedin", label: LINKEDIN_PROFILE_LABEL, existing: [] }),
+    });
+    profilesByRoot.set(root, profiles);
+  }
+  return profiles;
 }

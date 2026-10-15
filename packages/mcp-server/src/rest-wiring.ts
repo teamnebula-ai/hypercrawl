@@ -8,6 +8,7 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
  */
 
 import { assignAccountProxy } from "./account-proxy.js";
+import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
   withDrivablePage,
@@ -45,7 +46,7 @@ import type { Browse } from "./instagram-executors.js";
 import { storyActions } from "./instagram-story-actions.js";
 import { friendshipActions } from "./instagram-friendship-actions.js";
 import { dmActions } from "./instagram-dm.js";
-import { pageCookies } from "./guided-login.js";
+import { createLinkedInVmProfiles, pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
 function lazyReceipts(): ReceiptStoreLike {
@@ -94,6 +95,8 @@ export interface BuildRestFacadeOptions {
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
+  /** "Scrape this page" uploads; wired by the server only when run storage is enabled. */
+  pageDatasets?: RestFacadeDeps["pageDatasets"];
   /** Override the readiness reporter (tests, or a deployment with extra probes). */
   health?: () => Promise<HealthReport>;
 }
@@ -213,13 +216,42 @@ export const REST_OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/datasets": {
+      post: {
+        summary: "Save rows scraped from one page as a dataset (deleted after 72 hours)",
+        description:
+          "What the Collector's \"Scrape this page\" button calls. The rows become a dataset of the " +
+          "key's tenant, readable with hypercrawl_dataset_get. It expires 72 hours later: reads treat " +
+          "it as gone at once and an hourly sweep deletes it. Rows are flat records of short " +
+          "scalars; at most 2,000 rows of 64 fields, and the body at most 1 MiB.",
+        requestBody: { required: true, content: { "application/json": { schema: {
+          type: "object", required: ["sourceUrl", "title", "kind", "rows"],
+          properties: { sourceUrl: { type: "string" }, title: { type: "string" }, kind: { type: "string" },
+            rows: { type: "array", items: { type: "object" } } },
+        } } } },
+        responses: {
+          "200": { description: "saved: datasetId, itemCount and expiresAt" },
+          "400": { description: "malformed or oversized rows" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
     "/v1/sessions": {
       post: {
         summary: "Store a signed-in browser's cookies for a domain",
         description:
           "What the Collector extension's \"Save <site> login\" button calls. Later crawls " +
           "of the domain and its subdomains load these cookies. Every cookie must belong to " +
-          "the domain; an empty list is refused. Encrypted at rest and never returned.",
+          "the domain; an empty list is refused. For X, Instagram, Facebook and TikTok each " +
+          "account is stored separately (by the site's user id), so one person's save never " +
+          "replaces another's, and cookies without the site's login cookie are refused. " +
+          "Encrypted at rest and never returned. LinkedIn is different: its cookies (li_at " +
+          "required; li_a, JSESSIONID and the rest kept) and the browser's `userAgent` go only " +
+          "into this tenant's persistent LinkedIn server profile behind its sticky residential " +
+          "exit, which then opens the feed to confirm the login (422 and nothing kept when it " +
+          "does not). Chrome and the server then share that LinkedIn session.",
         requestBody: {
           required: true,
           content: {
@@ -230,6 +262,7 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   domain: { type: "string", description: "bare host, e.g. linkedin.com" },
                   cookies: { type: "array", description: "chrome.cookies shape: name, value, domain, path, ..." },
+                  userAgent: { type: "string", description: "LinkedIn only: the saving browser's navigator.userAgent" },
                 },
               },
             },
@@ -237,18 +270,20 @@ export const REST_OPENAPI_SPEC = {
         },
         responses: {
           "200": { description: "saved (domain and counts only)" },
-          "400": { description: "empty, malformed, or foreign cookies" },
+          "400": { description: "empty, malformed, foreign, or signed-out cookies" },
           "401": { description: "bad API key" },
           "403": { description: "key lacks the sessions scope" },
-          "503": { description: "no session store is configured" },
+          "409": { description: "LinkedIn: this tenant's profile is busy" },
+          "422": { description: "LinkedIn: the server profile was not signed in with these cookies" },
+          "503": { description: "no session store, LinkedIn profile directory or residential exit is configured" },
         },
       },
       get: {
-        summary: "List stored sessions (domain, cookie count, saved time; never the cookies)",
+        summary: "List stored sessions (domain, account, cookie count, saved and failed times; never the cookies)",
         responses: { "200": { description: "the sessions" }, "401": { description: "bad API key" } },
       },
       delete: {
-        summary: "Delete the stored session for one domain",
+        summary: "Delete every stored login for one domain",
         requestBody: {
           required: true,
           content: {
@@ -634,6 +669,7 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const linkedInProfiles = createLinkedInVmProfiles(process.env);
   const searchCache = new PublicSearchCache();
   const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
@@ -692,6 +728,7 @@ export function buildRestFacadeDeps(
     // rather than a misleading 401 or an omitted-resolver 500.
     ...(opts.resolveTenant ? { resolveTenant: opts.resolveTenant } : {}),
     ...(opts.authDisabled ? { authDisabled: true } : {}),
+    ...(opts.pageDatasets ? { pageDatasets: opts.pageDatasets } : {}),
     health: opts.health ?? buildHealthReporter({ ...(deps.version ? { version: deps.version } : {}) }),
     openApiSpec: REST_OPENAPI_SPEC,
     // The Collector extension's push target. All three or none: a store that
@@ -703,6 +740,9 @@ export function buildRestFacadeDeps(
           return deps.authImport!(domain, cookies);
         }, list: deps.authList, remove: deps.authDelete } }
       : {}),
+    // "Save LinkedIn login": into the tenant's persistent server profile only,
+    // never the sessions table above. Off unless HYPERCRAWL_LINKEDIN_PROFILE_DIR is set.
+    ...(linkedInProfiles ? { linkedInSession: buildLinkedInSessionSeeder(linkedInProfiles, () => deps.tenantId) } : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so

@@ -2,6 +2,8 @@
 
 export interface SiteView {
   mode: "none" | "linkedin" | "site";
+  /** LinkedIn only: the Connect/Disconnect LinkedIn page-read button. */
+  secondary?: string;
   button: string;
   enabled: boolean;
   hint: string;
@@ -9,7 +11,7 @@ export interface SiteView {
 
 export function siteView(
   domain: string | null,
-  opts?: { linkedinConnected?: boolean; savedAt?: Record<string, number>; now?: number },
+  opts?: { linkedinConnected?: boolean; hasServer?: boolean; savedAt?: Record<string, number>; now?: number },
 ): SiteView;
 export function allowSite(allow: unknown, domain: string): string[];
 export function saveSite(opts: {

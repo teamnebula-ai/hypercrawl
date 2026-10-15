@@ -11,6 +11,14 @@ export interface CollectorPage {
 }
 
 type Env = Record<string, string | undefined>;
+
+/** The Collector is not set up or not reachable for this tenant, as opposed to answering badly. */
+export class CollectorUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CollectorUnavailableError";
+  }
+}
 const MAX_BYTES = 2 * 1024 * 1024;
 
 /** Read-only, tenant-bound bridge. Never forwards cookies or follows HTTP redirects. */
@@ -24,8 +32,8 @@ export function buildCollectorReader(
     const endpoint = env.HYPERCRAWL_COLLECTOR_URL;
     const token = env.HYPERCRAWL_COLLECTOR_TOKEN;
     const owner = env.HYPERCRAWL_COLLECTOR_TENANT;
-    if (!endpoint || !token || !owner) throw new Error(`Collector is not connected. ${LINKEDIN_PROFILE_REQUIRED}`);
-    if (owner !== tenantId()) throw new Error("Collector is not connected for this tenant.");
+    if (!endpoint || !token || !owner) throw new CollectorUnavailableError(`Collector is not connected. ${LINKEDIN_PROFILE_REQUIRED}`);
+    if (owner !== tenantId()) throw new CollectorUnavailableError("Collector is not connected for this tenant.");
     let base: URL;
     try { base = new URL(endpoint); } catch { throw new Error("Collector URL must be a loopback HTTP origin."); }
     if (base.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(base.hostname) ||
@@ -39,10 +47,14 @@ export function buildCollectorReader(
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ url }),
       });
-    } catch { throw new Error(`Collector is unavailable. ${LINKEDIN_PROFILE_REQUIRED}`); }
+    } catch { throw new CollectorUnavailableError(`Collector is unavailable. ${LINKEDIN_PROFILE_REQUIRED}`); }
     if (!response.ok) {
       // Do not echo potentially sensitive or attacker-controlled response bodies.
       await response.body?.cancel();
+      // A gateway error means the tunnel to Chrome is down (the Mac is off), not a bad page.
+      if ([502, 503, 504].includes(response.status)) {
+        throw new CollectorUnavailableError(`Collector is unavailable (${response.status}). ${LINKEDIN_PROFILE_REQUIRED}`);
+      }
       throw new Error(`Collector page read failed (${response.status}). ${LINKEDIN_PROFILE_REQUIRED}`);
     }
     const reader = response.body?.getReader();

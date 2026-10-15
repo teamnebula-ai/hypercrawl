@@ -49,8 +49,10 @@ For the older local CLI cookie-pull flow, stop the page broker for that operatio
 and restart it afterward; two bridge servers cannot own the same port.
 
 A running browser, connected extension, and broker are required while reading.
-This is a connection to that machine, not an unattended hosted session. A generic
-hosted caller without this connection reports that Collector is required.
+This is a connection to that machine, not an unattended hosted session. Without
+this connection, a hosted caller reads through the server's own LinkedIn profile
+when one is set up (below). Otherwise it reports that a Collector or a server
+sign-in is required.
 
 `tool-catalog.json` beside the config contains schemas discovered from the real
 server, not account data. Keep it mode 0600 and refresh it after deploying a
@@ -59,9 +61,65 @@ Remote actions are never automatically replayed after a connection failure.
 If the existing remote idle policy closes an engine, the peer receives a notice
 and can open a new browser session; its local LinkedIn connection remains usable.
 
+## Three ways to connect LinkedIn
+
+1. **Collector page reads** (above): reads run in your own Chrome. Nothing leaves Chrome.
+2. **Save LinkedIn login** from the Collector (below): one click on linkedin.com puts
+   your Chrome login into the hosted server's own LinkedIn profile.
+3. **Guided login on the server** (below): you sign the server in as its own device.
+
+## Save LinkedIn login from the Collector
+
+On linkedin.com, the Collector popup's **Save LinkedIn login** button sends that
+tab's linkedin.com cookies (`li_at` is required; `li_a` for Sales Navigator,
+`JSESSIONID`, `bcookie` and the rest go too) and Chrome's user agent to
+`POST /v1/sessions`. The server puts them only into the tenant's persistent
+LinkedIn profile, never into the session table or the account pool. It opens
+that profile through the tenant's sticky residential exit with Chrome's user
+agent, loads `https://www.linkedin.com/feed/`, and keeps the login only when the
+feed loads signed in. Otherwise it answers 422, removes the cookies it added,
+and pins nothing. Every later server read uses the same exit and user agent.
+
+**Risk:** Chrome and the server then share one LinkedIn session. LinkedIn has
+ended copied sessions before, and it may sign both out. The single persistent
+profile, the fixed exit and the matching user agent reduce that risk; they do
+not remove it. If a read reports "LinkedIn signed this session out", open
+linkedin.com in Chrome, sign in if needed, and press Save LinkedIn login again.
+After the first save, the Collector re-sends the login (at most every 10 minutes)
+when Chrome's `li_at` or `li_a` changes, so the server keeps the current session.
+
+## Hosted server profile (works when the Mac is off)
+
+The hosted server can also sign in to LinkedIn as its own device, with a
+session separate from Chrome's.
+
+1. Set `HYPERCRAWL_LINKEDIN_PROFILE_DIR` on the server to an absolute directory
+   that only the service user can read, and configure a residential exit
+   (`HYPERCRAWL_PROXIES` or `HYPERCRAWL_NATIVE_PROXY`). Without an exit the server
+   refuses to open LinkedIn from its own IP.
+2. Call `hypercrawl_auth_login_start` with `platform: "linkedin"`. Open the
+   returned `liveUrl` and sign in, including any code or check. The login
+   reports `saved` once LinkedIn sets `li_at`. The session stays in the tenant's
+   profile directory, and no cookie is exported or pooled.
+3. Call `hypercrawl_linkedin_read`. When the Collector is not configured or not
+   reachable for the tenant, the read opens that tenant's profile through the
+   same exit and returns `source: "vm-profile"`.
+
+Each tenant has its own hashed profile directory. One tenant can never read
+through another tenant's profile. A profile serves one login or read at a time.
+Further reads wait their turn, up to two minutes. Each read is bounded to one
+minute and closes its browser afterward. A read that lands on a login, authwall
+or checkpoint page fails with "LinkedIn signed this session out" and asks for a
+new Save LinkedIn login (or guided login).
+It never returns an empty page. A read also refuses to start when the exit
+differs from the one the login used. Sign in again after changing proxy settings.
+Reads open a visible window, like the login, so the server needs the display
+it already uses for guided login (`xvfb-run` on the VM).
+
 ## Boundaries
 
-Only HTTPS LinkedIn feed, My Network, profile, company and school pages are
+Only HTTPS LinkedIn feed, My Network, profile, company and school pages, plus one
+member's connections list (see "Connections lists" below), are
 supported. Query strings, redirect parameters, login, logout, settings and
 messaging pages are refused. The reader never accepts executable JavaScript or
 click/type instructions. It prefers an already open exact page and otherwise
@@ -70,8 +128,9 @@ response size and duration. Form values, scripts, storage and cookies are absent
 from snapshots.
 
 LinkedIn authentication barriers, mismatched URLs, lost permissions, an unavailable
-broker, and tenant mismatches fail explicitly. They never fall back to an
-anonymous browser, a cookie-seeded browser, an account-pool probe or another
+broker, and tenant mismatches fail explicitly. The only fallback is the tenant's
+own server profile above, and only when the Collector is not configured or not
+reachable. They never fall back to an anonymous browser, a cookie-seeded browser, an account-pool probe or another
 network route. Legacy LinkedIn cookie capture/import/replay is refused even when
 an old saved session remains in the database. Other websites retain their normal
 supported authentication flow.
@@ -86,3 +145,16 @@ Chrome's [scripting API](https://developer.chrome.com/docs/extensions/reference/
 requires permission plus site access. Collector requests its new permission
 through an explicit user action, following Chrome's
 [optional permission guidance](https://developer.chrome.com/docs/extensions/develop/concepts/declare-permissions).
+
+## Connections lists
+
+`hypercrawl_linkedin_read` also reads one member's connections list, the page behind
+"500+ connections" on a 1st-degree profile:
+`https://www.linkedin.com/search/results/people/?connectionOf=["<member id>"]`.
+Only `connectionOf` (exactly one member), `network` (`F`, `S`, `O`), `page` (1-100) and
+LinkedIn's own `origin` marker are accepted; keywords, tracking tokens and other filters
+are refused. The open tab may carry parameters LinkedIn adds itself (such as `sid`) as
+long as the member, network and page match. The result adds `people[]`: name, headline,
+location, degree and a canonical `https://www.linkedin.com/in/<slug>/` profile URL, ten
+per page. LinkedIn shows a member's connections only when they are your 1st-degree
+connection and have not hidden their list.

@@ -1,11 +1,18 @@
 // Symmetric protocol with @hypercrawl/bridge. LinkedIn reads stay in Chrome.
 import { mapCookie, refuseLinkedInCookies } from "./src/capture.js";
 import { createLinkedInReader } from "./src/linkedin-reader.js";
+import { createScrapeHandler } from "./src/scrape-page.js";
+import { createLinkedInRefresher, saveLinkedInLogin } from "./src/linkedin-save.js";
 import { applyHostedDefaults } from "./src/hosted-defaults.js";
 
 const BRIDGE_URL = "ws://127.0.0.1:9867";
+// Chrome stops an idle MV3 worker and drops its setTimeout retries with it.
+// This alarm wakes the worker every 30 s (Chrome's minimum) to reconnect.
+const RECONNECT_ALARM = "collector-reconnect";
+const LINKEDIN_REFRESH_ALARM = "linkedin-refresh";
 let ws = null;
 let reconnectMs = 1000;
+let reconnectTimer = null;
 const linkedInReader = createLinkedInReader(chrome);
 chrome.storage.onChanged?.addListener(changes => {
   if (changes.linkedinConnected && changes.linkedinConnected.newValue !== true) linkedInReader.cancel();
@@ -37,7 +44,16 @@ async function handleRequest(req, socket) {
   throw new Error(`unknown request type: ${req.type}`);
 }
 
+function socketActive() {
+  return ws !== null && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN);
+}
+
 function connect() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (socketActive()) return;
   try {
     ws = new WebSocket(BRIDGE_URL);
   } catch (err) {
@@ -80,10 +96,49 @@ function connect() {
 }
 
 function scheduleReconnect() {
-  setTimeout(connect, reconnectMs);
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, reconnectMs);
   reconnectMs = Math.min(reconnectMs * 2, 15000);
 }
 
+async function ensureReconnectAlarm() {
+  if (!chrome.alarms) return;
+  if (await chrome.alarms.get(RECONNECT_ALARM)) return;
+  await chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
+}
+
+// "Scrape this page" runs here, so the upload finishes if the popup closes.
+const handleScrape = createScrapeHandler(chrome);
+chrome.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "scrape.page") return false;
+  handleScrape(msg, sender).then(sendResponse);
+  return true;
+});
+
+// After a Save LinkedIn login, keep the server's copy current when Chrome's
+// li_at or li_a changes, at most once per 10 minutes (linkedin-save.js).
+const linkedInRefresher = createLinkedInRefresher({
+  storage: chrome.storage.local,
+  send: () => saveLinkedInLogin({ cookiesApi: chrome.cookies, storage: chrome.storage.local, userAgent: navigator.userAgent })
+    .then(() => {}, err => console.error("LinkedIn login refresh failed", err)),
+  schedule: when => chrome.alarms?.create(LINKEDIN_REFRESH_ALARM, { when }),
+});
+
+// Registered at top level so Chrome can wake a stopped worker for these events.
+chrome.cookies?.onChanged?.addListener(change => {
+  linkedInRefresher.onChanged(change).catch(err => console.error("LinkedIn login refresh failed", err));
+});
+chrome.alarms?.onAlarm.addListener(alarm => {
+  if (alarm.name === RECONNECT_ALARM) connect();
+  if (alarm.name === LINKEDIN_REFRESH_ALARM) linkedInRefresher.flush().catch(err => console.error("LinkedIn login refresh failed", err));
+});
+chrome.runtime?.onStartup?.addListener(() => connect());
+chrome.runtime?.onInstalled?.addListener(() => connect());
+
+ensureReconnectAlarm().catch(err => console.error("Collector reconnect alarm was not registered", err));
 connect();
 // Installer-provided hosted server and key, used only while the popup Settings are empty.
 void applyHostedDefaults({ storage: chrome.storage.local, getURL: p => chrome.runtime.getURL(p) }).catch(() => {});

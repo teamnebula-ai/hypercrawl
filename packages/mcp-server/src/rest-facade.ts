@@ -14,10 +14,12 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
 import type { Cookie } from "@hypercrawl/bridge";
-import type { HealthReport } from "@hypercrawl/core";
+import { isLinkedInDomain, type HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
+import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
@@ -30,6 +32,44 @@ export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
 export const REST_SEARCH_MAX_RESULTS = 20;
 /** Caller-supplied task context is bounded and request-scoped. */
 export const REST_SEARCH_MAX_CONTEXT = 2_000;
+
+/**
+ * Body of POST /v1/datasets, the Collector's "Scrape this page" upload. Rows are
+ * flat records of short scalar values: the extension sends what the page shows,
+ * never cookies, storage, form values, or raw HTML, and the server refuses
+ * anything shaped otherwise. The whole body is capped at 1 MiB before auth.
+ */
+export const PAGE_DATASET_LIMITS = {
+  rows: 2_000, fields: 64, keyChars: 64, valueChars: 4_000, titleChars: 300, urlChars: 2_048,
+} as const;
+
+const pageScalar = z.union([z.string().max(PAGE_DATASET_LIMITS.valueChars), z.number().finite(), z.boolean(), z.null()]);
+const pageRow = z.record(z.string().min(1).max(PAGE_DATASET_LIMITS.keyChars), pageScalar)
+  .refine((r) => Object.keys(r).length > 0 && Object.keys(r).length <= PAGE_DATASET_LIMITS.fields,
+    `each row needs 1 to ${PAGE_DATASET_LIMITS.fields} fields`);
+const pageUrl = z.string().max(PAGE_DATASET_LIMITS.urlChars).url()
+  .refine((u) => /^https?:$/.test(new URL(u).protocol), "sourceUrl must be http(s)");
+
+export const pageDatasetInput = z.object({
+  sourceUrl: pageUrl,
+  title: z.string().max(PAGE_DATASET_LIMITS.titleChars),
+  kind: z.string().regex(/^[a-z0-9_-]{1,40}$/, "kind must be 1-40 lowercase letters, digits, - or _"),
+  rows: z.array(pageRow).min(1).max(PAGE_DATASET_LIMITS.rows),
+}).strict();
+
+export type PageDatasetInput = z.infer<typeof pageDatasetInput>;
+
+/** The upload as stored: the dataset name is the page title, or its URL when untitled. */
+export function parsePageDataset(body: unknown):
+  { ok: true; value: PageDatasetInput & { name: string } } | { ok: false; error: string } {
+  const parsed = pageDatasetInput.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { ok: false, error: `invalid dataset: ${issue?.path.join(".") || "body"} ${issue?.message ?? ""}`.trim() };
+  }
+  const name = parsed.data.title.trim() || parsed.data.sourceUrl;
+  return { ok: true, value: { ...parsed.data, name: name.slice(0, PAGE_DATASET_LIMITS.titleChars) } };
+}
 
 export interface RestFacadeDeps {
   /**
@@ -61,6 +101,20 @@ export interface RestFacadeDeps {
     list: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
     /** Rows deleted (0 = not found). */
     remove: (domain: string) => Promise<number>;
+  };
+  /**
+   * "Save LinkedIn login": a LinkedIn POST /v1/sessions goes here and only
+   * here, into the tenant's persistent server profile (linkedin-seed.ts).
+   * Absent (HYPERCRAWL_LINKEDIN_PROFILE_DIR unset) -> 503.
+   */
+  linkedInSession?: LinkedInSessionSeeder;
+  /**
+   * The Collector's "Scrape this page" uploads, saved as a dataset of the
+   * ambient (API-key) tenant that expires 72 hours later. Absent -> 503.
+   */
+  pageDatasets?: {
+    create: (input: PageDatasetInput & { name: string }) =>
+      Promise<{ datasetId: string; itemCount: number; expiresAt: string }>;
   };
   crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
   /** Anonymous public GET only; absence fails closed without falling back to crawl. */
@@ -149,6 +203,7 @@ const ROUTE_SCOPE: Record<string, string> = {
   // Writing a session lets later crawls act as that login, so a crawl-only key
   // must not be able to plant or read one.
   "/v1/sessions": "sessions",
+  "/v1/datasets": "datasets",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -323,6 +378,25 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok({ deleted: { platform: body.platform, label: body.label } });
   }
 
+  if (method === "POST" && path === "/v1/sessions") {
+    const domain = (req.body as { domain?: unknown } | undefined)?.domain;
+    // LinkedIn never reaches the generic session store, configured or not.
+    if (typeof domain === "string" && isLinkedInDomain(domain)) {
+      if (!deps.linkedInSession) {
+        return fail(503, "Saving a LinkedIn login is not enabled on this server (HYPERCRAWL_LINKEDIN_PROFILE_DIR is unset).");
+      }
+      const parsed = parseLinkedInSeed(req.body);
+      if (!parsed.ok) return fail(400, parsed.error);
+      const seeder = deps.linkedInSession;
+      try {
+        return ok({ saved: await run(() => seeder.seed(parsed.cookies, parsed.userAgent)) });
+      } catch (err) {
+        const status = (err as { status?: unknown }).status;
+        return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "LinkedIn save failed");
+      }
+    }
+  }
+
   if (path === "/v1/sessions" && ["GET", "POST", "DELETE"].includes(method)) {
     if (!deps.sessions) return fail(503, "session store unavailable");
     const sessions = deps.sessions;
@@ -338,6 +412,15 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const removed = await run(() => sessions.remove(normalizeHost(domain)));
     if (removed === 0) return fail(404, "no session for that domain");
     return ok({ deleted: { domain: normalizeHost(domain) } });
+  }
+
+  if (method === "POST" && path === "/v1/datasets") {
+    if (!deps.pageDatasets) return fail(503, "dataset store unavailable");
+    const parsed = parsePageDataset(req.body);
+    if (!parsed.ok) return fail(400, parsed.error);
+    const pageDatasets = deps.pageDatasets;
+    const { datasetId, itemCount, expiresAt } = await run(() => pageDatasets.create(parsed.value));
+    return ok({ datasetId, itemCount, expiresAt });
   }
 
   if (method === "POST" && path === "/v1/crawl/public") {

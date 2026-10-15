@@ -6,11 +6,14 @@ import {
   RunExecutor,
   Scheduler,
   WebhookWorker,
+  DatasetRetention,
+  DATASET_RETENTION_INTERVAL_MS,
   prepareWebhook,
   type RunHandler,
 } from "@hypercrawl/registry";
 import { withTenantContext, type Db } from "@hypercrawl/db";
 import type { RunToolsDeps, RunView, ScheduleView } from "./run-tools.js";
+import type { RestFacadeDeps } from "./rest-facade.js";
 
 export interface RunStores {
   runStore: RunStore;
@@ -147,14 +150,30 @@ export function buildRunSeams(
   };
 }
 
+/** Save "Scrape this page" uploads inside the request tenant's RLS transaction. */
+export function buildPageDatasets(
+  tenantId: () => string, inTenant: WithTenantStores = withTenantStores,
+): NonNullable<RestFacadeDeps["pageDatasets"]> {
+  return {
+    create: (input) => {
+      const t = tenantId();
+      return inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.createPageScrape(t, input);
+        return { datasetId: ds.id, itemCount: ds.itemCount, expiresAt: ds.expiresAt!.toISOString() };
+      });
+    },
+  };
+}
+
 export interface RunWorkers { stopAndWait(): Promise<void> }
-export interface RunWorkerIntervals { executorMs?: number; schedulerMs?: number; webhookMs?: number }
+export interface RunWorkerIntervals { executorMs?: number; schedulerMs?: number; webhookMs?: number; retentionMs?: number }
 
 /** Start once in the serving process, after its resources are ready. */
 export async function startRunWorkers(
   stores: RunStores, handlers: Record<string, RunHandler>, intervals: RunWorkerIntervals = {},
 ): Promise<RunWorkers> {
-  const delays = [intervals.executorMs ?? 1000, intervals.schedulerMs ?? 30_000, intervals.webhookMs ?? 15_000];
+  const delays = [intervals.executorMs ?? 1000, intervals.schedulerMs ?? 30_000, intervals.webhookMs ?? 15_000,
+    intervals.retentionMs ?? DATASET_RETENTION_INTERVAL_MS];
   for (const delay of delays) {
     if (!Number.isSafeInteger(delay) || delay < 1 || delay > 2_147_483_647)
       throw new Error("Run worker intervals must be supported positive integers");
@@ -163,7 +182,9 @@ export async function startRunWorkers(
     handlers: Object.assign(Object.create(null), handlers) });
   const scheduler = new Scheduler({ scheduleStore: stores.scheduleStore });
   const webhook = new WebhookWorker({ store: stores.webhookStore });
-  const workers = [executor, scheduler, webhook];
+  // Deletes expired page-scrape datasets at startup and hourly (reads hide them sooner).
+  const retention = new DatasetRetention({ store: stores.datasetStore });
+  const workers = [executor, scheduler, webhook, retention];
   let stopping: Promise<void> | undefined;
   const stopAndWait = (): Promise<void> => {
     if (stopping) return stopping;

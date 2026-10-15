@@ -1,4 +1,4 @@
-import { buildCollectorReader, type CollectorPage } from "./collector-client.js";
+import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
@@ -143,6 +143,7 @@ function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): 
 
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
+import { cookieAccess } from "./cookie-access.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { TenantEventRings, registerOpsTools } from "./ops-tools.js";
@@ -150,6 +151,7 @@ import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@h
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
@@ -195,7 +197,7 @@ function pathOfApi(url: string): string {
 
 export interface ServerDeps {
   /** Read-only page access in the tenant's original Chrome profile. */
-  collectorRead?: (url: string) => Promise<CollectorPage>;
+  collectorRead?: LinkedInReader;
   /** Process-built stores, scoped to each verified MCP caller. */
   runTools?: RunToolsDeps;
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
@@ -264,7 +266,7 @@ export interface ServerDeps {
    * exactly as it wires getCookies. Unwired, the tools say so.
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
-  authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  authList?: () => Promise<Array<{ domain: string; account?: string; cookieCount: number; savedAt: string; failedAt?: string }>>;
   /** Store cookies the Collector extension pushed over REST (already validated). */
   authImport?: (
     domain: string,
@@ -631,7 +633,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
   const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
     if (isLinkedInUrl(url)) {
-      const read = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
+      const read = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
       const { html, ...page } = await read(url);
       const matched = !opts.needle || page.text.toLowerCase().includes(opts.needle.toLowerCase());
       return { data: page, markdown: htmlToMarkdown(html), tier: 0, costUsd: 0, slotSeconds: 0,
@@ -932,16 +934,22 @@ export function createServer(deps: ServerDeps): McpServer {
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
   registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, { resolveSession: deps.authLoad });
 
-  const readLinkedIn = deps.collectorRead ?? buildCollectorReader(process.env, () => deps.tenantId);
+  const readLinkedIn = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
   server.registerTool("hypercrawl_linkedin_read", {
     description: "Read a LinkedIn page in your current Chrome profile through HyperCrawl Collector. " +
+      "A profile read returns that member's connectionsUrl; reading it (/search/results/people/?connectionOf=[\"<member id>\"], " +
+      "optional network and page 1-100) returns people[] with name, headline, location, degree and profile URL. " +
       "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
+      "When the Collector is not connected, reads the page in this tenant's LinkedIn profile on the server " +
+      "(source: vm-profile), set up once with hypercrawl_auth_login_start platform linkedin. " +
       "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
     inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {
     try {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
-      return { content: [{ type: "text" as const, text: JSON.stringify(page) }] };
+      const result = isLinkedInPeopleSearchUrl(page.url) ? { ...page, people: extractLinkedInPeople(html) }
+        : /\/in\/[\w-]+\/$/.test(page.url) ? { ...page, connectionsUrl: extractLinkedInConnectionsUrl(html) } : page;
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text" as const, text: (error as Error).message }] };
     }
@@ -983,7 +991,9 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_auth_list",
     {
       description:
-        "List the domains with a stored authenticated session, and when each was saved.",
+        "List the stored authenticated sessions: one entry per saved account (the site's user id, " +
+        "for X, Instagram, Facebook and TikTok), when each was saved, and failedAt when a crawl " +
+        "with it last landed on the login page. Crawls try working logins first.",
       inputSchema: {},
     },
     async () => {
@@ -1111,14 +1121,16 @@ export function createServer(deps: ServerDeps): McpServer {
         "private liveUrl. Give the person the liveUrl; they log in there (including any code or " +
         "captcha), and the session is saved to the account pool automatically the moment the " +
         "platform sets its login cookie. No Chrome extension. The link expires in 10 minutes. " +
-        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify.",
+        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify. " +
+        "LinkedIn is different: the login runs in this tenant's own persistent browser profile on the " +
+        "server and its cookies are never exported or pooled; hypercrawl_linkedin_read then reads " +
+        "through that profile when the Collector is not connected.",
       inputSchema: {
         platform: z.string().describe("Platform id: x | linkedin | instagram | facebook | tiktok"),
         label: z.string().describe("Label for this account in the pool, e.g. shawn"),
       },
     },
     async ({ platform, label }) => {
-      if (platform.toLowerCase() === "linkedin") return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       if (!deps.guidedLogin) {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
@@ -1668,28 +1680,19 @@ export function createServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "hypercrawl_cookie_sync",
     {
-      description: "Pull fresh cookies for a domain from the connected Collector browser (via the WS bridge).",
+      description: "Check cookie access for a domain. Prefer the connected Collector; if unavailable or empty, use the caller's saved session. Returns source and count, never cookie values. Stored sessions are used automatically by authenticated crawls and browser_open.",
       inputSchema: { domain: z.string().min(1) },
     },
     async ({ domain }) => {
-      if (!deps.getCookies) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: "Cookie bridge not configured. Run `hypercrawl serve` and load the Collector extension.",
-            },
-          ],
-        };
-      }
-      const cookies = await deps.getCookies(domain);
-      const names = cookies.map((c) => c.name).join(", ");
+      const access = await cookieAccess(domain, deps);
       return {
         content: [
           {
             type: "text" as const,
-            text: `Synced ${cookies.length} cookies for ${domain}: ${names || "(none)"}.`,
+            text: JSON.stringify({ domain, ...access,
+              usage: access.source === "stored"
+                ? "Use hypercrawl_crawl or hypercrawl_browser_open with authDomain; the saved cookies are applied on the server."
+                : "Live Collector cookies are available. Use hypercrawl_auth_save to persist this login for later crawls." }),
           },
         ],
       };
@@ -1902,7 +1905,7 @@ export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SP
 export { runWithTenant, currentTenant } from "./tenant-context.js";
 export { publicGenerateInput } from "./public-generate.js";
 
-export { buildRunStores, buildRunSeams, startRunWorkers } from "./run-wiring.js";
+export { buildRunStores, buildRunSeams, buildPageDatasets, startRunWorkers } from "./run-wiring.js";
 export type { RunStores, RunWorkers, RunWorkerIntervals } from "./run-wiring.js";
 
 export { buildRunHandlers } from "./run-handlers.js";
