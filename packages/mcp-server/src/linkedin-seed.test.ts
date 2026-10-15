@@ -40,7 +40,7 @@ async function harness(opts: { feedOk?: boolean; exits?: Record<string, string> 
       url: () => at,
       title: async () => (signedIn() ? "Feed | LinkedIn" : "LinkedIn Login, Sign in | LinkedIn"),
       content: async () => "<html><body>fixture</body></html>",
-      evaluate: async () => "fixture text",
+      evaluate: async () => ({ html: "<main>fixture</main>", text: "fixture text" }),
       screenshot: vi.fn(), mouse: { click: vi.fn() }, keyboard: { type: vi.fn(), press: vi.fn() },
     };
     const browser: OpenedBrowser = {

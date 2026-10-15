@@ -11,7 +11,7 @@ import { buildCollectorReader, CollectorUnavailableError, type CollectorPage } f
 import { createLinkedInVmProfiles } from "./guided-login.js";
 import type { LinkedInVmProfiles } from "./linkedin-vm-profile.js";
 
-export type LinkedInPage = Omit<CollectorPage, "source"> & { source: CollectorPage["source"] | "vm-profile" };
+export type LinkedInPage = Omit<CollectorPage, "source"> & { source: CollectorPage["source"] | "vm-profile"; truncated?: true };
 export type LinkedInReader = (url: string) => Promise<LinkedInPage>;
 
 /** The subset of a Playwright page a read uses. */
@@ -28,6 +28,7 @@ const RELOGIN = "LinkedIn signed this session out. Open linkedin.com in Chrome (
   "(Or run LinkedIn guided login: hypercrawl_auth_login_start with platform linkedin.)";
 const SIGNED_OUT_PATH = /^\/(?:login|authwall|checkpoint|uas\/|signup|m\/login|reauthentication)/i;
 const MAX_HTML = 2 * 1024 * 1024;
+const MAX_TEXT = 1024 * 1024;
 
 /** True when LinkedIn answered with a sign-in, join or security-check page instead of content. */
 export function looksSignedOut(finalUrl: string, title: string): boolean {
@@ -57,11 +58,19 @@ export function buildVmProfileReader(
         let landed: string | undefined;
         try { landed = normalizeLinkedInReadUrl(finalUrl); } catch { /* reported below */ }
         if (landed !== url) throw new Error("LinkedIn redirected the read to a different page; nothing was returned.");
-        const html = await page.content();
-        if (html.length > MAX_HTML) throw new Error("LinkedIn page exceeds the response limit.");
-        const text = await page.evaluate(() => (globalThis as unknown as { document: { body?: { innerText?: string } } }).document.body?.innerText ?? "");
+        // Only the page's <main> (as the Collector does): the whole document carries megabytes
+        // of scripts on the feed. Anything still over the limit is trimmed and marked, not refused.
+        const snap = await page.evaluate(() => {
+          const doc = (globalThis as unknown as { document: { querySelector(s: string): { outerHTML: string; innerText?: string } | null;
+            body?: { outerHTML: string; innerText?: string } } }).document;
+          const root = doc.querySelector("main") ?? doc.body;
+          return { html: root?.outerHTML ?? "", text: root?.innerText ?? "" };
+        });
+        let { html, text } = snap;
         if (!text.trim() || !html.trim()) throw new Error(`LinkedIn returned an empty page. ${RELOGIN}`);
-        return { url: finalUrl, title, html, text, authenticated: true, source: "vm-profile" };
+        const truncated = html.length > MAX_HTML || text.length > MAX_TEXT;
+        if (truncated) { html = html.slice(0, MAX_HTML); text = text.slice(0, MAX_TEXT); }
+        return { url: finalUrl, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
       };
       const reading = read();
       reading.catch(() => {}); // a read still running at the deadline fails into the closed profile
