@@ -48,6 +48,10 @@ export interface OpenedBrowser {
   /** Every cookie the browser holds, across domains. */
   cookies(): Promise<Cookie[]>;
   close(): Promise<void>;
+  /** Persistent LinkedIn profiles only: add cookies to the profile (see linkedin-seed.ts). */
+  addCookies?(cookies: Cookie[]): Promise<void>;
+  /** Persistent LinkedIn profiles only: remove exactly these cookies again. */
+  removeCookies?(cookies: Array<Pick<Cookie, "name" | "domain" | "path">>): Promise<void>;
 }
 
 export interface GuidedLoginDeps {

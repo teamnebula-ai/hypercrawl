@@ -1281,6 +1281,14 @@ logins cannot write one profile at once. The exit used is pinned as a hash next 
 profile. Run the login again if the proxy settings change. Without the setting, LinkedIn
 still needs the current Chrome Collector connection.
 
+Server browser profiles are being generalized past LinkedIn. `site-profiles.ts` keeps one
+persistent profile per tenant, site domain and account under `HYPERCRAWL_PROFILE_DIR`
+(default: the LinkedIn directory), each in a hashed 0700 directory with its own lock,
+sticky exit and stored user agent. `seed()` puts a saved login (cookies, user agent,
+optional localStorage) into a profile, keeps it only when a site check confirms the
+sign-in, and otherwise takes back what it added. No site uses it yet; LinkedIn moves onto
+it next, then the Collector's **Save <site> login** for every other site.
+
 `hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
 browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
 by clicking and typing in the page, including any code or captcha. When the platform sets
