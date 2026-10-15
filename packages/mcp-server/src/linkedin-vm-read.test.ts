@@ -81,6 +81,22 @@ describe("LinkedIn read through the server profile", () => {
     expect(p.close).toHaveBeenCalledTimes(1);
   });
 
+  it("follows a Sales Navigator member-ID profile link to the member's named profile and returns that URL", async () => {
+    const memberId = "https://www.linkedin.com/in/ACwAAAD9-8oBSxlG0GS6ar6qmcZoDF4TyJ7Za5k/";
+    const p = fakeProfiles(fakePage({ finalUrl: "https://www.linkedin.com/in/fixture-member/?isSelfProfile=false" }));
+    const page = await buildVmProfileReader(p, () => "A")(memberId);
+    expect(page.url).toBe(url);
+    expect(page.source).toBe("vm-profile");
+  });
+
+  it("still refuses a member-ID read that lands anywhere but a profile, and a named profile that redirects", async () => {
+    const memberId = "https://www.linkedin.com/in/ACwAAAD9-8oBSxlG0GS6ar6qmcZoDF4TyJ7Za5k/";
+    await expect(buildVmProfileReader(fakeProfiles(fakePage({ finalUrl: "https://www.linkedin.com/feed/" })), () => "A")(memberId))
+      .rejects.toThrow(/redirected/);
+    await expect(buildVmProfileReader(fakeProfiles(fakePage({ finalUrl: "https://www.linkedin.com/in/someone-else/" })), () => "A")(url))
+      .rejects.toThrow(/redirected/);
+  });
+
   it("refuses a redirect to some other page, and an empty page", async () => {
     const moved = fakeProfiles(fakePage({ finalUrl: "https://www.linkedin.com/in/someone-else/" }));
     await expect(buildVmProfileReader(moved, () => "A")(url)).rejects.toThrow(/redirected/);

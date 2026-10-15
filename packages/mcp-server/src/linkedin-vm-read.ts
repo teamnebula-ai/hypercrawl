@@ -29,6 +29,8 @@ const RELOGIN = "LinkedIn signed this session out. Open linkedin.com in Chrome (
 const SIGNED_OUT_PATH = /^\/(?:login|authwall|checkpoint|uas\/|signup|m\/login|reauthentication)/i;
 const MAX_HTML = 2 * 1024 * 1024;
 const MAX_TEXT = 1024 * 1024;
+const MEMBER_ID_PROFILE = /^\/in\/AC[A-Za-z0-9_-]{20,}\/$/;
+const PROFILE_PATH = /^\/in\/[\w-]+\/$/;
 
 /** True when LinkedIn answered with a sign-in, join or security-check page instead of content. */
 export function looksSignedOut(finalUrl: string, title: string): boolean {
@@ -56,8 +58,11 @@ export function buildVmProfileReader(
         const title = await page.title();
         if (looksSignedOut(finalUrl, title)) throw new Error(RELOGIN);
         let landed: string | undefined;
-        try { landed = normalizeLinkedInReadUrl(finalUrl); } catch { /* reported below */ }
-        if (landed !== url) throw new Error("LinkedIn redirected the read to a different page; nothing was returned.");
+        try { landed = normalizeLinkedInReadUrl(finalUrl.replace(/\?isSelfProfile=(?:true|false)$/, "")); } catch { /* reported below */ }
+        // A Sales Navigator member ID (/in/AC...) redirects to the member's named profile; that one
+        // redirect is the point of the read. Every other page must land where it was asked.
+        const followsMemberId = MEMBER_ID_PROFILE.test(new URL(url).pathname) && !!landed && PROFILE_PATH.test(new URL(landed).pathname);
+        if (landed !== url && !followsMemberId) throw new Error("LinkedIn redirected the read to a different page; nothing was returned.");
         // Only the page's <main> (as the Collector does): the whole document carries megabytes
         // of scripts on the feed. Anything still over the limit is trimmed and marked, not refused.
         const snap = await page.evaluate(() => {
@@ -70,7 +75,7 @@ export function buildVmProfileReader(
         if (!text.trim() || !html.trim()) throw new Error(`LinkedIn returned an empty page. ${RELOGIN}`);
         const truncated = html.length > MAX_HTML || text.length > MAX_TEXT;
         if (truncated) { html = html.slice(0, MAX_HTML); text = text.slice(0, MAX_TEXT); }
-        return { url: finalUrl, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
+        return { url: followsMemberId ? landed! : finalUrl, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
       };
       const reading = read();
       reading.catch(() => {}); // a read still running at the deadline fails into the closed profile
