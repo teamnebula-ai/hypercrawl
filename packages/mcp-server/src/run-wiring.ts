@@ -150,7 +150,11 @@ export function buildRunSeams(
   };
 }
 
-/** Save "Scrape this page" uploads inside the request tenant's RLS transaction. */
+/**
+ * Save "Scrape this page" uploads and read the tenant's datasets, each inside
+ * the request tenant's RLS transaction. The store hides other tenants' and
+ * expired datasets, so both reads answer null for them.
+ */
 export function buildPageDatasets(
   tenantId: () => string, inTenant: WithTenantStores = withTenantStores,
 ): NonNullable<RestFacadeDeps["pageDatasets"]> {
@@ -160,6 +164,25 @@ export function buildPageDatasets(
       return inTenant(t, async ({ datasetStore }) => {
         const ds = await datasetStore.createPageScrape(t, input);
         return { datasetId: ds.id, itemCount: ds.itemCount, expiresAt: ds.expiresAt!.toISOString() };
+      });
+    },
+    get: (datasetId) => {
+      const t = tenantId();
+      return inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.get(t, datasetId);
+        return ds ? {
+          datasetId: ds.id, name: ds.name, runId: ds.runId, itemCount: ds.itemCount,
+          expiresAt: ds.expiresAt ? ds.expiresAt.toISOString() : null, createdAt: ds.createdAt.toISOString(),
+        } : null;
+      });
+    },
+    // The 404 decision and the page share one tenant transaction.
+    items: (datasetId, page) => {
+      const t = tenantId();
+      return inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.get(t, datasetId);
+        if (!ds) return null;
+        return { itemCount: ds.itemCount, items: await datasetStore.items(t, datasetId, page) };
       });
     },
   };

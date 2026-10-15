@@ -221,7 +221,7 @@ export const REST_OPENAPI_SPEC = {
         summary: "Save rows scraped from one page as a dataset (deleted after 72 hours)",
         description:
           "What the Collector's \"Scrape this page\" button calls. The rows become a dataset of the " +
-          "key's tenant, readable with hypercrawl_dataset_get. It expires 72 hours later: reads treat " +
+          "key's tenant, readable with GET /v1/datasets/{datasetId} or hypercrawl_dataset_get. It expires 72 hours later: reads treat " +
           "it as gone at once and an hourly sweep deletes it. Rows are flat records of short " +
           "scalars; at most 2,000 rows of 64 fields, and the body at most 1 MiB.",
         requestBody: { required: true, content: { "application/json": { schema: {
@@ -234,6 +234,44 @@ export const REST_OPENAPI_SPEC = {
           "400": { description: "malformed or oversized rows" },
           "401": { description: "bad API key" },
           "403": { description: "key lacks the datasets scope" },
+          "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
+    "/v1/datasets/{datasetId}": {
+      get: {
+        summary: "Read one dataset's details",
+        description:
+          "The dataset's name, the run that produced it, how many items it holds, and when it was " +
+          "created and expires (null when it never expires). A dataset of another tenant, an expired " +
+          "page scrape, and an unknown id all answer 404.",
+        parameters: [{ name: "datasetId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": { description: "datasetId, name, runId, itemCount, expiresAt and createdAt" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "404": { description: "no such dataset for this key's tenant" },
+          "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
+    "/v1/datasets/{datasetId}/items": {
+      get: {
+        summary: "Read a page of a dataset's items, in order",
+        description:
+          "Items come back ordered by seq. `limit` defaults to 100 and is at most 1,000; `offset` " +
+          "skips that many items. Page through with offset += limit until fewer than `limit` come back.",
+        parameters: [
+          { name: "datasetId", in: "path", required: true, schema: { type: "string", format: "uuid" } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000, default: 100 } },
+          { name: "offset", in: "query", schema: { type: "integer", minimum: 0, default: 0 } },
+        ],
+        responses: {
+          "200": { description: "datasetId, itemCount and items: [{ seq, data }]" },
+          "400": { description: "limit or offset out of range" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "404": { description: "no such dataset for this key's tenant" },
           "503": { description: "run storage is not enabled on this server" },
         },
       },
