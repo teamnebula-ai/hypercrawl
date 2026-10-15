@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ function fakeBrowser(): OpenedBrowser {
 
 async function profiles(exits: Record<string, string> = { A: "http://u:p@exit-a:1", B: "http://u:p@exit-b:1" }) {
   const dir = await root();
-  const launch = vi.fn(async (_input: { userDataDir: string; proxyUrl: string; headless: boolean }) => fakeBrowser());
+  const launch = vi.fn(async (_input: { userDataDir: string; proxyUrl: string; headless: boolean; userAgent?: string }): Promise<OpenedBrowser> => fakeBrowser());
   const resolveExit = vi.fn((tenantId: string) => {
     const exit = exits[tenantId];
     if (!exit) throw new Error("no residential proxy is configured");
@@ -108,6 +109,17 @@ describe("LinkedIn server profile", () => {
     const held = await store.open("A", { mode: "login", headless: false, wait: false });
     await expect(store.open("A", { mode: "read", headless: true, wait: true, waitMs: 5 })).rejects.toBeInstanceOf(LinkedInProfileBusyError);
     await held.close();
+  });
+
+  it("runs on the generic profile store: same directory as before, seed() with a user agent that reads reuse", async () => {
+    const { store, launch, dir } = await profiles();
+    expect(store.dirFor("A")).toBe(join(dir, `tenant-${createHash("sha256").update("linkedin:A").digest("hex").slice(0, 32)}`));
+    const ua = "Mozilla/5.0 (fixture) Chrome/141.0.0.0";
+    launch.mockImplementation(async () => ({ ...fakeBrowser(), addCookies: vi.fn(async () => {}), removeCookies: vi.fn(async () => {}) }));
+    await store.seed("A", { cookies: [{ name: "li_at", value: "v", domain: ".linkedin.com", path: "/" }], userAgent: ua, verify: async () => undefined });
+    await (await store.open("A", { mode: "read", headless: true, wait: true })).close();
+    expect(launch.mock.calls.map((c) => c[0].userAgent)).toEqual([ua, ua]);
+    await expect(store.open("B", { mode: "read", headless: true, wait: true })).rejects.toThrow(/no LinkedIn sign-in/);
   });
 
   it("releases the lock and launches nothing when there is no exit", async () => {

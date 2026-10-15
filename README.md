@@ -1286,8 +1286,9 @@ persistent profile per tenant, site domain and account under `HYPERCRAWL_PROFILE
 (default: the LinkedIn directory), each in a hashed 0700 directory with its own lock,
 sticky exit and stored user agent. `seed()` puts a saved login (cookies, user agent,
 optional localStorage) into a profile, keeps it only when a site check confirms the
-sign-in, and otherwise takes back what it added. No site uses it yet; LinkedIn moves onto
-it next, then the Collector's **Save <site> login** for every other site.
+sign-in, and otherwise takes back what it added. LinkedIn's server profile runs on it and
+keeps its own `HYPERCRAWL_LINKEDIN_PROFILE_DIR` and folder names, so existing sign-ins carry
+over. A later change moves the Collector's **Save <site> login** for every other site onto it.
 
 `hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
 browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
