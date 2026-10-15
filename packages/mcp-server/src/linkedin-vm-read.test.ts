@@ -10,7 +10,9 @@ import { buildVmProfileReader, looksSignedOut, withVmProfileFallback, type Linke
 const url = "https://www.linkedin.com/in/fixture-member/";
 const HTML = "<html><body><main>Fixture Member - Engineer</main></body></html>";
 
-function fakePage(o: { finalUrl?: string; title?: string; text?: string; html?: string; goto?: () => Promise<unknown> } = {}) {
+const MAIN = "<main>Fixture Member - Engineer</main>";
+
+function fakePage(o: { finalUrl?: string; title?: string; text?: string; html?: string; main?: string; goto?: () => Promise<unknown> } = {}) {
   let current = "about:blank";
   return {
     goto: vi.fn(async (target: string) => { current = o.finalUrl ?? target; return o.goto?.(); }),
@@ -18,7 +20,8 @@ function fakePage(o: { finalUrl?: string; title?: string; text?: string; html?: 
     url: () => current,
     title: async () => o.title ?? "Fixture Member | LinkedIn",
     content: async () => o.html ?? HTML,
-    evaluate: async () => o.text ?? "Fixture Member - Engineer",
+    // The reader snapshots the page's <main> (or body) in one evaluate call.
+    evaluate: async () => ({ html: o.main ?? MAIN, text: o.text ?? "Fixture Member - Engineer" }),
   };
 }
 
@@ -34,9 +37,27 @@ describe("LinkedIn read through the server profile", () => {
   it("reads an allowed page in the caller's tenant profile and returns the Collector shape with source vm-profile", async () => {
     const p = fakeProfiles();
     const page = await buildVmProfileReader(p, () => "A")("https://linkedin.com/in/fixture-member");
-    expect(page).toEqual({ url, title: "Fixture Member | LinkedIn", html: HTML, text: "Fixture Member - Engineer", authenticated: true, source: "vm-profile" });
+    expect(page).toEqual({ url, title: "Fixture Member | LinkedIn", html: MAIN, text: "Fixture Member - Engineer", authenticated: true, source: "vm-profile" });
     expect(p.open).toHaveBeenCalledWith("A", { mode: "read", headless: false, wait: true });
     expect(p.page.goto).toHaveBeenCalledWith(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    expect(p.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns only the page's main content, so a feed with megabytes of scripts still reads", async () => {
+    const huge = `<html><head>${"<script>x</script>".repeat(250_000)}</head><body>${MAIN}</body></html>`;
+    const p = fakeProfiles(fakePage({ html: huge }));
+    const page = await buildVmProfileReader(p, () => "A")(url);
+    expect(page.html).toBe(MAIN);
+    expect(page).not.toHaveProperty("truncated");
+  });
+
+  it("trims a main area over the limit and marks the page truncated instead of failing", async () => {
+    const big = `<main>${"<p>post</p>".repeat(300_000)}</main>`;
+    const p = fakeProfiles(fakePage({ main: big, text: "post ".repeat(400_000) }));
+    const page = await buildVmProfileReader(p, () => "A")(url);
+    expect(page.truncated).toBe(true);
+    expect(page.html.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(page.text.length).toBeLessThanOrEqual(1024 * 1024);
     expect(p.close).toHaveBeenCalledTimes(1);
   });
 
