@@ -16,9 +16,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { Cookie } from "@hypercrawl/bridge";
-import type { HealthReport } from "@hypercrawl/core";
+import { isLinkedInDomain, type HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
+import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
@@ -101,6 +102,12 @@ export interface RestFacadeDeps {
     /** Rows deleted (0 = not found). */
     remove: (domain: string) => Promise<number>;
   };
+  /**
+   * "Save LinkedIn login": a LinkedIn POST /v1/sessions goes here and only
+   * here, into the tenant's persistent server profile (linkedin-seed.ts).
+   * Absent (HYPERCRAWL_LINKEDIN_PROFILE_DIR unset) -> 503.
+   */
+  linkedInSession?: LinkedInSessionSeeder;
   /**
    * The Collector's "Scrape this page" uploads, saved as a dataset of the
    * ambient (API-key) tenant that expires 72 hours later. Absent -> 503.
@@ -369,6 +376,25 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     );
     if (removed === 0) return fail(404, "no such account");
     return ok({ deleted: { platform: body.platform, label: body.label } });
+  }
+
+  if (method === "POST" && path === "/v1/sessions") {
+    const domain = (req.body as { domain?: unknown } | undefined)?.domain;
+    // LinkedIn never reaches the generic session store, configured or not.
+    if (typeof domain === "string" && isLinkedInDomain(domain)) {
+      if (!deps.linkedInSession) {
+        return fail(503, "Saving a LinkedIn login is not enabled on this server (HYPERCRAWL_LINKEDIN_PROFILE_DIR is unset).");
+      }
+      const parsed = parseLinkedInSeed(req.body);
+      if (!parsed.ok) return fail(400, parsed.error);
+      const seeder = deps.linkedInSession;
+      try {
+        return ok({ saved: await run(() => seeder.seed(parsed.cookies, parsed.userAgent)) });
+      } catch (err) {
+        const status = (err as { status?: unknown }).status;
+        return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "LinkedIn save failed");
+      }
+    }
   }
 
   if (path === "/v1/sessions" && ["GET", "POST", "DELETE"].includes(method)) {

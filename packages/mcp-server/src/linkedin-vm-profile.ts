@@ -4,8 +4,10 @@
  *
  * LinkedIn ends a session that shows up in a browser it has never seen, so
  * LinkedIn sessions live only in a browser that keeps its profile on disk. A
- * person signs in once through guided login, and later reads reopen that same
- * profile. To LinkedIn the server is one steady device, always on the same
+ * person signs in once, either through guided login or by saving their Chrome
+ * login from the Collector (linkedin-seed.ts, which writes into this profile
+ * and nowhere else), and later reads reopen that same profile with the same
+ * user agent. To LinkedIn the server is one steady device, always on the same
  * residential exit.
  */
 
@@ -50,8 +52,10 @@ export class LinkedInVmProfiles {
       // The directory name predates the generic store; keeping it keeps every existing sign-in.
       dirName: (key) => `tenant-${digest(`linkedin:${key.tenantId}`).slice(0, 32)}`,
       messages: {
-        notSignedIn: "this server has no LinkedIn sign-in for this tenant yet; run LinkedIn guided login (hypercrawl_auth_login_start, platform linkedin) first",
-        exitChanged: "the residential exit for this tenant's LinkedIn profile changed since sign-in; run LinkedIn guided login again so LinkedIn sees one consistent location",
+        notSignedIn: "this server has no LinkedIn sign-in for this tenant yet; press Save LinkedIn login in the Collector on linkedin.com, " +
+          "or run LinkedIn guided login (hypercrawl_auth_login_start, platform linkedin)",
+        exitChanged: "the residential exit for this tenant's LinkedIn profile changed since sign-in; save the LinkedIn login again " +
+          "(or run LinkedIn guided login again) so LinkedIn sees one consistent location",
         busy: BUSY,
       },
     });

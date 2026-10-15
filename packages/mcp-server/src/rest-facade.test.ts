@@ -638,15 +638,15 @@ describe("/v1/sessions (the Collector extension's push target)", () => {
 
   it("stores the pushed cookies under the API key's tenant and never echoes them", async () => {
     const d = sessionsDep();
-    const res = await handleRest(post({ domain: "www.linkedin.com", cookies: [cookie] }), deps({ sessions: d.sessions }));
+    const res = await handleRest(post({ domain: "www.example.com", cookies: [{ ...cookie, domain: ".example.com" }] }), deps({ sessions: d.sessions }));
     expect(res.status).toBe(200);
-    expect(d.seen).toEqual([{ tenant: "acme", domain: "www.linkedin.com", count: 1 }]);
+    expect(d.seen).toEqual([{ tenant: "acme", domain: "www.example.com", count: 1 }]);
     expect(JSON.stringify(res.json)).not.toContain("secret-token");
   });
 
   it("answers 400 with the reason for a push it will not store", async () => {
     const d = sessionsDep();
-    const res = await handleRest(post({ domain: "linkedin.com", cookies: [] }), deps({ sessions: d.sessions }));
+    const res = await handleRest(post({ domain: "example.com", cookies: [] }), deps({ sessions: d.sessions }));
     expect(res.status).toBe(400);
     expect((res.json as { error: string }).error).toContain("sign in");
     expect(d.seen).toEqual([]);

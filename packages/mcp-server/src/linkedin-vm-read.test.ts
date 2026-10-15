@@ -54,9 +54,9 @@ describe("LinkedIn read through the server profile", () => {
     { finalUrl: "https://www.linkedin.com/uas/login" },
     { title: "LinkedIn Login, Sign in | LinkedIn" },
     { title: "Security Verification | LinkedIn" },
-  ])("fails loudly, asking for a new guided login, on a signed-out page %o", async (o) => {
+  ])("fails loudly, asking for a fresh Save LinkedIn login, on a signed-out page %o", async (o) => {
     const p = fakeProfiles(fakePage(o));
-    await expect(buildVmProfileReader(p, () => "A")(url)).rejects.toThrow(/Run LinkedIn guided login again/);
+    await expect(buildVmProfileReader(p, () => "A")(url)).rejects.toThrow(/^LinkedIn signed this session out\. Open linkedin\.com in Chrome \(sign in if needed\) and press Save LinkedIn login again\./);
     expect(p.close).toHaveBeenCalledTimes(1);
   });
 
