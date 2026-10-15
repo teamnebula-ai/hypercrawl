@@ -6,10 +6,11 @@ configure = runpy.run_path(str(pathlib.Path(__file__).with_name('hypercrawl_sear
 
 
 class RuntimeConfigTests(unittest.TestCase):
-    def test_configures_public_fallback_engines(self):
+    def test_configures_only_the_validated_public_engine(self):
         settings = {'engines': [{'name': 'bing'}], 'server': {'secret_key': 'fixture'}}
         configure(settings, {})
-        self.assertEqual([engine['engine'] for engine in settings['engines']], ['google_cse', 'bing', 'duckduckgo_web'])
+        self.assertEqual([engine['engine'] for engine in settings['engines']], ['google_cse'])
+        self.assertEqual(settings['engines'][0]['network'], {'proxies': {}})
         self.assertNotIn('google', [engine['engine'] for engine in settings['engines']])
         self.assertTrue(all(not engine['disabled'] for engine in settings['engines']))
         self.assertTrue(all(engine['language_support'] for engine in settings['engines']))
@@ -27,6 +28,25 @@ class RuntimeConfigTests(unittest.TestCase):
                 self.assertEqual(settings['outgoing']['proxies'], {'all://': expected})
                 self.assertEqual(settings['outgoing']['pool_maxsize'], 20)
                 self.assertEqual(settings['outgoing']['request_timeout'], 10)
+
+    def test_engine_egress_stays_direct_without_mutating_global_proxy_pool(self):
+        settings = {'server': {'secret_key': 'fixture'}, 'outgoing': {'verify': True}}
+        env = {'HYPERCRAWL_PROXIES': 'http://fixture-proxy:1'}
+        configure(settings, env)
+        self.assertEqual(settings['engines'][0]['network']['proxies'], {})
+        self.assertEqual(settings['outgoing']['proxies'], {'all://': ['http://fixture-proxy:1']})
+        self.assertTrue(settings['outgoing']['verify'])
+        self.assertEqual(settings['server']['secret_key'], 'fixture')
+
+    def test_repeated_configuration_keeps_the_validated_engine_and_route(self):
+        settings = {'outgoing': {'proxies': {'all://': ['http://old:1']}}}
+        env = {'HYPERCRAWL_RESIDENTIAL_PROXY': 'http://fixture-proxy:1'}
+        configure(settings, env)
+        first = repr(settings)
+        configure(settings, env)
+        self.assertEqual(repr(settings), first)
+        self.assertEqual(len(settings['engines']), 1)
+        self.assertEqual(settings['engines'][0]['network'], {'proxies': {}})
 
     def test_preserves_existing_egress_without_hypercrawl_proxy(self):
         settings = {'outgoing': {'proxies': {'all://': ['http://custom:1']}}}

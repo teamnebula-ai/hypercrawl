@@ -1,18 +1,22 @@
 # Private SearXNG for HyperCrawl search
 
 HyperCrawl's `/v1/search` and the `hypercrawl_search` MCP tool escalate across
-public engines (DuckDuckGo, Bing, Brave). The private node uses SearXNG's public
-Google CSE, Bing and DuckDuckGo web engines. Google CSE scrapes the public Custom
-Search surface and requires no API key; it is separate from the paid Serper
-provider. It supplies an independent candidate pool when Bing ignores query
-terms and DuckDuckGo returns a parsing error. The generic Google engine remains omitted:
-the production egress is denied by Google upstream, so enabling it only adds a
-permanent suspended-engine warning and delays the healthy rungs. HyperCrawl
-tries this node first when `HYPERCRAWL_SEARXNG_URL` is set, or after a requested
-public provider fails; its per-result relevance gate rejects off-topic fallback
-rows. Upstream rate limits still apply.
+public engines (DuckDuckGo, Bing, Brave). The private node activates SearXNG's
+public Google CSE engine on direct egress. CSE scrapes the public Custom Search
+surface and requires no API key; it is separate from the paid Serper provider.
+The configured proxy pool returned CSE rate-limit errors, while direct egress
+returned relevant official results for IANA, Python and MDN controls.
 
-Each configured web engine explicitly enables `language_support`, which the
+The installed Bing engine returned unrelated rows for the scoped controls, and
+DuckDuckGo Web repeatedly failed parsing. They are excluded from this node's
+active engine list because they added unreliable candidates. This leaves one
+validated upstream inside SearXNG; CSE can still rate-limit or fail. HyperCrawl's
+independent provider fallback, including Serper when configured, is unchanged.
+HyperCrawl tries this node first when `HYPERCRAWL_SEARXNG_URL` is set, or after a
+requested public provider fails. Its scope and relevance filters still apply.
+No readiness or suspended-engine checks are relaxed.
+
+The configured web engine explicitly enables `language_support`, which the
 installed SearXNG engine registry requires when loading its language traits.
 
 ## Install
@@ -60,7 +64,16 @@ The service reads `/etc/hypercrawl/hypercrawl.env` and the HyperCrawl service
 user's `hypercrawl-residential.env`. The entrypoint selects the proxy pool from
 `HYPERCRAWL_SEARXNG_PROXIES`, then `HYPERCRAWL_PROXIES`, then
 `HYPERCRAWL_RESIDENTIAL_PROXY`. It applies credentials in memory before engine
-initialization. Existing settings stay on disk; rerunning the installer updates
-the entrypoint and restarts the service.
+initialization. CSE's `network: {proxies: {}}` explicitly clears that inherited
+proxy setting for this engine. Other outgoing defaults and the existing proxy
+configuration remain intact. Existing settings stay on disk; rerunning the
+installer updates the entrypoint and restarts the service.
+
+For a source-only repair on an already installed host, back up the current
+entrypoint, install the reviewed `hypercrawl_searxng.py`, and restart only
+`searxng.service`. Preserve the installed SearXNG source/venv, settings, unit and
+environment files. Verify direct SearXNG results and the actual HyperCrawl
+provider before accepting the release. Roll back the entrypoint and restart
+the same unit if the controls regress.
 
 Test this wiring with `python3 -m unittest discover -s deploy/searxng -p 'test_*.py'`.

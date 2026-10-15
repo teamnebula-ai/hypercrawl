@@ -3430,13 +3430,16 @@ that matches only the first word is still kept.
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
 
-The private SearXNG installer uses public Google CSE, Bing and DuckDuckGo as
-independent fallback engines. CSE requires no API key. The generic Google engine
-is excluded because the production
-egress is denied upstream; leaving it enabled only adds a suspended-engine
-warning without improving results. Its WSGI entrypoint reads the existing
-HyperCrawl env files and applies the proxy pool in memory. It does not copy
-proxy credentials into SearXNG's settings file.
+The private SearXNG entrypoint activates public Google CSE on direct egress.
+CSE requires no API key. The inherited proxy pool returned CSE rate-limit errors;
+direct egress passed scoped IANA, Python and MDN controls. The installed Bing
+engine's unrelated results and DuckDuckGo Web's repeated parsing failures are
+excluded from this node's active list. SearXNG therefore has one validated
+upstream, which can still fail; HyperCrawl's independent fallback remains in
+place. The entrypoint reads existing HyperCrawl env files without copying proxy
+credentials into settings, and clears the inherited proxy only for CSE. Health
+and relevance checks are unchanged. See `deploy/searxng/README.md` for the
+bounded source-only repair and rollback procedure.
 An explicitly requested provider runs first; on failure, a configured private
 SearXNG node runs next, before the remaining public browser engines.
 
