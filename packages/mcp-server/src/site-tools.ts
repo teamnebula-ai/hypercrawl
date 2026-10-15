@@ -566,7 +566,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       description:
         "Web search front door: query a search engine and return the organic results " +
         "({url,title,snippet?}). `provider` picks the first engine (default searxng when configured, " +
-        "else duckduckgo; a blocked engine falls back to the next, see `provider` in the reply). Pass " +
+        "else duckduckgo; an empty or blocked engine falls back to the next, see `provider` in the reply). Pass " +
         "scrape=true to also render each result page to LLM-ready markdown (per-result failures " +
         "isolated as {error}). maxResults caps the count (default 10). HTML engines scrape via our own " +
         "fetch; searxng calls its JSON API; serper (paid Google results) runs after searxng only when " +
@@ -656,6 +656,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       const challenged = new Map<string, number>();
       const offTopic = new Set<string>();
       const degraded = new Set<string>();
+      const honestlyEmpty = new Set<string>();
       const done = new Set<string>(); // engines that failed outright; skip their other attempts
       let transportError: unknown;
       let poolCoolingDown = false;
@@ -734,9 +735,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         hits = (relevant.length > 0 ? relevant : contextual).slice(0, s.maxResults ?? 10);
         const acceptedCount = hits.length;
         if (rejectedRelevance) (serpResultsDegraded(s.query, scoped.results) ? degraded : offTopic).add(id);
-        // Retry only on a real block. A parsed-empty page with no challenge marker is a
-        // genuine zero-hit query; retrying it would burn every exit in the pool to
-        // rediscover the same nothing.
+        // A genuine empty answer needs no proxy retry, but another configured engine
+        // can still have results. Only a completed, entirely empty ladder establishes
+        // no hits; a single engine's silence must not end the search.
         // json: a JSON provider's honest empty answer is `{"results":[]}`, far
         // under the size floor serpLooksBlocked applies to HTML engines.
         blocked = rejectedRelevance || fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json });
@@ -748,6 +749,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           acceptedCount,
         );
         if (blocked) hits = [];
+        if (!blocked && hits.length === 0) {
+          honestlyEmpty.add(id);
+          done.add(id); // Skip this engine's remaining proxy attempts.
+          continue;
+        }
         if (!blocked) {
           if (!contextHint && provider.id === "searxng" && relevant.length > 0) {
             const recovered = await recoverSerpTopic(s.query, relevant, Math.min(budget.perEngineMs, deadline - performance.now()), measurement,
@@ -766,6 +772,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         }
         if (!rejectedRelevance) challenged.set(id, (challenged.get(id) ?? 0) + 1);
       }
+      if (!answeredBy && honestlyEmpty.size === order.length && untried.length === 0) {
+        answeredBy = [...honestlyEmpty].at(-1);
+      }
       blocked = !answeredBy;
       for (const id of order) {
         const n = challenged.get(id) ?? 0;
@@ -777,7 +786,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         const why = poolCoolingDown ? "proxy pool cooling down" : `search budget of ${budget.totalMs}ms spent`;
         failures.push(`not tried (${why}): ${untried.join(", ")}`);
       }
-      if (blocked && challenged.size + offTopic.size + degraded.size === 0 && !poolCoolingDown && transportError !== undefined) {
+      if (blocked && honestlyEmpty.size === 0 && challenged.size + offTopic.size + degraded.size === 0 && !poolCoolingDown && transportError !== undefined) {
         // Nothing refused us; every engine failed to answer at all. Keep that loud.
         throw new Error(`search failed on every provider: ${failures.join("; ")}`);
       }

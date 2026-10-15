@@ -210,6 +210,14 @@ first-word-only results, DuckDuckGo sent challenge pages and Brave answered
 (paid Google results, about $1 per 1,000 searches) right after SearXNG and
 before the public engines. Serper is billed only when SearXNG gives no
 accepted answer.
+
+Native MCP search follows the same fallback rule for an empty answer: the selected
+`provider` is the first engine, not the only one. Each honest-empty engine runs once
+without retrying proxy exits. A clean empty result requires the configured ladder
+to finish with only empty answers; challenged, failed or untried engines keep the
+response visibly incomplete. The returned `provider` and `providerAttempts` identify
+which engines actually answered.
+
 The key travels only in the `X-API-KEY` request header, never in a URL, so it
 stays out of logs and error messages. A caller that asks for
 `provider: "serper"` without a key gets a clear error, not an answer from
