@@ -3,6 +3,7 @@ import { mapCookie, refuseLinkedInCookies } from "./src/capture.js";
 import { createLinkedInReader } from "./src/linkedin-reader.js";
 import { createScrapeHandler } from "./src/scrape-page.js";
 import { createLinkedInRefresher, saveLinkedInLogin } from "./src/linkedin-save.js";
+import { applyHostedDefaults } from "./src/hosted-defaults.js";
 
 const BRIDGE_URL = "ws://127.0.0.1:9867";
 // Chrome stops an idle MV3 worker and drops its setTimeout retries with it.
@@ -139,3 +140,5 @@ chrome.runtime?.onInstalled?.addListener(() => connect());
 
 ensureReconnectAlarm().catch(err => console.error("Collector reconnect alarm was not registered", err));
 connect();
+// Installer-provided hosted server and key, used only while the popup Settings are empty.
+void applyHostedDefaults({ storage: chrome.storage.local, getURL: p => chrome.runtime.getURL(p) }).catch(() => {});
