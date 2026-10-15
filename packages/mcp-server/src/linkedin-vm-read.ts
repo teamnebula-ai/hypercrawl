@@ -61,21 +61,37 @@ export function buildVmProfileReader(
         try { landed = normalizeLinkedInReadUrl(finalUrl.replace(/\?isSelfProfile=(?:true|false)$/, "")); } catch { /* reported below */ }
         // A Sales Navigator member ID (/in/AC...) redirects to the member's named profile; that one
         // redirect is the point of the read. Every other page must land where it was asked.
-        const followsMemberId = MEMBER_ID_PROFILE.test(new URL(url).pathname) && !!landed && PROFILE_PATH.test(new URL(landed).pathname);
+        const followsMemberId = MEMBER_ID_PROFILE.test(new URL(url).pathname) && !!landed && PROFILE_PATH.test(new URL(landed).pathname)
+          && !MEMBER_ID_PROFILE.test(new URL(landed).pathname);
         if (landed !== url && !followsMemberId) throw new Error("LinkedIn redirected the read to a different page; nothing was returned.");
         // Only the page's <main> (as the Collector does): the whole document carries megabytes
         // of scripts on the feed. Anything still over the limit is trimmed and marked, not refused.
         const snap = await page.evaluate(() => {
-          const doc = (globalThis as unknown as { document: { querySelector(s: string): { outerHTML: string; innerText?: string } | null;
-            body?: { outerHTML: string; innerText?: string } } }).document;
-          const root = doc.querySelector("main") ?? doc.body;
-          return { html: root?.outerHTML ?? "", text: root?.innerText ?? "" };
+          const g = globalThis as unknown as { location: { pathname: string; href: string }; document: {
+            querySelector(s: string): { outerHTML: string; innerText?: string; getAttribute?(n: string): string | null } | null;
+            body?: { outerHTML: string; innerText?: string } } };
+          const root = g.document.querySelector("main") ?? g.document.body;
+          // The member's own named profile: the address once LinkedIn rewrites it, else the
+          // page's contact-info link (/in/<slug>/overlay/contact-info/), which names the member.
+          let profilePath: string | null = /^\/in\/AC/.test(g.location.pathname) ? null : g.location.pathname;
+          if (!profilePath) {
+            const a = g.document.querySelector('main a[href*="/overlay/contact-info"]');
+            const href = a?.getAttribute?.("href");
+            if (href) { try { profilePath = new URL(href, g.location.href).pathname; } catch { /* left null */ } }
+          }
+          return { html: root?.outerHTML ?? "", text: root?.innerText ?? "", profilePath };
         });
         let { html, text } = snap;
         if (!text.trim() || !html.trim()) throw new Error(`LinkedIn returned an empty page. ${RELOGIN}`);
+        let resolved: string | undefined = followsMemberId ? landed : undefined;
+        if (MEMBER_ID_PROFILE.test(new URL(url).pathname) && !resolved) {
+          const slug = /^\/in\/([\w-]+)\//.exec(snap.profilePath ?? "")?.[1];
+          if (!slug || /^AC/.test(slug)) throw new Error("LinkedIn showed this member-ID profile without the member's named profile; nothing was returned.");
+          resolved = `https://www.linkedin.com/in/${slug}/`;
+        }
         const truncated = html.length > MAX_HTML || text.length > MAX_TEXT;
         if (truncated) { html = html.slice(0, MAX_HTML); text = text.slice(0, MAX_TEXT); }
-        return { url: followsMemberId ? landed! : finalUrl, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
+        return { url: resolved ?? finalUrl, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
       };
       const reading = read();
       reading.catch(() => {}); // a read still running at the deadline fails into the closed profile
