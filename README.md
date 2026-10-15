@@ -1,6 +1,6 @@
 # HyperCrawl
 
-LinkedIn uses the signed-in Chrome profile through Collector. When the Collector is offline, `hypercrawl_linkedin_read` reads through the tenant's own LinkedIn profile on the server (`source: "vm-profile"`), set up once with LinkedIn guided login. See [connect LinkedIn](docs/linkedin-current-profile.md); exporting and replaying LinkedIn cookies is disabled.
+LinkedIn uses the signed-in Chrome profile through Collector. When the Collector is offline, `hypercrawl_linkedin_read` reads through the tenant's own LinkedIn profile on the server (`source: "vm-profile"`), set up once with LinkedIn guided login or the Collector's **Save LinkedIn login** (which shares the Chrome session with the server). See [connect LinkedIn](docs/linkedin-current-profile.md); LinkedIn cookies never go into the session store or account pool.
 
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
@@ -940,7 +940,13 @@ and saves nothing. See `packages/extension/README.md`.
 
 ## Signed-in crawls: push a session to POST /v1/sessions
 
-`POST /v1/sessions` stores cookies for supported sites other than LinkedIn. LinkedIn cookie imports are refused; use [the current Chrome connection](docs/linkedin-current-profile.md). For example:
+`POST /v1/sessions` stores cookies for supported sites other than LinkedIn. A LinkedIn save
+(`domain: "linkedin.com"`, `li_at` required, optional `userAgent`) never reaches that store:
+it goes only into the tenant's persistent LinkedIn server profile, behind the tenant's sticky
+residential exit, and is kept only when the server then loads the LinkedIn feed signed in
+(otherwise 422 and the added cookies are removed). Chrome and the server then share that
+LinkedIn session, and LinkedIn may sign both out. It needs `HYPERCRAWL_LINKEDIN_PROFILE_DIR`;
+see [connect LinkedIn](docs/linkedin-current-profile.md). For example:
 
     {"domain": "example.com", "cookies": [{"name": "session", "value": "...", "domain": ".example.com", "path": "/"}]}
 

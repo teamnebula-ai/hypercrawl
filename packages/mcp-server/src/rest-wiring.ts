@@ -8,6 +8,7 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
  */
 
 import { assignAccountProxy } from "./account-proxy.js";
+import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
   withDrivablePage,
@@ -45,7 +46,7 @@ import type { Browse } from "./instagram-executors.js";
 import { storyActions } from "./instagram-story-actions.js";
 import { friendshipActions } from "./instagram-friendship-actions.js";
 import { dmActions } from "./instagram-dm.js";
-import { pageCookies } from "./guided-login.js";
+import { createLinkedInVmProfiles, pageCookies } from "./guided-login.js";
 
 /** The receipt store, built on first use so a server without a database still starts. */
 function lazyReceipts(): ReceiptStoreLike {
@@ -246,7 +247,11 @@ export const REST_OPENAPI_SPEC = {
           "the domain; an empty list is refused. For X, Instagram, Facebook and TikTok each " +
           "account is stored separately (by the site's user id), so one person's save never " +
           "replaces another's, and cookies without the site's login cookie are refused. " +
-          "Encrypted at rest and never returned.",
+          "Encrypted at rest and never returned. LinkedIn is different: its cookies (li_at " +
+          "required; li_a, JSESSIONID and the rest kept) and the browser's `userAgent` go only " +
+          "into this tenant's persistent LinkedIn server profile behind its sticky residential " +
+          "exit, which then opens the feed to confirm the login (422 and nothing kept when it " +
+          "does not). Chrome and the server then share that LinkedIn session.",
         requestBody: {
           required: true,
           content: {
@@ -257,6 +262,7 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   domain: { type: "string", description: "bare host, e.g. linkedin.com" },
                   cookies: { type: "array", description: "chrome.cookies shape: name, value, domain, path, ..." },
+                  userAgent: { type: "string", description: "LinkedIn only: the saving browser's navigator.userAgent" },
                 },
               },
             },
@@ -267,7 +273,9 @@ export const REST_OPENAPI_SPEC = {
           "400": { description: "empty, malformed, foreign, or signed-out cookies" },
           "401": { description: "bad API key" },
           "403": { description: "key lacks the sessions scope" },
-          "503": { description: "no session store is configured" },
+          "409": { description: "LinkedIn: this tenant's profile is busy" },
+          "422": { description: "LinkedIn: the server profile was not signed in with these cookies" },
+          "503": { description: "no session store, LinkedIn profile directory or residential exit is configured" },
         },
       },
       get: {
@@ -661,6 +669,7 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const linkedInProfiles = createLinkedInVmProfiles(process.env);
   const searchCache = new PublicSearchCache();
   const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
@@ -731,6 +740,9 @@ export function buildRestFacadeDeps(
           return deps.authImport!(domain, cookies);
         }, list: deps.authList, remove: deps.authDelete } }
       : {}),
+    // "Save LinkedIn login": into the tenant's persistent server profile only,
+    // never the sessions table above. Off unless HYPERCRAWL_LINKEDIN_PROFILE_DIR is set.
+    ...(linkedInProfiles ? { linkedInSession: buildLinkedInSessionSeeder(linkedInProfiles, () => deps.tenantId) } : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so

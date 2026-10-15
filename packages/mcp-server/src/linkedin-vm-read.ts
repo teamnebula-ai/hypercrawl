@@ -24,8 +24,8 @@ interface ReadPage {
   evaluate<T>(fn: () => T): Promise<T>;
 }
 
-const RELOGIN = "This server's LinkedIn session is signed out or being checked. " +
-  "Run LinkedIn guided login again (hypercrawl_auth_login_start with platform linkedin) and finish it at the liveUrl.";
+const RELOGIN = "LinkedIn signed this session out. Open linkedin.com in Chrome (sign in if needed) and press Save LinkedIn login again. " +
+  "(Or run LinkedIn guided login: hypercrawl_auth_login_start with platform linkedin.)";
 const SIGNED_OUT_PATH = /^\/(?:login|authwall|checkpoint|uas\/|signup|m\/login|reauthentication)/i;
 const MAX_HTML = 2 * 1024 * 1024;
 
