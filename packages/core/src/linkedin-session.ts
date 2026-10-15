@@ -1,10 +1,11 @@
 /** LinkedIn sessions stay in the browser profile where the user signed in. */
 export const LINKEDIN_PROFILE_REQUIRED =
-  "LinkedIn requires a signed-in browser profile, never copied cookies. Either use your current Chrome profile: " +
-  "enable LinkedIn page access in HyperCrawl Collector and keep Chrome signed in at linkedin.com; " +
-  "or sign the hosted server in as its own device: run hypercrawl_auth_login_start with platform linkedin " +
-  "and finish the login at the liveUrl. Then use hypercrawl_linkedin_read. " +
-  "Saved LinkedIn cookies and separate browser sessions are disabled to protect your login.";
+  "LinkedIn works only through a signed-in browser profile, never through saved cookies or a separate browser session. " +
+  "Three ways in: (1) use your current Chrome profile: press Connect LinkedIn in the HyperCrawl Collector and keep Chrome " +
+  "signed in at linkedin.com; (2) on linkedin.com, press Save LinkedIn login in the Collector to put that login into the " +
+  "hosted server's own LinkedIn profile (Chrome and the server then share one session, and LinkedIn may sign both out); " +
+  "(3) sign the hosted server in as its own device: run hypercrawl_auth_login_start with platform linkedin and finish " +
+  "the login at the liveUrl. Then use hypercrawl_linkedin_read.";
 
 export function isLinkedInDomain(value: string): boolean {
   const host = value.trim().toLowerCase().replace(/^\.+/, "").replace(/\.$/, "");

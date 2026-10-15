@@ -12,18 +12,22 @@ function ago(ms) {
 }
 
 /** What the popup shows for the open tab's domain. */
-export function siteView(domain, { linkedinConnected = false, savedAt = {}, now = Date.now() } = {}) {
+export function siteView(domain, { linkedinConnected = false, hasServer = false, savedAt = {}, now = Date.now() } = {}) {
   if (!domain) {
     return { mode: "none", button: "Open a website to save its login", enabled: false, hint: "" };
   }
   if (isLinkedInDomain(domain)) {
+    // Save goes to the hosted server's LinkedIn profile; Connect LinkedIn is the
+    // separate page-read consent for local HyperCrawl.
+    const last = savedAt && typeof savedAt["linkedin.com"] === "number" ? ` Last saved ${ago(now - savedAt["linkedin.com"])}.` : "";
     return {
       mode: "linkedin",
-      button: linkedinConnected ? "Disconnect LinkedIn" : "Connect LinkedIn",
-      enabled: true,
-      hint: linkedinConnected
-        ? "Page reads enabled. LinkedIn cookies stay in Chrome."
-        : "LinkedIn is read through this Chrome profile. Its cookies never leave Chrome.",
+      button: "Save LinkedIn login",
+      enabled: hasServer,
+      secondary: linkedinConnected ? "Disconnect LinkedIn" : "Connect LinkedIn",
+      hint: hasServer
+        ? `Chrome and the server share this LinkedIn session.${last}`
+        : "Add a hosted server under Settings to save your LinkedIn login. Chrome and the server share this LinkedIn session.",
     };
   }
   const last = savedAt && typeof savedAt[domain] === "number" ? `Last saved ${ago(now - savedAt[domain])}.` : "Sign in here first, then save.";
