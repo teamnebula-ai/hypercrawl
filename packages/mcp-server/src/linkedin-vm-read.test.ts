@@ -12,7 +12,7 @@ const HTML = "<html><body><main>Fixture Member - Engineer</main></body></html>";
 
 const MAIN = "<main>Fixture Member - Engineer</main>";
 
-function fakePage(o: { finalUrl?: string; title?: string; text?: string; html?: string; main?: string; goto?: () => Promise<unknown> } = {}) {
+function fakePage(o: { finalUrl?: string; title?: string; text?: string; html?: string; main?: string; profilePath?: string; goto?: () => Promise<unknown> } = {}) {
   let current = "about:blank";
   return {
     goto: vi.fn(async (target: string) => { current = o.finalUrl ?? target; return o.goto?.(); }),
@@ -21,7 +21,7 @@ function fakePage(o: { finalUrl?: string; title?: string; text?: string; html?: 
     title: async () => o.title ?? "Fixture Member | LinkedIn",
     content: async () => o.html ?? HTML,
     // The reader snapshots the page's <main> (or body) in one evaluate call.
-    evaluate: async () => ({ html: o.main ?? MAIN, text: o.text ?? "Fixture Member - Engineer" }),
+    evaluate: async () => ({ html: o.main ?? MAIN, text: o.text ?? "Fixture Member - Engineer", profilePath: o.profilePath ?? null }),
   };
 }
 
@@ -87,6 +87,18 @@ describe("LinkedIn read through the server profile", () => {
     const page = await buildVmProfileReader(p, () => "A")(memberId);
     expect(page.url).toBe(url);
     expect(page.source).toBe("vm-profile");
+  });
+
+  it("finds the named profile from the page when LinkedIn serves a member-ID profile without redirecting", async () => {
+    const memberId = "https://www.linkedin.com/in/ACwAAAD9-8oBSxlG0GS6ar6qmcZoDF4TyJ7Za5k/";
+    const p = fakeProfiles(fakePage({ profilePath: "/in/fixture-member/overlay/contact-info/" }));
+    const page = await buildVmProfileReader(p, () => "A")(memberId);
+    expect(page.url).toBe(url);
+  });
+
+  it("fails loudly when a member-ID profile page names no profile", async () => {
+    const memberId = "https://www.linkedin.com/in/ACwAAAD9-8oBSxlG0GS6ar6qmcZoDF4TyJ7Za5k/";
+    await expect(buildVmProfileReader(fakeProfiles(fakePage({})), () => "A")(memberId)).rejects.toThrow(/named profile/);
   });
 
   it("still refuses a member-ID read that lands anywhere but a profile, and a named profile that redirects", async () => {
