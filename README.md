@@ -1344,6 +1344,19 @@ encrypted sessions row is written as before and marked `profileSeededAt`, and th
 carries `profile: {account, storedIn: "server-site-profile"}`. Without a profile directory,
 saves go to the sessions table only, as before.
 
+Signed-in crawls (crawl, acquire and run jobs on `hypercrawl serve`) reuse those profiles
+(`profile-crawl.ts`). For each saved login of the host, best first, the crawl opens that
+login's profile headless with its sticky exit and stored user agent, and injects no cookies.
+A login with no profile yet is converted on its first crawl: the server seeds a profile
+from the saved cookies and localStorage with the same site-root check a Save uses, marks
+the row `profileSeededAt`, and uses the profile from then on. A login the site rejects is
+not converted again by that process and crawls with injected cookies as before. One crawl
+uses a profile at a time; others queue for up to 60 s, then fail with "in use" rather than
+crawl signed out. A login page reached through a profile marks the profile failed and the
+crawl tries the next saved login; when none is left the crawl fails with "the saved
+<site> login stopped working on the server; press Save on <site> again in the Collector".
+A fresh Save clears the mark. `hypercrawl_browser_open` sessions still inject cookies.
+
 Each saved login row in the sessions table records `profile_seeded_at` (migration
 `0022_sessions_profile`) once that exact (tenant, domain, account) login also lives in a
 server browser profile. `hypercrawl auth list` and `GET /v1/sessions` report it as

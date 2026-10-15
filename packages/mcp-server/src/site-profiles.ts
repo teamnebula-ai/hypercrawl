@@ -120,6 +120,32 @@ export class SiteProfiles {
     await writeFile(this.pinFile(key), JSON.stringify(pin), { mode: 0o600 });
   }
 
+  private async readPin(key: ProfileKey): Promise<{ exit?: string; userAgent?: unknown; failedAt?: unknown } | undefined> {
+    return readFile(this.pinFile(key), "utf8").then((s) => JSON.parse(s) as { exit?: string }).catch(() => undefined);
+  }
+
+  /** "none": never signed in here; "failed": a crawl hit the site's login page; else "ready". */
+  async status(key: ProfileKey): Promise<"none" | "ready" | "failed"> {
+    const pin = await this.readPin(key);
+    if (!pin?.exit) return "none";
+    return pin.failedAt ? "failed" : "ready";
+  }
+
+  /**
+   * A crawl through this profile landed on the site's login page: reads refuse
+   * it until a fresh save (seed() rewrites the pin). The profile is kept.
+   */
+  async markFailed(key: ProfileKey): Promise<void> {
+    const pin = await this.readPin(key);
+    if (!pin?.exit) return;
+    await writeFile(this.pinFile(key), JSON.stringify({ ...pin, failedAt: new Date().toISOString() }), { mode: 0o600 });
+  }
+
+  /** The message a person acts on when a profile's login stopped working. */
+  failedMessage(key: ProfileKey): string {
+    return `the saved ${key.domain} login stopped working on the server; press Save on ${key.domain} again in the Collector`;
+  }
+
   /**
    * "login" pins the exit it used; "read" refuses to open without a pinned
    * sign-in or after the exit changed, and launches with the pinned user agent;
@@ -135,8 +161,9 @@ export class SiteProfiles {
       if (!proxyUrl) throw new Error(`no residential proxy is configured; refusing to open ${key.domain} from the server's own IP`);
       let userAgent = opts.mode === "seed" ? opts.userAgent : undefined;
       if (opts.mode === "read") {
-        const saved = await readFile(this.pinFile(key), "utf8").then((s) => JSON.parse(s) as { exit?: string; userAgent?: unknown }).catch(() => undefined);
+        const saved = await this.readPin(key);
         if (!saved?.exit) throw new Error(this.deps.messages?.notSignedIn ?? `this server has no ${key.domain} sign-in for this tenant yet`);
+        if (saved.failedAt) throw new Error(this.failedMessage(key));
         if (saved.exit !== digest(`exit:${proxyUrl}`)) throw new Error(this.deps.messages?.exitChanged ?? `the residential exit for this ${key.domain} profile changed since sign-in; save the login again`);
         userAgent = typeof saved.userAgent === "string" ? saved.userAgent : undefined;
       }

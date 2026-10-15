@@ -87,6 +87,17 @@ export interface SiteSessionSeeder {
   seed(domain: string, cookies: Cookie[], extras: SiteSeedExtras): Promise<{ account: string; storedIn: "server-site-profile" }>;
 }
 
+/** Open the site's root in the profile; a sign-in page there is the reason to refuse the login. */
+export function siteRootVerify(domain: string, navTimeoutMs = 30_000): (p: unknown) => Promise<string | undefined> {
+  return async (p) => {
+    const page = p as VerifyPage;
+    await page.goto(`https://${domain}/`, { waitUntil: "domcontentloaded", timeout: navTimeoutMs });
+    return looksLikeLoginPage(page.url())
+      ? `${domain} did not accept this login on the server (it showed a sign-in page). Nothing was kept. Check that Chrome is still signed in to ${domain}, then press Save again.`
+      : undefined;
+  };
+}
+
 interface VerifyPage { goto(url: string, opts: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown>; url(): string }
 const STATUS: Record<ProfileSeedError["phase"], number> = { busy: 409, open: 503, verify: 422, apply: 502 };
 
@@ -113,13 +124,7 @@ export function buildSiteSessionSeeder(
       } catch (err) {
         throw new SiteSeedError(429, (err as Error).message);
       }
-      const verify = async (p: unknown): Promise<string | undefined> => {
-        const page = p as VerifyPage;
-        await page.goto(`https://${domain}/`, { waitUntil: "domcontentloaded", timeout: opts.navTimeoutMs ?? 30_000 });
-        return looksLikeLoginPage(page.url())
-          ? `${domain} did not accept this login on the server (it showed a sign-in page). Nothing was kept. Check that Chrome is still signed in to ${domain}, then press Save again.`
-          : undefined;
-      };
+      const verify = siteRootVerify(domain, opts.navTimeoutMs);
       const key: ProfileKey = { tenantId: tenant, domain, account: profileAccount(account) };
       try {
         await profiles.seed(key, { cookies, verify, ...extras }, opts.navTimeoutMs ? { navTimeoutMs: opts.navTimeoutMs } : {});
