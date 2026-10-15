@@ -282,3 +282,25 @@ describe.skipIf(!RUN)("SessionStore: several accounts per domain", () => {
     expect(await store.markSessionFailed("local", "iso.x.com", "9")).toBe(0);
   });
 });
+
+describe.skipIf(!RUN)("SessionStore: logins that also live in a server browser profile", () => {
+  it("marks exactly one account's row as profile-seeded, and a resave keeps the mark", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "prof.x.com", xLogin("1", "a"), undefined, "1");
+    await store.putSession("local", "prof.x.com", xLogin("2", "b"), undefined, "2");
+    expect(await store.markProfileSeeded("local", "prof.x.com", "1")).toBe(1);
+    const rows = await store.getSessions("local", "prof.x.com");
+    expect(rows.find((s) => s.account === "1")!.profileSeededAt).toBeInstanceOf(Date);
+    expect(rows.find((s) => s.account === "2")!.profileSeededAt).toBeNull();
+    await store.putSession("local", "prof.x.com", xLogin("1", "a2"), undefined, "1");
+    const listed = await store.listSessions("local");
+    expect(listed.find((s) => s.domain === "prof.x.com" && s.account === "1")!.profileSeededAt).toBeInstanceOf(Date);
+  });
+
+  it("never marks another tenant's row", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("other", "prof-iso.x.com", xLogin("9", "theirs"), undefined, "9");
+    expect(await store.markProfileSeeded("local", "prof-iso.x.com", "9")).toBe(0);
+    expect((await store.listSessions("other")).find((s) => s.domain === "prof-iso.x.com")!.profileSeededAt).toBeNull();
+  });
+});

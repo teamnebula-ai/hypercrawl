@@ -1327,6 +1327,11 @@ sign-in, and otherwise takes back what it added. LinkedIn's server profile runs 
 keeps its own `HYPERCRAWL_LINKEDIN_PROFILE_DIR` and folder names, so existing sign-ins carry
 over. A later change moves the Collector's **Save <site> login** for every other site onto it.
 
+Each saved login row in the sessions table records `profile_seeded_at` (migration
+`0022_sessions_profile`) once that exact (tenant, domain, account) login also lives in a
+server browser profile. `hypercrawl auth list` and `GET /v1/sessions` report it as
+`profileSeededAt`; a row without it is a cookie-only login. A resave keeps the mark.
+
 `hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
 browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
 by clicking and typing in the page, including any code or captcha. When the platform sets

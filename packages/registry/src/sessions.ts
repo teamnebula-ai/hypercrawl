@@ -38,6 +38,8 @@ export interface SessionMeta {
   updatedAt: Date;
   /** When a crawl with this login last hit the login page; null if it never has. */
   failedAt: Date | null;
+  /** When this login was seeded into a persistent server browser profile; null if never. */
+  profileSeededAt: Date | null;
 }
 
 export interface SavedSession extends SessionMeta {
@@ -78,6 +80,7 @@ export class SessionStore {
           blob: sessions.storageStateEncrypted,
           updatedAt: sessions.updatedAt,
           failedAt: sessions.failedAt,
+          profileSeededAt: sessions.profileSeededAt,
         })
         .from(sessions)
         .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, candidate)))
@@ -104,6 +107,7 @@ export class SessionStore {
         account: sessions.account,
         updatedAt: sessions.updatedAt,
         failedAt: sessions.failedAt,
+        profileSeededAt: sessions.profileSeededAt,
       })
       .from(sessions)
       .where(eq(sessions.tenantId, tenantId))
@@ -118,6 +122,26 @@ export class SessionStore {
     const rows = await this.db
       .update(sessions)
       .set({ failedAt: new Date() })
+      .where(
+        and(
+          eq(sessions.tenantId, tenantId),
+          eq(sessions.domain, normalizeHost(domain)),
+          eq(sessions.account, account),
+        ),
+      )
+      .returning({ id: sessions.id });
+    return rows.length;
+  }
+
+  /**
+   * Note that this login now also lives in a persistent server browser profile,
+   * so crawls open that profile instead of injecting these cookies. Exactly
+   * (tenant, domain, account); returns rows marked.
+   */
+  async markProfileSeeded(tenantId: string, domain: string, account: string): Promise<number> {
+    const rows = await this.db
+      .update(sessions)
+      .set({ profileSeededAt: sql`clock_timestamp()` })
       .where(
         and(
           eq(sessions.tenantId, tenantId),
@@ -226,6 +250,10 @@ export function listSessions(tenantId: string): Promise<SessionMeta[]> {
 
 export function markSessionFailed(tenantId: string, domain: string, account: string): Promise<number> {
   return _defaultStore().markSessionFailed(tenantId, domain, account);
+}
+
+export function markProfileSeeded(tenantId: string, domain: string, account: string): Promise<number> {
+  return _defaultStore().markProfileSeeded(tenantId, domain, account);
 }
 
 export function deleteSession(tenantId: string, domain: string, account?: string): Promise<number> {

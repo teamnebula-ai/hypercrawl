@@ -250,6 +250,9 @@ export const sessions = hypercrawlSchema.table(
     /** Set when a crawl with this login landed on the login page. The row is kept;
      *  lookups just try it last. A fresh save clears it. */
     failedAt: timestamp("failed_at", { withTimezone: true }),
+    /** Set when this login was also seeded into a persistent server browser
+     *  profile (mcp-server site-profiles.ts); null for a cookie-only login. */
+    profileSeededAt: timestamp("profile_seeded_at", { withTimezone: true }),
     createdBy: text("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
