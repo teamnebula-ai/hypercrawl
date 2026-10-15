@@ -23,5 +23,16 @@ export function saveSite(opts: {
   tabUrl: string;
   domain: string;
   fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
+  userAgent?: string;
+  localStorage?: StoredOrigin[];
   now?: number;
 }): Promise<{ message: string }>;
+export interface StoredOrigin { origin: string; localStorage: Array<{ name: string; value: string }> }
+export const MAX_STORAGE_KEYS: number;
+export const MAX_STORAGE_BYTES: number;
+export function readTabStorage(): { origin: string; items: Array<{ name: string; value: string }> };
+export function collectSiteStorage(opts: {
+  scripting: { executeScript(injection: unknown): Promise<Array<{ frameId: number; result?: unknown }>> } | undefined;
+  tabId: number | null;
+  domain: string;
+}): Promise<StoredOrigin[]>;

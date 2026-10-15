@@ -68,6 +68,13 @@ cookies Chrome sends to the page) and then:
   URL and key are set under **Settings**. The URL must be https, except
   `http://localhost`. See "Signed-in crawls" in the repo README for the key's
   tenant and what the server refuses.
+- with that post, sends Chrome's user agent and the open tab's localStorage
+  (top frame, the site's own https origin, at most 200 keys and 256 KB), so the
+  server can sign in its own browser profile for that site and account and
+  crawl as one steady device. The popup asks once for Chrome's scripting
+  permission to read localStorage, only after you press Save. Decline it and the
+  save still goes, without localStorage. It reads storage keys and values only,
+  never the page's DOM or form fields.
 
 **No settings needed when installed by the team installer.** When `prepare_collector.py`
 (the `tmn-hypercrawl` skill) installs the Collector, it writes `hosted.json` next to the manifest

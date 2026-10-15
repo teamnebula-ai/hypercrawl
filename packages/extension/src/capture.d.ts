@@ -26,5 +26,7 @@ export function pushSession(opts: {
   apiKey: string;
   domain: string;
   cookies: CollectorCookie[];
+  userAgent?: string;
+  localStorage?: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }>;
   fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
-}): Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
+}): Promise<{ domain: string; cookieCount: number; droppedOversized: string[]; profile?: { account: string; storedIn: string } }>;

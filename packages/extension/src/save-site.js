@@ -41,22 +41,80 @@ export function allowSite(allow, domain) {
   return list.includes(domain) ? list : [...list, domain];
 }
 
+/** The server's caps (mcp-server site-seed.ts): keys and bytes of localStorage per save. */
+export const MAX_STORAGE_KEYS = 200;
+export const MAX_STORAGE_BYTES = 256 * 1024;
+
+/**
+ * Runs inside the tab (ISOLATED world, which shares the page's storage): the
+ * origin's localStorage keys and values. Never the DOM, so never form values.
+ */
+export function readTabStorage() {
+  const items = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const name = localStorage.key(i);
+    if (name !== null) items.push({ name, value: localStorage.getItem(name) ?? "" });
+  }
+  return { origin: location.origin, items };
+}
+
+/**
+ * The open tab's localStorage for the save, read only after the person
+ * presses Save. Top frame only, the site's own https origin only, capped.
+ * Anything unreadable (no permission, a chrome:// page) sends nothing.
+ */
+export async function collectSiteStorage({ scripting, tabId, domain }) {
+  if (!scripting || typeof tabId !== "number") return [];
+  let frames;
+  try {
+    frames = await scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: readTabStorage });
+  } catch {
+    return [];
+  }
+  const top = (frames || []).find(f => f && f.frameId === 0 && f.result);
+  if (!top) return [];
+  let host;
+  try {
+    const url = new URL(top.result.origin);
+    if (url.protocol !== "https:") return [];
+    host = url.hostname.toLowerCase();
+  } catch {
+    return [];
+  }
+  if (host !== domain && !host.endsWith(`.${domain}`)) return [];
+  const kept = [];
+  let bytes = 0;
+  for (const item of Array.isArray(top.result.items) ? top.result.items : []) {
+    if (kept.length >= MAX_STORAGE_KEYS) break;
+    const size = new TextEncoder().encode(JSON.stringify(item)).length;
+    // Leave room for the origin and JSON framing under the server's cap.
+    if (bytes + size > MAX_STORAGE_BYTES - 1024) continue;
+    bytes += size;
+    kept.push({ name: String(item.name), value: String(item.value) });
+  }
+  return kept.length ? [{ origin: top.result.origin, localStorage: kept }] : [];
+}
+
 /**
  * Capture the open site's login. It always allows the site for the local
  * bridge, and also sends it to the hosted server when one is configured.
  * Nothing is recorded unless every step succeeds.
  */
-export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, now = Date.now() }) {
+export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, userAgent, localStorage, now = Date.now() }) {
   const cookies = await collectSiteCookies(cookiesApi, tabUrl, domain);
   if (cookies.length === 0) throw new Error(`No cookies for ${domain}. Sign in to ${domain} first.`);
 
   const s = await storage.get(["allow", "serverUrl", "apiKey", "savedAt"]);
   let message;
   if (s.serverUrl || s.apiKey) {
-    const saved = await pushSession({ serverUrl: s.serverUrl, apiKey: s.apiKey, domain, cookies, ...(fetchFn ? { fetchFn } : {}) });
+    const saved = await pushSession({
+      serverUrl: s.serverUrl, apiKey: s.apiKey, domain, cookies,
+      ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}), ...(fetchFn ? { fetchFn } : {}),
+    });
     const noun = saved.cookieCount === 1 ? "cookie" : "cookies";
     const dropped = saved.droppedOversized.length ? `\nLeft out (over 4 KB): ${saved.droppedOversized.join(", ")}` : "";
-    message = `Saved ${saved.cookieCount} ${noun} for ${saved.domain}.${dropped}`;
+    const profile = saved.profile ? " The server signed in its own browser profile with it, and crawls reuse that." : "";
+    message = `Saved ${saved.cookieCount} ${noun} for ${saved.domain}.${profile}${dropped}`;
   } else {
     message = `Saved ${domain} for local HyperCrawl (${cookies.length} ${cookies.length === 1 ? "cookie" : "cookies"}). Add a server under Settings to send it to a hosted server.`;
   }
