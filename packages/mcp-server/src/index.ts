@@ -1907,6 +1907,10 @@ export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SP
 export { runWithTenant, currentTenant } from "./tenant-context.js";
 export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";
 export { createSiteProfiles } from "./site-seed.js";
+export { createProfileCleanup } from "./profile-cleanup.js";
+export { siteProfileRoot } from "./site-profiles.js";
+export { createLinkedInVmProfiles } from "./guided-login.js";
+export { linkedInProfileRoot } from "./linkedin-vm-profile.js";
 export { publicGenerateInput } from "./public-generate.js";
 
 export { buildRunStores, buildRunSeams, buildPageDatasets, startRunWorkers } from "./run-wiring.js";

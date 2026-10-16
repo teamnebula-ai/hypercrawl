@@ -60,6 +60,8 @@ export interface HealthReport {
   status: HealthStatus;
   checks: Record<string, SubsystemHealth>;
   version?: string;
+  /** Server browser profiles: total bytes, profile count and the last cleanup result. */
+  profileStorage?: Record<string, unknown>;
 }
 
 /**

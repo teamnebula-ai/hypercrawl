@@ -10,6 +10,7 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
 import { assignAccountProxy } from "./account-proxy.js";
 import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
 import { buildSiteSessionSeeder, createSiteProfiles } from "./site-seed.js";
+import type { CleanupStatus } from "./profile-cleanup.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
   withDrivablePage,
@@ -660,6 +661,19 @@ export async function probeSearxng(
  * few seconds — a monitor polling once a second must not turn into a CONNECT
  * storm against a metered proxy.
  */
+/** Profile storage as a /health check: degraded when cleanup failed or could not get under budget. */
+export function profileStorageHealth(last: CleanupStatus | undefined): { check: SubsystemHealth; report: Record<string, unknown> } {
+  if (!last) return { check: { status: "unknown", detail: "profile storage cleanup has not run yet" }, report: { lastCleanup: null } };
+  const checkedAt = Date.parse(last.at);
+  if (!last.ok) return { check: { status: "degraded", detail: `profile storage cleanup failed: ${last.error}`, checkedAt }, report: { lastCleanup: last } };
+  const detail = `${last.profileCount} profiles, ${last.totalBytes} of ${last.budgetBytes} bytes; last cleanup trimmed ${last.cacheTrimmedBytes} cache bytes, evicted ${last.evicted.length}` +
+    (last.overBudget ? "; still over budget (every remaining profile is in use or recently saved)" : "");
+  return {
+    check: { status: last.overBudget ? "degraded" : "ok", detail, checkedAt },
+    report: { profileCount: last.profileCount, totalBytes: last.totalBytes, budgetBytes: last.budgetBytes, lastCleanup: last },
+  };
+}
+
 export function buildHealthReporter(
   opts: {
     version?: string;
@@ -668,6 +682,8 @@ export function buildHealthReporter(
     budgetMs?: number;
     now?: () => number;
     probes?: Record<string, () => Promise<SubsystemHealth>>;
+    /** The profile storage cleanup's last result (profile-cleanup.ts); absent when profiles are off. */
+    profileStorage?: () => CleanupStatus | undefined;
   } = {},
 ): () => Promise<HealthReport> {
   const now = opts.now ?? Date.now;
@@ -689,10 +705,13 @@ export function buildHealthReporter(
       crawl: dataPathHealth("crawl"),
       acquire: dataPathHealth("acquire"),
     };
+    const storage = opts.profileStorage ? profileStorageHealth(opts.profileStorage()) : undefined;
+    if (storage) checks.profiles = storage.check;
     return {
       ...summarizeHealth(checks, CRITICAL_SUBSYSTEMS),
       checks,
       ...(opts.version ? { version: opts.version } : {}),
+      ...(storage ? { profileStorage: storage.report } : {}),
     };
   };
 
