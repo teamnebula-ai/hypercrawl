@@ -16,8 +16,8 @@
  *
  * Two kinds of check, because the subsystems differ in what they cost to test:
  *
- *   ACTIVE  — cheap enough to exercise on demand (a proxy CONNECT, a loopback
- *             SearXNG query). These prove the dependency works right now.
+ *   ACTIVE  — cheap enough to exercise on demand (a proxy CONNECT or node
+ *             configuration read). These prove liveness, not search readiness.
  *   PASSIVE — too expensive to exercise on a probe (a real browser crawl costs
  *             seconds and paid proxy bandwidth). Instead the data path records
  *             the outcome of the REAL traffic it already serves, and health
@@ -98,6 +98,7 @@ interface Observation {
   at: number;
   ok: boolean;
   detail?: string;
+  degraded?: boolean;
 }
 
 /** Per-path ring of recent outcomes. Bounded so a busy server cannot grow it. */
@@ -116,9 +117,12 @@ export const DEFAULT_OBSERVATION_WINDOW_MS = 600_000;
  * a human needs — "every engine blocked or unreachable: brave, duckduckgo, bing"
  * is the line that would have ended the 2026-09-10 outage in one read.
  */
-export function recordDataPathResult(name: string, ok: boolean, detail?: string, now: number = Date.now()): void {
+export function recordDataPathResult(
+  name: string, ok: boolean, detail?: string, now: number = Date.now(),
+  opts: { degraded?: boolean } = {},
+): void {
   const ring = OBSERVATIONS.get(name) ?? [];
-  ring.push({ at: now, ok, ...(detail ? { detail } : {}) });
+  ring.push({ at: now, ok, ...(detail ? { detail } : {}), ...(opts.degraded ? { degraded: true } : {}) });
   if (ring.length > MAX_OBSERVATIONS) ring.splice(0, ring.length - MAX_OBSERVATIONS);
   OBSERVATIONS.set(name, ring);
 }
@@ -156,10 +160,11 @@ export function dataPathHealth(
       checkedAt: last.at,
     };
   }
-  if (failed.length > 0) {
+  const impaired = recent.filter(o => !o.ok || o.degraded);
+  if (impaired.length > 0) {
     return {
       status: "degraded",
-      detail: `${failed.length}/${recent.length} recent ${name} requests failed`,
+      detail: `${impaired.length}/${recent.length} recent ${name} requests failed or degraded`,
       checkedAt: last.at,
     };
   }
