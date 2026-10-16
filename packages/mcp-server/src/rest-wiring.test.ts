@@ -861,13 +861,30 @@ describe("buildHealthReporter", () => {
 });
 
 describe("probeSearxng", () => {
-  it("is degraded — not ok — when the node answers but its upstreams are blocked", async () => {
-    const body = JSON.stringify({ results: [], unresponsive_engines: [["brave", "Suspended"]] });
+  it("reads only validated configuration, without a billable search", async () => {
+    const body = JSON.stringify({ engines: [{ name: "serper", enabled: true }] });
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => ({ ok: true, status: 200, text: async () => body }));
     const out = await probeSearxng("http://searx.test:8888", {
-      fetchImpl: (async () => ({ ok: true, status: 200, text: async () => body })) as unknown as typeof fetch,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
     });
-    expect(out.status).toBe("degraded");
-    expect(out.detail).toContain("brave");
+    expect(out.status).toBe("ok");
+    expect(fetchImpl.mock.calls[0]![0]).toBe("http://searx.test:8888/config");
+    expect(fetchImpl.mock.calls[0]![1]).toMatchObject({ redirect: "error" });
+    expect(out.detail).toContain("search readiness is passive");
+  });
+
+  it("rejects invalid config and sanitizes unexpected failure details", async () => {
+    const invalid = await probeSearxng("https://sx.test", { fetchImpl: (async () => new Response('{"results":[]}')) as typeof fetch });
+    expect(invalid.status).toBe("down");
+    const failed = await probeSearxng("https://sx.test", { fetchImpl: (async () => { throw new Error("Bearer private-token query=private"); }) as typeof fetch });
+    expect(failed.status).toBe("down");
+    expect(failed.detail).not.toContain("private");
+  });
+
+  it("refuses credential-bearing configured URLs without dispatch", async () => {
+    const fetchImpl = vi.fn();
+    expect((await probeSearxng("https://user:secret@sx.test", { fetchImpl })).status).toBe("down");
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("is unconfigured when no node is set", async () => {
