@@ -3,15 +3,14 @@ import os
 
 
 def configure(settings, env):
-    # Google CSE is SearXNG's public, keyless Custom Search scraper, distinct
-    # from its generic Google engine (which remains excluded). Bing can return
-    # first-word-only results while DuckDuckGo fails parsing; CSE provides an
-    # independent candidate pool without introducing a paid API fallback.
-    # HyperCrawl still applies its deterministic scope and relevance filters.
+    # The installed Bing engine returns unrelated rows and DuckDuckGo Web fails
+    # parsing. CSE is the validated keyless candidate source on this deployment.
+    # It answers on direct egress; the inherited proxy pool returns CSE 429s.
+    # An explicit empty per-engine proxy map overrides the outgoing default.
+    # HyperCrawl retains its independent provider fallback and relevance gate.
     settings['engines'] = [
-        {'name': 'google cse', 'engine': 'google_cse', 'shortcut': 'gcs', 'language_support': True, 'disabled': False},
-        {'name': 'bing', 'engine': 'bing', 'shortcut': 'bi', 'language_support': True, 'disabled': False},
-        {'name': 'duckduckgo', 'engine': 'duckduckgo_web', 'shortcut': 'ddg', 'language_support': True, 'disabled': False},
+        {'name': 'google cse', 'engine': 'google_cse', 'shortcut': 'gcs', 'language_support': True,
+         'disabled': False, 'network': {'proxies': {}}},
     ]
     raw = (env.get('HYPERCRAWL_SEARXNG_PROXIES') or env.get('HYPERCRAWL_PROXIES')
            or env.get('HYPERCRAWL_RESIDENTIAL_PROXY') or '')
