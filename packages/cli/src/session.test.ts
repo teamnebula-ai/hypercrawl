@@ -8,7 +8,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import { getSession } from "@hypercrawl/registry";
-import { cookiesToStorageState, authSave, authList, storeSessionCookies, authDelete } from "./session.js";
+import { cookiesToStorageState, authSave, authList, storeSessionCookies, authDelete, markSessionProfile } from "./session.js";
 
 // authSave/authList hit Postgres (testcontainers); skip where no container
 // runtime is reachable. cookiesToStorageState is pure and still runs.
@@ -157,6 +157,18 @@ describe.skipIf(!RUN)("authList", () => {
     ).rejects.toThrow(/signed out.*unchanged/);
     const out = await authList(env);
     expect(out.map((e) => [e.account, e.cookieCount]).sort()).toEqual([["1", 2], ["2", 2]]);
+  });
+
+  it("reports which logins also live in a server browser profile", async () => {
+    const env = { HYPERCRAWL_TENANT_ID: "sess-list" };
+    await storeSessionCookies(env, "x.com", [
+      { name: "auth_token", value: "p", domain: ".x.com", path: "/" },
+      { name: "twid", value: "u%3D77", domain: ".x.com", path: "/" },
+    ]);
+    expect(await markSessionProfile(env, "x.com", "77")).toBe(1);
+    const out = await authList(env);
+    expect(typeof out.find((e) => e.account === "77")!.profileSeededAt).toBe("string");
+    expect(out.find((e) => e.account === "42")!.profileSeededAt).toBeUndefined();
   });
 });
 

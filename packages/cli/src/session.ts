@@ -1,6 +1,6 @@
 import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { deleteSession, getSession, getSessions, putSession, listSessions, signedOutError, sessionAccount, type StorageState } from "@hypercrawl/registry";
+import { deleteSession, getSession, getSessions, markProfileSeeded, putSession, listSessions, signedOutError, sessionAccount, type StorageState } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
@@ -211,6 +211,13 @@ export interface AuthListEntry {
   savedAt: string;
   /** When a crawl with this login last landed on the login page. */
   failedAt?: string;
+  /** When this login was seeded into a persistent server browser profile. */
+  profileSeededAt?: string;
+}
+
+/** Mark the tenant's login for exactly (domain, account) as living in a server browser profile. */
+export function markSessionProfile(env: Env, domain: string, account: string): Promise<number> {
+  return markProfileSeeded(tenantOf(env), domain, account);
 }
 
 /** Load a stored host session under the caller's tenant; absence returns null. */
@@ -237,6 +244,7 @@ export async function authList(env: Env): Promise<AuthListEntry[]> {
       cookieCount: saved && Array.isArray(saved.state.cookies) ? saved.state.cookies.length : 0,
       savedAt: row.updatedAt.toISOString(),
       ...(row.failedAt ? { failedAt: row.failedAt.toISOString() } : {}),
+      ...(row.profileSeededAt ? { profileSeededAt: row.profileSeededAt.toISOString() } : {}),
     });
   }
   return entries;
