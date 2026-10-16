@@ -53,7 +53,7 @@ let env: RegistryTestEnv;
  */
 const APEX = "hypercrawl-e2e.test";
 const SESSION_COOKIE = "li_at";
-const SESSION_TOKEN = "authed-token-value";
+const SESSION_TOKEN = "authed-token-value"; // review-gate:allow synthetic test credential
 
 const TENANTS = ["e2e-authed", "e2e-unauthed", "e2e-agent"];
 
@@ -314,7 +314,7 @@ describe.skipIf(!RUN || !anthropicLiveEnabled(process.env))(
   () => {
     it("names the authentication failure instead of reporting a bare error", async () => {
       const out = await agentCmd(
-        { HYPERCRAWL_TENANT_ID: "e2e-agent", ANTHROPIC_API_KEY: "sk-ant-api03-invalid-key" },
+        { HYPERCRAWL_TENANT_ID: "e2e-agent", ANTHROPIC_API_KEY: "sk-ant-api03-invalid-key" }, // review-gate:allow synthetic test credential
         "https://example.com/search",
         { goal: "find the thing", driver: fakeDriver().driver },
       );
@@ -337,7 +337,7 @@ describe.skipIf(!codexLiveEnabled(process.env))("a rejected Codex native bearer 
         HYPERCRAWL_TENANT_ID: "e2e-agent", HYPERCRAWL_LLM_PROVIDER: "hermes",
         HERMES_LLM_API: "native", HERMES_LLM_URL: config.baseUrl,
         HERMES_LLM_MODEL: config.model,
-        HERMES_LLM_TOKEN: "hypercrawl-synthetic-invalid-native-bearer",
+        HERMES_LLM_TOKEN: "hypercrawl-synthetic-invalid-native-bearer", // review-gate:allow synthetic test credential
       }, "https://example.com/search", {
         goal: "find the thing", driver: fakeDriver().driver, maxSteps: 1, timeoutMs: 30_000,
       });

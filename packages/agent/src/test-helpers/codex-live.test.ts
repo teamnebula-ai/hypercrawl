@@ -5,7 +5,7 @@ import { createHermesAgentModel } from "../model-hermes.js";
 
 const env = {
   HYPERCRAWL_E2E_CODEX: "1", HYPERCRAWL_LLM_PROVIDER: "hermes", HYPERCRAWL_VISION_PROVIDER: "hermes",
-  HERMES_LLM_API: "native", HERMES_LLM_URL: "https://native.example.test", HERMES_LLM_TOKEN: "synthetic-test-token",
+  HERMES_LLM_API: "native", HERMES_LLM_URL: "https://native.example.test", HERMES_LLM_TOKEN: "synthetic-test-token", // review-gate:allow synthetic test credential
 };
 const request = (image = true): RequestInit => ({
   method: "POST", headers: { authorization: "Bearer synthetic-test-token" },
