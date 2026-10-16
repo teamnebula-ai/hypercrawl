@@ -59,7 +59,8 @@ describe("LinkedIn server profile", () => {
     await opened.close();
     await opened.close();
     expect(opened.browser.close).toHaveBeenCalledTimes(1);
-    expect((await readdir(dir)).sort()).toHaveLength(2);
+    // The profile, its exit pin, and the last-use marker storage cleanup reads.
+    expect((await readdir(dir)).map((n) => n.replace(/^tenant-[0-9a-f]+/, "P")).sort()).toEqual(["P", "P.exit.json", "P.used"]);
   });
 
   it("refuses a read before any sign-in, without launching a browser", async () => {
