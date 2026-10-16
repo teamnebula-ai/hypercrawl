@@ -116,7 +116,8 @@ export class SiteProfiles {
    * same browser. Only hashes of the exit are stored.
    */
   async pinExit(key: ProfileKey, proxyUrl: string, userAgent?: string): Promise<void> {
-    const pin = { exit: digest(`exit:${proxyUrl}`), ...(userAgent ? { userAgent } : {}) };
+    // The owner is kept so storage cleanup can name who must save again (profile-cleanup.ts).
+    const pin = { exit: digest(`exit:${proxyUrl}`), ...(userAgent ? { userAgent } : {}), owner: key };
     await writeFile(this.pinFile(key), JSON.stringify(pin), { mode: 0o600 });
   }
 
@@ -168,6 +169,8 @@ export class SiteProfiles {
         userAgent = typeof saved.userAgent === "string" ? saved.userAgent : undefined;
       }
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      // Last use, for storage cleanup's least-recently-used order.
+      await writeFile(`${dir}.used`, "", { mode: 0o600 });
       browser = await (this.deps.launch ?? launchProfileBrowser)({ userDataDir: dir, proxyUrl, headless: opts.headless, ...(userAgent ? { userAgent } : {}) });
       if (opts.mode === "login") await this.pinExit(key, proxyUrl);
       let closed = false;
@@ -227,6 +230,19 @@ export class SiteProfiles {
     } finally {
       await profile.close();
     }
+  }
+
+  /** Take a profile's lock only when it is free (storage cleanup); undefined when busy. */
+  tryLock(dir: string): (() => void) | undefined {
+    if (this.held.has(dir)) return undefined;
+    this.held.add(dir);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.held.delete(dir);
+      this.waiters.get(dir)?.shift()?.();
+    };
   }
 
   private async acquire(dir: string, wait: boolean, waitMs: number): Promise<() => void> {
