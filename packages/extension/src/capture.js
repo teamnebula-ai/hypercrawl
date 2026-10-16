@@ -95,14 +95,15 @@ export async function collectSiteCookies(cookiesApi, pageUrl, domain) {
 }
 
 /** POST the cookies to the server's /v1/sessions. Returns the saved counts. */
-export async function pushSession({ serverUrl, apiKey, domain, cookies, fetchFn = fetch }) {
+export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgent, localStorage, fetchFn = fetch }) {
   refuseLinkedInCookies(domain, cookies);
   const base = checkServerUrl(serverUrl);
   if (!apiKey) throw new Error("Set your HyperCrawl API key first.");
   const res = await fetchFn(`${base}/v1/sessions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ domain, cookies }),
+    // userAgent and localStorage let the server seed its browser profile as this browser.
+    body: JSON.stringify({ domain, cookies, ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}) }),
   });
   let body = null;
   try {

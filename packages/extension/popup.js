@@ -1,5 +1,5 @@
 import { sessionDomainForUrl, isLinkedInDomain } from "./src/capture.js";
-import { siteView, saveSite } from "./src/save-site.js";
+import { siteView, saveSite, collectSiteStorage } from "./src/save-site.js";
 import { saveLinkedInLogin } from "./src/linkedin-save.js";
 
 const $ = id => document.getElementById(id);
@@ -67,6 +67,9 @@ async function toggleLinkedIn() {
 
 primary.addEventListener("click", async () => {
   primary.disabled = true;
+  // Ask for scripting first, inside the click (Chrome needs the gesture); it
+  // returns at once when already granted. Declined: the save goes without localStorage.
+  const canScript = view.mode === "site" ? chrome.permissions.request({ permissions: ["scripting"] }).catch(() => false) : Promise.resolve(false);
   try {
     if (view.mode === "linkedin") {
       show("Saving…", "");
@@ -74,7 +77,8 @@ primary.addEventListener("click", async () => {
       show(message, "ok");
     } else if (view.mode === "site") {
       show("Saving…", "");
-      const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain });
+      const localStorage = await canScript ? await collectSiteStorage({ scripting: chrome.scripting, tabId, domain }) : [];
+      const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain, userAgent: navigator.userAgent, localStorage });
       show(message, "ok");
     }
   } catch (err) {

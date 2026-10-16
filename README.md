@@ -969,7 +969,10 @@ hosted server's LinkedIn profile, with **Connect LinkedIn** (page reads) as a se
 after that save, Chrome's `li_at`/`li_a` changes are re-sent at most every 10 minutes. For
 other sites, Save adds the site to the local bridge allowlist,
 so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
-and also posts to `/v1/sessions` when a server URL and key are set under Settings.
+and also posts to `/v1/sessions` when a server URL and key are set under Settings. Since
+Collector 0.8.2 that post carries Chrome's user agent and the tab's localStorage (read only
+after the click, through Chrome's scripting permission, capped at 200 keys and 256 KB), so
+the server's site profile starts as this browser.
 
 After **Connect LinkedIn**, the extension also reads a 1st-degree member's connections
 list in the open Chrome session. It opens the list in a background tab, waits for it to
