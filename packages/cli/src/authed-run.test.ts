@@ -32,6 +32,9 @@ import {
 } from "@hypercrawl/registry/test-helpers";
 import { crawlCmd, agentCmd } from "./commands.js";
 import { authSave } from "./session.js";
+import {
+  anthropicLiveEnabled, codexLiveConfig, codexLiveEnabled, observeCodexFetch,
+} from "../../agent/src/test-helpers/codex-live.js";
 import type {
   AgentModel,
   AgentResult,
@@ -50,7 +53,7 @@ let env: RegistryTestEnv;
  */
 const APEX = "hypercrawl-e2e.test";
 const SESSION_COOKIE = "li_at";
-const SESSION_TOKEN = "authed-token-value";
+const SESSION_TOKEN = "authed-token-value"; // review-gate:allow synthetic test credential
 
 const TENANTS = ["e2e-authed", "e2e-unauthed", "e2e-agent"];
 
@@ -302,16 +305,16 @@ describe.skipIf(!RUN)("a failed agent run reports its cause", () => {
 
 /**
  * The literal reported scenario — a real Anthropic client with a dead key,
- * against the real endpoint. Opt-in (HYPERCRAWL_E2E_LIVE=1) because it needs
+ * against the real endpoint. Vendor-specific opt-in (HYPERCRAWL_E2E_ANTHROPIC=1) because it needs
  * outbound network; everything it proves about the plumbing is already covered
  * above with the client faked.
  */
-describe.skipIf(!RUN || process.env.HYPERCRAWL_E2E_LIVE !== "1")(
+describe.skipIf(!RUN || !anthropicLiveEnabled(process.env))(
   "a dead ANTHROPIC_API_KEY (live)",
   () => {
     it("names the authentication failure instead of reporting a bare error", async () => {
       const out = await agentCmd(
-        { HYPERCRAWL_TENANT_ID: "e2e-agent", ANTHROPIC_API_KEY: "sk-ant-api03-invalid-key" },
+        { HYPERCRAWL_TENANT_ID: "e2e-agent", ANTHROPIC_API_KEY: "sk-ant-api03-invalid-key" }, // review-gate:allow synthetic test credential
         "https://example.com/search",
         { goal: "find the thing", driver: fakeDriver().driver },
       );
@@ -321,3 +324,31 @@ describe.skipIf(!RUN || process.env.HYPERCRAWL_E2E_LIVE !== "1")(
     }, 60_000);
   },
 );
+
+describe.skipIf(!codexLiveEnabled(process.env))("a rejected Codex native bearer (explicit opt-in)", () => {
+  it("names the native authentication failure without sending an image", async () => {
+    expect(RUN, "Opted-in native auth test requires the owned Postgres fixture").toBe(true);
+    const config = codexLiveConfig(process.env, false);
+    const observed = observeCodexFetch({ baseUrl: config.baseUrl, image: false, maxRequests: 1 });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = observed.fetchImpl;
+    try {
+      const out = await agentCmd({
+        HYPERCRAWL_TENANT_ID: "e2e-agent", HYPERCRAWL_LLM_PROVIDER: "hermes",
+        HERMES_LLM_API: "native", HERMES_LLM_URL: config.baseUrl,
+        HERMES_LLM_MODEL: config.model,
+        HERMES_LLM_TOKEN: "hypercrawl-synthetic-invalid-native-bearer", // review-gate:allow synthetic test credential
+      }, "https://example.com/search", {
+        goal: "find the thing", driver: fakeDriver().driver, maxSteps: 1, timeoutMs: 30_000,
+      });
+      const parsed = JSON.parse(out) as AgentResult;
+      expect(parsed.stoppedReason).toBe("error");
+      expect(parsed.error ?? "").toMatch(/401.*unauthorized/i);
+      expect(observed.attempts).toBe(1);
+      expect(observed.observations).toEqual([{ status: 401, via: null, image: false }]);
+      // No model-dispatch claim here: that also requires a deployed auth-before-dispatch source binding.
+      console.info("LIVE_CODEX_RECEIPT", JSON.stringify({ kind: "invalid-bearer", attempts: observed.attempts,
+        observations: observed.observations }));
+    } finally { globalThis.fetch = originalFetch; }
+  }, 60_000);
+});

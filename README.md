@@ -1874,13 +1874,28 @@ reading the `Cookie` header it actually received. Its unauthenticated control as
 sign-in page rather than a thrown error, because a missed session never errors — that
 silence is what made the bug expensive.
 
-It also holds one opt-in case that talks to the real Anthropic API with a deliberately
-invalid key, to prove a dead credential surfaces as a named `401 … authentication_error`
-rather than a bare `"error"`. It is off by default since it needs outbound network:
+Two Codex live checks are off by default. The CLI case sends one deliberately invalid
+bearer to the configured native bridge and requires a named `401 … unauthorized` without
+an image. The vision smoke uses a real Puppeteer page and the production native vision
+transport, requires an attributed `via: "codex"` response, and checks the visible heading.
+Opt in only with the existing strict configuration (`HYPERCRAWL_LLM_PROVIDER=hermes`,
+`HYPERCRAWL_VISION_PROVIDER=hermes`, `HERMES_LLM_API=native`, configured `HERMES_LLM_URL`
+and protected `HERMES_LLM_TOKEN`). No endpoint/model or credential replacement is needed:
 
 ```bash
-HYPERCRAWL_E2E_LIVE=1 npm test
+HYPERCRAWL_E2E_CODEX=1 npm test -- packages/agent/src/vision-loop.smoke.test.ts packages/cli/src/authed-run.test.ts
 ```
+
+Opted-in missing configuration, alternate provider credentials, or a missing browser/DB
+fixture fail rather than silently selecting a fallback. The vision test permits at most
+four actual HTTP sends (including malformed-action repair), each with a 25-second timeout;
+the auth control permits one. Native usage is reported as zero, so `maxUsd` is not a
+billing ceiling. A live response's `via` identifies the backend; the actual model must be
+bound separately to the serving bridge configuration, which may ignore a client model id.
+
+The legacy Anthropic invalid-key regression remains available only through the separate
+`HYPERCRAWL_E2E_ANTHROPIC=1` opt-in. The generic `HYPERCRAWL_E2E_LIVE` flag enables neither
+provider, and an explicit Codex opt-in disables the legacy case.
 
 ## Dependency security alerts
 
