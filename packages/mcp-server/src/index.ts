@@ -1905,6 +1905,8 @@ export function createServer(deps: ServerDeps): McpServer {
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
+export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";
+export { createSiteProfiles } from "./site-seed.js";
 export { publicGenerateInput } from "./public-generate.js";
 
 export { buildRunStores, buildRunSeams, buildPageDatasets, startRunWorkers } from "./run-wiring.js";

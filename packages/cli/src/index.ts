@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
-import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markSessionFailed } from "@hypercrawl/registry";
+import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
@@ -32,6 +32,7 @@ import { ServeLifetime, installServeShutdown } from "./serve-lifetime.js";
 import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
+import { buildProfileCrawler, createSiteProfiles } from "@hypercrawl/mcp-server";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, buildPageDatasets, startRunWorkers, type RunWorkers, type RestFacadeDeps } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
@@ -462,6 +463,13 @@ async function main(): Promise<void> {
         const storageState = await resolveStorageState(`https://${host}/`);
         return storageState ? [{ domain: host, account: "", state: storageState }] : [];
       };
+      // A saved login with a persistent server profile crawls through that
+      // profile (sticky exit, stored user agent) instead of injected cookies.
+      const siteProfiles = createSiteProfiles(process.env);
+      const profileCrawler = siteProfiles && buildProfileCrawler(siteProfiles, {
+        tenantId: serveTenant,
+        markProfile: (domain, account) => markProfileSeeded(serveTenant(), domain, account),
+      });
       const fetchHtml = async (
         u: string,
         // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
@@ -479,6 +487,7 @@ async function main(): Promise<void> {
           candidates: loginCandidates,
           fetch: (url, storageState) => fetchRenderedDocument(url, storageState ? { ...fopts, storageState } : fopts),
           markFailed: async (c) => { await markSessionFailed(tenantId, c.domain, c.account); },
+          ...(profileCrawler ? { profile: { fetch: (url: string, c: LoginCandidate) => profileCrawler.fetch(url, c, fopts?.waitUntil ? { waitUntil: fopts.waitUntil } : {}) } } : {}),
         });
         return page.html;
       };
