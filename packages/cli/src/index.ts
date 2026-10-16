@@ -10,7 +10,7 @@ import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
-import { authDelete, authList, authLoad, authSave, cookiesToStorageState, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
+import { authDelete, authList, authLoad, authSave, cookiesToStorageState, markSessionProfile, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
@@ -503,6 +503,7 @@ async function main(): Promise<void> {
         authImport: (domain: string, cookies: Cookie[]) =>
           storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
         authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
+        authMarkProfile: (domain: string, account: string) => markSessionProfile(requestTenantEnv(process.env), domain, account),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
         accountRemove: (input) => accountRemove(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),

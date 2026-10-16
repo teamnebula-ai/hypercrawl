@@ -274,6 +274,8 @@ export interface ServerDeps {
   ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
   /** Delete the tenant's session for exactly this domain; rows deleted. */
   authDelete?: (domain: string) => Promise<number>;
+  /** Mark the tenant's login for exactly (domain, account) as living in a server browser profile. */
+  authMarkProfile?: (domain: string, account: string) => Promise<number>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
    * the write path the native providers (IG/X/FB) select from.

@@ -9,6 +9,7 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
 
 import { assignAccountProxy } from "./account-proxy.js";
 import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
+import { buildSiteSessionSeeder, createSiteProfiles } from "./site-seed.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
   withDrivablePage,
@@ -289,7 +290,11 @@ export const REST_OPENAPI_SPEC = {
           "required; li_a, JSESSIONID and the rest kept) and the browser's `userAgent` go only " +
           "into this tenant's persistent LinkedIn server profile behind its sticky residential " +
           "exit, which then opens the feed to confirm the login (422 and nothing kept when it " +
-          "does not). Chrome and the server then share that LinkedIn session.",
+          "does not). Chrome and the server then share that LinkedIn session. When the server " +
+          "has a profile directory, every other site's save also goes into this tenant's " +
+          "persistent (domain, account) server profile with `userAgent` and optional " +
+          "`localStorage`, confirmed by opening the site's root through the profile's sticky " +
+          "exit; a sign-in page there is a 422 and nothing is kept.",
         requestBody: {
           required: true,
           content: {
@@ -300,7 +305,8 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   domain: { type: "string", description: "bare host, e.g. linkedin.com" },
                   cookies: { type: "array", description: "chrome.cookies shape: name, value, domain, path, ..." },
-                  userAgent: { type: "string", description: "LinkedIn only: the saving browser's navigator.userAgent" },
+                  userAgent: { type: "string", description: "the saving browser's navigator.userAgent" },
+                  localStorage: { type: "array", description: "not LinkedIn: up to 4 of the site's own https origins as {origin, localStorage: [{name, value}]}" },
                 },
               },
             },
@@ -311,8 +317,8 @@ export const REST_OPENAPI_SPEC = {
           "400": { description: "empty, malformed, foreign, or signed-out cookies" },
           "401": { description: "bad API key" },
           "403": { description: "key lacks the sessions scope" },
-          "409": { description: "LinkedIn: this tenant's profile is busy" },
-          "422": { description: "LinkedIn: the server profile was not signed in with these cookies" },
+          "409": { description: "this tenant's server profile for the site is busy" },
+          "422": { description: "the server profile was not signed in with these cookies" },
           "503": { description: "no session store, LinkedIn profile directory or residential exit is configured" },
         },
       },
@@ -708,6 +714,7 @@ export function buildRestFacadeDeps(
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
   const linkedInProfiles = createLinkedInVmProfiles(process.env);
+  const siteProfiles = createSiteProfiles(process.env);
   const searchCache = new PublicSearchCache();
   const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
@@ -776,8 +783,12 @@ export function buildRestFacadeDeps(
           if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
           assertNoLinkedInStorageState({ cookies });
           return deps.authImport!(domain, cookies);
-        }, list: deps.authList, remove: deps.authDelete } }
+        }, list: deps.authList, remove: deps.authDelete,
+        ...(deps.authMarkProfile ? { markProfile: deps.authMarkProfile } : {}) } }
       : {}),
+    // "Save <site> login" for every other site also seeds the tenant's
+    // (domain, account) server profile. Off unless a profile directory is set.
+    ...(siteProfiles ? { siteSession: buildSiteSessionSeeder(siteProfiles, () => deps.tenantId) } : {}),
     // "Save LinkedIn login": into the tenant's persistent server profile only,
     // never the sessions table above. Off unless HYPERCRAWL_LINKEDIN_PROFILE_DIR is set.
     ...(linkedInProfiles ? { linkedInSession: buildLinkedInSessionSeeder(linkedInProfiles, () => deps.tenantId) } : {}),

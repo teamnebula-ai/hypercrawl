@@ -20,6 +20,7 @@ import { isLinkedInDomain, type HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
+import { parseSiteSeedExtras, type SiteSessionSeeder } from "./site-seed.js";
 import { runWithTenant } from "./tenant-context.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
@@ -120,7 +121,15 @@ export interface RestFacadeDeps {
     list: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
     /** Rows deleted (0 = not found). */
     remove: (domain: string) => Promise<number>;
+    /** Mark exactly (domain, account) as living in a server browser profile. */
+    markProfile?: (domain: string, account: string) => Promise<number>;
   };
+  /**
+   * "Save <site> login" for every other site: the login also goes into the
+   * tenant's persistent (domain, account) server profile (site-seed.ts) before
+   * the sessions row is written. Absent (no profile directory) -> sessions only.
+   */
+  siteSession?: SiteSessionSeeder;
   /**
    * "Save LinkedIn login": a LinkedIn POST /v1/sessions goes here and only
    * here, into the tenant's persistent server profile (linkedin-seed.ts).
@@ -432,8 +441,26 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (method === "POST") {
       const parsed = parseSessionImport(req.body);
       if (!parsed.ok) return fail(400, parsed.error);
+      const extras = parseSiteSeedExtras(parsed.domain, req.body);
+      if (!extras.ok) return fail(400, extras.error);
+      // The profile first: a login the server cannot use is refused before any row changes.
+      let profile: Awaited<ReturnType<SiteSessionSeeder["seed"]>> | undefined;
+      if (deps.siteSession) {
+        const seeder = deps.siteSession;
+        try {
+          profile = await run(() => seeder.seed(parsed.domain, parsed.cookies, extras.value));
+        } catch (err) {
+          const status = (err as { status?: unknown }).status;
+          return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "saving the login failed");
+        }
+      }
       // Report counts only. The cookies are the login; they never leave again.
-      return ok({ saved: await run(() => sessions.save(parsed.domain, parsed.cookies)) });
+      const saved = await run(() => sessions.save(parsed.domain, parsed.cookies));
+      if (profile && sessions.markProfile) {
+        const mark = sessions.markProfile;
+        await run(() => mark(parsed.domain, profile!.account));
+      }
+      return ok({ saved: { ...saved, ...(profile ? { profile } : {}) } });
     }
     const domain = (req.body as { domain?: unknown } | undefined)?.domain;
     if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");

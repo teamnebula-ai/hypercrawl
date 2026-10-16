@@ -1325,7 +1325,21 @@ sticky exit and stored user agent. `seed()` puts a saved login (cookies, user ag
 optional localStorage) into a profile, keeps it only when a site check confirms the
 sign-in, and otherwise takes back what it added. LinkedIn's server profile runs on it and
 keeps its own `HYPERCRAWL_LINKEDIN_PROFILE_DIR` and folder names, so existing sign-ins carry
-over. A later change moves the Collector's **Save <site> login** for every other site onto it.
+over.
+
+**Save <site> login** for every other site now seeds a profile too, whenever either profile
+directory is set (`site-seed.ts`). `POST /v1/sessions` puts the cookies, the optional
+`userAgent` and the optional `localStorage` (up to 4 of the site's own https origins, 200
+keys, 256 KB) into the tenant's profile for (domain, account). The account comes from the
+site's user cookie (`twid` on X, `ds_user_id` on Instagram, `c_user` on Facebook, `uid_tt`
+on TikTok); sites without a rule share one `default` profile. The server then opens
+`https://<domain>/` through the profile's sticky exit (`profile:<account>` in the proxy
+pool). A sign-in page there, by the site's own rule or a common `/login`-style path, is a
+422: the added cookies and keys are taken back, and no sessions row is written. No exit is
+a 503, a busy profile 409, and six saves per tenant and site per hour 429. On success the
+encrypted sessions row is written as before and marked `profileSeededAt`, and the response
+carries `profile: {account, storedIn: "server-site-profile"}`. Without a profile directory,
+saves go to the sessions table only, as before.
 
 Each saved login row in the sessions table records `profile_seeded_at` (migration
 `0022_sessions_profile`) once that exact (tenant, domain, account) login also lives in a
