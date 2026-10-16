@@ -27,7 +27,6 @@ import {
   searchBudgetFromEnv,
   serpProviderOrder,
   withDeadline,
-  unresponsiveEngines,
   dataPathHealth,
   probeProxyEgress,
   recordDataPathResult,
@@ -79,6 +78,7 @@ import { traceAccountCaptures } from "./account-capture.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { readPublicMarkdown } from "./public-crawl.js";
+import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
 
 /** Each concurrent caller receives its own mutable response object. */
 function cloneSearchResult<T>(value: T): T {
@@ -609,13 +609,10 @@ function proxyHost(url: string | undefined): string | null {
 const CRITICAL_SUBSYSTEMS = ["egress", "search", "crawl", "acquire"] as const;
 
 /**
- * Ask a configured SearXNG node whether it can still answer.
- *
- * Free (it is our own loopback node) and fast, so it can run on every readiness
- * poll. Reports `degraded` rather than `down` when the node answers but its
- * upstream engines are all blocked: HyperCrawl can still fall back to the public
- * engines, but somebody should know the metasearch tier has stopped earning its
- * place at the front of the ladder.
+ * Ask a configured SearXNG node for configuration, without running a search.
+ * This is NODE liveness only. A real search can be billed by the configured
+ * upstream, so polling health must never synthesize one. Search readiness comes
+ * separately from bounded observations of actual traffic to this same node.
  */
 export async function probeSearxng(
   baseUrl: string | undefined,
@@ -623,30 +620,29 @@ export async function probeSearxng(
 ): Promise<SubsystemHealth> {
   const now = opts.now ?? Date.now;
   if (!baseUrl) return { status: "unconfigured", detail: "no HYPERCRAWL_SEARXNG_URL configured" };
+  const node = searxngNodeUrl(baseUrl);
+  if (!node) return { status: "down", detail: "invalid configured SearXNG node URL" };
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const started = now();
-  const url = `${baseUrl.replace(/\/$/, "")}/search?q=hypercrawl+health&format=json`;
+  const url = `${node}/config`;
   try {
-    const res = await (opts.fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await (opts.fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
     const body = await res.text();
     const latencyMs = now() - started;
     if (!res.ok) {
       return { status: "down", detail: `searxng answered HTTP ${res.status}`, latencyMs, checkedAt: now() };
     }
-    const unresponsive = unresponsiveEngines(body);
-    if (unresponsive.length > 0) {
-      return {
-        status: "degraded",
-        detail: `searxng upstream engines unresponsive: ${unresponsive.join(", ")}`,
-        latencyMs,
-        checkedAt: now(),
-      };
+    const config: unknown = body.length <= 262_144 ? JSON.parse(body) : undefined;
+    if (!config || typeof config !== "object" || !Array.isArray((config as { engines?: unknown }).engines) ||
+      !(config as { engines: unknown[] }).engines.every(engine => engine !== null && typeof engine === "object" &&
+        typeof (engine as { name?: unknown }).name === "string" && (engine as { name: string }).name.length > 0)) {
+      return { status: "down", detail: "SearXNG node returned invalid configuration", latencyMs, checkedAt: now() };
     }
-    return { status: "ok", latencyMs, checkedAt: now() };
-  } catch (err) {
+    return { status: "ok", detail: "SearXNG node configuration reachable; search readiness is passive", latencyMs, checkedAt: now() };
+  } catch {
     return {
       status: "down",
-      detail: `searxng unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      detail: "SearXNG node configuration unavailable",
       latencyMs: now() - started,
       checkedAt: now(),
     };
@@ -688,27 +684,34 @@ export function buildHealthReporter(
 ): () => Promise<HealthReport> {
   const now = opts.now ?? Date.now;
   const ttlMs = opts.ttlMs ?? 10_000;
-  let cached: { at: number; report: HealthReport } | undefined;
-  let inFlight: Promise<HealthReport> | undefined;
+  let cached: { at: number; node: string | undefined; checks: Record<string, SubsystemHealth> } | undefined;
+  let inFlight: { node: string | undefined; pending: Promise<Record<string, SubsystemHealth>> } | undefined;
 
-  const build = async (): Promise<HealthReport> => {
+  const build = async (): Promise<Record<string, SubsystemHealth>> => {
     const env = opts.env ?? process.env;
     const active = opts.probes ?? {
       egress: () => probeProxyEgress(undefined, { env }),
-      searxng: () => probeSearxng(serpOptsFromEnv(env).searxngBaseUrl),
+      searxng_node: () => probeSearxng(serpOptsFromEnv(env).searxngBaseUrl),
     };
+    return runHealthChecks(active, { budgetMs: opts.budgetMs ?? 6_000 });
+  };
+  const report = (active: Record<string, SubsystemHealth>): HealthReport => {
+    const env = opts.env ?? process.env;
     const checks: Record<string, SubsystemHealth> = {
-      ...(await runHealthChecks(active, { budgetMs: opts.budgetMs ?? 6_000 })),
+      ...active,
       // Passive: what the real traffic did. See health.ts for why these are not
       // synthesized.
-      search: dataPathHealth("search"),
-      crawl: dataPathHealth("crawl"),
-      acquire: dataPathHealth("acquire"),
+      searxng: searxngUpstreamHealth(serpOptsFromEnv(env).searxngBaseUrl, now()),
+      search: dataPathHealth("search", { now: now() }),
+      crawl: dataPathHealth("crawl", { now: now() }),
+      acquire: dataPathHealth("acquire", { now: now() }),
     };
     const storage = opts.profileStorage ? profileStorageHealth(opts.profileStorage()) : undefined;
     if (storage) checks.profiles = storage.check;
+    const readiness = Object.fromEntries(Object.entries(checks).filter(([name, check]) =>
+      name !== "searxng_node" || check.status !== "ok"));
     return {
-      ...summarizeHealth(checks, CRITICAL_SUBSYSTEMS),
+      ...summarizeHealth(readiness, CRITICAL_SUBSYSTEMS),
       checks,
       ...(opts.version ? { version: opts.version } : {}),
       ...(storage ? { profileStorage: storage.report } : {}),
@@ -716,14 +719,24 @@ export function buildHealthReporter(
   };
 
   return async () => {
-    if (cached && now() - cached.at < ttlMs) return cached.report;
+    const node = searxngNodeUrl(serpOptsFromEnv(opts.env ?? process.env).searxngBaseUrl);
+    // Cache only cheap ACTIVE probes. Passive timestamps must age on every poll,
+    // and a changed configured node must never inherit another node's liveness.
+    if (cached && cached.node === node && now() - cached.at < ttlMs) return report(cached.checks);
     // Collapse concurrent polls onto one pass rather than probing per caller.
-    inFlight ??= build().finally(() => {
-      inFlight = undefined;
-    });
-    const report = await inFlight;
-    cached = { at: now(), report };
-    return report;
+    if (!inFlight || inFlight.node !== node) {
+      const pending = build();
+      inFlight = { node, pending };
+    }
+    const flight = inFlight;
+    try {
+      const checks = await flight.pending;
+      if (searxngNodeUrl(serpOptsFromEnv(opts.env ?? process.env).searxngBaseUrl) !== node) {
+        return report({ ...checks, searxng_node: { status: "unknown", detail: "configured SearXNG node changed during liveness probe" } });
+      }
+      cached = { at: now(), node, checks };
+      return report(checks);
+    } finally { if (inFlight === flight) inFlight = undefined; }
   };
 }
 
@@ -1177,7 +1190,8 @@ export function buildRestFacadeDeps(
           // the page load rather than merely abandoning the wait.
           const ms = engineBudget();
           body = await measurement.measure("provider", () => p.json
-            ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms) }).then((r) => {
+            ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms),
+              ...(p.id === "searxng" ? { redirect: "error" as const } : {}) }).then((r) => {
               // A provider error page can contain rows; never treat those rows
               // as a successful cache candidate. Keep compatibility with the
               // tiny response doubles used by older callers by rejecting only
@@ -1193,9 +1207,19 @@ export function buildRestFacadeDeps(
               return deps.fetchHtml(url, { timeoutMs: remaining });
             })(), ms, id));
         } catch {
+          if (p.id === "searxng") recordSearxngAttempt({
+            configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl,
+          });
           // An engine that will not answer is as unusable as one that blocks.
           blocked.push(id);
           measurement.attempt(id, "transport_error", attemptStarted);
+          continue;
+        }
+        if (p.id === "searxng" && !validSearxngResponse(body)) {
+          recordSearxngAttempt({ configuredBaseUrl: serpOpts.searxngBaseUrl,
+            requestedBaseUrl: serpOpts.searxngBaseUrl, body });
+          blocked.push(id);
+          measurement.attempt(id, "blocked", attemptStarted, 0, 0);
           continue;
         }
         const parsed = measurement.measureSync("filter", () => p.parse(body, url));
@@ -1212,6 +1236,11 @@ export function buildRestFacadeDeps(
         const providerOffTopic = measurement.measureSync("filter", () => serpResultsOffTopic(query, scoped.results));
         const results = measurement.measureSync("filter", () => rankRelevantSerpResults(query, scoped.results));
         const ignored = scoped.ignored;
+        if (p.id === "searxng") recordSearxngAttempt({
+          configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl, body,
+          accepted: !ignored && !providerOffTopic && !(scoped.results.length > 0 && results.length === 0) &&
+            !serpLooksBlocked(body, parsed, { json: true }),
+        });
         if (ignored) {
           blocked.push(id);
           measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
@@ -1228,10 +1257,11 @@ export function buildRestFacadeDeps(
           measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
           const recovered = contextHint || p.id !== "searxng" ? { results, addedCount: 0 }
             : await recoverSerpTopic(query, results, engineBudget(), measurement, async (query, signal) => {
-              const response = await fetch(p.searchUrl(query, serpOpts), { signal });
+              const response = await fetch(p.searchUrl(query, serpOpts), { signal, redirect: "error" });
               if (response.ok === false) throw new Error("SearXNG recovery unavailable");
               return response.text();
-            });
+            }, result => recordSearxngAttempt({ configuredBaseUrl: serpOpts.searxngBaseUrl,
+              requestedBaseUrl: serpOpts.searxngBaseUrl, ...result }));
           recordDataPathResult("search", true);
           return finish(
             { query, provider: p.id, results: recovered.results.slice(0, maxResults),

@@ -4,6 +4,7 @@ import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
+import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
 import { looksBlocked } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
@@ -610,8 +611,9 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       };
       // Shared resolver, so the REST facade and this MCP path read the
       // SearXNG base URL identically. An explicit per-call override still wins.
+      const configuredSerpOpts = serpOptsFromEnv(process.env);
       const serpOpts = {
-        ...serpOptsFromEnv(process.env),
+        ...configuredSerpOpts,
         ...(s.searxngBaseUrl ? { searxngBaseUrl: s.searxngBaseUrl } : {}),
       };
       // The same ladder the REST facade walks: a configured SearXNG node first (our
@@ -685,9 +687,13 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         try {
           body = await measurement.measure("provider", () => withDeadline((async () => {
             if (provider.json) {
-              const init = provider.request?.(providerQuery, serpOpts) ?? {};
+              const init = { ...(provider.request?.(providerQuery, serpOpts) ?? {}),
+                ...(provider.id === "searxng" ? { redirect: "error" as const } : {}) };
               return (deps.httpFetch ?? ((u: string, i?: RequestInit) =>
-                fetch(u, { ...i, signal: AbortSignal.timeout(sliceMs) }).then((r) => r.text())))(searchUrl, init);
+                fetch(u, { ...i, signal: AbortSignal.timeout(sliceMs) }).then((r) => {
+                  if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
+                  return r.text();
+                })))(searchUrl, init);
             }
             const anonymous = await tryPublicSerp(provider, providerQuery, sliceMs, s.query, attempt => measurement.publicAttempt(attempt));
             if (anonymous !== undefined) return anonymous;
@@ -702,6 +708,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
             return deps.fetchHtml(searchUrl, { ...fetchOpts, timeoutMs: remaining });
           })(), sliceMs, id));
         } catch (err) {
+          if (provider.id === "searxng") recordSearxngAttempt({
+            configuredBaseUrl: configuredSerpOpts.searxngBaseUrl,
+            requestedBaseUrl: serpOpts.searxngBaseUrl,
+          });
           const message = err instanceof Error ? err.message : String(err);
           failures.push(`${id}: ${message}`);
           done.add(id);
@@ -714,6 +724,14 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           }
           measurement.attempt(provider.id, "cooldown", attemptStarted);
           poolCoolingDown = true;
+          continue;
+        }
+        if (provider.id === "searxng" && !validSearxngResponse(body)) {
+          recordSearxngAttempt({ configuredBaseUrl: configuredSerpOpts.searxngBaseUrl,
+            requestedBaseUrl: serpOpts.searxngBaseUrl, body });
+          failures.push("searxng: invalid JSON response or result rows");
+          done.add(id);
+          measurement.attempt(id, "blocked", attemptStarted, 0, 0);
           continue;
         }
         const { parsed, scoped, relevant, contextual, rejectedRelevance } = measurement.measureSync("filter", () => {
@@ -741,6 +759,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         // json: a JSON provider's honest empty answer is `{"results":[]}`, far
         // under the size floor serpLooksBlocked applies to HTML engines.
         blocked = rejectedRelevance || fetchBlocked || serpLooksBlocked(body, hits, { json: provider.json });
+        if (provider.id === "searxng") recordSearxngAttempt({
+          configuredBaseUrl: configuredSerpOpts.searxngBaseUrl,
+          requestedBaseUrl: serpOpts.searxngBaseUrl, body, accepted: !blocked,
+        });
         measurement.attempt(
           provider.id,
           rejectedRelevance ? "off_topic" : blocked ? "blocked" : hits.length > 0 ? "results" : "empty",
@@ -760,10 +782,11 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               (query, signal) => {
                 const url = provider.searchUrl(query, serpOpts);
                 return (deps.httpFetch ?? ((u: string, init?: RequestInit) => fetch(u, init).then(r => {
-                  if (!r.ok) throw new Error("SearXNG recovery unavailable");
+                  if (r.ok === false) throw new Error("SearXNG recovery unavailable");
                   return r.text();
-                })))(url, { signal });
-              });
+                })))(url, { signal, redirect: "error" });
+              }, result => recordSearxngAttempt({ configuredBaseUrl: configuredSerpOpts.searxngBaseUrl,
+                requestedBaseUrl: serpOpts.searxngBaseUrl, ...result }));
             hits = recovered.results.slice(0, s.maxResults ?? 10);
             if (recovered.addedCount > 0) topicRecovery = { provider: "searxng", addedCount: recovered.addedCount };
           }
