@@ -207,9 +207,10 @@ Free engines throttle hypercrawl-vm's exits: on 2026-10-13 Bing sent
 first-word-only results, DuckDuckGo sent challenge pages and Brave answered
 429. SearXNG relies on Bing and DuckDuckGo, so name lookups such as
 "Chris Cairns Skylight" failed. Set `HYPERCRAWL_SERPER_API_KEY` to add Serper
-(paid Google results, about $1 per 1,000 searches) right after SearXNG and
-before the public engines. Serper is billed only when SearXNG gives no
-accepted answer.
+(paid Google results) right after SearXNG and
+before the public engines. This direct fallback is billed when it runs. A managed
+SearXNG node may itself use the same Serper service, as described below; that
+route is also paid and is not an independent fallback.
 
 Native MCP search follows the same fallback rule for an empty answer: the selected
 `provider` is the first engine, not the only one. Each honest-empty engine runs once
@@ -226,10 +227,9 @@ another engine. Without the key, search behaves as before.
 ## Private SearXNG is the first search engine, when configured
 
 `HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
-before any public engine. It is our own metasearch instance, so it does not
-rate-limit a datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
-failure the escalation below keeps working around. On hypercrawl-vm it returns a
-`site:instagram.com` query in ~1s where the Brave fallback took ~30-50s.
+before any public engine. The node is private, but its upstream engines can
+still rate-limit or challenge a datacenter IP. A listening SearXNG process is
+not proof that those engines can answer a real search.
 
 Two wiring details that are easy to get wrong, both learned by getting them
 wrong here:
@@ -256,10 +256,13 @@ which is bot protection meant for a public instance and would otherwise
 throttle our own caller for looking like automation.
 
 The separate HyperCrawl VM can use its managed loopback SearXNG when that VPC
-address is unreachable. Its runtime includes public, keyless Google CSE alongside
-Bing and DuckDuckGo so one degraded engine cannot silently remove all topic-page
-candidates. Existing proxy selection and downstream relevance filters still
-apply; the generic Google engine remains excluded. See
+address is unreachable. When the service already has `HYPERCRAWL_SERPER_API_KEY`,
+its official JSON engine uses the existing Serper endpoint with header-only
+authentication. This is paid Serper through SearXNG and shares the direct
+fallback's vendor/quota. Without that key it retains best-effort public Google
+CSE, whose public endpoint can refuse the host with anti-abuse 429s. Existing
+scope and relevance filters still apply. Health polls perform no search; provider
+readiness comes from recent real attempts, with idle/stale evidence `unknown`. See
 [`deploy/searxng/README.md`](deploy/searxng/README.md) for installation and checks.
 
 ## Site mapping: path scope and the page cap
@@ -3481,22 +3484,22 @@ that matches only the first word is still kept.
 Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
 packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
 
-The private SearXNG entrypoint activates public Google CSE on direct egress.
-CSE requires no API key. The inherited proxy pool returned CSE rate-limit errors;
-direct egress passed scoped IANA, Python and MDN controls. The installed Bing
-engine's unrelated results and DuckDuckGo Web's repeated parsing failures are
-excluded from this node's active list. SearXNG therefore has one validated
-upstream, which can still fail; HyperCrawl's independent fallback remains in
-place. The entrypoint reads existing HyperCrawl env files without copying proxy
-credentials into settings, and clears the inherited proxy only for CSE. Health
-and relevance checks are unchanged. See `deploy/searxng/README.md` for the
-bounded source-only repair and rollback procedure.
+The private SearXNG entrypoint reuses an already configured Serper key through
+the official JSON engine. Direct IANA, Python and MDN controls passed, while
+public CSE later returned an anti-abuse 429 and DuckDuckGo returned CAPTCHA.
+Known failing engines remain excluded. The node has one upstream; Serper through
+SearXNG shares the direct Serper fallback's vendor/quota. The entrypoint keeps
+authentication in a header in memory, preserves global proxy settings and clears
+the selected engine's proxy inheritance. Health observes real MCP/REST attempts
+instead of issuing synthetic searches; `/config` liveness alone cannot claim
+provider readiness. See `deploy/searxng/README.md` for validation and rollback.
 An explicitly requested provider runs first; on failure, a configured private
 SearXNG node runs next, before the remaining public browser engines.
 
-After installing a reviewed release, run `sudo bash deploy/searxng/install.sh`
-on the host to update the entrypoint and restart SearXNG. Check actual result
-content through the caller's connection after deployment.
+For a reviewed source-only repair on an existing installation, back up and
+replace only the entrypoint and restart SearXNG. Deploy TypeScript readiness
+changes through HyperCrawl's pinned release path. Check actual result content
+and selected provider through the caller's connection after deployment.
 
 Prepare a private, schema-only MCP catalog for the current-profile Collector with `node --import tsx packages/bridge/src/cache-catalog.ts`. This discovers the live server's tools over the existing SSH connection and writes an owned mode-0600 file beside the Collector config; it never stores account/page data.
 
