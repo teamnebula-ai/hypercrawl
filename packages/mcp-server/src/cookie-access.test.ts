@@ -33,9 +33,16 @@ describe("cookie access", () => {
     await expect(cookieAccess("example.com", { authLoad: async () => { throw new Error("synthetic store unavailable"); } }))
       .rejects.toThrow("store unavailable");
   });
-  it("preserves the current-profile LinkedIn path", async () => {
+  it("does not answer a LinkedIn cookie check with the sign-in instructions", async () => {
     const authLoad = vi.fn(async () => saved);
-    await expect(cookieAccess("www.linkedin.com", { authLoad })).rejects.toThrow(/current|profile|Collector/);
+    let message = "";
+    try { await cookieAccess("www.linkedin.com", { authLoad }); } catch (e) { message = (e as Error).message; }
+    expect(message).not.toBe("");
+    // The sign-in steps are for people who have not saved yet; a saved login makes them wrong.
+    expect(message).not.toContain("Three ways in");
+    expect(message).not.toContain("press Connect LinkedIn");
+    // It points at the check that actually reflects the server profile's sign-in state.
+    expect(message).toContain("hypercrawl_linkedin_read");
     expect(authLoad).not.toHaveBeenCalled();
   });
   it("keeps concurrent lookups inside each caller's tenant", async () => {
