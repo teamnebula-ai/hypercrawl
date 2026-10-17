@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { anthropicLiveEnabled, codexLiveConfig, codexLiveEnabled, observeCodexFetch } from "./codex-live.js";
+import { codexLiveConfig, codexLiveEnabled, observeCodexFetch } from "./codex-live.js";
 import { createHermesComputerUseTransport } from "../vision-transport-hermes.js";
 import { createHermesAgentModel } from "../model-hermes.js";
 
@@ -17,9 +17,7 @@ const endpoint = `${env.HERMES_LLM_URL}/llm/generate`;
 describe("Codex live opt-in routing (offline)", () => {
   it("never enables from a generic live flag or a provider credential alone", () => {
     expect(codexLiveEnabled({ HYPERCRAWL_E2E_LIVE: "1", ANTHROPIC_API_KEY: "synthetic" })).toBe(false);
-    expect(anthropicLiveEnabled({ HYPERCRAWL_E2E_LIVE: "1" })).toBe(false);
-    expect(anthropicLiveEnabled({ HYPERCRAWL_E2E_ANTHROPIC: "1" })).toBe(true);
-    expect(anthropicLiveEnabled({ ...env, HYPERCRAWL_E2E_ANTHROPIC: "1" })).toBe(false);
+    expect(codexLiveEnabled({ HYPERCRAWL_E2E_ANTHROPIC: "1" })).toBe(false);
     expect(() => codexLiveConfig({ ...env, HYPERCRAWL_E2E_CODEX: "0" })).toThrow(/explicit opt-in/);
   });
   it.each([
@@ -28,10 +26,10 @@ describe("Codex live opt-in routing (offline)", () => {
   ])("fails opted-in ambiguous routing without a fallback: %j", (override) => {
     expect(() => codexLiveConfig({ ...env, ...override })).toThrow();
   });
-  it("preserves the configured route/model and needs no real bearer for its negative control", () => {
+  it("preserves the configured route/model and requires its bearer even before a negative control", () => {
     expect(codexLiveConfig({ ...env, HERMES_LLM_URL: env.HERMES_LLM_URL + "/", HERMES_LLM_MODEL: "configured" }))
       .toEqual({ baseUrl: env.HERMES_LLM_URL, token: env.HERMES_LLM_TOKEN, model: "configured" });
-    expect(codexLiveConfig({ ...env, HERMES_LLM_TOKEN: undefined }, false).token).toBeUndefined();
+    expect(() => codexLiveConfig({ ...env, HERMES_LLM_TOKEN: undefined })).toThrow(/configured bearer/);
   });
   it.each(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"])("refuses alternate credential %s", (name) => {
     expect(() => codexLiveConfig({ ...env, [name]: "synthetic" })).toThrow(/alternate provider/);
@@ -74,7 +72,7 @@ describe("native live passthrough HTTP observer (offline)", () => {
     const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: true, fetchImpl: send });
     expect(await observed.fetchImpl(endpoint, request())).toBe(response);
     expect(await response.json()).toMatchObject({ via: "codex" });
-    expect(observed.observations).toEqual([{ status: 200, via: "codex", image: true }]);
+    expect(observed.observations).toEqual([{ status: 200, via: "codex", image: true, authPresent: true }]);
   });
   it("refuses a fifth actual HTTP send before invoking fetch", async () => {
     const send = vi.fn<typeof fetch>(async () => good());
@@ -113,12 +111,66 @@ describe("native live passthrough HTTP observer (offline)", () => {
     const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false, maxRequests: 1,
       fetchImpl: async () => Response.json({ error: "unauthorized" }, { status: 401 }) });
     expect((await observed.fetchImpl(endpoint, request(false))).status).toBe(401);
-    expect(observed.observations).toEqual([{ status: 401, via: null, image: false }]);
+    expect(observed.observations).toEqual([{ status: 401, via: null, image: false, authPresent: true }]);
+  });
+  it.each([
+    { token: undefined, authorization: "absent" as const, authPresent: false },
+    { token: "synthetic-invalid", authorization: "required" as const, authPresent: true }, // review-gate:allow synthetic test credential
+  ])("observes $authorization authorization through the production DOM transport", async ({ token, authorization, authPresent }) => {
+    const send = vi.fn<typeof fetch>(async (_input, init) => {
+      expect(new Headers(init?.headers).has("authorization")).toBe(authPresent);
+      return Response.json({ error: "unauthorized" }, { status: 401 });
+    });
+    const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false,
+      authorization, maxRequests: 1, fetchImpl: send });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = observed.fetchImpl;
+    try {
+      await expect(createHermesAgentModel({ baseUrl: env.HERMES_LLM_URL, token, apiShape: "native", retries: 0 })
+        .step([{ role: "user", content: [{ type: "text", text: "fixture" }] }], [])).rejects.toThrow(/401.*unauthorized/);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(observed.observations).toEqual([{ status: 401, via: null, image: false, authPresent }]);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+  it.each([
+    { authorization: "absent" as const, headers: new Headers({ authorization: "Bearer synthetic" }) },
+    { authorization: "absent" as const, headers: new Headers({ authorization: "" }) },
+    { authorization: "required" as const, headers: new Headers() },
+    { authorization: "required" as const, headers: new Headers({ authorization: "Bearer " }) },
+    { authorization: "required" as const, headers: new Headers({ authorization: "Basic synthetic" }) },
+  ])("refuses an unexpected $authorization auth shape before dispatch: $headers", async ({ authorization, headers }) => {
+    const send = vi.fn<typeof fetch>(async () => good());
+    const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false, authorization, fetchImpl: send });
+    await expect(observed.fetchImpl(endpoint, { ...request(false), headers })).rejects.toThrow(/authorization header/);
+    expect(send).not.toHaveBeenCalled();
+    expect(observed.attempts).toBe(0);
+  });
+  it("records only safe live metadata for default fetch under the explicit opt-in", async () => {
+    const originalFetch = globalThis.fetch;
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    globalThis.fetch = vi.fn<typeof fetch>(async () => good());
+    vi.stubEnv("HYPERCRAWL_E2E_CODEX", "1");
+    try {
+      const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: true });
+      await observed.fetchImpl(endpoint, request());
+      expect(write.mock.calls.map(([line]) => JSON.parse(String(line).slice("LIVE_CODEX_HTTP ".length)))).toEqual([
+        { event: "dispatch", attempt: 1, image: true, authPresent: true },
+        { event: "response", attempt: 1, status: 200, via: "codex", image: true, authPresent: true },
+      ]);
+      write.mockClear();
+      await observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: true, fetchImpl: globalThis.fetch })
+        .fetchImpl(endpoint, request());
+      expect(write).not.toHaveBeenCalled();
+      vi.stubEnv("HYPERCRAWL_E2E_CODEX", "0");
+      await observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: true }).fetchImpl(endpoint, request());
+      expect(write).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); globalThis.fetch = originalFetch; write.mockRestore(); }
   });
   it("bounds the production protocol's malformed-action repair with the same HTTP cap", async () => {
     const send = vi.fn<typeof fetch>(async () => Response.json({ via: "codex", text: "not an action" }));
     const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false, maxRequests: 1, fetchImpl: send });
-    const transport = createHermesComputerUseTransport({ baseUrl: env.HERMES_LLM_URL, fetchImpl: observed.fetchImpl });
+    const transport = createHermesComputerUseTransport({ baseUrl: env.HERMES_LLM_URL,
+      token: env.HERMES_LLM_TOKEN, fetchImpl: observed.fetchImpl });
     await expect(transport({ model: "unused", max_tokens: 128, tools: [],
       messages: [{ role: "user", content: [{ type: "text", text: "fixture" }] }] })).rejects.toThrow(/budget exhausted/);
     expect(send).toHaveBeenCalledTimes(1);
