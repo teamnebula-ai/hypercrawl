@@ -106,6 +106,26 @@ describe("native live passthrough HTTP observer (offline)", () => {
     const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: true,
       fetchImpl: async () => new Response("synthetic confidential body") });
     await expect(observed.fetchImpl(endpoint, request())).rejects.toThrow(/^Native HTTP 200 returned invalid JSON$/);
+    expect(observed.httpStatuses).toEqual([200]);
+    expect(observed.diagnostics).toEqual([{ phase: "response-json", errorName: "SyntaxError", causeCode: null }]);
+  });
+  it("preserves the received unauthorized status even when its body is not JSON", async () => {
+    const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false,
+      fetchImpl: async () => new Response("synthetic body", { status: 401 }) });
+    await expect(observed.fetchImpl(endpoint, request(false))).rejects.toThrow(/^Native HTTP 401 returned invalid JSON$/);
+    expect(observed.httpStatuses).toEqual([401]);
+    expect(observed.observations).toEqual([]);
+    expect(observed.diagnostics).toEqual([{ phase: "response-json", errorName: "SyntaxError", causeCode: null }]);
+  });
+  it.each(["ECONNRESET", "untrusted-protected-value"])("records only allowlisted transport diagnostics for %s", async (code) => {
+    const error = new TypeError("synthetic protected message", { cause: { code, message: "synthetic protected cause" } });
+    if (code !== "ECONNRESET") error.name = "synthetic protected error name";
+    const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false,
+      fetchImpl: async () => { throw error; } });
+    await expect(observed.fetchImpl(endpoint, request(false))).rejects.toBe(error);
+    expect(observed.httpStatuses).toEqual([]);
+    expect(observed.diagnostics).toEqual([{ phase: "fetch", errorName: code === "ECONNRESET" ? "TypeError" : "OtherError",
+      causeCode: code === "ECONNRESET" ? code : null }]);
   });
   it("preserves a real-shaped 401 for the production auth diagnostic without an image", async () => {
     const observed = observeCodexFetch({ baseUrl: env.HERMES_LLM_URL, image: false, maxRequests: 1,
@@ -155,6 +175,7 @@ describe("native live passthrough HTTP observer (offline)", () => {
       await observed.fetchImpl(endpoint, request());
       expect(write.mock.calls.map(([line]) => JSON.parse(String(line).slice("LIVE_CODEX_HTTP ".length)))).toEqual([
         { event: "dispatch", attempt: 1, image: true, authPresent: true },
+        { event: "http-response", attempt: 1, status: 200, image: true, authPresent: true },
         { event: "response", attempt: 1, status: 200, via: "codex", image: true, authPresent: true },
       ]);
       write.mockClear();

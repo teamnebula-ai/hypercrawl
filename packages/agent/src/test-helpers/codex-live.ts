@@ -37,6 +37,25 @@ export interface NativeObservation {
   authPresent: boolean;
 }
 
+interface TransportDiagnostic {
+  phase: "fetch" | "response-json";
+  errorName: "Error" | "TypeError" | "SyntaxError" | "AbortError" | "TimeoutError" | "OtherError";
+  causeCode: string | null;
+}
+
+/** Only fixed labels may leave the process; messages, stacks and bodies can contain protected values. */
+function transportDiagnostic(phase: TransportDiagnostic["phase"], error: unknown): TransportDiagnostic {
+  const names = ["Error", "TypeError", "SyntaxError", "AbortError", "TimeoutError"];
+  const codes = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH",
+    "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "ERR_TLS_HANDSHAKE_TIMEOUT",
+    "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN"];
+  const name = error instanceof Error && names.includes(error.name) ? error.name : "OtherError";
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return { phase, errorName: name as TransportDiagnostic["errorName"],
+    causeCode: typeof code === "string" && codes.includes(code) ? code : null };
+}
+
 /** Counts BEFORE sending; even protocol repair requests share the same fixed HTTP budget. */
 export function observeCodexFetch(options: {
   baseUrl: string;
@@ -51,6 +70,15 @@ export function observeCodexFetch(options: {
   if (!Number.isInteger(max) || max < 1 || max > 4) throw new Error("Invalid live HTTP budget");
   let attempts = 0;
   const observations: NativeObservation[] = [];
+  const httpStatuses: number[] = [];
+  const diagnostics: TransportDiagnostic[] = [];
+  function recordDiagnostic(phase: TransportDiagnostic["phase"], error: unknown) {
+    const diagnostic = transportDiagnostic(phase, error);
+    diagnostics.push(diagnostic);
+    if (recordLive) process.stdout.write(`LIVE_CODEX_HTTP ${JSON.stringify({
+      event: "diagnostic", attempt: attempts, ...diagnostic,
+    })}\n`);
+  }
   const fetchImpl: typeof fetch = async (input, init) => {
     if (typeof input !== "string" || input !== `${options.baseUrl}/llm/generate` || init?.method !== "POST") {
       throw new Error("Codex live test refused an unexpected HTTP destination/method");
@@ -74,14 +102,24 @@ export function observeCodexFetch(options: {
     if (recordLive) process.stdout.write(`LIVE_CODEX_HTTP ${JSON.stringify({
       event: "dispatch", attempt: attempts, image, authPresent,
     })}\n`);
-    const response = await realFetch(input, {
-      ...init, redirect: "error",
-      signal: AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(25_000)]),
-    });
+    let response: Response;
+    try {
+      response = await realFetch(input, {
+        ...init, redirect: "error",
+        signal: AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(25_000)]),
+      });
+    } catch (error) { recordDiagnostic("fetch", error); throw error; }
+    httpStatuses.push(response.status);
+    if (recordLive) process.stdout.write(`LIVE_CODEX_HTTP ${JSON.stringify({
+      event: "http-response", attempt: attempts, status: response.status, image, authPresent,
+    })}\n`);
     // Inspect a clone; the unmodified real response still goes to the production transport.
     let payload: unknown;
     try { payload = await response.clone().json(); }
-    catch { throw new Error(`Native HTTP ${response.status} returned invalid JSON`); }
+    catch (error) {
+      recordDiagnostic("response-json", error);
+      throw new Error(`Native HTTP ${response.status} returned invalid JSON`);
+    }
     const json = payload as { via?: unknown; text?: unknown; error?: unknown } | null;
     const via = json?.via === "codex" ? "codex" : null;
     observations.push({ status: response.status, via, image, authPresent });
@@ -97,5 +135,5 @@ export function observeCodexFetch(options: {
     }
     return response;
   };
-  return { fetchImpl, observations, get attempts() { return attempts; } };
+  return { fetchImpl, observations, httpStatuses, diagnostics, get attempts() { return attempts; } };
 }
