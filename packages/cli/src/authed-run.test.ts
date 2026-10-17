@@ -33,7 +33,7 @@ import {
 import { crawlCmd, agentCmd } from "./commands.js";
 import { authSave } from "./session.js";
 import {
-  anthropicLiveEnabled, codexLiveConfig, codexLiveEnabled, observeCodexFetch,
+  codexLiveConfig, codexLiveEnabled, observeCodexFetch,
 } from "../../agent/src/test-helpers/codex-live.js";
 import type {
   AgentModel,
@@ -303,33 +303,16 @@ describe.skipIf(!RUN)("a failed agent run reports its cause", () => {
   });
 });
 
-/**
- * The literal reported scenario — a real Anthropic client with a dead key,
- * against the real endpoint. Vendor-specific opt-in (HYPERCRAWL_E2E_ANTHROPIC=1) because it needs
- * outbound network; everything it proves about the plumbing is already covered
- * above with the client faked.
- */
-describe.skipIf(!RUN || !anthropicLiveEnabled(process.env))(
-  "a dead ANTHROPIC_API_KEY (live)",
-  () => {
-    it("names the authentication failure instead of reporting a bare error", async () => {
-      const out = await agentCmd(
-        { HYPERCRAWL_TENANT_ID: "e2e-agent", ANTHROPIC_API_KEY: "sk-ant-api03-invalid-key" }, // review-gate:allow synthetic test credential
-        "https://example.com/search",
-        { goal: "find the thing", driver: fakeDriver().driver },
-      );
-      const parsed = JSON.parse(out) as AgentResult;
-      expect(parsed.stoppedReason).toBe("error");
-      expect(parsed.error ?? "").toMatch(/authentication|api[-_ ]?key|401/i);
-    }, 60_000);
-  },
-);
-
-describe.skipIf(!codexLiveEnabled(process.env))("a rejected Codex native bearer (explicit opt-in)", () => {
+/** Missing and invalid native bearers exercise distinct real auth branches and the same CLI error plumbing. */
+describe.skipIf(!codexLiveEnabled(process.env)).each([
+  { kind: "missing", token: undefined, authorization: "absent" as const },
+  { kind: "invalid", token: "hypercrawl-synthetic-invalid-native-bearer", authorization: "required" as const }, // review-gate:allow synthetic test credential
+])("a $kind Codex native bearer (explicit opt-in)", ({ kind, token, authorization }) => {
   it("names the native authentication failure without sending an image", async () => {
     expect(RUN, "Opted-in native auth test requires the owned Postgres fixture").toBe(true);
-    const config = codexLiveConfig(process.env, false);
-    const observed = observeCodexFetch({ baseUrl: config.baseUrl, image: false, maxRequests: 1 });
+    // Require the existing protected configuration, then deliberately omit or replace its bearer.
+    const config = codexLiveConfig(process.env);
+    const observed = observeCodexFetch({ baseUrl: config.baseUrl, image: false, authorization, maxRequests: 1 });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = observed.fetchImpl;
     try {
@@ -337,7 +320,7 @@ describe.skipIf(!codexLiveEnabled(process.env))("a rejected Codex native bearer 
         HYPERCRAWL_TENANT_ID: "e2e-agent", HYPERCRAWL_LLM_PROVIDER: "hermes",
         HERMES_LLM_API: "native", HERMES_LLM_URL: config.baseUrl,
         HERMES_LLM_MODEL: config.model,
-        HERMES_LLM_TOKEN: "hypercrawl-synthetic-invalid-native-bearer", // review-gate:allow synthetic test credential
+        ...(token ? { HERMES_LLM_TOKEN: token } : {}),
       }, "https://example.com/search", {
         goal: "find the thing", driver: fakeDriver().driver, maxSteps: 1, timeoutMs: 30_000,
       });
@@ -345,9 +328,10 @@ describe.skipIf(!codexLiveEnabled(process.env))("a rejected Codex native bearer 
       expect(parsed.stoppedReason).toBe("error");
       expect(parsed.error ?? "").toMatch(/401.*unauthorized/i);
       expect(observed.attempts).toBe(1);
-      expect(observed.observations).toEqual([{ status: 401, via: null, image: false }]);
+      expect(observed.observations).toEqual([{ status: 401, via: null, image: false,
+        authPresent: authorization === "required" }]);
       // No model-dispatch claim here: that also requires a deployed auth-before-dispatch source binding.
-      console.info("LIVE_CODEX_RECEIPT", JSON.stringify({ kind: "invalid-bearer", attempts: observed.attempts,
+      console.info("LIVE_CODEX_RECEIPT", JSON.stringify({ kind: `${kind}-bearer`, attempts: observed.attempts,
         observations: observed.observations }));
     } finally { globalThis.fetch = originalFetch; }
   }, 60_000);
