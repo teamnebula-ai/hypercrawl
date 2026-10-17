@@ -965,6 +965,11 @@ The server encrypts them under the API key's tenant, and every later crawl, acqu
 `hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
 
+`hypercrawl_cookie_sync` has no LinkedIn cookie check, because LinkedIn's login is in the
+browser profile, not in cookies. For a LinkedIn domain it says so and points to
+`hypercrawl_linkedin_read`, which is the real check: it reads the page and fails with a
+sign-in message only when LinkedIn has signed the session out.
+
 The easiest capture is the Collector popup. Open it on the signed-in site and press
 **Save <site> login**. The button names the open tab's site. On LinkedIn it reads
 **Save LinkedIn login** and sends the login (cookies plus Chrome's user agent) only to the

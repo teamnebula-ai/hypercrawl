@@ -1,4 +1,14 @@
-import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
+import { isLinkedInDomain } from "@hypercrawl/core";
+
+/**
+ * LinkedIn has no cookie to report: its login lives in a browser profile, and
+ * the sign-in steps are for people who have not saved one yet. The read is the
+ * check that reflects the profile's real state, so point there.
+ */
+const LINKEDIN_COOKIE_CHECK =
+  "LinkedIn has no cookie check: its login lives in a browser profile, not in saved cookies. " +
+  "To check it, run hypercrawl_linkedin_read on a linkedin.com profile or post URL. It reads through your connected " +
+  "Chrome or the server's LinkedIn profile (after Save LinkedIn login) and fails with a sign-in message if LinkedIn has signed the session out.";
 
 interface CookieSources {
   getCookies?: (domain: string) => Promise<unknown[]>;
@@ -10,7 +20,7 @@ export async function cookieAccess(domain: string, sources: CookieSources): Prom
   source: "collector" | "stored";
   cookieCount: number;
 }> {
-  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_COOKIE_CHECK);
   if (sources.getCookies) {
     try {
       const cookies = await sources.getCookies(domain);
