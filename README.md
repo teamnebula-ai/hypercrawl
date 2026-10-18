@@ -635,6 +635,13 @@ Codex session. One POST to `HERMES_LLM_URL` carries all three remote legs;
 verified live with a drill (both local legs killed →
 `{"via":"next:claude-fallback"}`).
 
+`NEB_LLM_BACKEND=cursor` is a separate mode on that same URL. The shim runs
+`agent -p --mode ask` with `CURSOR_API_KEY` and returns `via=cursor`. A failed
+ask stays a 502. HyperCrawl still selects `HYPERCRAWL_LLM_PROVIDER=hermes`.
+The live neb-ops-gcp unit stays on Codex until an operator deploys this mode.
+Bulk row classification stays off the one-process shim. See
+`deploy/neb-llm-shim/README.md`.
+
 Clients therefore keep exactly ONE fallback of their own — the local Claude
 CLI, which exists for the one failure the shim cannot cover: the shim being
 unreachable at all. `HERMES_LLM_FALLBACK_URL` is no longer read by the DOM
