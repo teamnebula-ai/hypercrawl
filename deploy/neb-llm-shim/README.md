@@ -12,6 +12,7 @@ optional next-shim ladder for installations that have not migrated.
 
 ```
 HyperCrawl / email agents --> authenticated HTTP --> neb-llm-shim
+                                                    | cursor mode: agent -p --mode ask
                                                     | codex mode: native codex exec
                                                     | claude mode: primary -> backup -> optional next
 ```
@@ -134,6 +135,33 @@ dry-run, identity and delivery gates. Do not reactivate retired worker copies.
 
 Verify authenticated generation, native Codex process execution, and each real
 consumer's result. Health alone proves neither inference nor delivery.
+
+## Cursor ask mode
+
+Set `NEB_LLM_BACKEND=cursor` and `NEB_LLM_CURSOR_BIN` to the absolute path of
+the Cursor `agent` binary. Put `CURSOR_API_KEY` in `shim.env` (mode 0600).
+`NEB_LLM_CURSOR_MODEL` optionally pins a model. The request's `model` field
+does not select one. Restart the user service only after the tests below pass.
+Leave the live `neb-ops-gcp` unit on Codex until that restart.
+
+The handler writes the system text to `instructions.txt` and the user prompt
+to `prompt.txt` inside an empty temporary workspace, then runs:
+
+```
+agent -p --mode ask --output-format text --sandbox enabled --workspace <dir>
+```
+
+The short instruction is the only argv text. A page-sized prompt stays in the
+file, because Linux caps one argv element at 128 KiB. A screenshot is copied
+in as `image.png`. The child environment is `PATH`, `HOME`, `TMPDIR`, `LANG`,
+and `CURSOR_API_KEY`. The shim bearer stays out of that environment. The
+process group is killed on timeout. A non-zero exit or an empty answer becomes
+HTTP 502 with `via` omitted. Claude, Codex, and the next shim are not called.
+
+HyperCrawl keeps `HYPERCRAWL_LLM_PROVIDER=hermes` and points `HERMES_LLM_URL`
+at this shim. The name `hermes` is the JSON shape. Cursor performs the
+generation. Bulk classification of tens of thousands of rows still needs a
+batch API. One agent process per request is the DOM-agent tier.
 
 ```bash
 python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
