@@ -30,6 +30,7 @@ function fakeEnginePage(html = "<html>fake</html>"): EnginePage {
     // ActionablePage
     click: async () => undefined,
     fill: async () => undefined,
+    evaluate: async () => undefined,
     waitForSelector: async () => undefined,
     waitForTimeout: async () => undefined,
     // NavigablePage

@@ -42,7 +42,10 @@ SCOPE -- read this before pointing bulk work at it
     tier (a few calls per page, seconds of latency, bounded by maxSlotSeconds).
     It is NOT appropriate for bulk classification of tens of thousands of rows:
     spawn overhead dominates and a single OAuth session serialises hard. Use a
-    batch API for that workload.
+    batch API for that workload. Cursor mode (`NEB_LLM_BACKEND=cursor`) runs
+    one `agent -p --mode ask` process per request with the CLI login on this
+    machine, returns `via=cursor`, and leaves a failure as HTTP 502. Claude
+    and Codex stay off that request.
 """
 from __future__ import annotations
 
@@ -56,6 +59,10 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import urllib.request
+
+from codex_backend import generate as call_codex, validate as validate_codex
+from cursor_backend import generate as call_cursor, validate as validate_cursor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = logging.getLogger("neb-llm-shim")
@@ -63,6 +70,7 @@ LOG = logging.getLogger("neb-llm-shim")
 HOST = os.environ.get("NEB_LLM_SHIM_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NEB_LLM_SHIM_PORT", "8646"))
 TOKEN = os.environ.get("NEB_LLM_SHIM_TOKEN", "")
+BACKEND = os.environ.get("NEB_LLM_BACKEND", "claude")
 
 HERMES_PY = os.environ.get("NEB_LLM_HERMES_PY", "")
 HERMES_MODEL = os.environ.get("NEB_LLM_HERMES_MODEL", "")
@@ -229,12 +237,56 @@ def _health_payload() -> dict:
     is no longer called, and keying `primary` off it reported "unconfigured"
     while claude-admin was serving.
     """
+    if BACKEND == "codex":
+        return {"status": "ok", "primary": "codex", "fallback": "absent", "next": "none"}
+    if BACKEND == "cursor":
+        return {"status": "ok", "primary": "cursor", "fallback": "absent", "next": "none"}
     return {
         "status": "ok",
         "primary": "claude-admin" if CLAUDE_BIN and CLAUDE_TOKEN_PRIMARY else "unconfigured",
         "fallback": "claude-backup" if CLAUDE_BIN and CLAUDE_TOKEN_BACKUP else "absent",
         "next": NEXT_URL or "none",
     }
+
+
+def _google_settings() -> tuple[str, set[str]]:
+    audience = os.environ.get("NEB_LLM_GOOGLE_AUDIENCE", "").strip()
+    callers = {
+        item.strip()
+        for item in os.environ.get("NEB_LLM_GOOGLE_CALLER_SA", "").split(",")
+        if item.strip()
+    }
+    return audience, callers
+
+
+def _google_caller(token: str, audience: str, callers: set[str]) -> bool:
+    """Accept a Google identity token for an allowlisted service account.
+
+    The shim bearer stays the path for callers on this machine. Cloud Run
+    has no copy of that bearer, so it mints an identity token instead.
+    """
+    if not audience or not callers:
+        return False
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts):
+        return False
+    request = urllib.request.Request(
+        "https://oauth2.googleapis.com/tokeninfo",
+        data=json.dumps({"id_token": token}).encode(),
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            claims = json.loads(response.read().decode() or "{}")
+    except Exception:
+        return False
+    verified = claims.get("email_verified")
+    return (
+        (verified is True or verified == "true")
+        and claims.get("aud") == audience
+        and str(claims.get("email") or "") in callers
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -254,14 +306,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _authed(self) -> bool:
-        if not TOKEN:
+        audience, callers = _google_settings()
+        if not TOKEN and not callers:
             return True  # unset = open; only ever bound to loopback
         header = self.headers.get("authorization", "")
         if not header.startswith("Bearer "):
             return False
+        bearer = header[7:]
         # constant-time: a length/prefix-leaking compare on a bearer token is a
         # free oracle for anyone who can reach the port.
-        return hmac.compare_digest(header[7:], TOKEN)
+        if TOKEN and hmac.compare_digest(bearer, TOKEN):
+            return True
+        return _google_caller(bearer, audience, callers)
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path.rstrip("/") != "/health":
@@ -319,6 +375,22 @@ class Handler(BaseHTTPRequestHandler):
                 image_path = os.path.join(image_dir, "screenshot.png")
                 with open(image_path, "wb") as f:
                     f.write(image_bytes)
+            if BACKEND == "codex":
+                try:
+                    text = call_codex(system, prompt, image_path, TIMEOUT_S)
+                    self._json(200, {"text": text, "via": "codex"})
+                except Exception:
+                    LOG.warning("native Codex request failed")
+                    self._json(502, {"error": "Codex generation failed"})
+                return
+            if BACKEND == "cursor":
+                try:
+                    text = call_cursor(system, prompt, image_path, TIMEOUT_S)
+                    self._json(200, {"text": text, "via": "cursor"})
+                except Exception:
+                    LOG.warning("Cursor request failed")
+                    self._json(502, {"error": "Cursor generation failed"})
+                return
             try:
                 text = call_claude(system, prompt, image_path,
                                    token=CLAUDE_TOKEN_PRIMARY)
@@ -366,6 +438,16 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if BACKEND not in {"claude", "codex", "cursor"}:
+        raise RuntimeError("NEB_LLM_BACKEND must be claude, codex, or cursor")
+    if BACKEND == "codex":
+        if not TOKEN:
+            raise RuntimeError("Codex endpoint requires NEB_LLM_SHIM_TOKEN")
+        validate_codex()
+    if BACKEND == "cursor":
+        if not TOKEN:
+            raise RuntimeError("Cursor endpoint requires NEB_LLM_SHIM_TOKEN")
+        validate_cursor()
     if not TOKEN:
         LOG.warning("NEB_LLM_SHIM_TOKEN unset — auth disabled (loopback only)")
     health = _health_payload()

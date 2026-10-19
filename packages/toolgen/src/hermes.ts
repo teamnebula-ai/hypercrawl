@@ -30,7 +30,7 @@ export function createHermesClient(opts: {
   const root = stripTrailingSlashes(opts.baseUrl);
   const url = shape === "openai" ? `${root}/v1/chat/completions` : `${root}/llm/generate`;
   return {
-    async complete(prompt: string): Promise<string> {
+    async complete(prompt: string, signal?: AbortSignal): Promise<string> {
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
       const payload =
@@ -44,6 +44,7 @@ export function createHermesClient(opts: {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
+        ...(signal ? { signal } : {}),
       });
       if (!res.ok) {
         const body = (await res.text().catch(() => "")).slice(0, 200);

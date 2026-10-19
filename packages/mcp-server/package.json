@@ -8,6 +8,7 @@
     "@hypercrawl/agent": "*",
     "@hypercrawl/bridge": "*",
     "@hypercrawl/core": "*",
+    "@hypercrawl/db": "*",
     "@hypercrawl/platforms": "*",
     "@hypercrawl/registry": "*",
     "@hypercrawl/shared": "*",

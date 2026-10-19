@@ -11,13 +11,10 @@
  * The two Hermes values differ ONLY in what happens when Hermes is down:
  *
  *   hermes -> Hermes, strictly. A failure fails the tier. Unchanged behavior.
- *   auto   -> Hermes primary, local Claude Code CLI fallback. The REMOTE
- *             ladder (Codex -> Claude -> next shim) lives inside the shim
- *             itself via NEB_LLM_NEXT_URL forwarding, so one POST already
- *             carries every remote leg; the client keeps only the leg that
- *             cannot live server-side — the local CLI, for when the shim is
- *             unreachable at all. (model-claude-cli.ts explains why that leg
- *             is the CLI and not the raw Anthropic API.)
+ *   auto   -> Hermes primary, local Cursor ask fallback. The remote ladder
+ *             lives inside the shim via NEB_LLM_NEXT_URL forwarding. The
+ *             client keeps the leg for a shim that cannot be reached at all.
+ *   cursor -> local `agent -p --mode ask`. A typo stays on Anthropic.
  *
  * Before this split, "auto" was a silent synonym for "hermes": it named a
  * resilience the code did not implement, so a decommissioned HERMES_LLM_URL took
@@ -29,18 +26,30 @@
  * and is intentionally NOT routed here.
  */
 
+import type { CursorAsk } from "@hypercrawl/shared";
 import type { AgentModel } from "./types.js";
 import { createAnthropicAgentModel } from "./model.js";
 import { createHermesAgentModel } from "./model-hermes.js";
 import { createFailoverAgentModel } from "./model-failover.js";
-import { createClaudeCliAgentModel } from "./model-claude-cli.js";
+import { createCursorAgentModel } from "./model-cursor.js";
 
 type Env = Record<string, string | undefined>;
 
-export function resolveAgentModel(env: Env, modelId?: string): AgentModel {
+export interface ResolveAgentDeps {
+  ask?: CursorAsk;
+}
+
+export function resolveAgentModel(env: Env, modelId?: string, deps?: ResolveAgentDeps): AgentModel {
   const raw = env.HYPERCRAWL_LLM_PROVIDER;
   // Unknown values (a typo, "claude", "") fall back to the documented default.
-  const provider = raw === "hermes" || raw === "auto" ? raw : "anthropic";
+  // Exact "cursor" is the only value that spawns the local agent.
+  const provider = raw === "hermes" || raw === "auto" || raw === "cursor" ? raw : "anthropic";
+  const cursor = () => createCursorAgentModel({
+    env,
+    ...(modelId ? { model: modelId } : {}),
+    ...(deps?.ask ? { ask: deps.ask } : {}),
+  });
+  if (provider === "cursor") return cursor();
 
   if ((provider === "hermes" || provider === "auto") && env.HERMES_LLM_URL) {
     const hermes = createHermesAgentModel({
@@ -56,31 +65,14 @@ export function resolveAgentModel(env: Env, modelId?: string): AgentModel {
     });
     if (provider === "hermes") return hermes;
 
-    // Deliberately ONE client-side fallback (Shawn, 2026-08-27): the chain
-    // lives in the SHIM, not here. The primary shim itself cascades
-    // Codex -> its local Claude -> the next shim (NEB_LLM_NEXT_URL forwarding,
-    // see deploy/neb-llm-shim/), so one POST already carries the whole remote
-    // ladder. The only leg that cannot live in the shim is the one for the
-    // shim being unreachable at all — the local Claude CLI below.
-    const chain: AgentModel = createClaudeCliAgentModel();
-
+    // One client-side fallback. The shim owns the remote ladder. This leg runs
+    // when that shim cannot be reached. Auth is checked on the first step.
     return createFailoverAgentModel({
       primary: hermes,
-      // The chain built above: [second shim ->] local Claude CLI. The CLI leg
-      // (not the raw Messages API) is deliberate: a CLAUDE_CODE_OAUTH_TOKEN
-      // (sk-ant-oat01-...) authenticates the CLI but 401s against the raw API,
-      // so a host with a working Claude Code login (this one) has no way to
-      // back createAnthropicAgentModel without ALSO holding a separate
-      // sk-ant-api03-... key -- see model-claude-cli.ts. If this ever needs to
-      // run on a host without that login, ANTHROPIC_API_KEY +
-      // createAnthropicAgentModel is the fallback-of-the-fallback to restore.
-      fallback: chain,
+      fallback: cursor(),
       onFailover: (error) => {
-        // stderr, not a thrown error: the run continues on the fallback. Without
-        // this line a Hermes outage is invisible — the agent keeps working and
-        // nobody learns the primary is gone until the fallback also breaks.
         console.error(
-          `[hypercrawl] primary Hermes leg (shim chain) failed, falling back to the local Claude CLI: ${
+          `[hypercrawl] primary Hermes leg failed, falling back to the local Cursor agent: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );

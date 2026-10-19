@@ -10,6 +10,7 @@
   "dependencies": {
     "@hypercrawl/db": "*",
     "@hypercrawl/shared": "*",
+    "cron-parser": "^5.10.0",
     "drizzle-orm": "^0.45.2",
     "undici": "^7.29.0"
   },

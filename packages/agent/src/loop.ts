@@ -216,6 +216,21 @@ async function finalSnapshot(
 // runAgent
 // ---------------------------------------------------------------------------
 
+class DeadlineExceeded extends Error {}
+
+/** Resolve with `work`, or reject with DeadlineExceeded after `ms`. */
+async function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DeadlineExceeded("timeout")), Math.max(0, ms));
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 interface FinishOutcome {
   kind: "finish";
   data: unknown;
@@ -267,6 +282,7 @@ export async function runAgent(
     data: unknown,
     stoppedReason: StoppedReason,
     error?: string,
+    finalText?: string,
   ): Promise<AgentResult> => {
     const { finalUrl, finalMarkdown } = await finalSnapshot(deps);
     return {
@@ -278,6 +294,7 @@ export async function runAgent(
       steps,
       usdSpent,
       ...(error ? { error } : {}),
+      ...(finalText ? { finalText } : {}),
     };
   };
 
@@ -305,8 +322,14 @@ export async function runAgent(
 
     let turn: AssistantTurn;
     try {
-      turn = await deps.model.step(messages, BROWSER_TOOL_SPECS);
+      // Race the step against the wall-clock budget left. The top-of-loop check
+      // only runs between steps, so a slow model call could overrun timeoutMs.
+      turn = await beforeDeadline(
+        deps.model.step(messages, BROWSER_TOOL_SPECS),
+        startedAtMs + guardConfig.timeoutMs - now(),
+      );
     } catch (err) {
+      if (err instanceof DeadlineExceeded) return finalize(undefined, "timeout");
       console.error(`[hypercrawl:agent] model step failed: ${(err as Error).message ?? err}`);
       // Carry the reason out. This used to be a bare `finalize(undefined,
       // "error")`, so a run that died on its very first model call reported
@@ -443,6 +466,31 @@ export async function runAgent(
     // Terminal finish (success or exhausted retry).
     if (finishOutcome) {
       return finalize(finishOutcome.data, finishOutcome.reason);
+    }
+
+    // A turn with no tool calls. An end_turn with text is the model's final
+    // answer: end the run instead of re-prompting it until max_steps.
+    if (turn.toolCalls.length === 0) {
+      const text = turn.text.trim();
+      if (turn.stopReason === "end_turn" && text) {
+        if (!config.schema) return finalize(text, "finished", undefined, text);
+        // A schema needs structured data: ask once for finish, then give up.
+        if (correctiveRetryUsed) return finalize(undefined, "schema_invalid", undefined, text);
+        correctiveRetryUsed = true;
+      }
+      // Always answer with a user turn so the next request alternates roles.
+      messages.push({
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: config.schema
+              ? "Call finish with your answer as data that matches the required schema."
+              : "Use a tool to continue, or call finish with your answer.",
+          },
+        ],
+      });
+      continue;
     }
 
     // Feed the tool results (and/or guard/error messages) back to the model so

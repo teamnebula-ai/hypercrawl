@@ -4,6 +4,7 @@ import type { AcquireDeps } from "./waterfall.js";
 import type { CapturedRequest } from "./api-replay.js";
 import type { ApiReplayResult } from "./api-replay.js";
 import type { CapturedResponse } from "./network.js";
+import { apiReplayCacheKey, ResponseCache } from "./cache.js";
 
 const REQ: CapturedRequest = {
   url: "https://api.shop.com/products",
@@ -30,6 +31,117 @@ describe("acquireData waterfall", () => {
     expect(result.data).toEqual({ items: ["widget-42"] });
     expect(replay).toHaveBeenCalledWith(REQ, { cookies: "session=abc" });
     expect(fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it("caches successful API replay by URL plus extraction schema", async () => {
+    const replay = vi.fn(
+      async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: { title: "Widget" } }),
+    );
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const common: AcquireDeps = {
+      replay,
+      responseCache: cache,
+      cacheScope: "tenant-a",
+      extractionSchema: { title: "string" },
+      fetchHtml: vi.fn(async () => "unused"),
+      findApiTemplate: () => ({ request: REQ }),
+    };
+
+    const first = await acquireData("https://shop.com/p", "", common);
+    const second = await acquireData("https://shop.com/p", "", common);
+    const otherSchema = await acquireData("https://shop.com/p", "", {
+      ...common,
+      extractionSchema: { price: "number" },
+    });
+
+    expect(first.cached).toBeUndefined();
+    expect(second).toMatchObject({ source: "api-replay", data: { title: "Widget" }, cached: true });
+    expect(otherSchema.cached).toBeUndefined();
+    expect(replay).toHaveBeenCalledTimes(2);
+  });
+
+  it("partitions replay cache entries by tenant scope", async () => {
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: { ok: true } }));
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const common: AcquireDeps = {
+      replay,
+      responseCache: cache,
+      extractionSchema: { ok: "boolean" },
+      fetchHtml: vi.fn(async () => "unused"),
+      findApiTemplate: () => ({ request: REQ }),
+    };
+    await acquireData("https://shop.com/p", "", { ...common, cacheScope: "tenant-a" });
+    await acquireData("https://shop.com/p", "", { ...common, cacheScope: "tenant-b" });
+    expect(replay).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache authenticated replay data across cookie identities", async () => {
+    const replay = vi.fn(async (_req: CapturedRequest, opts): Promise<ApiReplayResult> => ({
+      ok: true, status: 200, data: { owner: opts.cookies },
+    }));
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const common: AcquireDeps = {
+      replay, responseCache: cache, cacheScope: "tenant-a", extractionSchema: { owner: "string" },
+      fetchHtml: vi.fn(async () => "unused"), findApiTemplate: () => ({ request: REQ }),
+    };
+    const a = await acquireData("https://shop.com/account", "", { ...common, cookies: "sid=a" });
+    const b = await acquireData("https://shop.com/account", "", { ...common, cookies: "sid=b" });
+    expect(a.data).toEqual({ owner: "sid=a" });
+    expect(b.data).toEqual({ owner: "sid=b" });
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(cache.size()).toBe(0);
+  });
+
+  it("bypasses caching for stored authorization headers", async () => {
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: { private: true } }));
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const deps: AcquireDeps = {
+      replay, responseCache: cache, cacheScope: "tenant-a", extractionSchema: { private: "boolean" },
+      fetchHtml: vi.fn(async () => "unused"),
+      findApiTemplate: () => ({ request: { ...REQ, headers: { Authorization: "Bearer stored" } } }),
+    };
+    await acquireData("https://shop.com/account", "", deps);
+    await acquireData("https://shop.com/account", "", deps);
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(cache.size()).toBe(0);
+  });
+
+  it("bypasses caching for a stored mixed-case Cookie header", async () => {
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({
+      ok: true,
+      status: 200,
+      data: { private: true },
+    }));
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const deps: AcquireDeps = {
+      replay,
+      responseCache: cache,
+      cacheScope: "tenant-a",
+      extractionSchema: { private: "boolean" },
+      fetchHtml: vi.fn(async () => "unused"),
+      findApiTemplate: () => ({ request: { ...REQ, headers: { CoOkIe: "sid=stored" } } }),
+    };
+
+    await acquireData("https://shop.com/account", "", deps);
+    await acquireData("https://shop.com/account", "", deps);
+
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(cache.size()).toBe(0);
+  });
+
+  it("refreshes corrupt cache data and returns non-serializable replay data", async () => {
+    const cache = new ResponseCache({ ttlMs: 1_000, maxEntries: 10 });
+    const key = apiReplayCacheKey("https://shop.com/p", { scope: "tenant-a", schema: { title: "string" } });
+    cache.set(key, "{broken");
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: circular }));
+    const out = await acquireData("https://shop.com/p", "", {
+      replay, responseCache: cache, cacheScope: "tenant-a", extractionSchema: { title: "string" },
+      fetchHtml: vi.fn(async () => "unused"), findApiTemplate: () => ({ request: REQ }),
+    });
+    expect(out.data).toBe(circular);
+    expect(replay).toHaveBeenCalledOnce();
   });
 
   it("(b) no template + hydration carrying the needle returns hydration and learns the API", async () => {
