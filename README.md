@@ -1377,6 +1377,13 @@ service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listen
 
 ## Browser sessions
 
+The Puppeteer capture backend adapts the shared crawl actions to Puppeteer 24:
+`waitForTimeout` uses a host timer, `fill` replaces input or textarea contents,
+and `networkidle` maps to Puppeteer's `networkidle0`. This keeps challenge polling
+and paginated captures from failing on missing Playwright methods. The real
+browser regression in `packages/core/src/backend/puppeteer.smoke.test.ts` covers
+navigation, replacement and clearing, waiting, clicking, and content capture.
+
 On the GCP VM, install the memory safety drop-in as `zz-memory-safety.conf` so
 it takes precedence over the legacy `hardening.conf`. Confirm the effective
 1800 MiB high watermark and 2300 MiB ceiling with `systemctl show`, as described

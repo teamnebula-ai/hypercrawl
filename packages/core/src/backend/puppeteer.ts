@@ -11,9 +11,8 @@ import { assertNoLinkedInStorageState } from "../linkedin-session.js";
  * esbuild `__name` eval shim, and the headless flag.
  *
  * Crucially, the shared engine pipeline (challenge wait, actions, captcha, content,
- * proxy feedback) is NOT re-implemented here — it runs unchanged over the returned
- * page, because Puppeteer's `Page` already satisfies the engine's structural surfaces
- * (`ActionablePage`/`NavigablePage`/`ChallengePage`/`ResponseEmitter`).
+ * proxy feedback) runs unchanged over an adapter that maps the engine's structural
+ * surfaces onto Puppeteer's APIs, including methods absent from modern Puppeteer.
  */
 
 import puppeteerExtra from "puppeteer-extra";
@@ -23,6 +22,7 @@ import { serverBrowserArgs, DEFAULT_USER_AGENT, type StorageState } from "../bro
 import { parseProxyUrl } from "../proxy.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
 import type { OpenedDrivablePage } from "./driver-types.js";
+import { setTimeout as delay } from "node:timers/promises";
 
 // `puppeteer-extra` is a plugin host that wraps the base `puppeteer` module. The stealth
 // plugin is registered ONCE at module load for the default (stealth-on) path; when a job
@@ -114,13 +114,67 @@ function buildLocalStorageInitScript(entry: OriginEntry): string {
   );
 }
 
+/** Adapt the capture surface; modern Puppeteer has no fill or waitForTimeout. */
+export function createEnginePage(page: Page): EnginePage {
+  return {
+    goto: (url, opts) => page.goto(url, {
+      ...opts,
+      waitUntil: opts.waitUntil === "networkidle" ? "networkidle0" : opts.waitUntil,
+    }),
+    click: async (selector, opts) => {
+      const element = await page.waitForSelector(selector, opts);
+      if (!element) throw new Error(`Element not found: ${selector}`);
+      try { await element.click(); } finally { await element.dispose(); }
+    },
+    fill: async (selector, value, opts) => {
+      const element = await page.waitForSelector(selector, opts);
+      if (!element) throw new Error(`Element not found: ${selector}`);
+      try {
+        await element.focus();
+        await element.evaluate(el => {
+          const node = el as unknown as { tagName: string; isContentEditable?: boolean; select?(): void };
+          if (node.tagName === "INPUT" || node.tagName === "TEXTAREA") {
+            node.select?.();
+            return;
+          }
+          // Contenteditable (what Playwright's fill accepts): select its contents.
+          if (node.isContentEditable) {
+            const dom = globalThis as unknown as {
+              document: { createRange(): { selectNodeContents(n: unknown): void } };
+              getSelection(): { removeAllRanges(): void; addRange(r: unknown): void } | null;
+            };
+            const range = dom.document.createRange();
+            range.selectNodeContents(el);
+            const selection = dom.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            return;
+          }
+          throw new Error("fill requires an input, textarea, or contenteditable element");
+        });
+        await page.keyboard.press("Backspace");
+        if (value) await element.type(value);
+      } finally { await element.dispose(); }
+    },
+    waitForSelector: (selector, opts) => page.waitForSelector(selector, opts),
+    waitForTimeout: ms => delay(ms),
+    content: () => page.content(),
+    url: () => page.url(),
+    title: () => page.title(),
+    // Captcha solving and the shared challenge pipeline call evaluate with an expression string.
+    evaluate: (expression: string) => page.evaluate(expression),
+    on: (event, handler) => { page.on(event, handler); },
+    off: (event, handler) => { page.off(event, handler); },
+  };
+}
+
 export class PuppeteerBackend implements BrowserBackend {
   readonly id = "puppeteer" as const;
 
   async open(spec: OpenPageSpec): Promise<OpenedPage> {
     assertNoLinkedInStorageState(spec.storageState);
     const { browser, page } = await this.launchAndPreparePage(spec);
-    const enginePage = page as unknown as EnginePage;
+    const enginePage = createEnginePage(page);
     return {
       page: enginePage,
       close: async (): Promise<void> => {
@@ -143,7 +197,7 @@ export class PuppeteerBackend implements BrowserBackend {
   async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
     assertNoLinkedInStorageState(spec.storageState);
     const { browser, page } = await this.launchAndPreparePage(spec);
-    const enginePage = page as unknown as EnginePage;
+    const enginePage = createEnginePage(page);
     return {
       page: enginePage,
       rawPage: page,
