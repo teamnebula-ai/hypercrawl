@@ -3,7 +3,7 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import { SessionUnavailableError } from "./secrets.js";
 import type { StorageState } from "@hypercrawl/registry";
 
-const STATE: StorageState = { cookies: [{ name: "li_at", value: "x" }], origins: [] };
+const STATE: StorageState = { cookies: [{ name: "session", value: "x" }], origins: [] };
 const OTHER: StorageState = { cookies: [{ name: "sm", value: "y" }], origins: [] };
 
 const silent = () => {};
@@ -13,7 +13,7 @@ describe("resolveAuthedSession", () => {
     const getSession = vi.fn(async () => STATE);
     const loadSecretSession = vi.fn(async () => OTHER);
     const r = await resolveAuthedSession({
-      domain: "linkedin.com",
+      domain: "example.com",
       tenantId: "acme",
       hasDb: true,
       gcpProject: "proj",
@@ -22,13 +22,13 @@ describe("resolveAuthedSession", () => {
       onError: silent,
     });
     expect(r).toEqual({ storageState: STATE, source: "db" });
-    expect(getSession).toHaveBeenCalledWith("acme", "linkedin.com");
+    expect(getSession).toHaveBeenCalledWith("acme", "example.com");
     expect(loadSecretSession).not.toHaveBeenCalled();
   });
 
   it("falls through to Secret Manager on a DB miss", async () => {
     const r = await resolveAuthedSession({
-      domain: "linkedin.com",
+      domain: "example.com",
       tenantId: "local",
       hasDb: true,
       gcpProject: "proj",
@@ -57,7 +57,7 @@ describe("resolveAuthedSession", () => {
   it("a DB error is loud-but-non-fatal and falls through to Secret Manager", async () => {
     const onError = vi.fn();
     const r = await resolveAuthedSession({
-      domain: "linkedin.com",
+      domain: "example.com",
       tenantId: "local",
       hasDb: true,
       gcpProject: "proj",
@@ -75,7 +75,7 @@ describe("resolveAuthedSession", () => {
   it("a real Secret Manager misconfig (not NOT_FOUND) fails loud", async () => {
     await expect(
       resolveAuthedSession({
-        domain: "linkedin.com",
+        domain: "example.com",
         tenantId: "local",
         hasDb: true,
         gcpProject: "proj",
@@ -107,7 +107,7 @@ describe("resolveAuthedSession", () => {
   it("skips the DB lookup when no DB is configured, still tries Secret Manager", async () => {
     const getSession = vi.fn(async () => STATE);
     const r = await resolveAuthedSession({
-      domain: "linkedin.com",
+      domain: "example.com",
       tenantId: "local",
       hasDb: false,
       gcpProject: "proj",

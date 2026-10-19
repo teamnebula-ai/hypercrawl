@@ -21,6 +21,7 @@ export class RunExecutor {
   private timer?: ReturnType<typeof setTimeout>;
   private running = false;
   private looping = false;
+  private activeLoop?: Promise<void>;
   private readonly maxAttempts: number;
   private readonly leaseMs: number;
   private readonly heartbeatMs: number;
@@ -32,7 +33,7 @@ export class RunExecutor {
     if (!Number.isSafeInteger(this.maxAttempts) || this.maxAttempts <= 0) throw new Error("Run attempts must be a positive integer");
     if (!Number.isSafeInteger(this.heartbeatMs) || this.heartbeatMs <= 0 || this.heartbeatMs > 2_147_483_647 || this.heartbeatMs >= this.leaseMs) throw new Error("Heartbeat must be positive integer milliseconds no greater than 2147483647 and shorter than the lease");
   }
-  private report(error: unknown, phase: string, run?: RunRow): void {
+  private report(error: unknown, phase: string, run?: RunRow, claimedRunId = run?.id): void {
     const observer = run ? this.opts.onError : this.opts.onLoopError;
     try {
       if (observer) {
@@ -42,7 +43,7 @@ export class RunExecutor {
       }
     } catch { console.error("[RunExecutor] error observer failed"); }
     // Default logs identify the operation without emitting crawl input or SQL parameters.
-    console.error(`[RunExecutor] ${phase} failed${run ? ` for run ${run.id}` : ""}`);
+    console.error(`[RunExecutor] ${phase} failed${claimedRunId ? ` for run ${claimedRunId}` : ""}`);
   }
   async runOnce(): Promise<"ran" | "idle"> {
     const store = this.opts.runStore;
@@ -61,7 +62,7 @@ export class RunExecutor {
           if (!await store.renewClaim(runId, claimToken, undefined, this.leaseMs)) {
             claimLost = true; clearInterval(heartbeat);
           }
-        } catch (error) { this.report(error, "heartbeat", run); }
+        } catch (error) { this.report(error, "heartbeat", run, runId); }
         finally { renewing = false; }
       })();
     }, this.heartbeatMs);
@@ -79,7 +80,7 @@ export class RunExecutor {
       });
     } catch (error) {
       clearInterval(heartbeat); await renewal;
-      this.report(error, "attempt", run);
+      this.report(error, "attempt", run, runId);
       if (!claimLost) {
         const cost = handlerCompleted ? costUsd : error instanceof RunHandlerError ? error.costUsd : 0;
         // Database publication errors may include SQL parameters; keep them in
@@ -101,16 +102,20 @@ export class RunExecutor {
     if (this.running) return;
     this.running = true;
     const loop = async () => {
-      if (!this.running || this.looping) return;
       this.looping = true;
       try { while (this.running && await this.runOnce() !== "idle") {} }
       catch (error) { this.report(error, "queue poll"); }
       finally {
         this.looping = false;
-        if (this.running) this.timer = setTimeout(loop, intervalMs);
+        if (this.running) this.timer = setTimeout(launch, intervalMs);
       }
     };
-    void loop();
+    const launch = () => {
+      if (!this.running || this.looping) return;
+      this.activeLoop = loop();
+    };
+    launch();
   }
   stop(): void { this.running = false; if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
+  async stopAndWait(): Promise<void> { this.stop(); await this.activeLoop; }
 }

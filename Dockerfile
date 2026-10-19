@@ -27,7 +27,8 @@ ENV NODE_OPTIONS=--experimental-sqlite
 
 # Chromium ships in the base image, so npm must not fetch its own copy during
 # install. The explicit `playwright install` after the install step is what
-# reconciles a version drift, and it needs this unset to do its job.
+# reconciles a version drift. The entrypoint gives Puppeteer that same browser;
+# authenticated account capture uses Puppeteer and has no separate download.
 ENV PUPPETEER_SKIP_DOWNLOAD=1
 
 WORKDIR /app
@@ -78,4 +79,6 @@ ENV NODE_ENV=production
 # every escalation is reported as blocked.
 #
 # -a picks a free display number so a restart cannot collide with a stale lock.
-CMD ["sh", "-c", "HYPERCRAWL_HTTP_PORT=${PORT:-8080} xvfb-run -a ./node_modules/.bin/tsx packages/cli/src/index.ts serve --transport http"]
+# Resolve the executable from the installed Playwright version at runtime so a
+# lockfile/browser update cannot silently strand Puppeteer's account capture.
+CMD ["sh", "-c", "export PUPPETEER_EXECUTABLE_PATH=$(node -p 'require(\"playwright\").chromium.executablePath()'); HYPERCRAWL_HTTP_PORT=${PORT:-8080} xvfb-run -a ./node_modules/.bin/tsx packages/cli/src/index.ts serve --transport http"]

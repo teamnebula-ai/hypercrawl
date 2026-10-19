@@ -101,4 +101,41 @@ describe("withContextPage proxy feedback loop", () => {
     ).rejects.toThrow("No healthy proxy available");
     expect(proxies).toHaveLength(3);
   });
+  it("does not penalize a proxy when navigation is cancelled", async () => {
+    const controller = new AbortController();
+    let started!: () => void;
+    const page = {
+      goto: vi.fn(async () => {
+        started();
+        await new Promise<never>((_resolve, reject) => {
+          controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+        });
+      }),
+      content: vi.fn(),
+      waitForTimeout: vi.fn(),
+    };
+    const browser = {
+      newContext: vi.fn().mockResolvedValue({
+        newPage: vi.fn().mockResolvedValue(page),
+        addInitScript: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+    const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+    const pending = fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    });
+    await startedPromise;
+    controller.abort(new Error("caller stopped"));
+    await expect(pending).rejects.toThrow("caller stopped");
+
+    const { browser: healthy, proxies } = fakeBrowser("<html>still healthy</html>");
+    await fetchRenderedHtml("https://example.com", { browser: healthy, solveChallenge: false });
+    expect(proxies).toHaveLength(1);
+  });
+
 });

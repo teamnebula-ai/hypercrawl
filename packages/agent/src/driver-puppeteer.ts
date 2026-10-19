@@ -17,15 +17,16 @@
  *  - `DriverHandle` over a Puppeteer `ElementHandle`: `fill` = focus + select-all +
  *    `el.type` (no native fill); `type` = `el.type`; `pressEnter` = `el.press('Enter')`;
  *    `click` = `el.click`.
- *  - mouse/keyboard via `page.mouse`/`page.keyboard`; `newTab` via `browser.newPage()`;
+ *  - mouse/keyboard via `page.mouse`/`page.keyboard`; `newTab` inherits backend setup;
  *    `screenshotPng` via `page.screenshot({type:'png',encoding:'binary'})`.
  *
  * The adapter is a pure translation layer over one page; the loop owns refs/tab state.
  */
 
 import type { ElementHandle, KeyInput, Page } from "puppeteer";
-import type { DriverHandle, DriverPage, MouseButton } from "@hypercrawl/core";
+import type { DriverHandle, DriverPage, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
+import { newPuppeteerTab } from "@hypercrawl/core";
 
 /**
  * Select-all chord keys per platform: a clear-before-type needs Meta+A on macOS and
@@ -173,6 +174,7 @@ async function resolveByRoleText(
  * differences (no fill/locator/getByRole, tab-via-newPage) are encapsulated here.
  */
 export function createPuppeteerDriverPage(page: Page): DriverPage {
+  let navigationResponse: NavigationResponseInfo | undefined;
   return {
     url(): string {
       return page.url();
@@ -188,8 +190,16 @@ export function createPuppeteerDriverPage(page: Page): DriverPage {
       // ("load"|"domcontentloaded"|"networkidle0"/"networkidle2"). The agent only ever
       // passes load/domcontentloaded/networkidle; map "networkidle" -> "networkidle0".
       const waitUntil = opts.waitUntil === "networkidle" ? "networkidle0" : opts.waitUntil;
-      await page.goto(url, { waitUntil });
+      navigationResponse = undefined;
+      const response = await page.goto(url, { waitUntil });
+      if (response) {
+        navigationResponse = {
+          status: response.status(),
+          contentType: response.headers()["content-type"],
+        };
+      }
     },
+    navigationResponse: () => navigationResponse,
     // Puppeteer's page.evaluate accepts a (arg) => T callback plus a serializable arg,
     // same shape as the agent's read_page snapshot. The __name shim is installed by the
     // backend so esbuild's named-function rewrite is safe in-page.
@@ -278,10 +288,8 @@ export function createPuppeteerDriverPage(page: Page): DriverPage {
       for (const m of [...mods].reverse()) await page.keyboard.up(m);
     },
     async newTab(): Promise<DriverPage> {
-      // Tabs open on the same browser (Puppeteer's default context). browserContext()
-      // gives the page's context; newPage() there keeps the realistic context/session.
-      const ctx = page.browserContext();
-      const newPage = await ctx.newPage();
+      // Keep the context's cookies and prepare proxy auth/fingerprint before navigation.
+      const newPage = await newPuppeteerTab(page);
       return createPuppeteerDriverPage(newPage);
     },
     bringToFront(): Promise<void> {
