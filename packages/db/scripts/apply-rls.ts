@@ -9,12 +9,11 @@
  *
  *   npm run db:rls-bootstrap --workspace @hypercrawl/db
  *   npm run db:migrate --workspace @hypercrawl/db
- *   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/db/drizzle/0004_hypercrawl_schema.sql
  *   npm run db:rls-bootstrap --workspace @hypercrawl/db
  *
  * First bootstrap: roles + helper for migration policies. The Drizzle journal
- * covers 0000-0003; apply 0004 explicitly to move tables to `hypercrawl`, then
- * bootstrap again for table grants and credential-column restrictions.
+ * includes 0004, which moves tables to `hypercrawl`. Bootstrap again for table
+ * grants and credential-column restrictions.
  * Do not apply historical migrations to an occupied host database; see README.
  *
  * Safe to re-run: all statements are idempotent.
@@ -65,13 +64,14 @@ async function main(): Promise<void> {
     console.log("RLS bootstrap complete.");
     console.log("");
     console.log("Next steps:");
-    console.log("  1. Create a DB login for each role (once per environment):");
-    console.log("     ALTER ROLE hypercrawl_service LOGIN PASSWORD '<strong-password>';");
-    console.log("     ALTER ROLE hypercrawl_app     LOGIN PASSWORD '<strong-password>';");
-    console.log("  2. Set APP_DATABASE_URL using hypercrawl_app credentials:");
-    console.log("     APP_DATABASE_URL=postgres://hypercrawl_app:<pw>@<host>/<db>");
-    console.log("  3. Request handlers MUST call withTenantContext(tenantId, ...)");
-    console.log("     before any query — see src/app-client.ts");
+    console.log("  1. Keep hypercrawl_service and hypercrawl_app as NOLOGIN roles.");
+    console.log("  2. Grant both roles to a restricted runtime login:");
+    console.log("     GRANT hypercrawl_service, hypercrawl_app TO <runtime-login>;");
+    console.log("     The runtime login needs NOSUPERUSER, NOBYPASSRLS, NOINHERIT,");
+    console.log("     NOCREATEDB and NOCREATEROLE. See deploy/gcp/README.md.");
+    console.log("  3. Set DATABASE_URL and APP_DATABASE_URL to that runtime login.");
+    console.log("     Workers assume hypercrawl_service; request handlers call");
+    console.log("     withTenantContext(tenantId, ...) before queries.");
   } catch (err) {
     console.error("ERROR applying RLS setup:", err);
     process.exit(1);

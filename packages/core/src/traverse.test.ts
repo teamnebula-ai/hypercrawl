@@ -35,6 +35,22 @@ describe("traverse", () => {
     expect(r.stoppedReason).toBe("max_pages");
     expect(r.visited.filter((v) => v.ok).length).toBe(2);
   });
+  it("caps the returned url inventory at maxPages, keeping BFS order", async () => {
+    const children = Array.from({ length: 10 }, (_, i) => `https://x.test/${i + 1}`);
+    const graph: Record<string, string[]> = { "https://x.test/": children };
+    for (const u of children) graph[u] = [];
+    const r = await traverse("https://x.test/", fakeDeps(graph), { maxPages: 3 });
+    expect(r.urls).toEqual(["https://x.test/", "https://x.test/1", "https://x.test/2"]);
+    expect(r.stoppedReason).toBe("max_pages");
+  });
+  it("caps sitemap-seeded urls at maxPages and keeps the time stop reason", async () => {
+    const seeds = ["https://x.test/s1", "https://x.test/s2", "https://x.test/s3"];
+    const graph: Record<string, string[]> = { "https://x.test/": [] };
+    for (const u of seeds) graph[u] = [];
+    const r = await traverse("https://x.test/", fakeDeps(graph, seeds), { maxPages: 2, timeoutMs: 0, now: () => 0 });
+    expect(r.urls).toHaveLength(2);
+    expect(r.stoppedReason).toBe("time");
+  });
   it("honors maxDepth (depth 0 = seed only)", async () => {
     const graph = {
       "https://x.test/": ["https://x.test/a"],

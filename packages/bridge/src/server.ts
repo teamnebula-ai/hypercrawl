@@ -1,38 +1,68 @@
 import { WebSocketServer, type WebSocket } from "ws";
 import { nanoid } from "nanoid";
-import { RequestSchema, ResponseSchema, type BridgeHandlers, type Request, type RequestBody } from "./protocol.js";
+import { isBridgeTimeout, RequestSchema, ResponseSchema, type BridgeHandlers, type Request, type RequestBody } from "./protocol.js";
 
 export interface StartedBridgeServer {
   port: number;
+  host: string;
   callExtension<T = unknown>(req: RequestBody, timeoutMs?: number): Promise<T>;
   stop(): Promise<void>;
 }
 
-export async function startBridgeServer(opts: { port: number; handlers: BridgeHandlers }): Promise<StartedBridgeServer> {
-  const wss = new WebSocketServer({ port: opts.port });
+export async function startBridgeServer(opts: { port: number; host?: string; handlers: BridgeHandlers }): Promise<StartedBridgeServer> {
+  const requestedHost = opts.host ?? "127.0.0.1";
+  const wss = new WebSocketServer({ port: opts.port, host: requestedHost });
   let current: WebSocket | null = null;
-  const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  let closing = false;
+  let stopped: Promise<void> | undefined;
+  const active = new Set<Promise<void>>();
+  const pending = new Map<string, { ws: WebSocket; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+  function rejectSocket(ws: WebSocket, error: Error): void {
+    for (const [id, call] of pending) {
+      if (call.ws !== ws) continue;
+      pending.delete(id); call.reject(error);
+    }
+  }
+
+  function reply(ws: WebSocket, frame: unknown): void {
+    if (closing || current !== ws || ws.readyState !== ws.OPEN) return;
+    const encoded = JSON.stringify(frame);
+    try {
+      ws.send(encoded, (error) => { if (error) { rejectSocket(ws, error); ws.terminate(); } });
+    } catch (error) { rejectSocket(ws, error as Error); ws.terminate(); }
+  }
 
   function dispatchToHandlers(req: Request, ws: WebSocket): void {
-    void (async () => {
+    const task = (async () => {
       try {
         let result: unknown;
         if (req.type === "ping") result = (await opts.handlers.ping?.()) ?? { pong: true };
         else if (req.type === "cookies.pull") {
           if (!opts.handlers.cookiesPull) throw new Error("no cookiesPull handler");
           result = await opts.handlers.cookiesPull(req.domain);
+        } else if (req.type === "page.read") {
+          if (!opts.handlers.pageRead) throw new Error("no pageRead handler");
+          result = await opts.handlers.pageRead(req.url);
         }
-        ws.send(JSON.stringify({ id: req.id, ok: true, result }));
+        reply(ws, { id: req.id, ok: true, result });
       } catch (err) {
-        ws.send(JSON.stringify({ id: req.id, ok: false, error: (err as Error).message }));
+        reply(ws, { id: req.id, ok: false, error: err instanceof Error ? err.message : String(err) });
       }
     })();
+    active.add(task);
+    void task.then(() => active.delete(task), () => active.delete(task));
   }
 
   wss.on("connection", (ws) => {
-    if (current && current.readyState === current.OPEN) current.close();
+    if (closing) { ws.terminate(); return; }
+    if (current) {
+      rejectSocket(current, new Error("bridge_unavailable: extension replaced"));
+      current.close();
+    }
     current = ws;
     ws.on("message", (raw) => {
+      if (closing || current !== ws) return;
       const text = String(raw);
       let parsed: unknown;
       try { parsed = JSON.parse(text); } catch { return; }
@@ -46,13 +76,17 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
       const resParse = ResponseSchema.safeParse(parsed);
       if (resParse.success) {
         const p = pending.get(resParse.data.id);
-        if (!p) return;
+        if (!p || p.ws !== ws) return;
         pending.delete(resParse.data.id);
         if (resParse.data.ok) p.resolve(resParse.data.result);
         else p.reject(new Error(resParse.data.error));
       }
     });
-    ws.on("close", () => { if (current === ws) current = null; });
+    ws.on("close", () => {
+      rejectSocket(ws, new Error("bridge_unavailable: extension disconnected"));
+      if (current === ws) current = null;
+    });
+    ws.on("error", (error) => rejectSocket(ws, error));
   });
 
   // Wait for the bind, but degrade gracefully if the port is already taken.
@@ -78,6 +112,7 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
     wss.close();
     return {
       port: opts.port,
+      host: requestedHost,
       callExtension<T>(): Promise<T> {
         return Promise.reject(new Error("bridge_unavailable: port in use by another instance"));
       },
@@ -91,10 +126,14 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
 
   const addr = wss.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
+  const host = typeof addr === "object" && addr ? addr.address : requestedHost;
 
   return {
     port,
+    host,
     callExtension<T>(req: RequestBody, timeoutMs = 10_000): Promise<T> {
+      if (!isBridgeTimeout(timeoutMs)) return Promise.reject(new RangeError("bridge timeout must be a positive safe integer <= 2147483647"));
+      if (closing) return Promise.reject(new Error("bridge_unavailable: server stopped"));
       if (!current || current.readyState !== current.OPEN) {
         return Promise.reject(new Error("bridge_unavailable: no extension connected"));
       }
@@ -107,15 +146,27 @@ export async function startBridgeServer(opts: { port: number; handlers: BridgeHa
           reject(new Error(`bridge request timed out after ${timeoutMs}ms`));
         }, timeoutMs);
         pending.set(id, {
+          ws: target,
           resolve: (v) => { clearTimeout(timer); resolve(v as T); },
           reject: (e) => { clearTimeout(timer); reject(e); },
         });
-        target.send(JSON.stringify(full));
+        const failed = (error?: Error) => {
+          if (!error) return;
+          const call = pending.get(id);
+          if (call) { pending.delete(id); call.reject(error); rejectSocket(target, error); target.terminate(); }
+        };
+        try { target.send(JSON.stringify(full), failed); } catch (error) { failed(error as Error); }
       });
     },
-    stop: () => new Promise<void>((resolve) => {
+    stop: () => {
+      if (stopped) return stopped;
+      closing = true;
+      current = null;
+      for (const [id, call] of pending) { pending.delete(id); call.reject(new Error("bridge_unavailable: server stopped")); }
+      const closed = new Promise<void>((resolve) => wss.close(() => resolve()));
       for (const c of wss.clients) c.terminate();
-      wss.close(() => resolve());
-    }),
+      stopped = (async () => { await closed; await Promise.allSettled([...active]); })();
+      return stopped;
+    },
   };
 }
