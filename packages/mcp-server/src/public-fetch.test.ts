@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { fetchPublicText, isPublicAddress } from "./public-fetch.js";
 import { extractLinks, htmlToMarkdown } from "@hypercrawl/core";
 
-const transport = vi.hoisted(() => ({ pages: [] as Array<{ status?: number; body: string; location?: string; type?: string }>, urls: [] as string[], address: "8.8.8.8" }));
+const transport = vi.hoisted(() => ({ pages: [] as Array<{ status?: number; body: string; location?: string; type?: string; hang?: boolean }>, urls: [] as string[], address: "8.8.8.8" }));
 vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: transport.address, family: 4 }] }));
 vi.mock("node:https", () => ({ get: (url: URL, options: Record<string, any>, callback: (response: any) => void) => {
   transport.urls.push(url.href);
@@ -17,6 +17,10 @@ vi.mock("node:https", () => ({ get: (url: URL, options: Record<string, any>, cal
     if (error) { req.emit("error", error); return; }
     expect(address).toBe("8.8.8.8");
     const fixture = transport.pages.shift()!;
+    if (fixture.hang) {
+      options.signal.addEventListener("abort", () => req.emit("error", new Error("request aborted")), { once: true });
+      return;
+    }
     const response = new PassThrough() as any;
     response.statusCode = fixture.status ?? 200;
     response.headers = { "content-type": fixture.type ?? "text/html; charset=utf-8", ...(fixture.location ? { location: fixture.location } : {}) };
@@ -43,6 +47,15 @@ describe("anonymous public HTTP", () => {
     const html = await fetchPublicText("https://company.test/");
     expect(htmlToMarkdown(html)).toContain("1,200 employees");
     expect(extractLinks(html, "https://company.test/", { sameOrigin: true })).toEqual(["https://company.test/about"]);
+  });
+  it("aborts an in-flight public request when its search slice ends", async () => {
+    transport.pages = [{ body: "", hang: true }];
+    const controller = new AbortController();
+    const pending = fetchPublicText("https://company.test/", { signal: controller.signal });
+    const rejected = expect(pending).rejects.toThrow("request aborted");
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    await rejected;
   });
   it("rejects a private DNS answer before any body is read", async () => {
     transport.address = "127.0.0.1";

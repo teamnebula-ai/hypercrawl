@@ -15,7 +15,7 @@ export function parseDuckDuckGoHtml(html: string): SerpResult[] {
   const $ = cheerio.load(html);
   const out: SerpResult[] = [];
   const seen = new Set<string>();
-  $("a.result__a").each((_, el) => {
+  $("a.result__a, a.result-link").each((_, el) => {
     const $a = $(el);
     const rawHref = $a.attr("href");
     if (!rawHref) return;
@@ -40,7 +40,8 @@ export function parseDuckDuckGoHtml(html: string): SerpResult[] {
     if (seen.has(target)) return;
     seen.add(target);
     const title = $a.text().trim();
-    const snippet = $a.closest(".result, .result__body, .web-result").find(".result__snippet").first().text().trim();
+    const snippet = ($a.closest(".result, .result__body, .web-result").find(".result__snippet").first().text() ||
+      $a.closest("tr").next().find(".result-snippet").first().text()).trim();
     out.push({ url: target, title, ...(snippet ? { snippet } : {}) });
   });
   return out;
@@ -90,6 +91,24 @@ export function unwrapBingHref(href: string): string | null {
     return null;
   }
   return decoded;
+}
+
+/** Bing's anonymous RSS response, with the same destination checks as HTML. */
+export function parseBingRss(xml: string): SerpResult[] {
+  const $ = cheerio.load(xml, { xml: true });
+  const out: SerpResult[] = [];
+  const seen = new Set<string>();
+  $("rss > channel > item").each((_, item) => {
+    const href = $(item).find("link").first().text().trim();
+    if (!/^https?:\/\//i.test(href)) return;
+    const url = unwrapBingHref(href);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    const title = $(item).find("title").first().text().trim();
+    const snippet = $(item).find("description").first().text().trim();
+    out.push({ url, title, ...(snippet ? { snippet } : {}) });
+  });
+  return out;
 }
 
 export function parseBingHtml(html: string): SerpResult[] {
@@ -144,6 +163,29 @@ export function parseBraveHtml(baseUrl: string, html: string): SerpResult[] {
   return out;
 }
 
+/** Parse a Serper (google.serper.dev) JSON response into organic results. Pure. */
+export function parseSerperJson(body: string): SerpResult[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const organic = (data as { organic?: unknown[] }).organic;
+  if (!Array.isArray(organic)) return [];
+  const out: SerpResult[] = [];
+  const seen = new Set<string>();
+  for (const r of organic) {
+    const rec = r as { link?: unknown; title?: unknown; snippet?: unknown };
+    if (typeof rec.link !== "string" || !/^https?:\/\//i.test(rec.link) || seen.has(rec.link)) continue;
+    seen.add(rec.link);
+    const title = typeof rec.title === "string" ? rec.title : "";
+    const snippet = typeof rec.snippet === "string" ? rec.snippet.trim() : "";
+    out.push({ url: rec.link, title, ...(snippet ? { snippet } : {}) });
+  }
+  return out;
+}
+
 /** Parse a SearXNG JSON response (`?format=json`) into organic results. Pure. */
 export function parseSearxngJson(body: string): SerpResult[] {
   let data: unknown;
@@ -184,6 +226,8 @@ const SERP_BLOCK_MARKERS = [
   "verifying your browser", // SearXNG / Anubis
   "antibot/captcha", // SearXNG
   "captcha",
+  "duckduckgo.com/anomaly.js", // DuckDuckGo Lite duck-image puzzle
+  "anomaly-modal__title",
   "are you a robot",
   "before you continue to", // consent interstitial
   "detected unusual activity",
@@ -291,8 +335,30 @@ export function serpLooksBlocked(
  * the results alone, so it is the one enforced.
  */
 export function siteOperatorHost(query: string): string | null {
-  const m = /(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?:\s|$)/i.exec(query);
-  return m ? m[1]!.toLowerCase() : null;
+  return siteOperator(query)?.host ?? null;
+}
+
+/**
+ * The host and optional path prefix of a `site:` operator. `site:linkedin.com/in`
+ * restricts to linkedin.com profile URLs; before the path was parsed the whole
+ * operator was skipped and nothing was enforced.
+ */
+export function siteOperator(query: string): { host: string; path?: string } | null {
+  const m = /(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,})(\/[^\s]*)?(?=\s|$)/i.exec(query);
+  if (!m) return null;
+  const path = m[2]?.replace(/\/+$/, "").toLowerCase();
+  return { host: m[1]!.toLowerCase(), ...(path ? { path } : {}) };
+}
+
+/** Is this URL's path the operator's path or below it (segment boundary, not a prefix of a word)? */
+function underPath(url: string, path: string | undefined): boolean {
+  if (!path) return true;
+  try {
+    const p = new URL(url).pathname.toLowerCase();
+    return p === path || p.startsWith(`${path}/`);
+  } catch {
+    return false;
+  }
 }
 
 /** Is this URL on `host`, or a subdomain of it? */
@@ -319,15 +385,17 @@ export function enforceSiteOperator(
   query: string,
   results: readonly SerpResult[],
 ): { results: SerpResult[]; ignored: boolean } {
-  const host = siteOperatorHost(query);
-  if (!host) return { results: [...results], ignored: false };
-  const kept = results.filter((r) => onHost(r.url, host));
+  const op = siteOperator(query);
+  if (!op) return { results: [...results], ignored: false };
+  const kept = results.filter((r) => onHost(r.url, op.host) && underPath(r.url, op.path));
   return { results: kept, ignored: results.length > 0 && kept.length === 0 };
 }
 
 /** Extra config a provider may need (e.g. a self-hosted SearXNG instance URL). */
 export interface SerpProviderOpts {
   searxngBaseUrl?: string;
+  /** Serper (paid Google results). Sent only as a request header, never in a URL. */
+  serperApiKey?: string;
 }
 
 /**
@@ -339,7 +407,10 @@ export interface SerpProviderOpts {
  * A provider's configuration is resolved here so a new one is wired once.
  */
 export function serpOptsFromEnv(env: Record<string, string | undefined>): SerpProviderOpts {
-  return env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {};
+  return {
+    ...(env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {}),
+    ...(env.HYPERCRAWL_SERPER_API_KEY ? { serperApiKey: env.HYPERCRAWL_SERPER_API_KEY } : {}),
+  };
 }
 
 /** Wall-clock limits on a search: the whole escalation, and any single engine. */
@@ -362,7 +433,7 @@ export interface SearchBudget {
  *
  * A budget fixes the shape of the failure, not the failure: the ladder still
  * tries every engine it has time for, then RETURNS an error naming what it tried.
- * Defaults are chosen to land inside a typical 60s client timeout.
+ * Defaults leave response time inside the NEBOS 25s tool deadline.
  */
 export function searchBudgetFromEnv(env: Record<string, string | undefined>): SearchBudget {
   const num = (raw: string | undefined, fallback: number): number => {
@@ -370,8 +441,8 @@ export function searchBudgetFromEnv(env: Record<string, string | undefined>): Se
     return Number.isFinite(n) && n > 0 ? n : fallback;
   };
   return {
-    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 45_000),
-    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 20_000),
+    totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 20_000),
+    perEngineMs: num(env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS, 6_000),
   };
 }
 
@@ -380,20 +451,26 @@ export interface SerpProvider {
   id: string;
   /** Whether the response body is JSON (vs HTML) — steers content-type handling by the caller. */
   json?: boolean;
+  /** Fixed public HTML endpoint that can be read without a browser or proxy session. */
+  publicSearchUrl?: (query: string) => string;
   searchUrl(query: string, opts?: SerpProviderOpts): string;
+  /** Extra fetch options for a JSON provider, such as an API key header kept out of the URL. */
+  request?(query: string, opts?: SerpProviderOpts): RequestInit;
   parse(body: string, baseUrl: string): SerpResult[];
 }
 
 const duckduckgo: SerpProvider = {
   id: "duckduckgo",
   searchUrl: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`,
+  publicSearchUrl: (q) => `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`,
   parse: (body) => parseDuckDuckGoHtml(body),
 };
 
 const bing: SerpProvider = {
   id: "bing",
   searchUrl: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
-  parse: (body) => parseBingHtml(body),
+  publicSearchUrl: (q) => `https://www.bing.com/search?format=rss&q=${encodeURIComponent(q)}`,
+  parse: (body) => /<rss\b/i.test(body) ? parseBingRss(body) : parseBingHtml(body),
 };
 
 const brave: SerpProvider = {
@@ -413,10 +490,63 @@ const searxng: SerpProvider = {
   parse: (body) => parseSearxngJson(body),
 };
 
+/**
+ * Paid Google results through Serper. Free engines throttle hypercrawl-vm's exits
+ * (Bing answers with first-word-only results, DuckDuckGo challenges, Brave 429s;
+ * measured 2026-10-13), so person lookups need one source that answers reliably.
+ * It runs after the private SearXNG node, so it is billed only when SearXNG misses.
+ */
+const serper: SerpProvider = {
+  id: "serper",
+  json: true,
+  searchUrl: (q, opts) => {
+    if (!opts?.serperApiKey) throw new Error("serper provider requires HYPERCRAWL_SERPER_API_KEY");
+    return `https://google.serper.dev/search?q=${encodeURIComponent(q)}`;
+  },
+  request: (_q, opts) => ({ headers: { "X-API-KEY": opts?.serperApiKey ?? "" } }),
+  parse: (body) => parseSerperJson(body),
+};
+
 /** All built-in search providers, keyed by id. */
-export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng } satisfies Record<string, SerpProvider>;
+export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng, serper } satisfies Record<string, SerpProvider>;
 
 /** Look up a provider by id (undefined when unknown). */
 export function getSerpProvider(id: string): SerpProvider | undefined {
   return (SERP_PROVIDERS as Record<string, SerpProvider>)[id];
+}
+
+/**
+ * The engine order for a search, shared by REST and MCP so the two cannot drift:
+ * a configured SearXNG node first, then the public engines. Site queries try
+ * Bing RSS, then DuckDuckGo Lite, then Brave.
+ * An explicit `preferred` engine leads.
+ */
+export function serpProviderOrder(
+  query: string,
+  opts: { searxngConfigured: boolean; serperConfigured?: boolean; preferred?: string },
+): string[] {
+  const all = Object.keys(SERP_PROVIDERS).filter((id) => id !== "serper");
+  const publicOrder = siteOperatorHost(query) ? ["bing", "duckduckgo", ...all.filter((id) => !["bing", "duckduckgo"].includes(id))] : all;
+  const engines = publicOrder.filter((id) => id !== "searxng");
+  const fallback = [
+    ...(opts.searxngConfigured ? ["searxng"] : []),
+    ...(opts.serperConfigured ? ["serper"] : []),
+    ...engines,
+  ];
+  return opts.preferred ? [opts.preferred, ...fallback.filter((id) => id !== opts.preferred)] : fallback;
+}
+
+/**
+ * Stop waiting on `p` after `ms`. `fetchHtml` can climb several browser
+ * navigations (direct, captcha, proxy, unblocker), so a navigation timeout alone
+ * does not bound an ENGINE; this does. The navigation timeout still cancels the page.
+ */
+export function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bell = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} exceeded its ${ms}ms slice`)), ms);
+  });
+  return Promise.race([p, bell]).finally(() => {
+    if (timer) clearTimeout(timer);
+  }) as Promise<T>;
 }

@@ -1,14 +1,47 @@
 # HyperCrawl
 
+LinkedIn uses the signed-in Chrome profile through Collector. When the Collector is offline, `hypercrawl_linkedin_read` reads through the tenant's own LinkedIn profile on the server (`source: "vm-profile"`), set up once with LinkedIn guided login or the Collector's **Save LinkedIn login** (which shares the Chrome session with the server). See [connect LinkedIn](docs/linkedin-current-profile.md); LinkedIn cookies never go into the session store or account pool. Server-profile reads return only the page's main content, like the Collector; a page still over 2 MB of HTML (1 MB of text) is trimmed and marked `truncated: true` instead of failing. A Sales Navigator member-ID profile link (`/in/AC…`) is followed to the member's named profile, and the read returns that `/in/<slug>/` URL, so Sales Navigator exports can be turned into ordinary profile URLs for enrichment. Collector needs no settings for hosted saves: the team installer bundles the hosted server URL and the teammate's key as `hosted.json`, and the extension uses it while its Settings are empty (see `packages/extension/README.md`).
+
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
 
-The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn specialist and native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
+The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn uses the current Chrome profile through Collector; other native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
+
+The service-role database client detects Neon pooler URLs and uses the matching
+direct endpoint because Neon rejects startup `options` on pooled connections.
+The app client remains pooled and applies its tenant role inside each request
+transaction.
 
 The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3ab3d9c627de13a78398e821445493ca401356`, covering setup, package boundaries, acquisition, APIs, persistence and operations. Maintainers should refresh the relevant pages and snapshot SHA when those contracts change. The guide records source behavior; verify the running revision and requested data path before claiming deployment or delivery success.
 
 The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
+## Anonymous public page reads
+
+`hypercrawl_crawl_public({url})` returns markdown through an anonymous HTTP GET,
+with an 8-second deadline and a 2 MiB response limit. It accepts only a URL,
+rejects nonpublic destinations and nondefault ports, validates DNS at the socket,
+and follows only same-host redirects (including the `www` variant) without HTTPS
+downgrades. Empty, unreadable, or challenge responses fail explicitly.
+
+This MCP tool never loads saved sessions, runs page scripts, uses the browser or
+its recovery providers, or records crawl/cache state. It uses the existing MCP
+authentication. Callers requiring public read-only access should detect this tool
+in `tools/list`; its absence must not fall back to `hypercrawl_crawl`.
+
+REST clients use `POST /v1/crawl/public` with exactly `{"url":"https://example.com/"}`.
+The existing `crawl` key permission applies, and the OpenAPI operation ID is
+`post_v1_crawl_public`. It uses the same reader and returns `{url, markdown}`;
+invalid/unsafe input returns 400 and unusable upstream content returns 502.
+
 ## The health probe can fail, and how to verify a deploy
+
+Small HTML pages with readable paragraph content do not require a heading to
+pass the anti-bot detector. This avoids challenge polling and proxy escalation
+for paragraph-only notices such as `example.com`, keeping ordinary crawls within
+short connector read windows. Explicit challenge markers and blocking HTTP
+statuses retain their priority; empty, hidden, and short placeholder paragraphs
+still count as contentless stubs. Run `npm test -- packages/core/src/paragraph-page.test.ts`
+to check the detector, challenge waiter, and escalation path.
 
 `GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
 held a listening socket. Nothing else.
@@ -134,7 +167,7 @@ A retained Chromium sandbox is the default; the report does not advise disabling
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
 login pinned to a sticky residential exit) when the platform bans accounts
-rather than IPs -- Instagram, X, Facebook, LinkedIn. When no healthy account
+rather than IPs -- Instagram, X, Facebook. LinkedIn uses Collector page reads instead. When no healthy account
 exists, capture falls back to anonymous browsing and every route still answers 200. Public profile data comes back, so it looks fine until something needs a
 login.
 
@@ -168,13 +201,35 @@ Note this only fixes the cookie shape — a `cf_clearance` cookie is bound to th
 IP and User-Agent that earned it, so a session captured on a laptop does not by
 itself get a server past Cloudflare; that is what the residential proxy is for.
 
+## Serper answers person lookups when SearXNG misses
+
+Free engines throttle hypercrawl-vm's exits: on 2026-10-13 Bing sent
+first-word-only results, DuckDuckGo sent challenge pages and Brave answered
+429. SearXNG relies on Bing and DuckDuckGo, so name lookups such as
+"Chris Cairns Skylight" failed. Set `HYPERCRAWL_SERPER_API_KEY` to add Serper
+(paid Google results) right after SearXNG and
+before the public engines. This direct fallback is billed when it runs. A managed
+SearXNG node may itself use the same Serper service, as described below; that
+route is also paid and is not an independent fallback.
+
+Native MCP search follows the same fallback rule for an empty answer: the selected
+`provider` is the first engine, not the only one. Each honest-empty engine runs once
+without retrying proxy exits. A clean empty result requires the configured ladder
+to finish with only empty answers; challenged, failed or untried engines keep the
+response visibly incomplete. The returned `provider` and `providerAttempts` identify
+which engines actually answered.
+
+The key travels only in the `X-API-KEY` request header, never in a URL, so it
+stays out of logs and error messages. A caller that asks for
+`provider: "serper"` without a key gets a clear error, not an answer from
+another engine. Without the key, search behaves as before.
+
 ## Private SearXNG is the first search engine, when configured
 
 `HYPERCRAWL_SEARXNG_URL` points at a private SearXNG node, and search tries it
-before any public engine. It is our own metasearch instance, so it does not
-rate-limit a datacenter IP the way DuckDuckGo, Bing and Brave do -- which is the
-failure the escalation below keeps working around. On hypercrawl-vm it returns a
-`site:instagram.com` query in ~1s where the Brave fallback took ~30-50s.
+before any public engine. The node is private, but its upstream engines can
+still rate-limit or challenge a datacenter IP. A listening SearXNG process is
+not proof that those engines can answer a real search.
 
 Two wiring details that are easy to get wrong, both learned by getting them
 wrong here:
@@ -200,9 +255,55 @@ private path the LLM shim on `:8646` uses — and closed to the internet. Its
 which is bot protection meant for a public instance and would otherwise
 throttle our own caller for looking like automation.
 
+The separate HyperCrawl VM can use its managed loopback SearXNG when that VPC
+address is unreachable. When the service already has `HYPERCRAWL_SERPER_API_KEY`,
+its official JSON engine uses the existing Serper endpoint with header-only
+authentication. This is paid Serper through SearXNG and shares the direct
+fallback's vendor/quota. Without that key it retains best-effort public Google
+CSE, whose public endpoint can refuse the host with anti-abuse 429s. Existing
+scope and relevance filters still apply. Health polls perform no search; provider
+readiness comes from recent real attempts, with idle/stale evidence `unknown`. See
+[`deploy/searxng/README.md`](deploy/searxng/README.md) for installation and checks.
+
+## Site mapping: path scope and the page cap
+
+`hypercrawl_map` and `hypercrawl_crawl_site` share one discovery step. Two rules
+govern what it returns:
+
+- **`includePaths` / `excludePaths` match the URL pathname.** A pattern without `*`
+  matches that path and everything beneath it: `"/3/tutorial/"` keeps
+  `/3/tutorial/appetite.html`, and `"/blog/2"` drops `/blog/2/c` but keeps
+  `/blog/20`. A pattern with `*` is a glob anchored to the whole pathname
+  (`"/blog/*.html"`). Exclude wins over include. Until this fix a pattern without
+  `*` had to match the pathname exactly, so `"/3/tutorial/"` returned only the seed.
+- **`maxPages` caps the returned `urls` as well as the pages fetched.** Discovery
+  admits every in-scope link and sitemap entry it sees, which can be far more than
+  it fetches. The map keeps the first `maxPages` URLs in breadth-first order, so
+  `count` never exceeds `maxPages`, and `stoppedReason` is `max_pages` whenever
+  anything was cut (or `time` if the clock ran out first).
+
+Tests: `npx vitest run packages/core/src/links.test.ts packages/core/src/traverse.test.ts packages/mcp-server/src/site-tools.test.ts`.
+
+## Managing change-tracking baselines
+
+`hypercrawl_crawl_site` with `track: true` stores one baseline per stream (the URL-to-hash
+map of the last crawl). Three tools manage those baselines:
+
+- `hypercrawl_track_list` lists the streams with their seed URL, intent, page count and last
+  update, newest first.
+- `hypercrawl_track_get` shows one stream's baseline. A baseline of up to 100 pages comes back
+  whole; a larger one returns the first 100 URLs with `truncated: true`. Baselines hold hashes,
+  not page bodies.
+- `hypercrawl_track_delete` removes one stream, so its next tracked crawl starts fresh.
+
+Each tool sees only the calling tenant's streams. A missing stream is an error, not an empty
+success, and without a database all three say so rather than returning an empty list.
+
+Tests: `npx vitest run packages/registry/src/snapshots-manage.test.ts packages/mcp-server/src/track-tools.test.ts` (needs Docker).
+
 ## Search escalates, and will not pass off a non-answer as an empty result
 
-`/v1/search` walks the engines rather than trusting one. Three things it refuses
+`/v1/search` walks the engines rather than trusting one. Things it refuses
 to report as "no matches", each of which it used to:
 
 - **A blocked engine.** `serpLooksBlocked` catches both shapes: a content-rich
@@ -226,7 +327,102 @@ to report as "no matches", each of which it used to:
   body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
   the field, and a JSON zero that names failed upstreams counts as blocked.
 
+Search relevance also applies to one- and two-term queries such as `IANA` or
+`python asyncio`. Every meaningful term must occur in the result title, snippet,
+or destination host/path; echoed query parameters do not count. Mixed responses
+are filtered and ranked before `maxResults` is applied.
+
+Both REST and MCP search try Bing RSS and DuckDuckGo Lite with the exact query through the
+bounded anonymous public HTTP fetcher before using its existing browser path.
+These endpoints can recover site queries when a metasearch provider ignores the requested host.
+Private DNS answers and redirects remain blocked; challenge pages continue
+through the existing provider ladder within the same search budget (20 seconds
+total and 6 seconds per engine by default).
+
 ### Search answers inside a budget
+
+REST and MCP search filter each result before returning it. One relevant row
+does not admit unrelated rows from the same response. Results with more query
+evidence rank first. Among equal-evidence rows, an exact multi-term topic title
+(without a publisher suffix) precedes related news; remaining ties keep the
+provider's order. Explicit news queries still rank by their own terms. Queries naming one or more
+models or devices require an exact identifier and a topic match when topic terms
+are present, so an "M5 Max" deal or recipe cannot satisfy a flight query on
+hardware words alone. Identifier-only comparisons such as "M5 Pro vs M4 Pro"
+remain valid. Equal-score results keep their provider order, and Unicode normalization
+preserves non-English evidence. MCP applies its requested `maxResults` after
+filtering and ranking; REST defaults to five results and accepts positive integer
+`maxResults` values up to twenty. When a provider returns only mismatched rows,
+search keeps its existing blocked/fallback behavior.
+Queries naming `IANA` or `Internet Assigned Numbers Authority` itself prefer
+accepted results on `iana.org` (including its subdomains) before lexical mentions
+or homonyms. Topic-specific queries keep the normal evidence ranking. This
+preference never inserts a missing source, changes the provider query, or admits
+a row that failed relevance or `site:` filtering.
+
+Publisher-qualified topic queries can also recover an exact page missing from
+SearXNG's first result set. An explicit publisher suffix in a result title must
+match one end of the query, and two distinct result URLs must corroborate its
+host. Only one unambiguous publisher/topic pair is eligible. For that pair, an
+exact topic-title page on the same host precedes broader organization mentions.
+If it is missing, MCP and REST make at most one extra request to the same
+SearXNG node using `site:<observed-host> <topic>`, capped at three seconds and the
+remaining search budget. Only exact topic-title rows on that host are added;
+all existing relevance constraints still apply. Explicit query operators,
+quoted phrases, context hints and other providers skip this recovery. A failed,
+empty or irrelevant extra response preserves the original answer, with no
+browser or paid-provider fallback. `topicRecovery` reports added rows, and
+provider diagnostics mark the supplemental attempt as `topic_recovery`.
+
+For queries with five or more useful words, at least one non-generic query term
+must also appear in each accepted row. Broad overlap such as `running` and
+`local` therefore cannot make an unrelated directory answer a query about local
+LLMs, while a row containing a specific anchor such as `LLMs`, `offline`, or a
+named device remains eligible.
+
+Callers can pass a bounded `context` hint when a query is ambiguous. The search
+ladder appends that hint only to provider retrieval, then uses title, snippet,
+and destination context to select the strongest candidate. The original query
+still controls site scope and hard model/device identifiers; generic brand pages
+need more than a repeated name and a context match to qualify. This keeps
+searches such as `loveholidays M5 Max flight` useful when an engine places the
+model and topic in different parts of its result, while preserving the normal
+result cap. REST and MCP reject context hints longer than 2,000 characters.
+
+### Public search cache
+
+REST search reuses successful, nonempty SearXNG answers for up to 30 seconds in
+a bounded process-local LRU. The cache key includes the tenant, exact query,
+context hint, provider preference, result cap, and active provider configuration,
+so one caller's answer cannot leak into another tenant or ambiguous search.
+Authentication and route permissions still run on every request. Send
+`"cache": false` to invalidate the matching entry and force a fresh provider
+request. Browser answers, provider failures, empty responses, and contextual
+fallback answers are never cached; native MCP search remains uncached.
+
+REST search responses include request-local `timings` and `providerAttempts`.
+Timings cover cache lookup/storage, provider transport, and result filtering.
+Each attempt reports only a provider name, outcome, duration, and row counts.
+When the provider ladder cannot answer, HTTP 503 returns `SEARCH_UNAVAILABLE`,
+`blocked: true`, a safe error message, and the same diagnostics. Query, tenant, URL,
+credential, and provider-configuration values never enter this receipt.
+
+The native `hypercrawl_search` MCP tool now returns the same safe receipt on
+successful, blocked, empty, and configuration-error responses. Its timings also
+cover optional result capture and request recording, so a slow scrape is
+distinguishable from a slow provider. Provider attempts identify retries and
+off-topic or cooldown outcomes without including the query, tenant, URLs,
+credentials, or provider configuration.
+
+Anonymous Bing and DuckDuckGo fallback now tries the provider's RSS/Lite route,
+then its public HTML page, before opening a browser. Both responses must pass the
+same site and relevance guards. These credential-free HTTP requests share half
+of the existing engine slice, split so a hung primary endpoint cannot starve HTML;
+the remaining half stays available to browser recovery. Expired requests are
+aborted at the socket and an exhausted slice never starts another browser fetch.
+`publicHttpAttempts` reports fixed route/outcome labels, timing and result counts
+without URLs, queries, headers or raw upstream errors. An exhausted provider set
+still fails explicitly; this does not turn outages into empty or cached success.
 
 The ladder now carries a clock. It walks up to four engines and each public one
 is a real browser navigation, so with the egress proxy dead on 2026-09-10 a
@@ -320,7 +516,7 @@ every run and leave every open PR red on a check that could not pass. The workfl
 analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
 (`codeql-sarif`) instead, so the scan keeps running and the check is green. To surface findings in the
 GitHub Security tab, enable Advanced Security (Settings → Advanced Security) and set the analyze step's
-`upload` back to `always`. CodeQL is not a required status check; the merge gate is one approving review.
+`upload` back to `always`. CodeQL is not a required status check. The merge gate of one approving review is a team rule, not a GitHub setting: the branch protection API returns 403 for this private repo on the current plan, so GitHub enforces no required checks or reviews here.
 
 Repository automation must preserve `AGENTS.md`, `CLAUDE.md`, and
 `.claude/settings.json`. These files connect contributors to Team Nebula context
@@ -384,10 +580,12 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider   | Engine                                                                                         | Capabilities                              | Short-circuits the ladder                      |
 | ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `linkedin` | Apify (`harvestapi~*`) until milestone 7                                                       | profile, company, posts                   | **yes** — the authwall defeats normal crawling |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`  | **native** — public RSS at `<origin>/feed`                                                     | posts                                     | no                                             |
 | `reddit`   | **native** — public `.json` on any listing                                                     | posts, search, comments                   | no                                             |
 | `luma`     | **native** — public event metadata + authenticated owned guest export + published contact info | events, guests, **contact (new 2026-08)** | no                                             |
+
+`hypercrawl_linkedin_read` also reads one member's connections list (`/search/results/people/?connectionOf=["<member id>"]`, optional `network`, `page` 1-100) and returns `people[]` with name, headline, location, degree and profile URL, ten per page. Profile reads return that member's `connectionsUrl` when the list is visible. See [connect LinkedIn](docs/linkedin-current-profile.md#connections-lists).
 
 The new `contact` capability returns ONLY explicitly published contact data (host/organizer emails,
 public partner emails, official registration emails) found on event pages. This is categorically
@@ -395,6 +593,16 @@ different from scraping private member lists — it's for consented/public-facin
 
 Two entry points: URL-addressed through the `acquire()` ladder, and directly-addressed through the
 `hypercrawl_platform` MCP tool — needed because "search Reddit for X" has no URL to match on.
+
+**Reddit refuses the server's IP.** On 2026-10-10, `search.json` and `/r/<sub>.json` both
+answered HTTP 403 from hypercrawl-vm. Reddit blocks unauthenticated `.json` from datacenter IPs,
+and the reddit provider has no OAuth credential or proxy route to use instead. The provider used
+to turn that 403 into a bare `null`, which `hypercrawl_platform` reported as "inapplicable input
+or unavailable credential". A provider can now explain a `null` through `ctx.onUnavailable`, and
+the tool reports the status and path, for example `reddit answered HTTP 403 for
+/r/webscraping.json`. The acquire ladder still treats the `null` as "try the next rung". Making
+Reddit work from the server needs a Reddit OAuth app credential or a residential route for
+these requests. Neither exists yet.
 
 `shortCircuits` is load-bearing. It marks a domain that WALLS normal crawling, which cold-starts the
 ladder at rung 6. Setting it on a publicly-fetchable provider makes a single provider miss a hard
@@ -476,6 +684,13 @@ its Hermes primary deliberately unconfigured so it never touches that box's own
 Codex session. One POST to `HERMES_LLM_URL` carries all three remote legs;
 verified live with a drill (both local legs killed →
 `{"via":"next:claude-fallback"}`).
+
+`NEB_LLM_BACKEND=cursor` is a separate mode on that same URL. The shim runs
+`agent -p --mode ask` with `CURSOR_API_KEY` and returns `via=cursor`. A failed
+ask stays a 502. HyperCrawl still selects `HYPERCRAWL_LLM_PROVIDER=hermes`.
+The live neb-ops-gcp unit stays on Codex until an operator deploys this mode.
+Bulk row classification stays off the one-process shim. See
+`deploy/neb-llm-shim/README.md`.
 
 Clients therefore keep exactly ONE fallback of their own — the local Claude
 CLI, which exists for the one failure the shim cannot cover: the shim being
@@ -655,6 +870,23 @@ challenge marker appears **and** nothing parsed (a results page may legitimately
 the next exit in the rotation pool, and a run that stays blocked returns
 `{blocked: true, attempts, error}` instead of a bare empty list.
 
+The MCP `hypercrawl_search` tool now walks the same engine ladder as REST search
+(`serpProviderOrder` in `packages/core/src/serp.ts`). With `HYPERCRAWL_SEARXNG_URL` set its
+default engine is `searxng`: on 2026-10-10 DuckDuckGo and Brave were challenged on every exit of
+hypercrawl-vm's 4-exit pool, while SearXNG answered in 1.3 s and Bing in 2.3 s. An explicit
+`provider` is tried first, and a challenged, off-topic, or dead engine falls back to the next one.
+The reply names the answering engine in `provider` and every engine tried in `providerAttempts`.
+Search operators are enforced on the results, not trusted to the engine. `site:` accepts a path
+(`site:linkedin.com/in` keeps only `linkedin.com/in/...` URLs; before 2026-10-13 a path made the
+whole operator ignored, which let Bing's Jeff Bezos pages answer a Hidden Level CEO query). Each
+quoted phrase (`"Jeff Cole"`) must appear unbroken in a result's title, snippet or URL, so a
+shared first name no longer satisfies a person search. Quotes match exactly: `"Jeff Cole"` does
+not match a page that only says "Jeffrey Cole".
+Only the first engine is retried across exits. Each attempt is bounded by
+`HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS` and the search by `HYPERCRAWL_SEARCH_BUDGET_MS`. The blocked
+error states the real pool state ("3 of the pool's 4 exits were challenged") and suggests a pool
+only when none is configured.
+
 Configure a pool one of two ways:
 
 ```bash
@@ -745,15 +977,81 @@ including SBIR's own documented examples and a plain residential connection. Tha
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Collector: LinkedIn list extractor
+
+The Collector extension has an extractor for LinkedIn result lists, used by its
+**Scrape this page** button: Sales Navigator lead and account searches, Sales
+Navigator lead lists, and LinkedIn people search. It scrolls Sales Navigator's
+results pane until no new results load (at most 8 seconds and 100 rows), then
+returns one row per person with name, title, company, location, degree and a
+canonical profile URL, or one row per account. It runs inside the signed-in
+Chrome tab and never reads or sends LinkedIn cookies. The button picks it
+automatically on those pages and uses the generic table/card reader everywhere else.
+Details are in `packages/extension/README.md`.
+
+## Scrape this page (Collector)
+
+The Collector popup has a **Scrape this page** button. Press it on a page with a
+list or table, such as a search result list, and the extension reads the rows
+in your signed-in Chrome and saves them on the hosted server as a dataset for
+your API key's tenant. The popup answers `Saved N rows as dataset <id>, deleted
+<date and time>`, and an agent reads the rows with `hypercrawl_dataset_get`.
+**The server deletes every page scrape 72 hours after it is saved.**
+
+The extension reads only what the page shows: table cells by column, or the
+largest group of three or more matching cards, with their visible text and
+links. Links lose their query string. It never reads cookies, browser storage,
+form fields or hidden elements, and never sends HTML. Scraping runs only when
+you press the button. It needs a server URL and API key under Settings, and the
+server route `POST /v1/datasets`; with no server set the popup shows an error
+and saves nothing. See `packages/extension/README.md`.
+
 ## Signed-in crawls: push a session to POST /v1/sessions
 
-`POST /v1/sessions` stores a signed-in browser's cookies for one domain:
+`POST /v1/sessions` stores cookies for supported sites other than LinkedIn. A LinkedIn save
+(`domain: "linkedin.com"`, `li_at` required, optional `userAgent`) never reaches that store:
+it goes only into the tenant's persistent LinkedIn server profile, behind the tenant's sticky
+residential exit, and is kept only when the server then loads the LinkedIn feed signed in
+(otherwise 422 and the added cookies are removed). Chrome and the server then share that
+LinkedIn session, and LinkedIn may sign both out. It needs `HYPERCRAWL_LINKEDIN_PROFILE_DIR`;
+see [connect LinkedIn](docs/linkedin-current-profile.md). For example:
 
-    {"domain": "linkedin.com", "cookies": [{"name": "li_at", "value": "...", "domain": ".linkedin.com", "path": "/"}]}
+    {"domain": "example.com", "cookies": [{"name": "session", "value": "...", "domain": ".example.com", "path": "/"}]}
 
 The server encrypts them under the API key's tenant, and every later crawl, acquire or
 `hypercrawl_browser_open` of that domain or a subdomain loads them. The cookie fields
 follow `chrome.cookies`, so the Collector extension can send what Chrome returns.
+
+`hypercrawl_cookie_sync` has no LinkedIn cookie check, because LinkedIn's login is in the
+browser profile, not in cookies. For a LinkedIn domain it says so and points to
+`hypercrawl_linkedin_read`, which is the real check: it reads the page and fails with a
+sign-in message only when LinkedIn has signed the session out.
+
+The easiest capture is the Collector popup. Open it on the signed-in site and press
+**Save <site> login**. The button names the open tab's site. On LinkedIn it reads
+**Save LinkedIn login** and sends the login (cookies plus Chrome's user agent) only to the
+hosted server's LinkedIn profile, with **Connect LinkedIn** (page reads) as a second button;
+after that save, Chrome's `li_at`/`li_a` changes are re-sent at most every 10 minutes. For
+other sites, Save adds the site to the local bridge allowlist,
+so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
+and also posts to `/v1/sessions` when a server URL and key are set under Settings. Since
+Collector 0.8.2 that post carries Chrome's user agent and the tab's localStorage (read only
+after the click, through Chrome's scripting permission, capped at 200 keys and 256 KB), so
+the server's site profile starts as this browser.
+
+After **Connect LinkedIn**, the extension also reads a 1st-degree member's connections
+list in the open Chrome session. It opens the list in a background tab, waits for it to
+load, and keeps the result-card markers the server needs to return `people[]` (reload the
+extension after updating it).
+
+From the command line, read the cookies from a local browser profile and send them in
+one step, with no extension:
+
+    HYPERCRAWL_API_KEY=hc_... hypercrawl auth save instagram.com --from-browser chrome --remote https://<server>
+
+`--profile <name>` picks a Chrome profile other than `Default`. Without `--from-browser`
+it pulls through the Collector bridge as `auth save` normally does. It prints the domain
+and cookie count the server saved and refuses an empty capture before sending.
 
 Until this route existed, the Collector could only answer the local WebSocket bridge
 on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
@@ -767,10 +1065,81 @@ key's tenant to that process setting. For the default `local` tenant:
     hypercrawl apikey create --tenant local --user <existing user id> --name collector
 
 The server refuses a push with no cookies, more than 500, or any cookie that belongs
-to another site (`.google.com` in a `linkedin.com` push). It answers with counts only
+to another site (`.google.com` in an `example.com` push). It answers with counts only
 and never returns cookie values. A key with a `permissions` list needs the `sessions`
-scope. `GET /v1/sessions` lists domains and save times; `DELETE /v1/sessions` with
-`{"domain": "linkedin.com"}` removes one.
+scope. `GET /v1/sessions` lists domains, accounts and save times; `DELETE /v1/sessions`
+with `{"domain": "example.com"}` removes every login saved for that domain.
+
+### Several accounts per site, and logged-out saves
+
+For X, Instagram, Facebook and TikTok the server stores each account's login
+separately, keyed by the site's own user id (`twid`, `ds_user_id`, `c_user`,
+`uid_tt`; migration 0020). Two teammates saving `x.com` under one tenant keep both
+logins, and a resave only replaces that same account's row. Other sites keep one
+login per domain.
+
+A save from a browser that has been signed out is refused with a 400, because its
+cookies lack the site's login cookie (`auth_token`, `sessionid`, or `c_user` plus `xs`).
+Nothing is written, so it can never replace a working login.
+
+Crawls try the newest working login first. "Newest" uses the database clock at
+microsecond precision, so two saves within the same millisecond still keep their order.
+When a page opened with one login ends on
+the site's login page, HyperCrawl marks that login failed and retries the same URL with
+the next account. A failed login keeps its cookies and is tried last; the next save for
+that account clears the mark. `hypercrawl_auth_list` shows each account with `failedAt`.
+Logins saved before this change sit under account `""` until the same account is saved
+again, and the server then drops the older copy.
+
+Logins stay inside the tenant whose API key saved them. To share accounts across the
+team, save them with keys for the same tenant.
+
+## Page scrapes: POST /v1/datasets (kept 72 hours)
+
+`POST /v1/datasets` saves rows that the Collector's **Scrape this page** button read from
+the open tab. The server stores them as a dataset of the API key's tenant, and an agent
+reads them with `hypercrawl_dataset_get` or the GET routes below:
+
+    {"sourceUrl": "https://example.com/list", "title": "Example list", "kind": "table",
+     "rows": [{"name": "Ada Example", "url": "https://example.com/a"}]}
+
+The answer is `{"datasetId": "...", "itemCount": 1, "expiresAt": "..."}`.
+
+**Page scrapes are deleted 72 hours after they are saved.** The window is fixed in code
+(`PAGE_SCRAPE_TTL_MS`) and a request cannot change it. Once `expiresAt` passes,
+`hypercrawl_dataset_get`, `hypercrawl_run_get` and `hypercrawl_run_list` treat the
+dataset and its `page_scrape` run as gone. The run workers then hard-delete expired
+rows at startup and every hour, and log how many they removed. Migration
+`0021_dataset_expiry.sql` adds `datasets.expires_at`; datasets that runs produce have no
+expiry and are untouched.
+
+Rows must be flat records of strings (at most 4,000 characters), numbers, booleans or
+null: 1 to 2,000 rows, at most 64 fields each, and the whole body at most 1 MiB.
+`sourceUrl` must be http(s) and `kind` names the extractor (`table`, `cards`, ...). Any
+other field, such as cookies or HTML, is refused with a 400. A key with a
+`permissions` list needs the `datasets` scope. The route needs run storage
+(`HYPERCRAWL_RUNS_ENABLED=1` with `DATABASE_URL` and `APP_DATABASE_URL`); without it the
+server answers 503.
+
+### Reading a dataset: GET /v1/datasets/:id and /v1/datasets/:id/items
+
+Scripts can read any dataset of their key's tenant over REST, so they do not need MCP.
+This covers page scrapes and the datasets that runs produce.
+
+    GET /v1/datasets/<datasetId>
+    -> {"datasetId": "...", "name": "Example list", "runId": "...", "itemCount": 3,
+        "expiresAt": "2026-10-17T12:00:00.000Z", "createdAt": "2026-10-14T12:00:00.000Z"}
+
+    GET /v1/datasets/<datasetId>/items?limit=100&offset=0
+    -> {"datasetId": "...", "itemCount": 3, "items": [{"seq": 1, "data": {"name": "Ada Example"}}]}
+
+`expiresAt` is null for a dataset that never expires. Items come back in `seq` order.
+`limit` defaults to 100 and must be 1 to 1,000; `offset` defaults to 0 and must be a
+whole number of zero or more. Anything else answers 400. To read everything, add `limit`
+to `offset` until a page comes back shorter than `limit`. An unknown id, another tenant's
+dataset and an expired page scrape all answer 404, so a key cannot learn whether another
+tenant's id exists. Both routes need the same `datasets` scope as the POST, and answer
+503 without run storage. `GET /v1/openapi.json` describes both.
 
 ## Concurrency: the browser pool cap
 
@@ -815,6 +1184,13 @@ sequential so the total budget remains exact.
 
 ## Browser sessions
 
+The GCP SSH stdio bridge admits two client engines at a time and one browser
+session per client. Its file leases survive the Node exec and release on exit.
+An idle client exits after five minutes; EOF gives browser cleanup five seconds.
+This bounds clients outside the main service's memory cgroup. A full bridge
+returns a capacity error; the hosted HTTP MCP remains available for shared use.
+Verify the admission guard with `python3 -m unittest discover -s tests -p 'test_stdio_admission.py'`.
+
 Beyond one-shot acquisition, HyperCrawl exposes a **stateful browser surface**: 16
 `hypercrawl_browser_*` MCP tools that drive a single live page across many calls, so an
 agent can read a page, click into it, fill a form, and submit — each step landing on the
@@ -831,6 +1207,13 @@ document before reading page content, so that redirect does not fail the open.
 Saved cookies can establish a login, but a site may still block the new browser or
 network exit. Check the page returned by `hypercrawl_browser_read_page` before
 treating the session as authenticated.
+
+Browser navigation and new-tab tools skip the challenge-settling delay after a
+successful JSON or plaintext response. The driver uses the final response status
+and content type, so small IP-echo or API documents do not spend the 20-second
+HTML challenge budget. HTML responses, HTTP errors, and responses without that
+metadata retain the existing challenge checks. This applies to Playwright and
+Puppeteer; it does not change navigation retries or proxy routing.
 
 **`hypercrawl_browser_upload` attaches local files to a file input, and it is off by
 default.** Point `selector` at the `<input type="file">` itself, never at the button
@@ -896,6 +1279,13 @@ concurrency (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps sessions idle past
 minutes. Close yours when done. An unknown `sessionId` is a loud error, never a silently
 fresh page.
 
+Puppeteer agent tabs inherit proxy authentication, user-agent, viewport, headers,
+and the eval shim before navigation. Child tabs share the context's current cookies
+and origin localStorage. Only the initial tab loads the original saved session.
+If tab setup fails, HyperCrawl closes that tab and returns the error. Puppeteer
+also passes the configured proxy bypass list to Chromium, matching the
+Playwright backend's direct-route configuration.
+
 For HTTP MCP callers, the server binds the verified tenant when it accepts each request
 and shares one bounded browser-session store across request servers. That lets
 `browser_open`, `browser_list`, and later calls use the same tenant's session after
@@ -916,6 +1306,23 @@ verification steps.
 
 The capability itself is not new. `select` and `download` are both built on
 `page.evaluate`; what was missing was a way for a caller to reach it.
+
+`select` and `download` fell into the expression trap described below. Each passed a
+function-shaped string plus a separate argument, so the page returned the function
+itself and dropped the argument. `hypercrawl_browser_download` then failed with
+`Cannot read properties of undefined (reading 'ok')`, and every `browser_select`
+reported a missing element. Both now wrap their script the same way `evaluate` does.
+A download returns `{ok: true, detail: "downloaded <name> (<n> bytes)"}` on success,
+`download failed: HTTP <status>` when the fetch fails, and `download failed: the page
+returned no result` when the page returns nothing.
+
+**`hypercrawl_apply` returns its dry-run screenshot once.** The preview used to carry
+the same base64 PNG at the top level and again in `plan.screenshot`, which made a
+typical dry-run about 76 KB. The dry-run response now keeps the documented top-level
+`screenshot` and omits `plan.screenshot`. A submitted result is unchanged: its
+`plan.screenshot` is the only image of the filled form. The REST `POST /apply` route
+uses the same compact shape. Verify with
+`npm test -- packages/mcp-server/src/apply-result.test.ts packages/agent/src/driver-new-methods.test.ts`.
 
 A string script is evaluated as an **expression**, on Playwright and on Puppeteer alike, so
 `(arg) => arg.x + 1` on its own evaluates to the function rather than calling it — and a
@@ -958,6 +1365,24 @@ broke it), `hypercrawl_auth_save` / `_auth_list`, and `hypercrawl_metrics` / `_e
 `_speed` / `_setup` for in-process observability. Tool reference and every env var:
 `docs/USAGE.md`.
 
+The registry holds two kinds of template. Selector templates (from `hypercrawl_generate`)
+have fields, and `hypercrawl_quality` scores each one. API-replay templates (the
+`<domain>_api` tools learned by `hypercrawl_data`) are a saved request with no fields:
+`hypercrawl_quality` lists them as `kind: "api-replay"` with their URL pattern, and
+`hypercrawl_extract` refuses them with a pointer to `hypercrawl_data`, which replays them.
+Before this, both reported an API template as zero fields, which made working templates look
+empty.
+
+Saved tools can be inspected and managed one at a time. `hypercrawl_tool_get` shows a tool's
+full definition and its template (URL pattern, version, hit count, timestamps); for a saved API
+request it redacts cookie, auth, token and key headers and reports the body only as a byte count.
+`hypercrawl_tool_rename` renames a tool and refuses a name already used for that domain.
+`hypercrawl_tool_delete` removes one tool and keeps the others in its template, deleting the
+template row only when it held the last tool. All three take `domain` and `tool`, plus
+`url_pattern` when the same name exists in two templates, and return an error when the tool is
+missing instead of reporting success. They only see the calling tenant's registry, so another
+tenant's tool reads as not found.
+
 Two capabilities are wired only when the server is started via `hypercrawl serve` — the
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing
@@ -971,8 +1396,8 @@ extension does not load into. `--from-browser` reads the profile's own cookie da
 instead, decrypting with the key the browser keeps in the OS keychain:
 
 ```bash
-hypercrawl auth save linkedin.com --from-browser comet
-hypercrawl auth save linkedin.com --from-browser chrome --profile "Profile 1"
+hypercrawl auth save instagram.com --from-browser comet
+hypercrawl auth save instagram.com --from-browser chrome --profile "Profile 1"
 ```
 
 Supported: `chrome`, `chromium`, `comet`, `brave`, `edge`, `arc`, `vivaldi`. macOS prompts
@@ -980,14 +1405,389 @@ for keychain access the first time — click Allow. Everything after the pull is
 path, so the session is encrypted per-tenant exactly as the bridge route stores it.
 
 **This reads httpOnly cookies, and that is the entire point.** Session cookies are httpOnly:
-LinkedIn's `li_at` is, while `JSESSIONID`, `liap` and `bcookie` beside it are not. An
-importer that skips them copies 30 cookies, reports success, and produces a browser that is
+An importer that skips them copies 30 cookies, reports success, and produces a browser that is
 silently signed out — every visible signal says it worked. `readBrowserCookies` therefore
 refuses to return a session holding none of the domain's httpOnly cookies when the profile
 plainly has some.
 
 A saved session still meets the target's bot detection on use. That is what the stealth and
 proxy layers are for; this only gets a real session in.
+
+### Guided login: log in through HyperCrawl and save the session
+
+LinkedIn works differently. Its guided login runs only when the server sets
+`HYPERCRAWL_LINKEDIN_PROFILE_DIR` to an absolute path. When it does, the login opens in
+the tenant's own persistent browser profile under that directory, behind the tenant's sticky
+residential exit. The browser never uses the server's own IP. When `li_at` appears the login
+reports `saved` and closes the browser. The session stays in that profile on disk. No cookie
+is exported, pooled or returned. LinkedIn then sees the server as one more signed-in device.
+It does not see a copied cookie, which it ends within a few requests. Each tenant gets a
+hashed directory and a lock, so one tenant cannot open another tenant's profile and two
+logins cannot write one profile at once. The exit used is pinned as a hash next to the
+profile. Run the login again if the proxy settings change. Without the setting, LinkedIn
+still needs the current Chrome Collector connection.
+
+Server browser profiles are being generalized past LinkedIn. `site-profiles.ts` keeps one
+persistent profile per tenant, site domain and account under `HYPERCRAWL_PROFILE_DIR`
+(default: the LinkedIn directory), each in a hashed 0700 directory with its own lock,
+sticky exit and stored user agent. `seed()` puts a saved login (cookies, user agent,
+optional localStorage) into a profile, keeps it only when a site check confirms the
+sign-in, and otherwise takes back what it added. LinkedIn's server profile runs on it and
+keeps its own `HYPERCRAWL_LINKEDIN_PROFILE_DIR` and folder names, so existing sign-ins carry
+over.
+
+**Save <site> login** for every other site now seeds a profile too, whenever either profile
+directory is set (`site-seed.ts`). `POST /v1/sessions` puts the cookies, the optional
+`userAgent` and the optional `localStorage` (up to 4 of the site's own https origins, 200
+keys, 256 KB) into the tenant's profile for (domain, account). The account comes from the
+site's user cookie (`twid` on X, `ds_user_id` on Instagram, `c_user` on Facebook, `uid_tt`
+on TikTok); sites without a rule share one `default` profile. The server then opens
+`https://<domain>/` through the profile's sticky exit (`profile:<account>` in the proxy
+pool). A sign-in page there, by the site's own rule or a common `/login`-style path, is a
+422: the added cookies and keys are taken back, and no sessions row is written. No exit is
+a 503, a busy profile 409, and six saves per tenant and site per hour 429. On success the
+encrypted sessions row is written as before and marked `profileSeededAt`, and the response
+carries `profile: {account, storedIn: "server-site-profile"}`. Without a profile directory,
+saves go to the sessions table only, as before.
+
+Signed-in crawls (crawl, acquire and run jobs on `hypercrawl serve`) reuse those profiles
+(`profile-crawl.ts`). For each saved login of the host, best first, the crawl opens that
+login's profile headless with its sticky exit and stored user agent, and injects no cookies.
+A login with no profile yet is converted on its first crawl: the server seeds a profile
+from the saved cookies and localStorage with the same site-root check a Save uses, marks
+the row `profileSeededAt`, and uses the profile from then on. A login the site rejects is
+not converted again by that process and crawls with injected cookies as before. One crawl
+uses a profile at a time; others queue for up to 60 s, then fail with "in use" rather than
+crawl signed out. A login page reached through a profile marks the profile failed and the
+crawl tries the next saved login; when none is left the crawl fails with "the saved
+<site> login stopped working on the server; press Save on <site> again in the Collector".
+A fresh Save clears the mark. `hypercrawl_browser_open` sessions still inject cookies.
+
+Profile storage cleans itself up (`profile-cleanup.ts`), at `hypercrawl serve` startup and
+hourly, across both profile directories. The budget is the stricter of
+`HYPERCRAWL_PROFILE_BUDGET_BYTES` (default 4 GiB) and keeping
+`HYPERCRAWL_PROFILE_MIN_FREE_BYTES` (default 2 GiB) free on the disk. Over budget, tier 1
+deletes only cache directories inside profiles (`Cache`, `Code Cache`, `GPUCache`,
+`Service Worker/CacheStorage`, `ShaderCache`, `GrShaderCache`, `blob_storage`), least
+recently used profiles first, so every login survives. Only if that is not enough, tier 2
+evicts whole profiles unused for `HYPERCRAWL_PROFILE_IDLE_EVICT_DAYS` (default 30), oldest
+first, never one in use (cleanup takes the profile's lock first) and never one saved in the
+last 7 days. Each eviction is logged with its tenant, site and account, and that person has
+to press Save again. Any one profile whose caches pass `HYPERCRAWL_PROFILE_CACHE_CAP_BYTES`
+(default 150 MiB) has them trimmed regardless. A setting that is not a whole number stops
+startup. `/health` and `/v1/health` carry a `profiles` check (degraded when cleanup failed
+or could not get under budget) and `profileStorage` with total bytes, profile count and
+the last cleanup result.
+
+Each saved login row in the sessions table records `profile_seeded_at` (migration
+`0022_sessions_profile`) once that exact (tenant, domain, account) login also lives in a
+server browser profile. `hypercrawl auth list` and `GET /v1/sessions` report it as
+`profileSeededAt`; a row without it is a cookie-only login. A resave keeps the mark.
+
+`hypercrawl_auth_login_start {platform, label}` opens the platform's login page in a visible
+browser on the HyperCrawl server and returns a private `liveUrl`. Open the link, then log in
+by clicking and typing in the page, including any code or captcha. When the platform sets
+its login cookie (`auth_token` on X, `sessionid` on Instagram and
+TikTok, `c_user` on Facebook), HyperCrawl saves the session to the account pool as
+`healthy` under `(platform, label)` and closes the browser. No Collector extension.
+`hypercrawl_auth_login_status {loginId}` reports `waiting`, `saved`, `failed` (with the
+reason) or `expired`. Run `hypercrawl_account_verify` afterwards to prove it can read.
+
+Each social account gets one residential exit for life (`account-proxy.ts`): its login,
+every retry and all of its reads. With fixed IPRoyal exits (`HYPERCRAWL_PROXIES`) the login
+picks one that is not the shared `HYPERCRAWL_NATIVE_PROXY` crawling exit and that no other
+account of the same platform holds, so a busy exit's reputation and one account's lock do not
+spread. With a rotating template containing `{session}`, the account gets a stable sticky
+session id instead. An account already in the pool keeps the exit it was saved with, and the
+saved account is pinned to it. With no proxy configured the login is refused rather than sent
+from the server's own IP. Each account gets at most three login attempts an hour, because
+fast retries are what makes a platform lock an account. The browser is puppeteer-stealth,
+like the native providers, and runs on the server's `xvfb-run` display.
+
+The token in `/live/<token>` is the only credential: 32 random bytes, one login, gone when
+the login saves, fails or passes its 10-minute limit. At most two logins are open at once.
+The view polls a screenshot every 300 ms and forwards clicks and scrolling. Typing goes
+through a real text box above the view: click a field in the page, type or paste into the box
+and press Send, with Enter, Tab and Backspace buttons and a "hide what I type" switch for
+passwords. A text box is required because browsers only fire paste on editable elements,
+password managers only fill real inputs, and phones only raise a keyboard for one. Every input
+goes through one ordered queue, so characters cannot arrive scrambled on a slow link. Set
+`HYPERCRAWL_PUBLIC_URL` (or `HYPERCRAWL_DOMAIN`) so the returned link is absolute. The live
+route exists only on the HTTP `serve` process, so the stdio bridge cannot run a guided login.
+
+### Enrolling an account from your own browser onto the server
+
+Some platforms (X above all) refuse logins from an automated server browser, so guided login
+cannot always mint a session. Log in normally in your own browser instead, then send that
+session to the server's pool from your machine:
+
+```bash
+HYPERCRAWL_API_KEY=hc_... hypercrawl account add --platform x --label reader-1 \
+  --from-browser comet --remote https://<server>
+```
+
+`--from-browser` reads the profile's cookie database (macOS asks once for keychain access) and
+`--remote` posts the session to `POST /v1/accounts` instead of the local database. The command
+refuses a profile that is not logged in (no `auth_token` on X, `sessionid`
+on Instagram and TikTok, `c_user` on Facebook). The server stores `twitter` as `x` and, when no
+`--proxy` is given, pins the account to its own residential exit with the same rules as guided
+login (`account-proxy.ts`). The key must belong to the tenant whose pool should hold the account.
+
+### Accounts that act for one org (Instagram engagement)
+
+HyperScale runs each customer's own Instagram account through HyperCrawl (design:
+hyperscale#497). Those accounts sit in `platform_accounts` beside the pool, with
+`external_org_id` set to the HyperScale org (migration
+`0016_platform_account_external_org.sql`, which also adds `platform_user_id` and
+`platform_username`). They differ from pooled accounts in three ways:
+
+- **The shared pool never selects them.** `AccountStore.listMeta` leaves out every row with
+  `external_org_id`, so a crawl or `/v1/platform` read can never borrow a customer's login.
+- **Their session is bound to their row.** `OrgAccountStore` encrypts the storageState with
+  the row id as AES-GCM additional data (`encryptJson(value, aad)`), so a blob copied onto
+  another row fails to decrypt instead of logging that row in as someone else.
+- **Every read and write names the tenant and the row id.** Tenant B cannot get or delete
+  tenant A's account, and a malformed id answers "not found" rather than a database error.
+
+Tests: `npm test -- packages/registry/src/org-accounts.test.ts` (Postgres via testcontainers;
+it skips without Docker, so check the skipped count).
+
+HyperScale manages them over REST, with an `hc_` key that has the `instagram_actions` scope
+and an `X-HyperScale-Org: <organizationId>` header on every call:
+
+```
+POST   /v1/instagram/accounts      { externalOrgId, externalRef, geo? } -> { accountId, proxyGeo, health }
+GET    /v1/instagram/accounts/:id                                     -> { accountId, health, igUserId, username, lastOkAt, cooldownUntil, proxyGeo }
+DELETE /v1/instagram/accounts/:id                                     -> { deleted: true }
+```
+
+Enrolling labels the row `hs:<org>:<externalRef>`, pins it to its own exit with the same rules
+as guided login (`account-proxy.ts`), and returns it `unverified` with no session; enrolling the
+same pair again returns the same account. When the sticky exit template contains `{country}`,
+`{region}` or `{city}`, they are filled from `geo` and echoed as `proxyGeo`; otherwise
+`proxyGeo` is `null`. The geo is stored on the row (`proxy_geo`, migration
+`0018_platform_account_proxy_geo.sql`), so `GET` returns it too and Settings can show where
+the account appears to log in from. A wrong tenant, a wrong org header and an unknown id all answer 404.
+Every `POST` is off unless `HYPERCRAWL_INSTAGRAM_ACTIONS=1` and answers `503 ACTIONS_DISABLED`
+otherwise. `/v1/accounts` lists these rows but never counts them as `available`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
+
+Logging the account in happens in Instagram's own page, never through HyperCrawl's API:
+
+```
+POST /v1/instagram/accounts/:id/login           {}  -> { loginId, loginUrl, expiresAt }
+GET  /v1/instagram/accounts/:id/login/:loginId      -> { state, detail, expiresAt }
+POST /v1/instagram/accounts/:id/verify          {}  -> { ok, health, igUserId, username }
+```
+
+`login` wraps guided login (above) for that one account: the browser opens behind the account's
+own sticky exit, HyperScale shows `loginUrl` to the customer, and the customer types the
+password into Instagram's page. A request body is refused with 400, so a password cannot even
+arrive. The 3-attempts-per-hour limiter still applies and answers `429 LOGIN_LIMITED`. When the
+`sessionid` cookie appears, the session is saved into that row (bound to its id) as
+`unverified`; login status is visible only to the tenant that started it. `verify` reads a
+canonical profile as the account and records the Instagram user id from the `ds_user_id`
+cookie. Instagram sets no username cookie, so `verify` also reads the DM inbox's `viewer`
+(`readViewer` in `instagram-web.ts`) and stores its username, but only when the viewer's id is
+that same `ds_user_id`. Run `verify` once after the login saves and `GET` shows the handle.
+
+Every read or write as one of these accounts goes through `withAccountBrowser`
+(`account-browser.ts`), and `verify` is its first user. It differs from the pool captures on
+purpose: there is no account choice and no anonymous fallback.
+
+- **One call per account at a time.** It holds a transaction-scoped Postgres advisory lock
+  (`OrgAccountStore.withLock`) for the whole browser session, so two server processes cannot
+  drive one account. A second caller gets `409 ACCOUNT_BUSY` at once instead of queueing.
+- **The account's own exit or nothing.** The browser opens with the row's pinned proxy;
+  without one it answers `PROXY_ERROR` rather than borrow the shared crawling exit.
+- **Logged in or nothing.** No `sessionid` cookie answers `LOGIN_REQUIRED` before a browser
+  opens. Instagram serves its login wall as a 200 page, so a page that shows
+  `/accounts/login/` links also answers `LOGIN_REQUIRED` and marks the account `unverified`.
+- **Cooldowns hold.** Inside `cooldown_until` it answers `RATE_LIMITED` with `retryAfterSec`.
+- **Health is written back** after every use: `healthy`, or `cooling` for 15 minutes when the
+  read fails or throws. When Instagram itself pushes back, the outcome decides: a rate limit
+  (HTTP 429, or a 400 saying "please wait" or `feedback_required`) cools the account for 24
+  hours, and a challenge, checkpoint or lost login marks it `unverified` so the customer logs in
+  again. A private or missing target leaves the account healthy. `igProblem` in
+  `instagram-web.ts` maps each Instagram answer to the design's codes (`docs/error-codes.md`).
+- **The session is written back** after every use. Instagram rotates cookies as a session is
+  used, so the browser's whole cookie jar is re-encrypted onto the row
+  (`OrgAccountStore.refreshSession`, health untouched). A jar that has lost `sessionid` is
+  never saved over a working one, and a failed save is logged without failing the call.
+
+Calls made as the account run inside that page (`igRequest` in `instagram-web.ts`): same
+origin, the page's own cookies and CSRF token, and Instagram's web app id, so they leave
+through the account's exit looking like Instagram's own web app.
+
+Tests: `npm test -- packages/mcp-server/src/account-browser.test.ts packages/mcp-server/src/instagram-web.test.ts packages/registry/src/org-accounts.test.ts`.
+
+Discovery reads a source account's followers as the org's own account, one page per call
+(design H6), so HyperScale can pace pages with its own sleeps:
+
+```
+POST /v1/instagram/accounts/:id/followers   { source: { username } | { igUserId }, cursor?, pageSize? (<= 50, default 25) }
+  -> { ok: true, source: { igUserId }, candidates: [{ igUserId, username, isPrivate, followsViewer,
+       followedByViewer, hasStory }], nextCursor, exhausted, account: { health, cooldownUntil } }
+```
+
+It makes the reads EngageMate proved: `web_profile_info` resolves the source,
+`/api/v1/friendships/{id}/followers/` returns the page, and `friendships/show_many` gives this
+account's relationship to each follower. `hasStory` is true when the follower posted a Story in
+the last 24 hours, `null` when Instagram did not say. Fields Instagram leaves out come back
+`null`, never a guessed `false`. `nextCursor` is opaque and bound to its source, so a cursor
+from one source is refused (400) for another; the next page skips the profile lookup. A private
+source this account does not follow is `TARGET_UNAVAILABLE`. A page that claims more results
+without a cursor, or hands back the cursor it was given, is `UNREADABLE` rather than an empty
+list. It is a `POST`, so the `HYPERCRAWL_INSTAGRAM_ACTIONS` kill switch covers it.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-followers.test.ts` (Instagram is a fake
+network behind the real in-page `fetch`).
+
+Before engaging, HyperScale reads a target's live Stories as the account (design H7):
+
+```
+POST /v1/instagram/accounts/:id/stories   { target: { igUserId } | { username } }
+  -> { ok: true, target: { igUserId, username }, stories: [{ storyId, mediaType, takenAt, seen,
+       caption, accessibilityCaption, stickerText }], account }
+```
+
+Reading must not mark a Story seen, or the view would happen before HyperScale decided on it.
+Instagram's web app marks a Story seen only when its viewer opens it, so this route never opens
+the viewer: it makes GET reads only (`feed/reels_media`, after `web_profile_info` for a
+username), through a helper that cannot send anything else. `seen` says whether this account has
+already seen the Story. `stickerText` joins poll, question, quiz and slider prompts and hashtags,
+the text an AI reply can draw on. No reel is `stories: []`; a reel with an item missing its id or
+timestamp is `UNREADABLE`, not a shorter list.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-stories.test.ts` (asserts every recorded
+request is a GET and none touches a seen endpoint).
+
+For follow-back checks, HyperScale reads the relationship between the account and up to 25
+users in one call:
+
+```
+POST /v1/instagram/accounts/:id/friendships   { igUserIds: ["123", ...] }   (1-25 numeric ids, duplicates dropped)
+  -> { ok: true, statuses: [{ igUserId, followsViewer, followedByViewer }], account: { health, cooldownUntil } }
+```
+
+`followsViewer` is Instagram's `followed_by` (the user follows this account) and
+`followedByViewer` is `following` (this account follows the user), the same names the follower
+harvest uses. It is one `friendships/show_many` call from the logged-in page. If any requested id
+comes back without a plain true or false, the whole call is `UNREADABLE` (retryable), never a
+guessed `false`, because a wrong "not following back" would unfollow someone. Rate limits cool the
+account for a day like the other reads. It is a `POST`, so the kill switch covers it.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-friendship-status.test.ts`.
+
+HyperScale connects the same Instagram account to Unipile for DMs. So Instagram sees one
+account on one IP, HyperScale reads the account's pinned exit and hands it to Unipile:
+
+```
+POST /v1/instagram/accounts/:id/proxy   {}  -> { protocol: "http" | "https" | "socks5", host, port, username?, password? }
+```
+
+The answer carries the exit's password, so the route has its own scope, `instagram_proxy_read`.
+A full-access key does not imply it, and neither does the loopback auth bypass: create a key
+that names the scope explicitly. Tenant and org checks match the other account routes (404
+otherwise), the kill switch covers it because it is a `POST`, and nothing logs the
+credentials. An account whose exit has no explicit port or uses another scheme answers
+`503 PROXY_ERROR` instead of a guessed exit.
+
+The exit is stored encrypted in `platform_accounts.proxy_url_encrypted`, with the same
+AES-256-GCM key as the session (`SESSION_ENC_KEY`). Each blob is bound to its tenant and
+account id, so a blob copied to another row or read for another tenant fails to decrypt,
+and the app database role cannot select the column. Migration 0019 adds the column.
+Before a process first reads an account's exit, it moves any exit still in the old
+plaintext `proxy_url` column into the encrypted one and blanks the plaintext, one row at
+a time; a second run finds nothing to move. If that move fails (for example
+`SESSION_ENC_KEY` is missing), the read fails with an error instead of treating the
+account as having no exit, and the next read tries again. To deploy: run
+`npm run db:migrate --workspace @hypercrawl/db`, then
+`npm run db:rls-bootstrap --workspace @hypercrawl/db`, then restart the service. Nothing
+reads `proxy_url` any more except that move. A follow-up migration drops the column once
+every environment has run this version.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts
+packages/mcp-server/src/instagram-proxy-store.test.ts packages/registry/src/account-proxy-secret.test.ts`.
+
+Actions taken as one of these accounts are safe to retry:
+
+```
+POST /v1/instagram/accounts/:id/actions   Idempotency-Key: <key>
+     { type, target: { igUserId | username }, storyId?, text? } -> { ok, status, code?, retryable?, receipt? }
+GET  /v1/instagram/actions/:key                                   -> the stored response
+```
+
+The first request with a key reserves it in `instagram_action_receipts` (migration
+`0017_instagram_action_receipts.sql`, forced RLS, unique per tenant and key). A repeat key
+returns the stored response without touching Instagram, so a retry after a timeout cannot
+like twice; the same key with a different body answers `422 IDEMPOTENCY_MISMATCH`. A write that
+throws is stored as `UNCERTAIN` and never fired again.
+
+Each action type runs through `executor` (`instagram-executors.ts`), which decides what its
+outcome may claim. An action refused before anything reached Instagram (account busy, cooling,
+logged out, no exit, or a browser failure before the write was sent) releases its key
+(`InstagramReceiptStore.release`, pending rows only) instead of storing the refusal, so a retry
+with the same key still runs; busy answers `409 ACCOUNT_BUSY`, the rest 200 with the code. A
+failure after the write was sent is `UNCERTAIN`. A write that completed keeps its outcome even if
+the page then shows a login wall, and the account is still marked as needing a login.
+
+`HYPERCRAWL_INSTAGRAM_DAILY_CEILING`
+(default 1000 per account per UTC day) is a backstop behind HyperScale's own caps and answers
+`ACCOUNT_CAP`. `HYPERCRAWL_INSTAGRAM_ACTIONS` unset is the kill switch. An action type with no
+executor on this server answers `501 ACTION_NOT_IMPLEMENTED` and stores nothing. Codes:
+`docs/error-codes.md`.
+
+`story_view` and `story_like` (`instagram-story-actions.ts`, design H8) follow EngageMate's
+proven flow rather than a guessed API. A read-only reel check comes first: a Story that is gone
+is `TARGET_UNAVAILABLE` (status `skipped`), and one already seen or liked is `ALREADY_DONE`
+(`ok: true`, nothing sent, not metered). Then the account's page opens the Story at
+`/stories/<handle>/<storyId>/`, which makes Instagram's own web app fire its Seen mutation,
+clicking through the "View story" gate when Instagram shows one. A like then clicks the one
+visible Like control and refuses to click when there is not exactly one. A write is confirmed
+only by Instagram's receipt for it, matched on the GraphQL root and type EngageMate measured
+(`xdt_mark_story_reel_seen` / `XDTMarkSeenResponse`, `xig_send_story_like` /
+`XIGSendStoryLikeResponsePayload`) and on this Story's media id. A rate-limit, login or
+challenge answer stops the action with that code. No receipt within 20 seconds is `UNCERTAIN`.
+`storyId` is required and numeric.
+
+`story_reply` (design H9) opens the Story the same way, then types `text` into the Story's own
+reply box (`textarea[placeholder^="Reply to <handle>"]`) and presses its one `Send` button. It
+is confirmed only by Instagram's reply receipt
+(`direct_story_share_reply_with_slide_message_response`, as EngageMate measured): a message id,
+an item id, and a 13-digit `timestamp_ms` inside the attempt, for this Story. The receipt's
+`messageId` is returned. `text` is required, at most 200 characters (counted as Unicode code
+points) and on one line, since a line break would be typed as Enter; anything else is 400
+before a key is stored or a browser opens. A missing reply box sends nothing (`UNREADABLE`).
+
+Tests: `npm test -- packages/mcp-server/src/instagram-story-actions.test.ts packages/mcp-server/src/instagram-story-reply.test.ts`.
+
+`follow` and `unfollow` (`instagram-friendship-actions.ts`, design H10) need `target.username`,
+because they open the profile page. The relationship is read first (`web_profile_info`): one that
+already holds is `ALREADY_DONE` with nothing sent, a private profile is skipped (a follow there
+would only be a request), and a handle whose id no longer matches `target.igUserId` is skipped.
+Then the page clicks the profile header's own `Follow` control, or `Following` and then
+`Unfollow` in Instagram's confirmation dialog. The write counts only on Instagram's friendship
+receipt (`xdt_create_friendship` / `xdt_destroy_friendship`, as EngageMate measured) for that
+username and id, with `following` set as expected and no pending request. A follow request, or a
+receipt for anyone else, is `UNCERTAIN`. A missing control sends nothing.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-friendship-actions.test.ts`.
+
+`dm` (`instagram-dm.ts`, design H11) moves Instagram DMs onto the account's own session and
+exit (design decision 6.1), using EngageMate's proven `direct_v2` transport from inside the page.
+It needs `target.igUserId` and one line of `text` up to 1000 characters. First the inbox
+(`direct_v2/inbox/?limit=1`) must name this account as its viewer; any other answer sends
+nothing and frees the key, and a viewer that is not the account's own user id is
+`LOGIN_REQUIRED`. Then `direct_v2/threads/broadcast/text/` is sent once and must answer with an
+item id and a thread id. The message counts only when the thread, read back, is one-to-one with
+the recipient and holds that exact item from this account with this text; the receipt carries
+`itemId` and `threadId`. Anything less after the send is `UNCERTAIN`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-dm.test.ts`.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-actions.test.ts packages/mcp-server/src/instagram-executors.test.ts packages/registry/src/instagram-receipts.test.ts`.
 
 ### Persistent browser profiles
 
@@ -1102,6 +1902,17 @@ overlay-heavy application UI is a harder visual problem, and the Anthropic loop 
 stronger driver where a key exists. `usdSpent` is always 0 on the Hermes path, so `maxUsd` cannot
 end a run — `maxSteps` and the wall clock are what bound it.
 
+**The wall clock is a hard bound, and `hypercrawl_acquire` passes `maxSlotSeconds` into it.**
+The DOM loop races each model call against the time left in `timeoutMs` and stops with
+`stoppedReason: "timeout"` when the clock runs out, even mid-call. It used to check the clock
+only between steps, so one slow model call could run long past the budget. The acquire ladder's
+agent rung sets `timeoutMs` to the slot-seconds still left (capped at 300 s), so
+`maxSlotSeconds: 60` stops the agent near 60 s instead of returning 188 s later. A failed rung
+attempt now carries the underlying message in `detail` (for example the model's timeout error)
+next to the short `reason`, which stays `"error"` or `"timeout"` so flake detection still works.
+The SoM and vision rungs do not take a time budget yet; the climb stops before them once the
+slot budget is spent.
+
 ### Typing into a rich-text editor
 
 `hypercrawl_browser_type` replaces a field's value in one shot by default, which is what
@@ -1139,6 +1950,15 @@ message out when `stoppedReason` is `"error"`. The loop used to swallow it, so a
 `{stoppedReason: "error", steps: 0}` and were indistinguishable from a bug in the agent
 itself.
 
+**A text answer ends a DOM agent run.** When the model ends its turn with text and no tool
+calls, the loop treats that text as the final answer. Without a `schema` the run stops with
+`stoppedReason: "finished"`, and the text lands in both `data` and `finalText`. With a
+`schema` the loop asks once for a `finish` call with matching data; a second text-only reply
+stops with `"schema_invalid"` and keeps the text in `finalText`. The loop used to re-prompt
+after every text answer, so a model that answered on step 1 repeated itself until
+`max_steps` and returned no data. A turn with no tool calls and no answer gets a short user
+nudge, so the next request never ends on an assistant turn.
+
 ## Testing
 
 `npm test` runs everything. Two kinds of suite need more than Node:
@@ -1157,19 +1977,70 @@ reading the `Cookie` header it actually received. Its unauthenticated control as
 sign-in page rather than a thrown error, because a missed session never errors — that
 silence is what made the bug expensive.
 
-It also holds one opt-in case that talks to the real Anthropic API with a deliberately
-invalid key, to prove a dead credential surfaces as a named `401 … authentication_error`
-rather than a bare `"error"`. It is off by default since it needs outbound network:
+Three Codex live checks are off by default. Two CLI cases send a missing bearer and a
+deliberately invalid bearer to the configured native bridge. Each requires a named
+`401 … unauthorized` without an image, and checks the actual Authorization header's
+absence or presence before sending. The vision smoke uses a real Puppeteer page and the
+production native vision transport, requires an attributed `via: "codex"` response, and
+checks the visible heading.
+Opt in only with the existing strict configuration (`HYPERCRAWL_LLM_PROVIDER=hermes`,
+`HYPERCRAWL_VISION_PROVIDER=hermes`, `HERMES_LLM_API=native`, configured `HERMES_LLM_URL`
+and protected `HERMES_LLM_TOKEN`). No endpoint/model or credential replacement is needed:
 
 ```bash
-HYPERCRAWL_E2E_LIVE=1 npm test
+HYPERCRAWL_E2E_CODEX=1 npm test -- packages/agent/src/vision-loop.smoke.test.ts packages/cli/src/authed-run.test.ts
 ```
+
+Opted-in missing configuration, alternate provider credentials, or a missing browser/DB
+fixture fail rather than silently selecting a fallback. The vision test permits at most
+four actual HTTP sends (including malformed-action repair), each with a 25-second timeout;
+each auth control permits one. Safe dispatch/response receipts record counts and header
+presence without the URL, token, request body or model text. Native usage is reported as
+zero, so `maxUsd` is not a billing ceiling. A live response's `via` identifies the backend; the actual model must be
+bound separately to the serving bridge configuration, which may ignore a client model id.
+
+Before running the auth controls, verify the serving bridge has a nonempty configured
+bearer and rejects unauthorized requests before parsing or model dispatch. An open bridge
+would not be a valid negative control. The former Anthropic invalid-key live case now
+tests the configured native route's missing-bearer error instead. The generic
+`HYPERCRAWL_E2E_LIVE` and removed `HYPERCRAWL_E2E_ANTHROPIC` flags enable no live checks.
+
+## Dependency security alerts
+
+Dependabot alerts live under the repo's Security tab. To list the open high and critical
+ones from a terminal:
+
+```bash
+gh api "repos/teamnebula-ai/hypercrawl/dependabot/alerts?state=open&per_page=100" --paginate \
+  --jq '.[] | select(.security_advisory.severity=="high" or .security_advisory.severity=="critical")
+        | [.dependency.package.name, .security_vulnerability.first_patched_version.identifier] | @tsv'
+```
+
+Most alerts are for packages pulled in by other packages. Fix them with
+`npm update <package>` when the patched version fits the existing range, so only
+`package-lock.json` changes, then run `npm run typecheck` and `npm test`. Use `overrides`
+in the root `package.json` only when the parent package pins an older range.
+
+The October 2026 pass moved `proxy-addr` to 2.0.8 (critical), `@modelcontextprotocol/sdk`
+to 1.32.1, `@grpc/grpc-js` to 1.14.6, `@fastify/busboy` to 3.2.3 and `source-map-js` to
+1.2.2. Two remain open on purpose:
+
+- `basic-ftp` (via puppeteer → proxy-agent → get-uri) is fixed only in 6.x. That major
+  version changes FTP behavior, and `get-uri` asks for `^5`, so it waits for an upstream
+  `get-uri` release.
+- `extract-zip` (via `@puppeteer/browsers`) has no patched release.
+
 ## Deploy to GCP
 
 To run the full engine (including authed cookie-pull scraping) on a dedicated GCE VM with Caddy
 auto-TLS and a Firebase Auth token gate, use the idempotent provisioning scripts and operator
 runbook in [`deploy/gcp/README.md`](deploy/gcp/README.md). Design:
 [`docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md`](docs/superpowers/specs/2026-05-29-hypercrawl-gcp-deploy-design.md).
+
+Startup installs Caddy from Debian's own archive. Caddy's Cloudsmith apt repository began
+answering `402 Payment Required` on 2026-10-11, and its leftover source list failed the first
+`apt-get update`, so the reviewed update path stopped before installing the release. Startup now
+deletes that source list and its key before updating; the change is safe to rerun.
 
 ### Politeness covers every request the fetch pipeline sends
 
@@ -1289,13 +2160,13 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
-| `linkedin`  | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers); no Apify                      | profile, company, posts                    | **yes** — the authwall defeats _anonymous_ crawling |
+| `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
 | `luma`      | **native** — public event metadata + authenticated owned guest export + published contact info                                                | events, guests, **contact (new 2026-08)**  | no                                                  |
 | `tiktok`    | **native (Path B)** — own browser + residential proxy; TikTok's JS signs `item_list`, we capture it                                           | profile, posts                             | **yes**                                             |
 | `instagram` | **native (Path B, new 2026-08)** — embedded profile JSON in the rendered document (primary) + `web_profile_info` XHR interception (secondary) | profile, posts                             | **yes**                                             |
-| `x`         | **native (Path B, new 2026-08)** — intercept the `UserTweets` / `UserByScreenName` GraphQL XHR; mappers tree-walk the nested timeline         | profile, posts                             | **yes**                                             |
+| `x`         | **native (Path B, new 2026-08)** — intercept the timeline (`UserTweets` or, since 2026-10, `UserOriginalsTimeline`) and `UserByScreenName` GraphQL XHRs; mappers tree-walk the nested timeline | profile, posts                             | **yes**                                             |
 | `facebook`  | **native (Path B, new 2026-08)** — capture the `/api/graphql/` feed pages (authed, AccountPool); mappers tree-walk story nodes                | profile, posts                             | **yes**                                             |
 
 **Native social (Path B, no-KYC).** Bright Data KYC-gates social platforms, so TikTok, Instagram, and
@@ -1342,15 +2213,30 @@ the **AccountPool** when a database is configured: an account-aware capture laye
 least-recently-used healthy pooled account for the URL's platform, opens the stealth browser seeded
 with that account's encrypted `storageState` and pinned to its sticky residential exit, runs the
 capture, then writes the health transition back (ok → healthy; empty → cooling; challenge → banned).
-With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok|linkedin> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session _per domain_ for the generic authenticated crawl; the pool is _per platform_ with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>`. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
+With no account (or no DB) it falls through to the anonymous capture, so nothing regresses. **Enrolling accounts.** The pool is stocked with `hypercrawl account add --platform <ig|x|facebook|tiktok> --label <name> [--proxy <sticky-residential-url>]` (CLI) or the `hypercrawl_account_save` MCP tool — it captures a logged-in session the same way `auth save` does (the Chrome Collector extension, or `--from-browser <name>` to read a profile's cookie DB) and writes it to `platform_accounts` via `AccountStore.put`, pinned to the account's sticky exit. This is distinct from `auth save`, which stores a session _per domain_ for the generic authenticated crawl; the pool is _per platform_ with labelled, health-tracked accounts. Accounts enroll as `healthy` (a captured live login is the verification, and the pool excludes `unverified` from selection). Inspect the pool with `hypercrawl account list` / `hypercrawl_account_list`, and retire a burned account with `hypercrawl account remove --platform <p> --label <name>` or the `hypercrawl_account_remove` MCP tool. `hypercrawl_auth_delete` removes the stored per-domain session for one domain. Both act only on the calling tenant and return an error, not a silent success, when nothing matched. `hypercrawl account verify --platform <p> --label <name>` (or `hypercrawl_account_verify`) drives the account's saved session to a canonical profile and checks the native engine actually extracts data — marking it `healthy` if the session authenticates, `cooling` if it's expired or login-walled — so a dead login is caught at enrollment rather than on first real traffic. Selection + health policy is pure and unit-tested; the browser glue is smoke-only. TikTok stays on the anonymous path. `scripts/account-capture-smoke.ts <url>`
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
+
+**X timeline rename (October 2026).** A logged-in X profile now loads its posts through the
+`UserOriginalsTimeline` GraphQL request instead of `UserTweets`, so a capture that waited only for
+`UserTweets` timed out and reported "native capture returned nothing" even with a healthy session.
+The X provider now waits for either name (`TIMELINE_QUERY`; capture markers accept `|`-separated
+alternatives), and reads the author handle from `user.core.screen_name`, where X moved it, as well as
+the old `user.legacy.screen_name`.
+
+**X post records carry the whole post (October 2026).** X cuts `legacy.full_text` near 280
+characters and keeps a long post's full text in `note_tweet`. The X mapper used to read only
+`full_text`, so long posts arrived cut off mid-sentence. `text` now holds the full post. Each
+post record also says what the words depend on: `mediaTypes` (for example `["video"]`), `urls`
+(expanded links), `cardTitle` and `cardDescription` (the link preview), `isQuote` with
+`quotedText` and `quotedScreenName` (the quoted post, in full), and `isRetweet`. A consumer
+that rewrites posts can now skip one that says "watch below" when it has no video to show.
 
 **No Apify — native only.** The strangler is complete: every platform runs on its own native engine and
 the Apify bridge has been removed entirely (no `bridge.ts`, no `apifyToken` seam, no actor calls). A
 native provider returns its records or `null` — there is no third-party fallback. For the login-walled
-platforms (IG/X/FB/LinkedIn) that means a pooled account is _required_: enroll one with `account add`
-(see below) and native authenticates; without one, those four return nothing rather than falling back to
+platforms (IG/X/FB) that means a pooled account is _required_: enroll one with `account add`
+(see below) and native authenticates; without one, those three return nothing rather than falling back to
 a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
 it no longer gates an Apify cutover — there is nothing left to cut.
@@ -1381,14 +2267,22 @@ served alongside the MCP endpoint by `hypercrawl serve --transport http`:
 ```
 POST /v1/crawl    { url, format? }        -> { url, markdown | html }
 POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, blocked }
+POST /v1/platform { platform, capability, url, limit? }
+                                          -> { kind, records, engine } | { blocked, reason }
 POST /v1/search   { query, provider? }    -> { results }
 POST /v1/instagram/discover
-                  { referenceUrl, searchTerms?, limit? }
-                                          -> { profile, candidates }
+                  { referenceUrl }        -> { profile, authenticated, candidates (deprecated) }
 GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
 GET  /v1/healthz                          -> { ok: true, status: "alive" }
 GET  /v1/openapi.json                     -> the OpenAPI 3.1 document
 ```
+
+`/v1/platform` is the `hypercrawl_platform` tool over REST: it asks one platform reader for one
+capability, such as `{platform:"x", capability:"posts", url:"https://x.com/Altimor"}`, using the
+same account-aware capture as MCP. Use it when you know what you want from a page. `/v1/acquire`
+infers the capability from the URL and climbs a cost ladder, and on 2026-10-12 it returned
+`no_rung_satisfied_intent` for an X profile that `/v1/platform` read 20 posts from. A miss comes
+back as `{blocked: true, reason}`, never an empty success. It uses the `acquire` key scope.
 
 Local Chromium cookie import accepts SQLite BLOBs returned as `Uint8Array` and
 normalizes the selected byte range before plaintext decoding or decryption. It
@@ -1437,10 +2331,23 @@ The profile also carries **both spellings** of its counts
 (`followerCount` and `followersCount`/`followers`, likewise for posts): the provider's mapper emits
 the singular form and the known consumer scores on the plural, and a mismatch is neither a type
 error nor a runtime error — every account simply scores as having zero followers and is rejected as
-`fewer_than_500_followers`. And `candidates` is currently always `[]`: the provider exposes
-`profile` and `posts` but no Instagram _search_, and a scored candidate needs a full profile fetch
-each, so an empty list is the honest answer rather than a wrong one. Callers handle empty; they
-cannot handle fabricated.
+`fewer_than_500_followers`.
+
+It fails loudly in three ways it used to fail quietly:
+
+- **`authenticated`** is `false` when the read ran logged out. The capture seams fall back to an
+  anonymous browser when no pooled Instagram account is healthy, and that fallback says nothing on
+  its own; `traceAccountCaptures` (`account-capture.ts`) reports it. Treat `false` as "public
+  data only".
+- **A failed read is a 502** with `{ error, code, retryable }`, never a 500 `internal error`. A
+  read that threw carries the crawl code (`TIMEOUT`, `CHALLENGE`, ...); a read that returned no
+  profile is `PROFILE_UNAVAILABLE`. The raw error is logged, not returned, because it can carry a
+  proxy URL with credentials. See `docs/error-codes.md`.
+- **`candidates` is deprecated** in the OpenAPI document, along with `searchTerms` and `limit`.
+  It is always `[]`: the provider has no Instagram search. Follower harvesting replaces it in the
+  Instagram engagement work (design: hyperscale#497).
+
+Tests: `npm test -- packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/rest-facade.test.ts packages/mcp-server/src/account-capture.test.ts`.
 
 The route is scoped as `instagram`, separately from `crawl`, so a key allowed to fetch pages cannot
 by itself spend residential-proxy budget.
@@ -1524,8 +2431,15 @@ newer, as a single failing registry test that looked like a code fault and was n
 
 ### CI
 
-`.github/workflows/ci.yml` typechecks and runs the full vitest suite on every PR and every push to
-`main`. Until it was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
+`.github/workflows/ci.yml` has two jobs. `typecheck` compiles the project. `test` runs the full
+vitest suite, the Python operator checks and the SearXNG checks. Both run on every PR that is not
+a draft, on every push to `main` and on every manual run (**Run workflow** in the Actions tab).
+
+Draft PRs skip both jobs on purpose, whatever their base branch. Each stacked draft used to rerun
+the whole suite on every upward merge, and together they filled the shared self-hosted runner
+pool. Both jobs run once you mark the PR ready, so nothing reaches `main` without them.
+
+Until the workflow was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
 and the suite's state depended on whoever last ran it locally.
 
 It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
@@ -1572,6 +2486,22 @@ traffic. A session opened in one request was also gone by the next, because the 
 new, empty store. `createServer` now uses one store for the whole process, built on first use, unless
 the caller injects `browserSessions`. `browser-session-store-lifetime.test.ts` builds five servers
 and asserts one store and one sweep timer.
+
+**Acquisition telemetry is per process and per tenant, not per request.** `hypercrawl_metrics`,
+`hypercrawl_events` and `hypercrawl_speed` read a ring of recent acquisition records. That ring
+used to be created inside `createServer`, so on the HTTP transport each request got an empty one:
+`hypercrawl_acquire` wrote its record into a ring that disappeared with the request, and the next
+call to `hypercrawl_events` returned `[]`, `hypercrawl_metrics` a total of 0 and
+`hypercrawl_speed` a count of 0. The ring now lives for the whole process, one per tenant, so a
+tenant only ever sees its own URLs. `HYPERCRAWL_EVENT_RING` still sets how many records each
+tenant keeps (default 500). The records stay in memory, so a restart clears them.
+
+`hypercrawl_data` now records its runs as well. It runs only the cheap waterfall, so its rows are
+tier 1 with zero cost and zero slot-seconds. A markdown floor counts as unsuccessful, the same rule
+`hypercrawl_acquire` applies to a data request. The REST `/v1` acquire route still logs records to
+stderr without feeding these tools. Verify with
+`npm test -- packages/mcp-server/src/acquire-telemetry.test.ts`, which drives each call through its
+own request-scoped server, exactly as the HTTP transport does.
 
 ### Calling the MCP surface as a service (`HYPERCRAWL_MCP_TOKEN`)
 
@@ -1624,6 +2554,77 @@ permission scopes** (an empty permission list = full access; a scoped key is lim
 routes, `403` otherwise), an authed route with **no key store configured returns `503`** (not a
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
+
+### Connecting claude.ai or Claude Code with OAuth
+
+The HTTP MCP server speaks the standard MCP OAuth sign-in, so a claude.ai custom
+connector can point straight at `https://<host>/mcp` with no Hermes bridge. It is
+off until you set three values (names are in `.env.example`):
+
+| Setting | Value |
+|---|---|
+| `HYPERCRAWL_OAUTH_ENABLED` | `1` |
+| `HYPERCRAWL_PUBLIC_URL` | the public https origin, e.g. `https://136.119.211.135.nip.io` |
+| `HYPERCRAWL_OAUTH_SECRET` | 32+ random characters (`openssl rand -hex 32`); signs client registrations |
+
+`DATABASE_URL` must also be set, and the database needs migration
+`0015_oauth_tokens.sql`. With OAuth enabled and any of these missing, `serve`
+exits at startup and names the missing setting.
+
+To connect from claude.ai: Settings → Connectors → Add custom connector, URL
+`https://<host>/mcp`. Claude registers itself, then opens a HyperCrawl consent
+page. Paste an existing HyperCrawl API key that carries the `mcp` permission
+(a key from `hypercrawl apikey create --tenant <id> --user <id> --name <label>` has no
+permission list, which counts as full access).
+HyperCrawl uses the key once to find your tenant and user. It never stores,
+logs or echoes the key, and the connector then works under that tenant.
+Claude Code connects the same way with `claude mcp add --transport http hypercrawl https://<host>/mcp`.
+
+What the server does:
+
+- `GET /.well-known/oauth-protected-resource[/mcp]` and
+  `/.well-known/oauth-authorization-server` answer without auth. An
+  unauthenticated `/mcp` call gets `401` with
+  `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`.
+- `POST /oauth/register` accepts only `https://claude.ai/api/mcp/auth_callback`,
+  `https://claude.com/api/mcp/auth_callback` and `http://localhost` /
+  `http://127.0.0.1` callbacks on any port. The client id is an HMAC-signed copy of
+  those redirect URIs, so registrations survive restarts; rotating
+  `HYPERCRAWL_OAUTH_SECRET` forces every client to register again.
+- `/oauth/authorize` requires PKCE S256. The consent page sends `no-store`,
+  `X-Frame-Options: DENY` and a strict CSP. Each pending sign-in lives in process
+  memory for 10 minutes and works once.
+- `/oauth/token` issues `hco_` access tokens (1 hour) and rotating `hcr_` refresh
+  tokens (30 days). A code works once. Reusing a code or an already-rotated
+  refresh token revokes every token from that sign-in. `POST /oauth/revoke`
+  revokes the whole sign-in too.
+- The `/mcp` gate accepts `hco_` tokens only for this resource and runs the tools
+  under the grant's tenant. Expired, revoked or wrong-resource tokens get `401`.
+  `hc_` keys, `HYPERCRAWL_MCP_TOKEN` and Firebase tokens behave as before.
+
+Deploying to `hypercrawl-vm` still needs, in this order: run
+`npm run db:migrate --workspace @hypercrawl/db` and the RLS bootstrap against the
+Neon database, add the three settings to the service env, restart
+`hypercrawl.service`, then check
+`curl https://136.119.211.135.nip.io/.well-known/oauth-authorization-server`.
+Pending sign-ins live in one process, so this assumes a single instance.
+
+### OAuth access tokens on the MCP gate
+
+`OAuthTokenStore` (`packages/registry/src/oauth-tokens.ts`) issues and checks the
+grants behind the MCP OAuth connector. A code expires after 5 minutes and works
+once, and the store checks PKCE S256, the client and the redirect URI. Access
+tokens (`hco_`) last 1 hour. Refresh tokens (`hcr_`) last 30 days and rotate on
+every use. Reusing a code or a rotated refresh token revokes every token from
+that sign-in. Lookups skip soft-deleted tenants.
+
+`withFirebaseAuth` accepts `hco_` bearers only when the server passes
+`resolveOAuthToken`, and then runs the handler under the grant's tenant and user.
+When the server also passes `resourceMetadataUrl`, every `401` carries
+`WWW-Authenticate: Bearer resource_metadata="..."` so MCP clients can find the
+sign-in. Without those options the gate behaves as before: it rejects `hco_`
+tokens and sends no new header. The discovery, consent and token endpoints that
+turn this on are described above.
 
 ## Public-company research
 
@@ -1827,13 +2828,13 @@ HYPERCRAWL_UNBLOCKER_ZONE=hypercrawl_unlocker   # REQUIRED for brightdata (its /
 Bright Data's Web Unlocker is `POST /request { zone, url, format:"raw" }` with a Bearer token; the
 `zone` is mandatory, so the tier stays inert until it is set (no unscoped request is ever fired).
 Verified live against a Cloudflare-protected fortress (g2.com returned full content, no challenge).
-LinkedIn is intentionally NOT served here — Bright Data gates it. It runs on its own native Voyager
-capture through a logged-in AccountPool account instead (see the platform-providers section).
+LinkedIn is intentionally NOT served here — Bright Data gates it. It uses the current Chrome Collector connection (see [LinkedIn setup](docs/linkedin-current-profile.md)).
 
 ## Database-backed capabilities and bootstrap
 
 The standalone run-data MCP controllers register `hypercrawl_run`,
-`hypercrawl_run_get`, and `hypercrawl_dataset_get` over injected store operations.
+`hypercrawl_run_get`, `hypercrawl_run_list` (newest first, optional status filter:
+queued, running, succeeded, failed) and `hypercrawl_dataset_get` over injected store operations.
 They resolve the tenant for every call, reject missing scope before store access,
 and project the response fields explicitly. Dataset pagination is limited to
 1,000 items and PostgreSQL's integer offset range. An `onError` callback receives
@@ -1841,14 +2842,19 @@ internal failures; caller responses and default logs omit database query details
 These controllers remain inactive until the reviewed process wiring registers them.
 The standalone schedule controllers add `hypercrawl_schedule_create` and
 `hypercrawl_schedule_list`. They admit registered run kinds, retain optional
-timezone/input/enabled values, and return the public schedule fields. Scope and
+timezone/input/enabled values, and return the public schedule fields.
+`hypercrawl_schedule_set_enabled` pauses or resumes one schedule and reads it back,
+so a missing or other-tenant schedule ID is reported as not found instead of success.
+`hypercrawl_schedule_delete` removes a schedule (runs it already enqueued continue). Scope and
 error handling use the same per-call boundary as the run-data controllers.
 They also remain inactive until process registration.
 The webhook controllers add `hypercrawl_webhook_create` and
 `hypercrawl_webhook_list`. Signing keys require at least 32 UTF-8 bytes, and
 subscription URLs require HTTPS. Both responses select public fields explicitly,
-so extra signing-secret fields returned by a store stay private. `registerRunTools`
-combines all seven standalone controllers with one per-call tenant boundary.
+so extra signing-secret fields returned by a store stay private. `hypercrawl_webhook_set_enabled` pauses or
+resumes a subscription and `hypercrawl_webhook_delete` removes it together with its delivery
+history; both return "not found" rather than success when the tenant has no such webhook. `registerRunTools`
+combines all twelve standalone controllers with one per-call tenant boundary.
 Registration in the application process follows in the integration slice.
 
 
@@ -1981,6 +2987,14 @@ renewal or delivery outcomes.
 Migration `0014_delivery_outbox_indexes.sql` enforces one delivery per
 subscription/run pair and indexes status plus next attempt time for the global
 due scan. This completes the run-primitives schema; stores and workers follow.
+
+Migration `0015_oauth_tokens.sql` adds storage for the MCP OAuth connector:
+authorization codes, access tokens and refresh tokens in one tenant-owned table
+with forced RLS. Each row holds a sha256 hash and never the raw value, and the
+bootstrap hides `token_hash` from the app role. Rows record the tenant, user,
+client and resource the consent step approved. A `family_id` links a code to the
+tokens issued from it, so the server can revoke the whole chain when it detects
+reuse. The OAuth endpoints that write these rows ship in a follow-up PR.
 
 Runtime store tests use `packages/registry/src/runtime-test-helpers.ts`: the
 fixture applies the full migration sequence, creates a restricted login, and
@@ -2148,15 +3162,50 @@ or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
 
+### Stored cookies through MCP
+
+`hypercrawl_cookie_sync` reports the cookie source and count without returning
+cookie values. It prefers a connected Collector, then uses the caller's saved
+session when the Collector is unavailable or has no cookies. A missing live
+extension therefore does not imply that the server has no saved login.
+Permission refusals and session-store failures remain errors.
+
+Use `hypercrawl_auth_list` to inspect saved domains, and `hypercrawl_crawl` or
+`hypercrawl_browser_open` with `authDomain` to use the login on the server.
+Saved lookups remain tenant scoped. LinkedIn retains its current Chrome profile
+reader. Regression coverage: `npm test -- packages/mcp-server/src/cookie-access.test.ts`.
+
 ### HTTP MCP account credentials
 
 A per-user `hc_` API key works on the HTTP MCP endpoint with
 `Authorization: Bearer <key>`. The server requires `DATABASE_URL`, resolves the key
 on each request, and runs tools in that key's tenant context. Revoked, expired,
-unknown, malformed, and deleted-tenant keys fail closed. An unscoped key retains full access;
-a scoped key must include `mcp` to access the MCP tool surface. REST-only scopes
-such as `crawl` do not grant MCP access. Session and platform-account adapters
-use the authenticated request tenant too.
+unknown, malformed, and deleted-tenant keys fail closed. An unscoped key or a key
+with `mcp` retains full MCP access. Session and platform-account adapters use the
+authenticated request tenant too.
+
+The existing REST `crawl` and `search` permissions also permit a small read-only
+research subset over HTTP MCP. `crawl` allows `hypercrawl_crawl_public` and
+`hypercrawl_crawl_site` with markdown intent and without persistent tracking;
+`search` allows `hypercrawl_search` with the configured search servers. Research
+runs within the key's tenant and can use its saved sessions, as REST crawls do. These keys
+cannot use acquisition agents, browser actions, account/session tools, data
+intent, `track=true`, per-call `searxngBaseUrl`, or unreviewed tool arguments.
+Normal request accounting still applies. Search with `scrape=true` also requires `crawl`, since it reads the
+result pages. Combine `crawl,search` when a research caller needs both operations.
+
+The separate `generate_public` permission is a **write** permission. It permits
+only `hypercrawl_generate_public` and `hypercrawl_tools` for registry readback,
+plus the same MCP setup methods. It does not grant authenticated generation,
+browser actions, account/session operations, or crawl/search permissions.
+`crawl` and `search` do not authorize generation, despite `public` appearing in
+the tool name. Other permission names grant no scoped MCP access.
+
+Research keys support POST requests for initialization, ping, tool discovery,
+and the allowed tool calls. Discovery still describes the full server; permission
+checks run again on every call. Other methods, GET/DELETE, and JSON-RPC batches
+are denied. These limited keys cannot authorize an OAuth grant, which continues
+to require full MCP permission.
 
 Firebase callers must have a server-owned `users.active_tenant_id` assignment
 pointing to an existing, non-deleted tenant. A valid Firebase token alone no longer
@@ -2184,6 +3233,36 @@ The HTTP test uses the real MCP SDK transport for initialize, tool discovery,
 overlapping tenant calls, scoped keys, revoked keys, and Firebase mapping.
 The registry suite checks key storage and tenant mapping in ephemeral Postgres.
 These local checks do not prove the deployed service has this version.
+
+### Anonymous public site-tool generation
+
+`hypercrawl_generate_public({"url":"https://example.com/"})` generates reusable
+**extract-only** definitions and saves them in the authenticated tenant's registry.
+The strict input accepts only `url`, at most 2,048 characters. Existing tools for
+the same hostname and path are replaced, so this is a write operation and is not
+idempotent. It uses the configured generation model and may incur model usage.
+Generated definitions are stored, never executed by this operation.
+
+The page fetch uses the anonymous `fetchPublicText` path: no saved cookies,
+accounts, browser, scripts, proxy/provider recovery, or supplied auth controls.
+It permits public HTTP(S) on default ports, validates the address when opening
+the connection, bounds redirects to the same company host, and enforces the
+existing eight-second and 2 MiB limits. Missing or blocked content fails before
+generation; it never falls back to authenticated browsing. Model output must
+contain extract tools and match the requested hostname and path throughout.
+Invalid or action/API definitions fail before registry storage. Tenant identity
+comes from server authentication, never input or model output.
+
+The original `hypercrawl_generate` retains its existing authenticated browser
+behavior. Callers that need the anonymous boundary must allow the exact new name,
+not all tool names containing `public`. No existing API-key grants are changed.
+
+Local fixture coverage (no model, account, or production calls):
+
+```bash
+npm test -- packages/mcp-server/src/public-generate.test.ts packages/cli/src/mcp-research-auth.test.ts packages/mcp-server/src/public-fetch.test.ts
+npm run typecheck
+```
 
 ### Personal MCP setup through NEBOS
 
@@ -2498,3 +3577,53 @@ CDP-attached profiles keep one browser context alive across captures. Stealth an
 ## WebSocket bridge binding
 
 The browser Collector bridge accepts an explicit bind host through `HYPERCRAWL_WS_HOST` and reports the address it actually bound. The CLI passes the configured host to the bridge instead of relying on a hardcoded address, so operators can keep the extension listener on loopback or place it behind an intentional network boundary.
+
+The Collector extension (0.7.0 and later) reconnects to that bridge after a reboot without any Chrome activity. Chrome stops an idle extension worker and its retry timer, so the worker wakes every 30 seconds on a `chrome.alarms` alarm, and on Chrome startup and install, and opens a socket when none is open or connecting. A broker that starts after Chrome reports `connected: true` within about 30 seconds. Details: [packages/extension/README.md](packages/extension/README.md#local-bridge).
+
+## Search result validation
+
+REST and MCP searches reject a result set when a query has at least three
+useful words and none appears in any title, snippet, or destination URL.
+Queries with five useful words require two matches in at least one result, so
+a booking page matching only “loveholidays” cannot satisfy a longer query.
+Queries naming several device or model identifiers, such as M5 and 35B, also
+require one identifier to appear in a result.
+Both paths also enforce `site:` restrictions. Rejected results trigger the
+existing provider or proxy retries; they are never returned as research evidence.
+A REST search with failed providers and an empty answer from another provider
+reports failure, because the providers have not agreed on an empty result.
+Short or ambiguous queries are preserved because word overlap alone cannot
+establish their relevance.
+
+A throttled engine can answer a multi-word query with results for its first
+word only: on 2026-10-13 Bing returned "Chris - Wikipedia" for "Chris Cairns
+Skylight" from hypercrawl-vm. When two or more rows all match only the first
+word, the whole answer is rejected and the error says
+`first-word-only results, likely throttling this exit` instead of "off-topic",
+so the cause is visible. When a metasearch answer mixes those rows with rows
+that match later words, the first-word-only rows are dropped. A single row
+that matches only the first word is still kept.
+
+Run the regression checks with `npx vitest run packages/core/src/serp-relevance.test.ts
+packages/mcp-server/src/rest-wiring.test.ts packages/mcp-server/src/site-tools.test.ts`.
+
+The private SearXNG entrypoint reuses an already configured Serper key through
+the official JSON engine. Direct IANA, Python and MDN controls passed, while
+public CSE later returned an anti-abuse 429 and DuckDuckGo returned CAPTCHA.
+Known failing engines remain excluded. The node has one upstream; Serper through
+SearXNG shares the direct Serper fallback's vendor/quota. The entrypoint keeps
+authentication in a header in memory, preserves global proxy settings and clears
+the selected engine's proxy inheritance. Health observes real MCP/REST attempts
+instead of issuing synthetic searches; `/config` liveness alone cannot claim
+provider readiness. See `deploy/searxng/README.md` for validation and rollback.
+An explicitly requested provider runs first; on failure, a configured private
+SearXNG node runs next, before the remaining public browser engines.
+
+For a reviewed source-only repair on an existing installation, back up and
+replace only the entrypoint and restart SearXNG. Deploy TypeScript readiness
+changes through HyperCrawl's pinned release path. Check actual result content
+and selected provider through the caller's connection after deployment.
+
+Prepare a private, schema-only MCP catalog for the current-profile Collector with `node --import tsx packages/bridge/src/cache-catalog.ts`. This discovers the live server's tools over the existing SSH connection and writes an owned mode-0600 file beside the Collector config; it never stores account/page data.
+
+With a prepared catalog, the Collector also serves authenticated MCP at its loopback `/mcp` endpoint. Multiple chats can initialize and read approved LinkedIn pages without VM engines; generic tools acquire isolated remote sessions only when used. Existing `/page` reads remain available if the catalog is missing.

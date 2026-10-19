@@ -16,14 +16,11 @@ function fakePage(overrides: Partial<DriverPage> = {}): DriverPage {
 
 describe("PageDriver.select", () => {
   it("sets the value and reports success", async () => {
-    const evaluate = vi.fn(async () => true as never);
+    const evaluate = vi.fn(async (_script: unknown) => true as never);
     const d = createDriver(fakePage({ evaluate }));
     const r = await d.select({ selector: "#country", value: "US" });
     expect(r.ok).toBe(true);
-    expect(evaluate).toHaveBeenCalledWith(expect.any(String), {
-      selector: "#country",
-      value: "US",
-    });
+    expect(String(evaluate.mock.calls[0]![0])).toContain('({"selector":"#country","value":"US"})');
   });
 
   it("reports failure when the element is not found", async () => {
@@ -157,5 +154,57 @@ describe("PageDriver.download", () => {
     const r = await d.download({ url: "https://example.com/missing.pdf" });
     expect(r.ok).toBe(false);
     expect(r.error).toContain("404");
+  });
+
+  // Puppeteer (and Playwright for a string) evaluates a STRING script as an
+  // expression and drops the arg. This fake does the same: it evaluates the string
+  // in Node and returns undefined where a real page would fail to serialise a
+  // function. Only the outside world (fetch) is stubbed.
+  const expressionPage = () =>
+    fakePage({
+      evaluate: vi.fn(async (script: unknown) => {
+        const value: unknown = await (0, eval)(String(script));
+        return (typeof value === "function" ? undefined : value) as never;
+      }),
+    });
+
+  it("runs the fetch on a backend that evaluates strings as expressions", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(429))));
+    try {
+      const r = await createDriver(expressionPage()).download({ url: "https://httpbin.org/json" });
+      expect(r).toEqual({ ok: true, detail: "downloaded json (429 bytes)" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns a clear error, not a TypeError, when the page returns nothing", async () => {
+    const d = createDriver(fakePage({ evaluate: vi.fn(async () => undefined as never) }));
+    const r = await d.download({ url: "https://example.com/f.pdf" });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("download failed");
+  });
+});
+
+describe("PageDriver.select on an expression-evaluating backend", () => {
+  it("applies the selection instead of reporting a missing element", async () => {
+    const el = { value: "", dispatchEvent: vi.fn() };
+    vi.stubGlobal("document", { querySelector: () => el });
+    vi.stubGlobal("Event", class { constructor(public type: string) {} });
+    try {
+      const d = createDriver(
+        fakePage({
+          evaluate: vi.fn(async (script: unknown) => {
+            const value: unknown = (0, eval)(String(script));
+            return (typeof value === "function" ? undefined : value) as never;
+          }),
+        }),
+      );
+      const r = await d.select({ selector: "#country", value: "US" });
+      expect(r.ok).toBe(true);
+      expect(el.value).toBe("US");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

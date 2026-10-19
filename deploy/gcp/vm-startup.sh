@@ -95,6 +95,17 @@ export DEBIAN_FRONTEND=noninteractive
 #    it) and is NOT pulled in under --no-install-recommends, so list it explicitly.
 # ----------------------------------------------------------------------------
 echo "==> [1/7] apt base packages"
+# Caddy's Cloudsmith repo answered 402 Payment Required from 2026-10-11, and a
+# stale source list for it fails every apt-get update. Caddy now comes from
+# Debian's own archive (step 6), so drop the old source before updating.
+# Begin retired apt sources.
+drop_retired_apt_sources() {
+  local root="${1:-}"
+  rm -f "${root}/etc/apt/sources.list.d/caddy-stable.list" \
+    "${root}/usr/share/keyrings/caddy-stable-archive-keyring.gpg"
+}
+# End retired apt sources.
+drop_retired_apt_sources
 apt-get update -y
 apt-get install -y --no-install-recommends \
   ca-certificates curl gnupg git build-essential python3 \
@@ -152,17 +163,11 @@ sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm ci && node node_m
 /usr/bin/node "${ROOT_RELEASE_DIR}/node_modules/playwright/cli.js" install-deps chromium
 
 # ----------------------------------------------------------------------------
-# 6) Caddy (official apt repo) — reverse proxy :443 -> 127.0.0.1:9967 with
+# 6) Caddy (Debian archive) — reverse proxy :443 -> 127.0.0.1:9967 with
 #    automatic TLS for HYPERCRAWL_DOMAIN. Caddy handles ACME (HTTP-01 on :80).
 # ----------------------------------------------------------------------------
 echo "==> [6/7] Caddy + Caddyfile"
 if ! command -v caddy >/dev/null 2>&1; then
-  apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
-    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
-    | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
-  apt-get update -y
   apt-get install -y caddy
 fi
 
