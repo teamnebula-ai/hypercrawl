@@ -37,6 +37,9 @@ export async function connectBridgeClient(url: string, handlers: BridgeHandlers 
         else if (req.type === "cookies.pull") {
           if (!handlers.cookiesPull) throw new Error("no cookiesPull handler");
           result = await handlers.cookiesPull(req.domain);
+        } else if (req.type === "page.read") {
+          if (!handlers.pageRead) throw new Error("no pageRead handler");
+          result = await handlers.pageRead(req.url);
         }
         reply({ id: req.id, ok: true, result });
       } catch (err) {

@@ -99,10 +99,12 @@ function readText(url: URL, signal: AbortSignal): Promise<TextResponse> {
 }
 
 /** Bounded, credential-free HTTP GET. Redirects stay on the same company host. */
-export async function fetchPublicText(raw: string): Promise<string> {
+export async function fetchPublicText(raw: string, options: { signal?: AbortSignal } = {}): Promise<string> {
   let url = publicUrl(raw);
   const companyHost = url.hostname.toLowerCase().replace(/^www\./, "");
-  const signal = AbortSignal.timeout(8000);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(8000)])
+    : AbortSignal.timeout(8000);
   for (let hops = 0; hops < 5; hops++) {
     const result = await readText(url, signal);
     if (result.status < 300 || result.status >= 400) return result.text;

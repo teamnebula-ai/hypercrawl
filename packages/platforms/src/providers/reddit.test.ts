@@ -213,6 +213,21 @@ describe("redditProvider.fetch", () => {
     expect(r).toBeNull();
   });
 
+  it("reports an HTTP refusal instead of a silent null (Reddit 403s datacenter IPs)", async () => {
+    const f = vi.fn().mockResolvedValue({ ok: false, status: 403 } as Response);
+    const reasons: string[] = [];
+    const r = await redditProvider.fetch(
+      { capability: "search", input: { q: "web scraping playwright" } },
+      { fetch: f as unknown as typeof fetch, onUnavailable: (why) => reasons.push(why) },
+    );
+    expect(r).toBeNull();
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toContain("HTTP 403");
+    expect(reasons[0]).toContain("/search.json");
+    expect(reasons[0]).toContain("no Reddit credential");
+    expect(reasons[0]).not.toContain("web scraping");
+  });
+
   const ABOUT = {
     kind: "t2",
     data: {
