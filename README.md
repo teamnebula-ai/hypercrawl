@@ -921,12 +921,47 @@ Two related behaviours follow from the same list:
 - The residential retry rung in `escalate.ts` is **skipped** for bypassed hosts. Retrying
   a host the vendor refuses costs ~20-30s and reports a failure against the exit, which
   takes the proxy down for the sites that genuinely need it.
+- A refused tunnel **stops the acquire ladder immediately** with
+  `blocked: true, reason: "proxy_tunnel_blocked: …"`, but only when no later rung could
+  draw a different exit: the host is on the bypass list, or at most one exit is configured
+  (a single `HYPERCRAWL_PROXY`, a one-member pool, or an explicit per-call proxy). There,
+  climbing only re-collects the same error at rising cost, which is exactly how one
+  `sbir.gov` acquire burned a whole slot budget before timing out. With a pool of two or
+  more exits the ladder records the error and **keeps climbing**: each rung resolves its
+  own proxy and round-robins the pool, so one dead or blacklisted exit is the failure the
+  next draw and the circuit breaker route around. `classifyTunnelFailure(url)` in
+  `proxy.ts` makes that call.
+
 There is one caveat the bypass cannot fix: `api.www.sbir.gov` currently answers
 `{"message":"Forbidden"}` (`x-amzn-errortype: ForbiddenException`) to **every** caller,
 including SBIR's own documented examples and a plain residential connection. That is an
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Concurrency: the browser pool cap
+
+Captures used to call `chromium.launch()` each for themselves, with nothing bounding how
+many ran at once. Measured on `hypercrawl-vm` (e2-medium: 2 vCPU, 3.9 GB), each launch
+costs **6 OS processes and ~460 MB RSS**:
+
+| concurrent captures | processes | browser RSS | free memory after |
+|---|---|---|---|
+| 4  | 24 | ~1.7 GB | 2.17 GB |
+| 10 | 60 | ~4.6 GB | 1.65 GB |
+
+Past roughly a dozen in flight the box is out of memory, and the run fails in a
+characteristic order: individual fetches time out, then a fetch of `example.com` dies with
+`Connection closed` as Chromium is OOM-killed mid-handshake, then the server stops
+answering at all. Nothing leaks — the teardown path was always correct — the machine was
+simply asked to run more browsers than it can hold.
+
+Every capture now takes a lease from a bounded pool:
+
+```bash
+HYPERCRAWL_BROWSER_MAX_CONCURRENCY=3   # default: CPU count, clamped to [2, 6]
+HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
+HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
+```
 ## Collector: LinkedIn list extractor
 
 The Collector extension has an extractor for LinkedIn result lists, used by its
@@ -1090,6 +1125,17 @@ to `offset` until a page comes back shorter than `limit`. An unknown id, another
 dataset and an expired page scrape all answer 404, so a key cannot learn whether another
 tenant's id exists. Both routes need the same `datasets` scope as the POST, and answer
 503 without run storage. `GET /v1/openapi.json` describes both.
+
+Over the cap, callers **queue** rather than launch, and fail after
+`queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
+becomes a slow, attributable error instead of an outage. Browsers are reused between
+captures and retired after `HYPERCRAWL_BROWSER_MAX_USES`, on any failed capture, or when
+one disconnects; each capture still gets its **own context**, so reuse never shares
+cookies, storage or proxy state between jobs.
+
+The cap counts leases, not live browsers — gating on the total would deadlock as soon as
+the idle set filled it — and a slot is claimed in the same synchronous turn as the
+decision to admit, so a burst of simultaneous callers cannot slip past it.
 
 ## Browser sessions
 

@@ -30,6 +30,7 @@ import {
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
+  closeBrowserPools,
 } from "@hypercrawl/core";
 // platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
 // (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
@@ -847,6 +848,7 @@ function registerForShutdown(store: BrowserSessionStore): void {
     for (const s of shutdownStores) void disposeBrowserSessionStore(s).catch(() => {
       console.error("HyperCrawl browser shutdown failed");
     });
+    void closeBrowserPools();
   });
 }
 
