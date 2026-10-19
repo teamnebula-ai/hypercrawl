@@ -10,7 +10,9 @@ const handles: Array<{ client: Client; server: McpServer }> = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(handles.splice(0).map(async ({ client, server }) => { await client.close(); await server.close(); })); });
 function fakes(overrides: Partial<WebhookToolsDeps> = {}): WebhookToolsDeps {
   const row = { id, event: "run.succeeded", url: args.url, enabled: false, secret, tenantId: "fixture-private-tenant" };
-  return { tenantId: "A", createWebhook: vi.fn(async () => row), listWebhooks: vi.fn(async () => [row]), onError: vi.fn(), ...overrides };
+  return { tenantId: "A", createWebhook: vi.fn(async () => row), listWebhooks: vi.fn(async () => [row]),
+    setWebhookEnabled: vi.fn(async (_t: string, _id: string, enabled: boolean) => ({ ...row, enabled })),
+    deleteWebhook: vi.fn(async () => 1), onError: vi.fn(), ...overrides };
 }
 async function connect(deps: WebhookToolsDeps) {
   const server = new McpServer({ name: "webhook-test", version: "0" }); registerWebhookTools(server, deps);
@@ -77,5 +79,25 @@ describe("webhook MCP controllers", () => {
     const deps = fakes(), client = await connect(deps);
     expect(output(await client.callTool({ name: "hypercrawl_webhook_list", arguments: { limit } })).error).toBe(true);
     expect(deps.listWebhooks).not.toHaveBeenCalled();
+  });
+
+  it("pauses a webhook without exposing its secret, and reports a missing one as an error", async () => {
+    const deps = fakes(), client = await connect(deps);
+    const paused = output(await client.callTool({ name: "hypercrawl_webhook_set_enabled", arguments: { webhookId: id, enabled: false } }));
+    expect(deps.setWebhookEnabled).toHaveBeenCalledWith("A", id, false);
+    expect(JSON.parse(paused.text)).toEqual({ id, event: "run.succeeded", url: args.url, enabled: false });
+    expect(paused.text).not.toContain(secret); expect(paused.text).not.toContain("fixture-private");
+    const missing = output(await (await connect(fakes({ setWebhookEnabled: vi.fn(async () => null) })))
+      .callTool({ name: "hypercrawl_webhook_set_enabled", arguments: { webhookId: id, enabled: true } }));
+    expect(missing.error).toBe(true); expect(missing.text).toContain("not found");
+  });
+
+  it("deletes a webhook in the caller's tenant and fails loudly when nothing matched", async () => {
+    const deps = fakes(), client = await connect(deps);
+    const done = output(await client.callTool({ name: "hypercrawl_webhook_delete", arguments: { webhookId: id } }));
+    expect(deps.deleteWebhook).toHaveBeenCalledWith("A", id); expect(JSON.parse(done.text)).toEqual({ webhookId: id, deleted: true });
+    const missing = output(await (await connect(fakes({ deleteWebhook: vi.fn(async () => 0) })))
+      .callTool({ name: "hypercrawl_webhook_delete", arguments: { webhookId: id } }));
+    expect(missing.error).toBe(true); expect(missing.text).toContain("not found");
   });
 });

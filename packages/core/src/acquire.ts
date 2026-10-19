@@ -21,6 +21,8 @@
  * FAILURES for a data/extract intent, so the loop keeps climbing to a rung that
  * actually gets the data.
  */
+import { classifyTunnelFailure, isProxyTunnelFailure, type TunnelFailureScope } from "./proxy.js";
+
 export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 /** Which method produced a result (mirrors the ladder rungs + reach vias). */
@@ -79,6 +81,8 @@ export interface RungResult {
   blocked?: boolean;
   /** Rung-level failure reason (surfaced on the loud-blocked outcome). */
   reason?: string;
+  /** The underlying error message behind `reason`, when the rung has one. */
+  detail?: string;
 }
 
 /**
@@ -126,6 +130,12 @@ export interface LadderDeps {
    * `slot_budget_exhausted`). Independent of maxUsd; either axis stops the climb.
    */
   maxSlotSeconds?: number;
+  /**
+   * How far a refused proxy tunnel on `url` reaches (see {@link TunnelFailureScope}).
+   * Defaults to {@link classifyTunnelFailure} over `process.env`; injectable so the
+   * ladder stays testable without touching the environment.
+   */
+  classifyTunnelFailure?: (url: string) => TunnelFailureScope;
 }
 
 /** One rung attempt, for the cost ledger + observability. */
@@ -137,6 +147,8 @@ export interface AttemptRecord {
   slotSeconds: number;
   ok: boolean;
   reason?: string;
+  /** The underlying error message behind `reason` (e.g. the agent's model error). */
+  detail?: string;
 }
 
 export interface AcquireOutcome {
@@ -250,6 +262,24 @@ function loudBlocked(
   return { tier: highestTier, costUsd, slotSeconds, blocked: true, reason, via: "none", attempts };
 }
 
+/** The loud-block reason for a refused tunnel no later rung can route around. */
+function tunnelBlockedReason(scope: Exclude<TunnelFailureScope, "rotatable">, reason: string): string {
+  const head = `proxy_tunnel_blocked: the configured proxy refused to tunnel to this host (${reason}). `;
+  if (scope === "bypass_listed") {
+    return (
+      head +
+      "The host is on HYPERCRAWL_PROXY_BYPASS, so the vendor refuses it on every exit and " +
+      "rotation cannot reach it; the rung that sent it through the proxy should have gone direct."
+    );
+  }
+  return (
+    head +
+    "Only one proxy exit is configured, so every rung would draw the same refusal. If the " +
+    "vendor blocks this host, route it direct via HYPERCRAWL_PROXY_BYPASS; if the exit is " +
+    "dead, add exits to HYPERCRAWL_PROXIES."
+  );
+}
+
 /**
  * Run the capability ladder for one URL + intent. Rungs are tried in the order
  * given (cost-ordered by the caller); the loop returns the first rung whose
@@ -297,6 +327,24 @@ export async function acquire(
     } catch (err) {
       const reason = `error: ${err instanceof Error ? err.message : String(err)}`;
       attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason });
+      // A refused proxy tunnel stops the climb only when no later rung can draw a
+      // different exit: the host is on the bypass list (the vendor refuses it on every
+      // exit), or at most one exit is configured. Climbing there re-collects one error per
+      // rung and spends the whole slot budget doing it (observed on sbir.gov, 2026-09-14).
+      // With a multi-exit pool each rung resolves its own proxy, so one dead exit is the
+      // failure rotation exists for: record it and climb.
+      if (isProxyTunnelFailure(err)) {
+        const scope = (deps.classifyTunnelFailure ?? classifyTunnelFailure)(url);
+        if (scope !== "rotatable") {
+          return loudBlocked(
+            attempts,
+            highestTier,
+            totalUsd,
+            totalSlotSeconds,
+            tunnelBlockedReason(scope, reason),
+          );
+        }
+      }
       lastFailReason = reason;
       continue;
     }
@@ -326,6 +374,7 @@ export async function acquire(
       slotSeconds: slot,
       ok,
       reason: ok ? undefined : (r.reason ?? "intent_not_satisfied"),
+      ...(!ok && r.detail ? { detail: r.detail } : {}),
     });
 
     if (ok) {

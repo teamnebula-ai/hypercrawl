@@ -1,3 +1,4 @@
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
@@ -43,6 +44,7 @@ export function registerBrowserTools(
           `list live sessions with hypercrawl_browser_list.`,
       );
     }
+    if (isLinkedInUrl(s.driver.currentUrl())) return text(LINKEDIN_PROFILE_REQUIRED);
     return fn(s.driver);
   };
 
@@ -70,6 +72,8 @@ export function registerBrowserTools(
       let id: string | undefined;
       const owner = tenantId();
       try {
+        if ((url && isLinkedInUrl(url)) || (authDomain && isLinkedInDomain(authDomain))) return text(LINKEDIN_PROFILE_REQUIRED);
+        assertNoLinkedInStorageState(inline);
         let storageState: StorageState | undefined = inline;
         let auth = inline ? "inline" : "none";
         if (!inline && authDomain !== undefined) {
@@ -82,6 +86,7 @@ export function registerBrowserTools(
           storageState = await resolveStorageState?.(url);
           if (storageState) auth = `session:${new URL(url).hostname}`;
         }
+        assertNoLinkedInStorageState(storageState);
         id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
         if (url) await store.get(id, owner)?.driver.navigate({ url });
         return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
@@ -122,7 +127,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, url, waitUntil }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.navigate({ url, waitUntil })))),
+      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.navigate({ url, waitUntil })))),
   );
 
   server.registerTool(
@@ -285,7 +290,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, url: z.string().url(), filename: z.string().optional() },
     },
     async ({ sessionId: id, url, filename }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
+      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
   );
 
   server.registerTool(
@@ -295,7 +300,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, url: z.string().url().optional() },
     },
     async ({ sessionId: id, url }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),
+      url && isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),
   );
 
   server.registerTool(

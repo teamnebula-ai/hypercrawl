@@ -73,6 +73,21 @@ describe.skipIf(!RUN)("ScheduleStore tenant-scoped CRUD", () => {
     expect((await store.get("A", a.id))!.enabled).toBe(false);
   });
 
+  it("deletes only the requested tenant's schedule", async () => {
+    const a = await store.create("A", input, T0);
+    expect(await store.delete("B", a.id)).toBe(0);
+    expect(await store.get("A", a.id)).not.toBeNull();
+    expect(await store.delete("A", a.id)).toBe(1);
+    expect(await store.get("A", a.id)).toBeNull();
+    expect(await store.delete("A", a.id)).toBe(0);
+  });
+
+  it("deletes through the app role only inside its own tenant", async () => {
+    const a = await store.create("A", input, T0);
+    expect(await withTenantContext("B", (tx) => new ScheduleStore(tx).delete("B", a.id))).toBe(0);
+    expect(await withTenantContext("A", (tx) => new ScheduleStore(tx).delete("A", a.id))).toBe(1);
+  });
+
   it("rejects coerced enabled values without changing a schedule", async () => {
     const a = await store.create("A", input, T0);
     for (const value of ["false", "true", 0, 1, null, undefined])

@@ -1,3 +1,5 @@
+import { buildLinkedInReader } from "./linkedin-vm-read.js";
+import { isLinkedInUrl } from "@hypercrawl/core";
 /**
  * buildServerDeps — the single source of the MCP server's default wiring.
  *
@@ -62,7 +64,9 @@ export interface BuildServerDepsOptions {
   authLoad?: ServerDeps["authLoad"];
   authImport?: ServerDeps["authImport"];
   authDelete?: ServerDeps["authDelete"];
+  authMarkProfile?: ServerDeps["authMarkProfile"];
   accountSave?: ServerDeps["accountSave"];
+  accountRemove?: ServerDeps["accountRemove"];
   accountList?: ServerDeps["accountList"];
   accountVerify?: ServerDeps["accountVerify"];
   doctor?: ServerDeps["doctor"];
@@ -86,8 +90,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // site that must preserve it.
   const defaultTenant = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
 
-  // Tiered fetcher: a per-domain specialist short-circuits the browser (LinkedIn ->
-  // Apify); otherwise direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
+  // LinkedIn uses the current-profile Collector before this ladder. Other sites
+  // use a per-domain specialist, then direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
   // general managed unblocker (HYPERCRAWL_UNBLOCKER_*), each tried only when the prior
   // result looks blocked. Every new tier is inert without its credential, so the
   // common case is unchanged. An injected fetchHtml (tests) is used verbatim.
@@ -97,10 +101,11 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const unblockerZone = env.HYPERCRAWL_UNBLOCKER_ZONE;
   // Path-B native capture seam (puppeteer-stealth browser through a residential
   // proxy). Undefined when no proxy is configured, so native providers stay inert.
-  // When a DB is configured, the ban-heavy platforms (IG/X/FB/LinkedIn — proven to
+  // When a DB is configured, the ban-heavy platforms (IG/X/FB — proven to
   // login-wall anonymous browsers) route through the AccountPool: the account-aware
   // capture picks a healthy pooled session, drives it, and writes the health
   // transition back, falling through to the anonymous capture when no account applies.
+  const collectorRead = buildLinkedInReader(env, () => currentTenant() ?? defaultTenant);
   const anonCapture = buildBrowserCapture(env);
   const anonCaptureAll = buildBrowserCaptureAll(env);
   const anonRenderHtml = buildBrowserRenderHtml(env);
@@ -112,7 +117,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     : undefined;
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
-  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const regularRender = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const browserRenderHtml = async (url: string) => isLinkedInUrl(url)
+    ? (await collectorRead(url)).html : regularRender ? regularRender(url) : null;
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -166,7 +173,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
               platformFetchHtml(uu, {
                 ...(browserCapture ? { browserCapture } : {}),
                 ...(browserCaptureAll ? { browserCaptureAll } : {}),
-                ...(browserRenderHtml ? { browserRenderHtml } : {}),
+                browserRenderHtml,
               }),
           }
         : {}),
@@ -202,14 +209,21 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         return injected(u, fopts);
       }
     : undefined;
-  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = pacedInjected
+  const regularFetchPage: NonNullable<ServerDeps["fetchPage"]> = pacedInjected
     ? async (u, fopts) => {
         const html = await pacedInjected(u, fopts);
         return { html, blocked: looksBlocked(html), via: "direct" as const };
       }
     : escalatePage;
-  const fetchHtml: ServerDeps["fetchHtml"] =
-    pacedInjected ?? (async (u, fopts) => (await fetchPage(u, fopts)).html);
+  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+    if (isLinkedInUrl(u)) {
+      if (fopts?.actions?.length) throw new Error("LinkedIn Collector supports page reads only; browser actions are disabled.");
+      const page = await collectorRead(u);
+      return { html: page.html, blocked: false, via: page.source };
+    }
+    return regularFetchPage(u, fopts);
+  };
+  const fetchHtml: ServerDeps["fetchHtml"] = async (u, fopts) => (await fetchPage(u, fopts)).html;
 
   // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
   // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
@@ -221,6 +235,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   return {
     fetchHtml,
     fetchPage,
+    collectorRead,
     ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     registry,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled
@@ -228,7 +243,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     // because each is undefined when no proxy is configured.
     ...(browserCapture ? { browserCapture } : {}),
     ...(browserCaptureAll ? { browserCaptureAll } : {}),
-    ...(browserRenderHtml ? { browserRenderHtml } : {}),
+    browserRenderHtml,
     // Live getter: resolves the current request's tenant, else the process
     // default. Reading deps.tenantId in a handler running inside runWithTenant
     // yields that request's tenant.
@@ -244,7 +259,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.authLoad ? { authLoad: opts.authLoad } : {}),
     ...(opts.authImport ? { authImport: opts.authImport } : {}),
     ...(opts.authDelete ? { authDelete: opts.authDelete } : {}),
+    ...(opts.authMarkProfile ? { authMarkProfile: opts.authMarkProfile } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
+    ...(opts.accountRemove ? { accountRemove: opts.accountRemove } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
     ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
     ...(opts.doctor ? { doctor: opts.doctor } : {}),

@@ -1,0 +1,1 @@
+ALTER TABLE "hypercrawl"."sessions" ADD COLUMN "profile_seeded_at" timestamp with time zone;

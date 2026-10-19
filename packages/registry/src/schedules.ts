@@ -75,6 +75,17 @@ export class ScheduleStore {
     });
   }
 
+  /** Delete one of the tenant's schedules. Returns rows removed: 0 when no such schedule exists for this tenant. */
+  async delete(tenantId: string, scheduleId: string): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      await this.activeTenant(tx as unknown as Db, tenantId);
+      const rows = await tx.delete(schedules)
+        .where(and(eq(schedules.tenantId, tenantId), eq(schedules.id, scheduleId)))
+        .returning({ id: schedules.id });
+      return rows.length;
+    });
+  }
+
   private clock(now?: Date) {
     if (now === undefined) return sql`clock_timestamp()`;
     if (!(now instanceof Date) || !Number.isFinite(now.getTime()))
