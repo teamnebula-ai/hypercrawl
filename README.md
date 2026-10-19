@@ -1,5 +1,12 @@
 # HyperCrawl
 
+Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
+(DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
+auth cookies on-demand from a real logged-in browser. Internal NEB tool — platforms run on
+native engines, with the existing Apify adapter retained temporarily as a fallback until its
+removal lands with the remaining code changes.
+
+Status: production on the `hypercrawl-vm` GCE VM (Caddy auto-TLS + Firebase-Auth gate, `hypercrawl.service`). Capabilities: the `acquire()` capability ladder (`hypercrawl_acquire` — API replay/hydration → learned tool → DOM agent → set-of-marks → vision → specialist), multi-page discovery (`hypercrawl_map`, `hypercrawl_crawl_site`), cross-crawl change tracking (stateless `previousHashes` or DB-backed `track` streams, both intents), web search (`hypercrawl_search`), plus HTTP MCP transport, block-aware search with proxy-exit rotation, and ProxyPool. See `docs/USAGE.md` (tools) and `deploy/gcp/README.md` (deploy/update — includes the required `npm install` + `npx playwright install` steps).
 LinkedIn uses the signed-in Chrome profile through Collector. When the Collector is offline, `hypercrawl_linkedin_read` reads through the tenant's own LinkedIn profile on the server (`source: "vm-profile"`), set up once with LinkedIn guided login or the Collector's **Save LinkedIn login** (which shares the Chrome session with the server). See [connect LinkedIn](docs/linkedin-current-profile.md); LinkedIn cookies never go into the session store or account pool. Server-profile reads return only the page's main content, like the Collector; a page still over 2 MB of HTML (1 MB of text) is trimmed and marked `truncated: true` instead of failing. A Sales Navigator member-ID profile link (`/in/AC…`) is followed to the member's named profile, and the read returns that `/in/<slug>/` URL, so Sales Navigator exports can be turned into ordinary profile URLs for enrichment. Collector needs no settings for hosted saves: the team installer bundles the hosted server URL and the teammate's key as `hosted.json`, and the extension uses it while its Settings are empty (see `packages/extension/README.md`).
 
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
@@ -2217,6 +2224,7 @@ return `records[]` (the product) plus an optional `html` rendering (the markdown
 
 | Provider    | Engine                                                                                                                                        | Capabilities                               | Short-circuits the ladder                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
+| `linkedin`  | **native (Path B, new 2026-08)** — logged-in AccountPool browser capturing the Voyager API (tree-walk mappers)                                | profile, company, posts                    | **yes** — the authwall defeats _anonymous_ crawling |
 | `linkedin` | **Collector** — page reads via `hypercrawl_linkedin_read`, else the tenant's server profile; structured platform API disabled | feed, profile, company, school, network pages | **yes** — requires connected Chrome or a server sign-in |
 | `beehiiv`   | **native** — public RSS at `<origin>/feed`                                                                                                    | posts                                      | no                                                  |
 | `reddit`    | **native** — public `.json` on any listing; user `about.json` for profiles                                                                    | **profile (new)**, posts, search, comments | no                                                  |
@@ -2274,6 +2282,11 @@ With no account (or no DB) it falls through to the anonymous capture, so nothing
 drives the whole authenticated chain end-to-end against a saved account (needs `DATABASE_URL` +
 `SESSION_ENC_KEY`) — the tool that closes the IG/X/FB live-verification gate once an account exists.
 
+**Native providers.** Every platform has its own native engine. The existing Apify adapter and actor
+call remain available as a temporary fallback until their removal lands with the follow-up code
+changes. For the login-walled
+platforms (IG/X/FB/LinkedIn), the native path requires a pooled account: enroll one with `account add`
+(see below) and native authenticates. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 **X timeline rename (October 2026).** A logged-in X profile now loads its posts through the
 `UserOriginalsTimeline` GraphQL request instead of `UserTweets`, so a capture that waited only for
 `UserTweets` timed out and reported "native capture returned nothing" even with a healthy session.
@@ -3388,6 +3401,26 @@ Narrow the rule to the plugin's three paths if the tree is ever populated with
 something worth sharing. `.claude/settings.local.json` stays ignored regardless,
 since it carries hooks that execute local paths.
 
+### PR #151, review part 1
+
+This part carries the following files from the original change. Review and merge the stack in order; later parts depend on the earlier cumulative tree.
+
+- "README.md"
+- ".gitignore"
+- "docs/USAGE.md"
+- "docs/superpowers/plans/2026-08-22-identity-isolation-account-pool.md"
+
+### PR #151, review part 2
+
+This part carries the following files from the original change. Review and merge the stack in order; later parts depend on the earlier cumulative tree.
+
+- "docs/superpowers/plans/2026-08-22-medium-hard-natives.md"
+- "packages/core/src/apify.test.ts"
+- "packages/core/src/apify.ts"
+- "scripts/account-capture-smoke.ts"
+- "scripts/instagram-capture-smoke.ts"
+- "scripts/tiktok-capture-smoke.ts"
+- "scripts/x-capture-smoke.ts"
 ### PR #149, review part 1
 
 This part carries the following files from the original change. Later parts depend on this cumulative tree through their base references.
