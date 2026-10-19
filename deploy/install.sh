@@ -16,9 +16,14 @@ fi
 chmod 600 "$ENV_FILE"
 
 cp "$REPO_DIR/deploy/hypercrawl.service" "$SYSTEMD_DIR/hypercrawl.service"
+# Liveness probe: Restart=always only catches a process that exits, and the failure mode
+# that actually took the service down left it running but unable to answer.
+cp "$REPO_DIR/deploy/hypercrawl-health.service" "$SYSTEMD_DIR/hypercrawl-health.service"
+cp "$REPO_DIR/deploy/hypercrawl-health.timer" "$SYSTEMD_DIR/hypercrawl-health.timer"
 
 ( cd "$REPO_DIR" && npm install && npx playwright install chromium )
 
 systemctl --user daemon-reload
 systemctl --user enable --now hypercrawl.service
+systemctl --user enable --now hypercrawl-health.timer
 systemctl --user status --no-pager hypercrawl.service | head -10

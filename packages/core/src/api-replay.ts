@@ -78,7 +78,49 @@ export interface ApiTemplateMeta {
   request: CapturedRequest;
 }
 
-const VOLATILE_HEADERS = new Set(["cookie", "authorization"]);
+const VOLATILE_HEADERS = new Set(["cookie", "authorization", "proxy-authorization"]);
+const SAFE_PUBLIC_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "cache-control",
+  "content-type",
+  "dnt",
+  "origin",
+  "pragma",
+  "priority",
+  "referer",
+  "upgrade-insecure-requests",
+  "user-agent",
+]);
+const SENSITIVE_NAME = /(?:auth|cookie|csrf|xsrf|token|secret|session|signature|api[-_]?key)/i;
+
+/** True when a replay header carries caller-specific credentials. */
+export function isVolatileReplayHeader(header: string): boolean {
+  const normalized = header.toLowerCase();
+  return VOLATILE_HEADERS.has(normalized) || SENSITIVE_NAME.test(normalized);
+}
+
+/** Cache only replay templates that are explicit public, bodyless GETs. */
+export function isCacheSafeReplayRequest(req: CapturedRequest): boolean {
+  if (req.method.toUpperCase() !== "GET" || req.body !== undefined) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(req.url);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  // Signed URLs use provider-specific parameter names (for example `sig`).
+  // Treat every query-bearing replay as dynamic unless a future contract adds
+  // an explicit public-cache marker.
+  if (parsed.search.length > 0) return false;
+  return Object.keys(req.headers).every((header) => {
+    const normalized = header.toLowerCase();
+    if (isVolatileReplayHeader(normalized)) return false;
+    return SAFE_PUBLIC_HEADERS.has(normalized) || normalized.startsWith("sec-");
+  });
+}
 
 export function toApiTemplateMeta(
   domain: string,
@@ -89,7 +131,7 @@ export function toApiTemplateMeta(
   // Omit cookie/authorization — they are supplied fresh at replay via ReplayOptions.cookies.
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(req.headers)) {
-    if (VOLATILE_HEADERS.has(key.toLowerCase())) continue;
+    if (isVolatileReplayHeader(key)) continue;
     headers[key] = value;
   }
 

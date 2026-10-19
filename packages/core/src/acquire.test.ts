@@ -356,6 +356,154 @@ describe("acquire (ladder loop)", () => {
   });
 });
 
+describe("acquire — refused proxy tunnel", () => {
+  /**
+   * Regression for the sbir.gov session of 2026-09-14: the residential vendor answers
+   * CONNECT for .gov with 403, every rung hit the same wall, and the ladder spent its
+   * whole slot budget rediscovering that before timing out. A refused tunnel must stop
+   * the climb at the first rung and say so, but only when no later rung can draw a
+   * different exit. With a multi-exit pool, one dead exit is what rotation is for.
+   */
+  const tunnelErr = new Error("page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at https://www.sbir.gov/");
+
+  /** A six-rung ladder where every rung throws `err`, recording which tiers ran. */
+  function throwingLadder(visited: Tier[], err: Error): LadderRung[] {
+    return ([0, 1, 2, 3, 4, 5] as Tier[]).map((t) =>
+      rung(t, async () => {
+        visited.push(t);
+        throw err;
+      }),
+    );
+  }
+
+  it("stops at the first rung for a bypass-listed host", async () => {
+    const visited: Tier[] = [];
+    const out = await acquire("https://www.sbir.gov/awards", { kind: "data" }, {
+      ladder: throwingLadder(visited, tunnelErr),
+      classifyTunnelFailure: () => "bypass_listed",
+    });
+
+    expect(visited).toEqual([0]); // never climbed
+    expect(out.blocked).toBe(true);
+    expect(out.reason).toMatch(/proxy_tunnel_blocked/);
+    expect(out.reason).toMatch(/HYPERCRAWL_PROXY_BYPASS/);
+    expect(out.via).toBe("none");
+    expect(out.slotSeconds).toBe(0);
+    expect(out.costUsd).toBe(0);
+    expect(out.attempts).toHaveLength(1);
+  });
+
+  it("stops at the first rung when only one exit is configured", async () => {
+    const visited: Tier[] = [];
+    const out = await acquire("https://shop.example.com/p/1", { kind: "data" }, {
+      ladder: throwingLadder(visited, tunnelErr),
+      classifyTunnelFailure: () => "single_exit",
+    });
+
+    expect(visited).toEqual([0]);
+    expect(out.blocked).toBe(true);
+    expect(out.reason).toMatch(/proxy_tunnel_blocked/);
+    expect(out.reason).toMatch(/one proxy exit/);
+    expect(out.reason).toMatch(/HYPERCRAWL_PROXIES/);
+  });
+
+  it("climbs past a dead exit in a multi-exit pool and succeeds on the next rung", async () => {
+    const visited: Tier[] = [];
+    const ladder: LadderRung[] = [
+      rung(0, async () => {
+        visited.push(0);
+        throw tunnelErr; // this rung drew the dead exit
+      }),
+      rung(1, async () => {
+        visited.push(1);
+        return { via: "extract", data: { ok: 1 }, costUsd: 0 }; // rotation drew a healthy one
+      }),
+    ];
+
+    const out = await acquire("https://shop.example.com/p/1", { kind: "data" }, {
+      ladder,
+      classifyTunnelFailure: () => "rotatable",
+    });
+
+    expect(visited).toEqual([0, 1]);
+    expect(out.blocked).toBe(false);
+    expect(out.via).toBe("extract");
+    expect(out.attempts[0]).toMatchObject({ tier: 0, via: "skip", ok: false });
+    expect(out.attempts[0]?.reason).toMatch(/ERR_TUNNEL_CONNECTION_FAILED/);
+  });
+
+  it("with a multi-exit pool, climbs the whole ladder and reports the last error, not a policy block", async () => {
+    const visited: Tier[] = [];
+    const out = await acquire("https://shop.example.com/p/1", { kind: "data" }, {
+      ladder: throwingLadder(visited, tunnelErr),
+      classifyTunnelFailure: () => "rotatable",
+    });
+
+    expect(visited).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(out.blocked).toBe(true);
+    expect(out.reason).not.toMatch(/proxy_tunnel_blocked/);
+    expect(out.reason).toMatch(/ERR_TUNNEL_CONNECTION_FAILED/);
+    expect(out.attempts).toHaveLength(6);
+  });
+
+  it("classifies from the environment when no classifier is injected", async () => {
+    const saved = {
+      bypass: process.env.HYPERCRAWL_PROXY_BYPASS,
+      single: process.env.HYPERCRAWL_PROXY,
+      pool: process.env.HYPERCRAWL_PROXIES,
+      template: process.env.HYPERCRAWL_PROXY_TEMPLATE,
+    };
+    const restore = (k: string, v: string | undefined) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    };
+    try {
+      delete process.env.HYPERCRAWL_PROXY_BYPASS; // default list: .gov,.mil
+      delete process.env.HYPERCRAWL_PROXY;
+      delete process.env.HYPERCRAWL_PROXY_TEMPLATE;
+      process.env.HYPERCRAWL_PROXIES = "http://a.proxy:1,http://b.proxy:2";
+
+      const govVisited: Tier[] = [];
+      const gov = await acquire("https://www.sbir.gov/awards", { kind: "data" }, {
+        ladder: throwingLadder(govVisited, tunnelErr),
+      });
+      expect(govVisited).toEqual([0]);
+      expect(gov.reason).toMatch(/proxy_tunnel_blocked/);
+
+      const shopVisited: Tier[] = [];
+      await acquire("https://shop.example.com/p/1", { kind: "data" }, {
+        ladder: throwingLadder(shopVisited, tunnelErr),
+      });
+      expect(shopVisited).toEqual([0, 1, 2, 3, 4, 5]);
+    } finally {
+      restore("HYPERCRAWL_PROXY_BYPASS", saved.bypass);
+      restore("HYPERCRAWL_PROXY", saved.single);
+      restore("HYPERCRAWL_PROXIES", saved.pool);
+      restore("HYPERCRAWL_PROXY_TEMPLATE", saved.template);
+    }
+  });
+
+  it("still climbs past an ordinary rung error", async () => {
+    const visited: Tier[] = [];
+    const ladder: LadderRung[] = [
+      rung(0, async () => {
+        visited.push(0);
+        throw new Error("navigation timeout");
+      }),
+      rung(1, async () => {
+        visited.push(1);
+        return { via: "extract", data: { ok: 1 }, costUsd: 0 };
+      }),
+    ];
+
+    const out = await acquire("https://example.com", { kind: "data" }, { ladder });
+
+    expect(visited).toEqual([0, 1]); // a normal failure is still worth escalating
+    expect(out.blocked).toBe(false);
+    expect(out.via).toBe("extract");
+  });
+});
+
 describe("acquire: attempt detail", () => {
   it("copies a rung's underlying error message onto its attempt record", async () => {
     const out = await acquire("https://x.test", { kind: "data" }, {

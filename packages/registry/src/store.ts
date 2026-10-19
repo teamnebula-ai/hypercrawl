@@ -18,7 +18,7 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { getDb, registryEntries, requestLog, type Db } from "@hypercrawl/db";
-import { TemplateSchema, type Template, type ApiMeta, type Selector } from "@hypercrawl/shared";
+import { TemplateSchema, type Template, type ApiMeta, type Selector, type ToolDef } from "@hypercrawl/shared";
 import { classifyHealedSelector, promoteSelectorInTemplate } from "./promote.js";
 
 /** Re-parse the stored jsonb back into a Template, overlaying the live row metadata. */
@@ -206,23 +206,81 @@ export class Registry {
     healed: { selector: string; confidence: number },
     opts?: { now?: () => Date },
   ): Promise<boolean> {
-    const template = await this.get(tenantId, domain, urlPattern);
-    if (!template) return false;
     const now = opts?.now ?? (() => new Date());
     const selector: Selector = {
       method: classifyHealedSelector(healed.selector),
       selector: healed.selector,
       confidence: healed.confidence,
     };
-    const { template: next, changed } = promoteSelectorInTemplate(
-      template,
-      field,
-      selector,
-      now().toISOString(),
-    );
-    if (!changed) return false;
-    await this.upsert(tenantId, next);
-    return true;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const current = await this.get(tenantId, domain, urlPattern);
+      if (!current) return false;
+      const updatedAt = now();
+      const { template: next, changed } = promoteSelectorInTemplate(
+        current,
+        field,
+        selector,
+        updatedAt.toISOString(),
+      );
+      if (!changed) return false;
+      const rows = await this.db
+        .update(registryEntries)
+        .set({ data: next as unknown, version: next.version, updatedAt })
+        .where(
+          and(
+            eq(registryEntries.tenantId, tenantId),
+            eq(registryEntries.domain, domain),
+            eq(registryEntries.urlPattern, urlPattern),
+            eq(registryEntries.version, current.version),
+          ),
+        )
+        .returning({ version: registryEntries.version });
+      if (rows.length > 0) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Replace one regenerated tool without overwriting concurrent sibling edits.
+   * The version predicate is an optimistic lock; a collision reloads the latest
+   * template, reapplies only this tool, and retries.
+   */
+  async promoteRegeneratedTool(
+    tenantId: string,
+    domain: string,
+    urlPattern: string,
+    tool: ToolDef,
+    opts?: { now?: () => Date; signal?: AbortSignal },
+  ): Promise<boolean> {
+    const now = opts?.now ?? (() => new Date());
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      opts?.signal?.throwIfAborted();
+      const current = await this.get(tenantId, domain, urlPattern);
+      opts?.signal?.throwIfAborted();
+      if (!current || !current.tools.some((candidate) => candidate.name === tool.name)) return false;
+      const updatedAt = now();
+      const next: Template = {
+        ...current,
+        version: current.version + 1,
+        updated_at: updatedAt.toISOString(),
+        tools: current.tools.map((candidate) => candidate.name === tool.name ? tool : candidate),
+      };
+      const rows = await this.db
+        .update(registryEntries)
+        .set({ data: next as unknown, version: next.version, updatedAt })
+        .where(
+          and(
+            eq(registryEntries.tenantId, tenantId),
+            eq(registryEntries.domain, domain),
+            eq(registryEntries.urlPattern, urlPattern),
+            eq(registryEntries.version, current.version),
+          ),
+        )
+        .returning({ version: registryEntries.version });
+      opts?.signal?.throwIfAborted();
+      if (rows.length > 0) return true;
+    }
+    return false;
   }
 
   async recordRequest(tenantId: string, domain: string, status: string): Promise<void> {
