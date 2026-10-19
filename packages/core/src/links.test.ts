@@ -11,6 +11,24 @@ describe("extractLinks", () => {
     const html = `<a href="/blog/1">1</a><a href="/blog/2">2</a><a href="/admin/x">x</a>`;
     expect(extractLinks(html, base, { includePaths: ["/blog/*"], excludePaths: ["/blog/2"] })).toEqual(["https://x.test/blog/1"]);
   });
+  it("treats a wildcard-free pattern as a path prefix: the path itself and everything beneath it", () => {
+    const html =
+      `<a href="/3/tutorial/">idx</a><a href="/3/tutorial/appetite.html">ap</a>` +
+      `<a href="/3/tutorial/sub/x.html">deep</a><a href="/3/library/">lib</a><a href="/3/tutorialx">near</a>`;
+    expect(extractLinks(html, "https://docs.test/3/tutorial/", { includePaths: ["/3/tutorial/"] })).toEqual([
+      "https://docs.test/3/tutorial/",
+      "https://docs.test/3/tutorial/appetite.html",
+      "https://docs.test/3/tutorial/sub/x.html",
+    ]);
+    // Without the trailing slash it still scopes to the directory, never a sibling like /3/tutorialx.
+    expect(extractLinks(html, "https://docs.test/3/tutorial/", { includePaths: ["/3/tutorial"] })).not.toContain(
+      "https://docs.test/3/tutorialx",
+    );
+  });
+  it("a wildcard-free exclude drops the path and its children but not a longer sibling", () => {
+    const html = `<a href="/blog/2">2</a><a href="/blog/2/c">2c</a><a href="/blog/20">20</a>`;
+    expect(extractLinks(html, base, { excludePaths: ["/blog/2"] })).toEqual(["https://x.test/blog/20"]);
+  });
   it("allows cross-origin when sameOrigin is false", () => {
     const html = `<a href="https://other.test/z">off</a>`;
     expect(extractLinks(html, base, { sameOrigin: false })).toEqual(["https://other.test/z"]);

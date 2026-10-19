@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
-import { fetchRenderedHtml, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
+import { fetchRenderedHtml, fetchRenderedDocument, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -114,6 +114,63 @@ describe("fetchRenderedHtml", () => {
     await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
     const passed = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(passed).not.toHaveProperty("proxy");
+  });
+
+  it("returns the final URL with the rendered document", async () => {
+    const page = {
+      goto: vi.fn().mockResolvedValue(undefined),
+      content: vi.fn().mockResolvedValue("<html>final</html>"),
+      url: vi.fn().mockReturnValue("https://example.com/final"),
+    };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = { newContext: vi.fn().mockResolvedValue(context), newPage: vi.fn(), close: vi.fn() } as unknown as Browser;
+    await expect(fetchRenderedDocument("https://example.com/start", { browser, solveChallenge: false })).resolves.toEqual({
+      html: "<html>final</html>", finalUrl: "https://example.com/final",
+    });
+  });
+
+  it("does not open a browser for an already-aborted request", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("caller stopped"));
+    const browser = {
+      newContext: vi.fn(),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+
+    await expect(fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    })).rejects.toThrow("caller stopped");
+    expect((browser.newContext as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+  it("closes a context acquired after cancellation while it was opening", async () => {
+    const controller = new AbortController();
+    let releaseContext!: () => void;
+    const contextReady = new Promise<void>((resolve) => { releaseContext = resolve; });
+    const close = vi.fn().mockResolvedValue(undefined);
+    const context = {
+      newPage: vi.fn(),
+      close,
+    };
+    const browser = {
+      newContext: vi.fn(async () => { await contextReady; return context; }),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+    const pending = fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    });
+    controller.abort(new Error("caller stopped"));
+    releaseContext();
+
+    await expect(pending).rejects.toThrow("caller stopped");
+    expect(close).toHaveBeenCalled();
+    expect((context.newPage as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
   });
 
   it("sends a realistic (non-headless) User-Agent by default", async () => {
@@ -269,7 +326,7 @@ describe("withDrivablePage", () => {
       .spyOn(chromium, "launchPersistentContext")
       .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
     try {
-      const cookies = [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/" }];
+      const cookies = [{ name: "session_id", value: "tok", domain: ".example.test", path: "/" }];
       await withDrivablePage({ userDataDir: "/tmp/hc-profile", storageState: { cookies, origins: [] } });
       expect(context.addCookies).toHaveBeenCalledWith(cookies);
 

@@ -15,6 +15,7 @@
  */
 
 import { detectCaptcha } from "./captcha.js";
+import { load } from "cheerio";
 
 /** Anti-bot challenge phrases/markers seen in block/interstitial pages (lowercased). */
 const BLOCK_MARKERS = [
@@ -54,7 +55,7 @@ export function looksBlocked(html: string, status?: number): boolean {
   }
 
   // Tiny + contentless: short body with no real content signal. Pages that carry an
-  // <h1>, an <article>, or embedded data (__NEXT_DATA__ / JSON-LD / hydration state)
+  // <h1>, an <article>, readable paragraphs, or embedded data (JSON-LD / hydration state)
   // are real even when small, so they are spared.
   if (html.length < 2500) {
     const hasContent =
@@ -64,7 +65,16 @@ export function looksBlocked(html: string, status?: number): boolean {
       lower.includes("application/ld+json") ||
       lower.includes("__nuxt__") ||
       lower.includes("__apollo_state__");
-    if (!hasContent) return true;
+    if (!hasContent) {
+      const $ = load(html);
+      $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
+      // Small informational pages need not have a heading. A substantial visible
+      // paragraph is content; empty markup and short "please wait" stubs are not.
+      const readableParagraph = $("body p").toArray().some((p) =>
+        $(p).text().replace(/\s+/g, " ").trim().length >= 80,
+      );
+      if (!readableParagraph) return true;
+    }
   }
   return false;
 }

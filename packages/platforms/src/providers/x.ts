@@ -14,7 +14,8 @@ import type {
  * reverse-engineer the signed transaction-id header — we capture what the page
  * fetches.
  *
- *   posts   — intercept the `UserTweets` GraphQL XHR (the timeline).
+ *   posts   — intercept the profile timeline GraphQL XHR: `UserTweets`, or
+ *             `UserOriginalsTimeline`, the name X switched to in October 2026.
  *   profile — intercept the `UserByScreenName` GraphQL XHR (the user).
  *
  * X's GraphQL is DEEPLY nested and instruction/entry-structured (pinned entries,
@@ -91,14 +92,21 @@ interface XLegacyTweet {
   reply_count?: number;
   quote_count?: number;
   lang?: string;
-  entities?: { hashtags?: Array<{ text?: string }> };
+  is_quote_status?: boolean;
+  entities?: { hashtags?: Array<{ text?: string }>; urls?: Array<{ expanded_url?: string }> };
+  extended_entities?: { media?: Array<{ type?: string }> };
+  retweeted_status_result?: unknown;
 }
 interface XTweetResult {
   __typename?: string;
   rest_id?: string;
   tweet?: XTweetResult; // TweetWithVisibilityResults wrapper
   legacy?: XLegacyTweet;
-  core?: { user_results?: { result?: { legacy?: { screen_name?: string; name?: string } } } };
+  core?: { user_results?: { result?: { legacy?: { screen_name?: string; name?: string }; core?: { screen_name?: string; name?: string } } } };
+  /** Long posts: `legacy.full_text` stops near 280 characters; the whole post lives here. */
+  note_tweet?: { note_tweet_results?: { result?: { text?: string } } };
+  quoted_status_result?: { result?: XTweetResult };
+  card?: { legacy?: { binding_values?: Array<{ key?: string; value?: { string_value?: string } }> } };
 }
 
 /** Unwrap a TweetWithVisibilityResults into the inner tweet result. */
@@ -172,15 +180,50 @@ function pagesForLimit(limit: number | undefined): number {
   return limit ? Math.min(10, Math.max(1, Math.ceil(limit / 20))) : 3;
 }
 
+/** The whole post: the long-form text when X split it out, else `full_text`. */
+function fullText(t: XTweetResult): string | undefined {
+  const note = t.note_tweet?.note_tweet_results?.result?.text;
+  return typeof note === "string" && note.length > 0 ? note : t.legacy?.full_text;
+}
+
+/** X moved screen_name from user.legacy to user.core in October 2026; read both. */
+function authorOf(t: XTweetResult): string | undefined {
+  const user = t.core?.user_results?.result;
+  return user?.core?.screen_name ?? user?.legacy?.screen_name;
+}
+
+/**
+ * What a reader needs besides the words: media, links, the link card and the quoted post.
+ * A post that says "watch below" is unusable on its own; consumers decide with these fields.
+ */
+function contextOf(t: XTweetResult): Record<string, unknown> {
+  const legacy = t.legacy ?? {};
+  const media = legacy.extended_entities?.media ?? [];
+  const urls = legacy.entities?.urls ?? [];
+  const card = t.card?.legacy?.binding_values ?? [];
+  const cardValue = (key: string) => card.find((b) => b?.key === key)?.value?.string_value;
+  const quoted = t.quoted_status_result?.result ? unwrapTweet(t.quoted_status_result.result) : undefined;
+  return {
+    mediaTypes: media.map((m) => m?.type).filter((m): m is string => typeof m === "string"),
+    urls: urls.map((u) => u?.expanded_url).filter((u): u is string => typeof u === "string"),
+    isRetweet: !!legacy.retweeted_status_result,
+    ...(cardValue("title") ? { cardTitle: cardValue("title") } : {}),
+    ...(cardValue("description") ? { cardDescription: cardValue("description") } : {}),
+    ...(legacy.is_quote_status ? { isQuote: true } : {}),
+    ...(quoted && fullText(quoted) ? { quotedText: fullText(quoted) } : {}),
+    ...(quoted && authorOf(quoted) ? { quotedScreenName: authorOf(quoted) } : {}),
+  };
+}
+
 /** Map a collected tweet result to a record. */
 export function mapTweet(t: XTweetResult): PlatformRecord | null {
   const legacy = t.legacy;
   if (!legacy) return null;
   const id = t.rest_id ?? legacy.id_str ?? "";
   if (id.length === 0) return null;
-  const screenName = t.core?.user_results?.result?.legacy?.screen_name;
+  const screenName = authorOf(t);
   const fields: Record<string, unknown> = {
-    text: legacy.full_text,
+    text: fullText(t),
     screenName,
     favoriteCount: legacy.favorite_count,
     retweetCount: legacy.retweet_count,
@@ -188,6 +231,7 @@ export function mapTweet(t: XTweetResult): PlatformRecord | null {
     quoteCount: legacy.quote_count,
     lang: legacy.lang,
     hashtags: hashtagsOf(legacy),
+    ...contextOf(t),
   };
   return {
     id,
@@ -196,6 +240,13 @@ export function mapTweet(t: XTweetResult): PlatformRecord | null {
     ...(toIso(legacy.created_at) ? { createdAt: toIso(legacy.created_at) } : {}),
   };
 }
+
+/**
+ * The profile timeline request, under either name. X loads a logged-in profile's
+ * posts through `UserOriginalsTimeline` since October 2026 and still serves
+ * `UserTweets` in places; both payloads carry the same tweet results.
+ */
+export const TIMELINE_QUERY = "UserTweets|UserOriginalsTimeline";
 
 /** Map a `UserTweets` (or any timeline) payload to post records. Never throws. */
 export function mapUserTweets(json: unknown, limit?: number): PlatformRecord[] {
@@ -226,17 +277,22 @@ interface XUserResult {
   rest_id?: string;
   is_blue_verified?: boolean;
   legacy?: XUserLegacy;
+  core?: { screen_name?: string; name?: string; created_at?: string };
+  profile_bio?: { description?: string };
+  relationship_counts?: { followers?: number; following?: number };
+  tweet_counts?: { tweets?: number };
+  action_counts?: { favorites_count?: number };
+  location?: { location?: string };
+  verification?: { verified?: boolean };
 }
 
-/** Recursively find the first User result (has `rest_id` + a user `legacy`). */
+/** Recursively find a User result in either the old legacy or current core shape. */
 export function findUserResult(value: unknown, depth = 0): XUserResult | null {
   if (depth > 40 || value === null || typeof value !== "object") return null;
   const o = value as XUserResult & Record<string, unknown>;
   if (
     (o.__typename === "User" || typeof o.rest_id === "string") &&
-    o.legacy &&
-    typeof o.legacy === "object" &&
-    typeof (o.legacy as XUserLegacy).screen_name === "string"
+    (typeof o.legacy?.screen_name === "string" || typeof o.core?.screen_name === "string")
   ) {
     return o;
   }
@@ -251,27 +307,28 @@ export function findUserResult(value: unknown, depth = 0): XUserResult | null {
 /** Map a `UserByScreenName` payload to a single profile record. Never throws. */
 export function mapXProfile(json: unknown): PlatformRecord[] {
   const user = findUserResult(json);
-  const legacy = user?.legacy;
-  if (!user || !legacy) return [];
-  const screenName = typeof legacy.screen_name === "string" ? legacy.screen_name : "";
+  if (!user) return [];
+  const legacy = user.legacy;
+  const screenName = user.core?.screen_name ?? legacy?.screen_name ?? "";
   if (screenName.length === 0) return [];
   const fields: Record<string, unknown> = {
     handle: screenName,
-    name: legacy.name,
-    description: legacy.description,
-    followerCount: legacy.followers_count,
-    followingCount: legacy.friends_count,
-    tweetCount: legacy.statuses_count,
-    likeCount: legacy.favourites_count,
-    verified: user.is_blue_verified ?? legacy.verified,
-    location: legacy.location,
+    name: user.core?.name ?? legacy?.name,
+    description: user.profile_bio?.description ?? legacy?.description,
+    followerCount: user.relationship_counts?.followers ?? legacy?.followers_count,
+    followingCount: user.relationship_counts?.following ?? legacy?.friends_count,
+    tweetCount: user.tweet_counts?.tweets ?? legacy?.statuses_count,
+    likeCount: user.action_counts?.favorites_count ?? legacy?.favourites_count,
+    verified: user.is_blue_verified ?? user.verification?.verified ?? legacy?.verified,
+    location: user.location?.location ?? legacy?.location,
   };
+  const createdAt = toIso(user.core?.created_at ?? legacy?.created_at);
   return [
     {
       id: user.rest_id ?? screenName,
       url: `${WEB}/${screenName}`,
       fields,
-      ...(toIso(legacy.created_at) ? { createdAt: toIso(legacy.created_at) } : {}),
+      ...(createdAt ? { createdAt } : {}),
     },
   ];
 }
@@ -313,26 +370,26 @@ export const xProvider: PlatformProvider = {
     const profileUrl = `${WEB}/${handle}`;
 
     if (req.capability === "profile") {
-      // Prefer the multi-page seam (the posts path assumes it's the common wiring);
-      // fall back to single-shot. Either way UserByScreenName carries the user.
-      if (ctx.browserCaptureAll) {
-        const pages = await ctx.browserCaptureAll(profileUrl, "UserByScreenName", 3);
-        for (const p of pages) {
-          const records = mapXProfile(p);
-          if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
-        }
-      }
+      // A profile needs one UserByScreenName response; multi-page collection
+      // waits for extra responses that never arrive on this route.
       if (ctx.browserCapture) {
         const json = await ctx.browserCapture(profileUrl, "UserByScreenName");
         const records = json ? mapXProfile(json) : [];
         if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+      }
+      if (ctx.browserCaptureAll) {
+        const pages = await ctx.browserCaptureAll(profileUrl, "UserByScreenName", 1);
+        for (const p of pages) {
+          const records = mapXProfile(p);
+          if (records.length > 0) return { kind: "profile", records, costUsd: 0, engine: "native" };
+        }
       }
       return null;
     }
     if (req.capability === "posts") {
       // Paginated: collect several UserTweets pages while scrolling.
       if (ctx.browserCaptureAll) {
-        const pages = await ctx.browserCaptureAll(profileUrl, "UserTweets", pagesForLimit(req.limit));
+        const pages = await ctx.browserCaptureAll(profileUrl, TIMELINE_QUERY, pagesForLimit(req.limit));
         const records = dedupeById(pages.flatMap((p) => mapUserTweets(p)));
         if (records.length > 0) {
           return {
@@ -344,7 +401,7 @@ export const xProvider: PlatformProvider = {
         }
       }
       if (ctx.browserCapture) {
-        const json = await ctx.browserCapture(profileUrl, "UserTweets");
+        const json = await ctx.browserCapture(profileUrl, TIMELINE_QUERY);
         if (json) {
           const records = mapUserTweets(json, req.limit);
           if (records.length > 0) return { kind: "posts", records, costUsd: 0, engine: "native" };
