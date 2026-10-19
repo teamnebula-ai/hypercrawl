@@ -6,9 +6,10 @@ import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
 import { saveBrowserLogin } from "./browser-login.js";
-        "so later headless crawls of that domain run authenticated. Requires the Chrome " +
-        "Collector extension to be connected.",
-      inputSchema: { domain: z.string().describe("Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read") },
+import { registerRegistryTools } from "./registry-tools.js";
+import { registerTrackTools } from "./track-tools.js";
+import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
+import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
