@@ -60,6 +60,8 @@ export interface EnginePage extends ActionablePage, NavigablePage, ChallengePage
   content(): Promise<string>;
   url(): string;
   title(): Promise<string>;
+  /** Run a page-context expression (captcha solving and the challenge pipeline). */
+  evaluate(expression: string): Promise<unknown>;
 }
 
 /** A page opened by a backend, plus a teardown handle. */

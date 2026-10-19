@@ -16,7 +16,7 @@ vi.mock("./browser-sessions.js", async (importOriginal) => {
   return { ...actual, BrowserSessionStore: CountingBrowserSessionStore };
 });
 
-const { createServer, createHttpRequestServerFactory } = await import("./index.js");
+const { createServer, createHttpRequestServerFactory, createBrowserSessionStore, disposeBrowserSessionStore } = await import("./index.js");
 const { BrowserSessionStore } = await import("./browser-sessions.js");
 
 const SWEEP_MS = 60_000;
@@ -108,4 +108,17 @@ describe("browser session store lifetime", () => {
       await store.closeAll();
     }
   });
+});
+
+it("clears the process sweep and fences opens when its owner disposes the store", async () => {
+  vi.useFakeTimers();
+  const store = createBrowserSessionStore({ HYPERCRAWL_MAX_SESSIONS: "4" });
+  const sweep = vi.spyOn(store, "sweep");
+  try {
+    await disposeBrowserSessionStore(store);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sweep).not.toHaveBeenCalled();
+    await expect(store.open({})).rejects.toThrow("disposed");
+    await disposeBrowserSessionStore(store);
+  } finally { vi.useRealTimers(); }
 });

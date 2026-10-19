@@ -2,23 +2,50 @@
 <meta charset="utf-8">
 <title>HyperCrawl Collector</title>
 <style>
-  body { font: 13px system-ui, -apple-system, sans-serif; padding: 12px; width: 300px; }
-  h3 { margin: 0 0 8px; font-size: 14px; }
-  .status { font-size: 12px; margin-bottom: 10px; }
+  body { font: 13px system-ui, -apple-system, sans-serif; padding: 12px; width: 320px; }
+  h3 { margin: 0 0 10px; font-size: 14px; }
+  label { display: block; font-size: 12px; margin-top: 6px; }
+  input { width: 100%; box-sizing: border-box; padding: 4px 6px; font: 12px ui-monospace, Menlo, monospace; }
+  textarea { width: 100%; height: 80px; box-sizing: border-box; font: 12px ui-monospace, Menlo, monospace; }
+  button { margin-top: 8px; padding: 6px 12px; font: inherit; }
+  #primary { width: 100%; padding: 10px 12px; font-weight: 600; font-size: 14px; }
+  #scrape, #secondary { width: 100%; }
+  #site { font-size: 15px; }
+  .status { font-size: 12px; color: #555; margin-top: 4px; }
   .status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
   .status .dot.on { background: #2ecc71; }
   .status .dot.off { background: #b0b0b0; }
-  textarea { width: 100%; height: 120px; box-sizing: border-box; font: 12px ui-monospace, Menlo, monospace; }
-  button { margin-top: 8px; padding: 6px 12px; font: inherit; }
+  #result { font-size: 12px; margin: 6px 0 0; white-space: pre-wrap; }
+  #result.ok { color: #1e7e34; }
+  #result.err { color: #b3261e; }
   .hint { font-size: 11px; color: #666; margin: 6px 0 0; }
+  details { margin-top: 14px; border-top: 1px solid #ddd; padding-top: 8px; }
+  summary { cursor: pointer; font-size: 12px; color: #555; }
+  h4 { margin: 12px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #555; }
 </style>
 <h3>HyperCrawl Collector</h3>
-<div class="status">
-  <span id="dot" class="dot off"></span>
-  <span id="state">Disconnected</span>
-</div>
-<div>Allowlist (one domain per line; empty = allow all):</div>
-<textarea id="allow" placeholder="github.com&#10;linkedin.com"></textarea>
-<button id="save">Save</button>
-<p class="hint">Run <code>hypercrawl serve</code> (or <code>hypercrawl cookies sync &lt;domain&gt;</code>) to start the bridge on ws://localhost:9867.</p>
-<script src="popup.js"></script>
+
+<div>Site: <b id="site">…</b></div>
+<div class="status"><span id="dot" class="dot off"></span><span id="state">Local HyperCrawl not running</span></div>
+<button id="primary" disabled>…</button>
+<button id="secondary" hidden></button>
+<button id="scrape" disabled>Scrape this page</button>
+<p id="hint" class="hint"></p>
+<p id="result"></p>
+
+<details id="settings">
+  <summary>Settings</summary>
+  <h4>Hosted server (optional)</h4>
+  <p class="hint">Leave empty to save logins for local HyperCrawl only. With a server set, Save also sends the login there. Scrape this page needs a server: it saves the page's rows there as a dataset that is deleted after 72 hours.</p>
+  <label for="server">HyperCrawl server URL</label>
+  <input id="server" placeholder="https://your-hypercrawl-host">
+  <label for="key">API key</label>
+  <input id="key" type="password" placeholder="hc_…">
+  <button id="saveSettings">Save settings</button>
+
+  <h4>Sites local HyperCrawl may read</h4>
+  <p class="hint">Save adds the open site here. Local processes on ws://127.0.0.1:9867 can pull cookies only for listed domains. LinkedIn is never listed.</p>
+  <textarea id="allow" placeholder="github.com"></textarea>
+  <button id="saveAllow">Save list</button>
+</details>
+<script type="module" src="popup.js"></script>

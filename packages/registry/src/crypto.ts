@@ -37,15 +37,21 @@ export function loadKey(): Buffer {
   return key;
 }
 
-export function encrypt(plaintext: Buffer, key: Buffer): Buffer {
+/**
+ * `aad` binds a blob to its owner (for example the account id): the same
+ * ciphertext copied onto another row then fails to decrypt instead of logging
+ * that row in as someone else.
+ */
+export function encrypt(plaintext: Buffer, key: Buffer, aad?: Buffer): Buffer {
   const iv = randomBytes(IV_LEN);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
+  if (aad) cipher.setAAD(aad);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([iv, tag, ciphertext]);
 }
 
-export function decrypt(blob: Buffer, key: Buffer): Buffer {
+export function decrypt(blob: Buffer, key: Buffer, aad?: Buffer): Buffer {
   if (blob.length < IV_LEN + TAG_LEN) {
     throw new Error("encrypted blob is too short to be valid");
   }
@@ -54,15 +60,16 @@ export function decrypt(blob: Buffer, key: Buffer): Buffer {
   const ciphertext = blob.subarray(IV_LEN + TAG_LEN);
   const decipher = createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAuthTag(tag);
+  if (aad) decipher.setAAD(aad);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
 /** Encrypt a JSON-serializable value into a credential blob. */
-export function encryptJson(value: unknown): Buffer {
-  return encrypt(Buffer.from(JSON.stringify(value), "utf8"), loadKey());
+export function encryptJson(value: unknown, aad?: string): Buffer {
+  return encrypt(Buffer.from(JSON.stringify(value), "utf8"), loadKey(), aad ? Buffer.from(aad) : undefined);
 }
 
 /** Decrypt a credential blob back into a parsed JSON value. */
-export function decryptJson<T>(blob: Buffer): T {
-  return JSON.parse(decrypt(blob, loadKey()).toString("utf8")) as T;
+export function decryptJson<T>(blob: Buffer, aad?: string): T {
+  return JSON.parse(decrypt(blob, loadKey(), aad ? Buffer.from(aad) : undefined).toString("utf8")) as T;
 }

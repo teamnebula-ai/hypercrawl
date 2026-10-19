@@ -38,6 +38,23 @@ describe("generateTemplate", () => {
       generateTemplate({ url: "https://x.com/", html: "<p>x</p>" }, fakeLlm("sorry I cannot")),
     ).rejects.toThrow();
   });
+  it("cancels an in-flight LLM completion when generation is aborted", async () => {
+    const controller = new AbortController();
+    const llm: LlmClient = {
+      complete: async (_prompt, signal) => new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+    };
+
+    const pending = generateTemplate(
+      { url: "https://x.com/", html: "<main>x</main>", signal: controller.signal },
+      llm,
+    );
+    const reason = new Error("caller disconnected");
+    controller.abort(reason);
+
+    await expect(pending).rejects.toBe(reason);
+  });
   it("tolerates a COMPACT single-line ```json fence (no newline — small/quantized models)", async () => {
     // A model that emits its whole reply on one line: ```json{...}``` with no
     // newline anywhere. The line-anchored multi-line regex can't match it, so the
