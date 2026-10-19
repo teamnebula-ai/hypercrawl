@@ -3330,6 +3330,10 @@ configures worker access through the service role. Tenant assertions call the
 production app wrapper. Teardown closes the runtime pools and restores the
 prior environment; failed setup also stops its container.
 
+The run-primitives schema and restricted app/service clients include the
+reviewed cron helper. Schedule storage and atomic firing follow in separate
+changes. Check the combined base with the cron and runtime-fixture test files.
+
 The run-primitives schema and restricted runtime fixture now include the reviewed
 webhook URL guard. Subscription storage follows in a separate change. Check this
 combined base with the URL-guard and runtime-fixture test files before integrating
