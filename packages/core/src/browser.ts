@@ -1,3 +1,4 @@
+import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { isIP } from "node:net";
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
@@ -260,6 +261,7 @@ export function buildContextOptions(opts: {
   storageState?: StorageState | unknown;
   proxyUrl?: string;
 }): Parameters<Browser["newContext"]>[0] {
+  assertNoLinkedInStorageState(opts.storageState);
   // Route through a residential/rotating proxy when one is configured (the caller has
   // already resolved the URL via resolveProxyUrl) so requests don't originate from a
   // flagged datacenter IP. No proxy key is added when none resolves.
@@ -301,6 +303,7 @@ export async function gotoWithFallback(
   url: string,
   opts: { waitUntil: WaitUntil; timeout: number },
 ): Promise<void> {
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   try {
     await page.goto(url, opts);
   } catch (err) {
@@ -494,6 +497,8 @@ export async function fetchRenderedDocument(
   url: string,
   opts: FetchOptions = {},
 ): Promise<RenderedDocument> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   // Injected-browser escape hatch stays on the Playwright path; otherwise route through
   // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
   if (opts.browser) {
@@ -742,6 +747,7 @@ function observeDrivableProxy(
  * unaffected.
  */
 export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
+  assertNoLinkedInStorageState(opts.storageState);
   // Attach to a browser that is already running, and drive ITS profile.
   //
   // The subtle part, and the whole reason this path is separate: on a
@@ -1016,6 +1022,8 @@ export async function fetchRenderedPages(
   url: string,
   opts: FetchOptions & { paginate: PaginateOptions },
 ): Promise<string[]> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const capture = (page: EnginePage) => paginateCapture(page, opts.paginate);
   // Injected-browser escape hatch stays on the Playwright path; otherwise route through
   // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).

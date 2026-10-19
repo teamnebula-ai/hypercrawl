@@ -18,6 +18,19 @@ so the crawler is contained before the whole VM loses memory. After
 installation, check `systemctl show hypercrawl.service -p MemoryHigh -p MemoryMax`
 and the public `/v1/health` response.
 
+Install this drop-in as `zz-memory-safety.conf`. Systemd reads drop-ins in filename
+order; the existing `hardening.conf` overrides `90-memory-safety.conf` with a
+larger memory limit. The final effective values must be `MemoryHigh=1887436800`
+and `MemoryMax=2411724800` bytes. Apply the reviewed drop-in with:
+
+```bash
+sudo install -m 0644 deploy/gcp/hypercrawl-memory-safety.conf \
+  /etc/systemd/system/hypercrawl.service.d/zz-memory-safety.conf
+sudo systemctl daemon-reload
+sudo systemctl restart hypercrawl.service
+systemctl show hypercrawl.service -p MemoryHigh -p MemoryMax
+```
+
 Deploy the full HyperCrawl engine (including authed cookie-pull scraping) to a single GCE VM in a
 dedicated GCP+Firebase project, fronted by Caddy auto-TLS and gated by Firebase Auth ID tokens.
 
@@ -36,7 +49,8 @@ money.
 - A reserved static external IP
 - Firewall rules: `tcp:443` (HTTPS) and `tcp:80` (ACME HTTP-01), from `0.0.0.0/0`
 - A GCE VM (Debian 12, `e2-medium`) that self-configures via `vm-startup.sh`:
-  Node 22, Chromium + Xvfb, Caddy reverse proxy `:443 -> 127.0.0.1:9967`, and a system-level
+  Node 22, Chromium + Xvfb, Caddy reverse proxy `:443 -> 127.0.0.1:9967` (from Debian's
+  archive; startup deletes the retired Cloudsmith Caddy source list), and a system-level
   `hypercrawl.service` running the HTTP MCP transport through `deploy/serve-xvfb.py` and `xvfb-run`
 
 ## Prerequisites
@@ -130,16 +144,60 @@ printf '%s' "$ANTHROPIC_API_KEY" | gcloud secrets create ANTHROPIC_API_KEY \
     --project=<project> --data-file=-
 ```
 
-Sessions are authored on the Mac and pushed (this is the engineering work in Units A/B):
+For sites that support exported sessions, author on the Mac and push:
 
 ```bash
 # log in to the target in Chrome with the Collector extension loaded, then:
-hypercrawl auth save linkedin.com
-HYPERCRAWL_GCP_PROJECT=<project> hypercrawl auth push linkedin.com
+hypercrawl auth save example.com
+HYPERCRAWL_GCP_PROJECT=<project> hypercrawl auth push example.com
 ```
 
-This writes `session/linkedin.com` to Secret Manager; the VM reads the latest version at boot and on
+This writes `session/example.com` to Secret Manager; the VM reads the latest version at boot and on
 `auth_required`.
+
+### LinkedIn: keep the session in the current Chrome profile
+
+LinkedIn reads use Collector in the Chrome profile where the teammate normally
+signs in. Cookie export and hosted browser replay are blocked for LinkedIn.
+The local broker and SSH transport carry only the requested rendered page.
+
+1. Load the reviewed Collector extension into that Chrome profile and enable
+   its LinkedIn page-reading permission in the popup.
+2. Create `~/.config/hypercrawl/collector.json` as an owned mode `0600` file,
+   with `extensionId` (the installed extension ID), `token` (32–128 random
+   base64url characters), `tenant: "local"`, and `port: 9867`. Generate the token
+   directly into that file; do not paste it into chat, shell arguments, or logs.
+3. Run the persistent local broker from the reviewed checkout:
+
+   ```bash
+   node --import tsx packages/bridge/src/cache-catalog.ts
+   node --import tsx packages/bridge/src/collector-main.ts
+   ```
+
+   `--config PATH` or `HYPERCRAWL_COLLECTOR_CONFIG` selects another config file.
+   Keep this broker running through the machine's service manager. It binds only
+   `127.0.0.1:9867`, accepts the configured extension origin, and sends 20-second
+   heartbeats so Chrome's extension worker remains available.
+4. Use this release's `deploy/gcp/local-stdio.ts` through its installed local wrapper. See `docs/linkedin-current-profile.md` for
+   the installed-plugin update helper. Chat initialization and LinkedIn reads
+   use the broker's authenticated loopback MCP endpoint, without starting a VM
+   engine per chat. Other tools acquire their own lazy SSH client only when used.
+   That client's adapter allocates a private reverse port, verifies its listener
+   is loopback-only and passes the token through stdin. Each chat retains its own remote session state, cancellation and progress;
+   closing a peer releases its sessions. An idle-close notice does not drop the
+   local LinkedIn connection, and actions are not retried silently.
+5. Sign in at `https://www.linkedin.com/` normally. Read an allowed LinkedIn page
+   through the MCP client and confirm both repeated reads and the original Chrome
+   session remain authenticated. If Collector is unavailable or sign-in is
+   needed, the read fails without falling back to cookie replay.
+
+Allowed pages are `/feed/`, `/in/<slug>/`, `/company/<slug>/`, `/school/<slug>/`,
+`/mynetwork/`, and `/mynetwork/grow/`, with no query, fragment, or custom port.
+This local profile connection is scoped to the existing `local` tenant and the
+SSH stdio client. The public hosted MCP endpoint cannot use a teammate's Chrome
+profile. An absent local config preserves hosted behavior for other sites;
+an invalid config fails closed. Do not copy the Collector token into the hosted
+service's environment or configure a public reverse listener.
 
 ## 7. Point openclaw at the endpoint
 
@@ -168,6 +226,18 @@ Use a trusted, clean checkout of the reviewed release. Update both the startup
 script metadata and commit pin, then invoke the startup runner:
 
 ```bash
+# on the VM, as the hypercrawl user:
+cd ~/hypercrawl
+git fetch && git log --oneline origin/main..HEAD   # must print nothing; see below
+git fetch && git reset --hard origin/main   # robust vs a diverged working tree
+npm install                                  # REQUIRED when deps/lockfile changed
+npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
+                                             #   else scraping fails with "Executable doesn't exist"
+sudo systemctl restart hypercrawl.service
+# verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
+curl -sS http://127.0.0.1:9967/healthz       # -> {"ok":true,"status":"alive"}  (the process is up)
+curl -sS -f http://127.0.0.1:9967/health | jq .   # readiness; non-zero exit = a critical subsystem is down
+# then exercise the data path, which readiness reports as "unknown" until real traffic arrives:
 release_commit="$(git rev-parse HEAD)"
 gcloud compute instances add-metadata <vm-name> --zone=<zone> --project=<project> \
   --metadata HYPERCRAWL_RELEASE_COMMIT="${release_commit}" \
@@ -192,6 +262,15 @@ curl -sS -H "Authorization: Bearer hc_..." -H "content-type: application/json" \
   -d '{"query":"specialty coffee roaster"}' http://127.0.0.1:9967/v1/search
 ```
 
+Check that `git log origin/main..HEAD` is empty before the reset. On 2026-09-27 the VM was
+running a local `deployed` branch carrying three commits that were not on `main` (search
+provider pinning, off-topic SERP rejection, `.gov` direct routing, the browser pool), and
+`reset --hard origin/main` would have removed them from production. Land such commits on
+`main` first.
+
+Skipping `npm install` leaves the running service on stale dependencies; skipping
+`npx playwright install` after a Playwright bump leaves a stale/missing browser binary,
+so `hypercrawl_crawl`/`_map`/`_crawl_site` fail at runtime.
 The liveness response proves that the process answers. Readiness checks egress
 and configured subsystems; the authenticated search verifies the requested data
 path.

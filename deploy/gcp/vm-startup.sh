@@ -95,6 +95,17 @@ export DEBIAN_FRONTEND=noninteractive
 #    it) and is NOT pulled in under --no-install-recommends, so list it explicitly.
 # ----------------------------------------------------------------------------
 echo "==> [1/7] apt base packages"
+# Caddy's Cloudsmith repo answered 402 Payment Required from 2026-10-11, and a
+# stale source list for it fails every apt-get update. Caddy now comes from
+# Debian's own archive (step 6), so drop the old source before updating.
+# Begin retired apt sources.
+drop_retired_apt_sources() {
+  local root="${1:-}"
+  rm -f "${root}/etc/apt/sources.list.d/caddy-stable.list" \
+    "${root}/usr/share/keyrings/caddy-stable-archive-keyring.gpg"
+}
+# End retired apt sources.
+drop_retired_apt_sources
 apt-get update -y
 apt-get install -y --no-install-recommends \
   ca-certificates curl gnupg git build-essential python3 \
@@ -152,17 +163,11 @@ sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm ci && node node_m
 /usr/bin/node "${ROOT_RELEASE_DIR}/node_modules/playwright/cli.js" install-deps chromium
 
 # ----------------------------------------------------------------------------
-# 6) Caddy (official apt repo) — reverse proxy :443 -> 127.0.0.1:9967 with
+# 6) Caddy (Debian archive) — reverse proxy :443 -> 127.0.0.1:9967 with
 #    automatic TLS for HYPERCRAWL_DOMAIN. Caddy handles ACME (HTTP-01 on :80).
 # ----------------------------------------------------------------------------
 echo "==> [6/7] Caddy + Caddyfile"
 if ! command -v caddy >/dev/null 2>&1; then
-  apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
-    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
-    | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
-  apt-get update -y
   apt-get install -y caddy
 fi
 
@@ -208,8 +213,20 @@ EnvironmentFile=-/etc/hypercrawl/hypercrawl.env
 EnvironmentFile=-${HYPERCRAWL_HOME}/hypercrawl-residential.env
 # The supervisor forwards stop signals only to Node while xvfb-run keeps X alive.
 ExecStart=/usr/bin/python3 ${REPO_DIR}/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
-Restart=on-failure
+# `always`, not `on-failure`: a clean or SIGKILL'd exit stays down otherwise (2026-09-14 OOM outage).
+Restart=always
 RestartSec=5
+
+# Memory ceiling, the backstop behind the in-process browser cap. Each Chromium costs
+# ~460MB on a 3.9GB box shared with SearXNG, so an unbounded run took the whole VM down
+# — sshd and SearXNG included. Confining the kill to this cgroup is the point.
+MemoryHigh=2500M
+MemoryMax=3G
+OOMPolicy=stop
+# Chromium orphans survive a killed launch; take the whole cgroup so a restart does not
+# inherit the last run's zombies.
+KillMode=control-group
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
@@ -218,8 +235,48 @@ EOF
 install -d -m 0755 /etc/systemd/system/hypercrawl.service.d
 install -m 0644 "${ROOT_RELEASE_DIR}/deploy/gcp/hypercrawl-memory-safety.conf" \
   /etc/systemd/system/hypercrawl.service.d/90-memory-safety.conf
+# A crash loop should give up loudly rather than restart every 5s forever.
+cat > /etc/systemd/system/hypercrawl.service.d/ratelimit.conf <<'EOF'
+[Unit]
+StartLimitIntervalSec=300
+StartLimitBurst=10
+EOF
+
+# Liveness probe. Restart=always only covers a process that EXITS; the failure seen on
+# 2026-09-14 was the other kind — the server stayed up and stopped ANSWERING, so systemd
+# saw a healthy main PID throughout while every request timed out. Liveness has to be
+# tested from outside the process, over the interface callers actually use. Two
+# consecutive failures, so one slow moment under load is not mistaken for death.
+# It probes /healthz (liveness), not /health: /health is the readiness report and answers
+# 503 when egress or SearXNG is down, and restarting cannot fix a dead proxy account.
+cat > /etc/systemd/system/hypercrawl-health.service <<EOF
+[Unit]
+Description=HyperCrawl health probe — restart the service when it stops answering
+After=hypercrawl.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for i in 1 2; do if curl -fsS -m 10 -o /dev/null http://127.0.0.1:${HTTP_PORT}/healthz; then exit 0; fi; sleep 5; done; echo "hypercrawl /healthz failed twice — restarting"; systemctl restart hypercrawl.service'
+EOF
+
+cat > /etc/systemd/system/hypercrawl-health.timer <<'EOF'
+[Unit]
+Description=Probe HyperCrawl's /healthz every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+RandomizedDelaySec=10
+AccuracySec=5s
+Unit=hypercrawl-health.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
 systemctl enable --now hypercrawl.service
+systemctl enable --now hypercrawl-health.timer
 # Repair a guest NIC that has lost DHCP/metadata reachability. A local HTTP
 # probe cannot see this failure while the service process still answers.
 install -d -m 0755 /usr/local/libexec

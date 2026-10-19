@@ -3,13 +3,14 @@ import { z } from "zod";
 import { buildPrompt } from "./prompt.js";
 
 export interface LlmClient {
-  complete(prompt: string): Promise<string>;
+  complete(prompt: string, signal?: AbortSignal): Promise<string>;
 }
 
 export interface GenerateInput {
   url: string;
   html: string;
   now?: string;
+  signal?: AbortSignal;
 }
 
 function stripFences(s: string): string {
@@ -43,7 +44,7 @@ export async function generateTemplate(input: GenerateInput, llm: LlmClient): Pr
   const url_pattern = `${u.hostname}${u.pathname}`;
   const now = input.now ?? new Date().toISOString();
 
-  const raw = await llm.complete(buildPrompt(input.url, input.html));
+  const raw = await llm.complete(buildPrompt(input.url, input.html), input.signal);
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripFences(raw));
