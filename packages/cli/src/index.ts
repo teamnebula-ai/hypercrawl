@@ -23,6 +23,7 @@ import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
 import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
+import { serveConnectPage } from "./connect-page.js";
 import { CliError, formatCliFailure } from "./errors.js";
 import { parseCliArgs, usageText } from "./args.js";
 import { describeApiKeyCreateFailure } from "./apikey-errors.js";
@@ -666,6 +667,7 @@ async function main(): Promise<void> {
           requests.add(req);
           void lifetime.run(async () => {
           if (req.destroyed) return;
+          if (serveConnectPage(req, res)) return;
           if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {
             await credentialHandler(req, res);
             return;

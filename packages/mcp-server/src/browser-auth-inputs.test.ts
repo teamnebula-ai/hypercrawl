@@ -41,7 +41,7 @@ describe("browser authentication over MCP", () => {
     const f = await fixture(); try {
       const response = JSON.parse(await f.call({ storageState: state, url: "https://example.com/profile" }));
       expect(response.auth).toBe("inline"); expect(f.opened[0]!.storageState).toEqual(state);
-      expect(f.navigate).toHaveBeenCalledWith({ url: "https://example.com/profile" });
+      expect(f.navigate).toHaveBeenCalledWith({ url: "https://example.com/profile", waitUntil: "domcontentloaded" });
       expect(f.store.list("local")).toHaveLength(1);
     } finally { await f.dispose(); }
   });

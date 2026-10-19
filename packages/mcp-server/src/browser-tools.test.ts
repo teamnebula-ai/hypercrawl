@@ -169,7 +169,7 @@ describe("registerBrowserTools", () => {
 
     expect(resolve).toHaveBeenCalledWith("https://example.com/profile");
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ storageState }), "local");
-    expect(driver.navigate).toHaveBeenCalledWith({ url: "https://example.com/profile" });
+    expect(driver.navigate).toHaveBeenCalledWith({ url: "https://example.com/profile", waitUntil: "domcontentloaded" });
     expect(resolve.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
     expect(open.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(driver.navigate).mock.invocationCallOrder[0]!,
