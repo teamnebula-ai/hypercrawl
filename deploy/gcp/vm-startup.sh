@@ -234,7 +234,7 @@ EOF
 
 install -d -m 0755 /etc/systemd/system/hypercrawl.service.d
 install -m 0644 "${ROOT_RELEASE_DIR}/deploy/gcp/hypercrawl-memory-safety.conf" \
-  /etc/systemd/system/hypercrawl.service.d/90-memory-safety.conf
+  /etc/systemd/system/hypercrawl.service.d/zz-memory-safety.conf
 # A crash loop should give up loudly rather than restart every 5s forever.
 cat > /etc/systemd/system/hypercrawl.service.d/ratelimit.conf <<'EOF'
 [Unit]
