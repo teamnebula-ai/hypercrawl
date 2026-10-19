@@ -658,6 +658,16 @@ on `ws://localhost:9867`. That bridge reaches a browser on the same machine as
 HyperCrawl, so on the hosted VM `hypercrawl_auth_save` waited 30 seconds for an
 extension that could never connect. It now fails with a message pointing here.
 
+The optional Collector bridge binds to `127.0.0.1`; clients can use `localhost`
+or `127.0.0.1`. An occupied port leaves the existing listener alone and returns
+an unavailable bridge. Await server `stop()` or client `close()` before releasing
+handler resources: shutdown rejects pending calls, clears their deadline timers,
+and waits for inbound handlers to settle. Both methods are terminal and safe to
+repeat. Disconnects and extension replacement reject that peer's calls; replies
+from an old peer cannot settle the replacement's calls. Request deadlines retain
+their 10-second default and accept positive safe integers up to 2147483647 ms.
+Run `npm test -- packages/bridge/src` for loopback RPC and lifetime controls.
+
 Use a key for the tenant your crawls run under. The MCP server reached over SSH runs
 as tenant `local`, so a key for any other tenant saves sessions it never reads:
 
