@@ -1377,7 +1377,7 @@ service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listen
 
 ## Browser sessions
 
-The Puppeteer capture backend adapts the shared crawl actions to Puppeteer 24:
+The Puppeteer capture backend adapts the shared crawl actions to Puppeteer 25 (it reports the Chromium at `PUPPETEER_EXECUTABLE_PATH`, which the VM and the Dockerfile set):
 `waitForTimeout` uses a host timer, `fill` replaces input or textarea contents,
 and `networkidle` maps to Puppeteer's `networkidle0`. This keeps challenge polling
 and paginated captures from failing on missing Playwright methods. The real

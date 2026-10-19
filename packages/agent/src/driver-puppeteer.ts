@@ -250,8 +250,8 @@ export function createPuppeteerDriverPage(page: Page): DriverPage {
       return page.mouse.move(x, y);
     },
     mouseDoubleClick(x: number, y: number): Promise<void> {
-      // clickCount: 2 issues a native double-click (matching the Computer-Use action).
-      return page.mouse.click(x, y, { clickCount: 2 });
+      // count: 2 issues a native double-click (matching the Computer-Use action).
+      return page.mouse.click(x, y, { count: 2 });
     },
     async mouseDrag(
       from: { x: number; y: number },
