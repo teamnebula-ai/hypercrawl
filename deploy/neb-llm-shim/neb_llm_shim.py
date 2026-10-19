@@ -42,9 +42,10 @@ SCOPE -- read this before pointing bulk work at it
     tier (a few calls per page, seconds of latency, bounded by maxSlotSeconds).
     It is NOT appropriate for bulk classification of tens of thousands of rows:
     spawn overhead dominates and a single OAuth session serialises hard. Use a
-    batch API for that workload. Cursor mode (`NEB_LLM_BACKEND=cursor`) is the
-    same shape: one `agent -p --mode ask` process per request, `via=cursor`,
-    and a failure stays a 502. It does not join the Claude ladder.
+    batch API for that workload. Cursor mode (`NEB_LLM_BACKEND=cursor`) runs
+    one `agent -p --mode ask` process per request with the CLI login on this
+    machine, returns `via=cursor`, and leaves a failure as HTTP 502. Claude
+    and Codex stay off that request.
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import urllib.request
 
 from codex_backend import generate as call_codex, validate as validate_codex
 from cursor_backend import generate as call_cursor, validate as validate_cursor
@@ -247,6 +249,46 @@ def _health_payload() -> dict:
     }
 
 
+def _google_settings() -> tuple[str, set[str]]:
+    audience = os.environ.get("NEB_LLM_GOOGLE_AUDIENCE", "").strip()
+    callers = {
+        item.strip()
+        for item in os.environ.get("NEB_LLM_GOOGLE_CALLER_SA", "").split(",")
+        if item.strip()
+    }
+    return audience, callers
+
+
+def _google_caller(token: str, audience: str, callers: set[str]) -> bool:
+    """Accept a Google identity token for an allowlisted service account.
+
+    The shim bearer stays the path for callers on this machine. Cloud Run
+    has no copy of that bearer, so it mints an identity token instead.
+    """
+    if not audience or not callers:
+        return False
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts):
+        return False
+    request = urllib.request.Request(
+        "https://oauth2.googleapis.com/tokeninfo",
+        data=json.dumps({"id_token": token}).encode(),
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            claims = json.loads(response.read().decode() or "{}")
+    except Exception:
+        return False
+    verified = claims.get("email_verified")
+    return (
+        (verified is True or verified == "true")
+        and claims.get("aud") == audience
+        and str(claims.get("email") or "") in callers
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "neb-llm-shim/1.0"
 
@@ -264,14 +306,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _authed(self) -> bool:
-        if not TOKEN:
+        audience, callers = _google_settings()
+        if not TOKEN and not callers:
             return True  # unset = open; only ever bound to loopback
         header = self.headers.get("authorization", "")
         if not header.startswith("Bearer "):
             return False
+        bearer = header[7:]
         # constant-time: a length/prefix-leaking compare on a bearer token is a
         # free oracle for anyone who can reach the port.
-        return hmac.compare_digest(header[7:], TOKEN)
+        if TOKEN and hmac.compare_digest(bearer, TOKEN):
+            return True
+        return _google_caller(bearer, audience, callers)
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path.rstrip("/") != "/health":

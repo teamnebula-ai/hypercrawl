@@ -170,6 +170,32 @@ provider authentication, proxy connectivity or a successful social-site login.
 A retained Chromium sandbox is the default; the report does not advise disabling it.
 
 
+## Artifact gap status
+
+The August 2026 gap review produced five concrete items. Four now run through
+existing HyperCrawl paths:
+
+| Gap | Status | Production path |
+|---|---|---|
+| API-replay response cache | implemented | Successful replay payloads use a key that covers the URL, extraction schema, replay template, and tenant. HyperCrawl caches only public, bodyless GET templates with known-safe headers and no query string. Cookies, authorization data, API keys, tokens, signed parameters, request bodies, query parameters, and unknown headers bypass the cache. Configure `HYPERCRAWL_CACHE_TTL_MS`; `0` disables caching. `HYPERCRAWL_CACHE_MAX_ENTRIES` defaults to `200`. |
+| Self-healing extraction | implemented | Selector misses run the structural heal cascade first. When at least 30% of the stored fields still miss and an LLM generator is configured, HyperCrawl queues one regeneration job per tenant and tool. The bounded queue gives tenants separate worker capacity, limits retained HTML, and applies a one-minute cooldown. HyperCrawl binds recovery to the stored host and path, merges concurrent selector updates with optimistic locking, and promotes only extract tools that preserve the stored field contract and repair an original field on the captured page and an independent refetch. Proven selector heals persist even if regeneration fails. Recovery passes its deadline signal into promotion, and the service database pool caps connection wait and SQL execution time. |
+| Deep fingerprint evasion | implemented | Browser contexts use the supported init-script layer in `packages/core/src/stealth.ts`: coherent rotating device profiles, Canvas and audio noise, WebGL vendor/renderer masking, WebRTC leak blocking, screen/device properties, and browser shims. HyperCrawl does not claim that JavaScript or request headers can change Chromium's TLS fingerprint. |
+| Unified prompt-to-data route | implemented | `POST /v1/analyze` accepts a prompt of up to 4,096 characters plus optional HTTP(S) sources. Without sources it reads the real `/v1/search` response and selects up to ten unique URLs. HyperCrawl fetches each source through a DNS-pinned transport that validates every GET redirect and rejects URL credentials or DNS answers in loopback, private, transition, link-local, multicast, or reserved ranges. The route returns `503` when that safe adapter is unavailable. Search discovery and source acquisition share a process-wide semaphore capped at three and honor client disconnects. The response retains at most 5 MB of results, and partial failures do not discard successful sources. HyperCrawl selects exact-URL learned tools from prompt terms or returns bounded prompt-relevant passages from the safe response body. A source with no relevant answer reports a failure instead of raw markdown. Output supports `json`, `markdown`, and `table`; OpenAPI documents the route at `/v1/openapi.json`. |
+| Horizontal browser workers | deferred | Add remote workers after sustained queue depth, browser saturation, or customer latency proves that the current in-process claim queue cannot keep up. The run store already uses claim semantics that support that split. |
+
+The REST façade checks per-route API-key scopes, validates request bodies, and
+serves the same contracts through OpenAPI. Session state stays encrypted at
+rest, and neither account routes nor cache keys expose credentials.
+
+Example prompt-to-data request:
+
+```bash
+curl -sS https://hypercrawl.example/v1/analyze \
+  -H "Authorization: Bearer $HYPERCRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"current product name and price","sources":["https://example.com/product"],"format":"json"}'
+```
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -248,6 +274,23 @@ wrong here:
 - Its JSON output is off by default; the instance must set `search.formats:
 [html, json]`, and the escalation asks for `&format=json`.
 
+- **SearXNG needs its own outbound proxies, and they are not HyperCrawl's.** It
+  is a metasearch front end: it queries Brave, DuckDuckGo, Google CSE and
+  Startpage *itself*, from the node's own IP. `HYPERCRAWL_PROXIES` configures
+  HyperCrawl's browser fetches and never reaches those requests. On
+  hypercrawl-vm 2026-09-14 that left every engine suspended at once --
+  `[["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],["google
+  cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]` --
+  and `/search` answered with an empty result set that read as "no hits".
+  `deploy/searxng/install.sh` now writes an `outgoing.proxies` pool into
+  `settings.yml` from `HYPERCRAWL_SEARXNG_PROXIES`, else `HYPERCRAWL_PROXIES`,
+  else `HYPERCRAWL_RESIDENTIAL_PROXY`, and **regenerates that block on every
+  run** between markers. Re-run the installer after changing the pool; the old
+  script only wrote `settings.yml` when absent, so a deployed node kept its
+  proxy-less config forever. Measured on the VM: the same query went from 0
+  results to 20 relevant ones. Proxy URLs carry credentials and live only in
+  `settings.yml` (mode 600, owned by `searxng`) -- never echoed, never committed.
+
 When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
 exactly as below — and on a datacenter host that is not a graceful degradation.
 Every public engine blocks the Cloud Run egress range, so `/v1/search` walked
@@ -325,14 +368,24 @@ to report as "no matches", each of which it used to:
   enforced; an engine that honours none of it is treated as unusable.
 - **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
-  empty result is only returned once EVERY engine agrees, and if all of them
-  were blocked the call throws instead.
+  empty result is only returned once EVERY engine agrees.
 - **A metasearch node whose own engines all failed.** SearXNG answers 200 with
   `{"results": [], "unresponsive_engines": [["brave","Suspended: too many
   requests"], ["duckduckgo","CAPTCHA"], ["startpage","Suspended: CAPTCHA"]]}`,
   which reads as an honest zero if you parse the results and stop. That exact
   body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
   the field, and a JSON zero that names failed upstreams counts as blocked.
+- **A result set that answers a different question.** The worst shape available,
+  because it wears the costume of a real answer: on 2026-09-14 an
+  "ATARC AI working group federal agency events" query returned ten well-formed
+  organic rows about a *distance calculator*, and another returned
+  Chinese-language pizza pages. Every row parsed cleanly, so `results.length > 0`
+  read as success. `serpResultsOffTopic` rejects a set that shares no vocabulary
+  with the query and the engine is treated as blocked. It is deliberately the
+  weakest test that still catches this -- junk only when NOT ONE result carries
+  ANY query term, across title, snippet and URL, and only for queries with three
+  or more scoreable terms -- because a false positive here silently breaks
+  working search, which is worse than the junk it prevents.
 
 Search relevance also applies to one- and two-term queries such as `IANA` or
 `python asyncio`. Every meaningful term must occur in the result title, snippet,
@@ -445,20 +498,50 @@ The per-engine value does two jobs, because one engine is not one page load:
 then residential proxy, then managed unblocker. It goes to the browser as a
 navigation timeout, which cancels a doomed page load, and the ladder also stops
 waiting after the same interval so four tiers cannot spend four times the cap.
-Run out of clock and you get an error naming what happened:
+Run out of clock and the response carries `blocked: true` and an `error` naming what happened:
 
 ```
 search exhausted its 45000ms budget before the engines agreed
 (blocked or unreachable: brave, duckduckgo; out of time before: bing)
 ```
 
-Running out of time never returns `[]`. One engine reporting zero plus three
+Running out of time never returns a bare `[]`. One engine reporting zero plus three
 engines never tried is not agreement, and reporting it as an empty result would
 be the same silent failure wearing a different hat.
 
 The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
 so a node that accepted the connection and then hung would have hung the whole
 request with no ceiling at all.
+
+### A failure is never an empty list
+
+`/v1/search` returns `{ query, provider, results }`, and when nothing could
+answer it adds **`blocked: true` with `attempts` and a human-readable `error`**,
+`results` being `[]`. That is the same shape `hypercrawl_search` documents on the
+MCP side, so one contract describes both surfaces. An empty `results` *without*
+`blocked` means the query genuinely had no hits. REST used to throw here, which
+the façade rendered as a 500 carrying a prose string: callers could tell
+something broke but not what, and nothing machine-readable distinguished "every
+engine blocked" from "your query is bad".
+
+### `provider` pins the engine; it does not merely reorder
+
+Omit `provider` and search escalates across engines. **Pass one and that engine
+is the only one tried.** It used to be just the head of the ladder, so a blocked
+engine fell through and the response echoed whoever answered -- requests naming
+`duckduckgo` and `searxng` both came back `"provider":"bing"`. A caller
+comparing engines was silently measuring one engine, and a caller pinning our own
+SearXNG node was silently back on a public one. The `provider` echoed now always
+equals the one requested; a pinned engine that cannot answer is reported blocked.
+
+Blocked HTML engines are also **retried from the next exit** before the ladder
+moves on, which the MCP path always did and REST never did. This matters more
+than it sounds: measured across the VM's four residential exits on 2026-09-14,
+exactly one got through to Brave (`HTTP 200`) while the other three were
+rate-limited, so a single-shot attempt had a one-in-four chance on an engine that
+was in fact reachable. An honest zero is *not* retried -- the answer is the same
+from every IP, and burning the pool to rediscover it is the cost the zero-hit
+case exists to avoid.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
@@ -514,6 +597,13 @@ records the original Cloud SQL proposal and the later configuration findings.
 The spec's nine milestones cover three independent subsystems, so they split into five plans. Each
 ships working software on its own:
 
+| Plan | Covers | Status | Blocked on |
+|---|---|---|---|
+| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
+| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, API-replay cache, self-healing extraction, deep fingerprint evasion, unified prompt-to-data API | written | nothing — DB-free |
+| 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
+| 3 — Identity isolation + account pool | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts` | not written | accounts + residential IPs sourced |
+| 4 — Medium/hard natives | TikTok, X, Instagram, LinkedIn, Facebook | not written | Plans 1 and 3 |
 | Plan                                                                                              | Covers                                                                                            | Status          | Blocked on                               |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------- |
 | [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | —                                        |
@@ -928,12 +1018,47 @@ Two related behaviours follow from the same list:
 - The residential retry rung in `escalate.ts` is **skipped** for bypassed hosts. Retrying
   a host the vendor refuses costs ~20-30s and reports a failure against the exit, which
   takes the proxy down for the sites that genuinely need it.
+- A refused tunnel **stops the acquire ladder immediately** with
+  `blocked: true, reason: "proxy_tunnel_blocked: …"`, but only when no later rung could
+  draw a different exit: the host is on the bypass list, or at most one exit is configured
+  (a single `HYPERCRAWL_PROXY`, a one-member pool, or an explicit per-call proxy). There,
+  climbing only re-collects the same error at rising cost, which is exactly how one
+  `sbir.gov` acquire burned a whole slot budget before timing out. With a pool of two or
+  more exits the ladder records the error and **keeps climbing**: each rung resolves its
+  own proxy and round-robins the pool, so one dead or blacklisted exit is the failure the
+  next draw and the circuit breaker route around. `classifyTunnelFailure(url)` in
+  `proxy.ts` makes that call.
+
 There is one caveat the bypass cannot fix: `api.www.sbir.gov` currently answers
 `{"message":"Forbidden"}` (`x-amzn-errortype: ForbiddenException`) to **every** caller,
 including SBIR's own documented examples and a plain residential connection. That is an
 upstream SBIR API outage, not an egress problem. `www.sbir.gov` HTML and the USASpending
 API both serve normally.
 
+## Concurrency: the browser pool cap
+
+Captures used to call `chromium.launch()` each for themselves, with nothing bounding how
+many ran at once. Measured on `hypercrawl-vm` (e2-medium: 2 vCPU, 3.9 GB), each launch
+costs **6 OS processes and ~460 MB RSS**:
+
+| concurrent captures | processes | browser RSS | free memory after |
+|---|---|---|---|
+| 4  | 24 | ~1.7 GB | 2.17 GB |
+| 10 | 60 | ~4.6 GB | 1.65 GB |
+
+Past roughly a dozen in flight the box is out of memory, and the run fails in a
+characteristic order: individual fetches time out, then a fetch of `example.com` dies with
+`Connection closed` as Chromium is OOM-killed mid-handshake, then the server stops
+answering at all. Nothing leaks — the teardown path was always correct — the machine was
+simply asked to run more browsers than it can hold.
+
+Every capture now takes a lease from a bounded pool:
+
+```bash
+HYPERCRAWL_BROWSER_MAX_CONCURRENCY=3   # default: CPU count, clamped to [2, 6]
+HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
+HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
+```
 ## Collector: LinkedIn list extractor
 
 The Collector extension has an extractor for LinkedIn result lists, used by its
@@ -1097,6 +1222,29 @@ to `offset` until a page comes back shorter than `limit`. An unknown id, another
 dataset and an expired page scrape all answer 404, so a key cannot learn whether another
 tenant's id exists. Both routes need the same `datasets` scope as the POST, and answer
 503 without run storage. `GET /v1/openapi.json` describes both.
+
+Over the cap, callers **queue** rather than launch, and fail after
+`queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
+becomes a slow, attributable error instead of an outage. Browsers are reused between
+captures and retired after `HYPERCRAWL_BROWSER_MAX_USES`, on any failed capture, or when
+one disconnects; each capture still gets its **own context**, so reuse never shares
+cookies, storage or proxy state between jobs.
+
+The cap counts leases, not live browsers — gating on the total would deadlock as soon as
+the idle set filled it — and a slot is claimed in the same synchronous turn as the
+decision to admit, so a burst of simultaneous callers cannot slip past it.
+
+Two backstops sit behind the cap in the systemd unit, for anything that bypasses it:
+`MemoryHigh=2500M` / `MemoryMax=3G` with `OOMPolicy=stop` confine a blow-up to the
+service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
+(not `on-failure`) brings the service back however it died. Because the observed outage
+left the process *running but unanswering* — a state `Restart=` cannot see — a
+`hypercrawl-health.timer` probes `GET /healthz` every minute and restarts the service after
+two consecutive failures. It probes liveness, not `/health`: `/health` is the readiness report
+and answers 503 while egress or SearXNG is down, and restarting cannot fix a dead proxy account,
+so a readiness probe would restart the service every minute through an outage. The probe unit loads the same `~/.config/hypercrawl/env` as the
+service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listens on
+(9967 when unset); a probe stuck on the default port would restart-loop a healthy server.
 
 ## Browser sessions
 
@@ -1303,15 +1451,6 @@ Two capabilities are wired only when the server is started via `hypercrawl serve
 auth pair and `hypercrawl_setup` — because their implementations live in the CLI package.
 Unwired, they say so rather than returning an empty result that would read as "nothing
 configured".
-
-The served crawl now **seeds authed contexts from the same store `hypercrawl_auth_save`
-writes.** Session resolution is DB-first: the encrypted per-`(tenant, domain)` store (used
-whenever `DATABASE_URL` is set), then the legacy GCP Secret Manager `session__<domain>`
-source as a fallback, then an unauthed fetch. Previously the served path read *only* Secret
-Manager, so a session captured through `auth_save` (which writes the DB) was never used by
-the crawl. The tenant follows per-request tenancy, so the lookup matches the tenant every
-other handler runs under. A missing session degrades to the next source; a real Secret
-Manager misconfiguration (permission/transport, not a plain not-found) still fails loud.
 
 ### Capturing a session without the Collector extension
 
@@ -2170,7 +2309,7 @@ platforms (IG/X/FB) that means a pooled account is _required_: enroll one with `
 (see below) and native authenticates; without one, those three return nothing rather than falling back to
 a paid service. TikTok/Reddit/beehiiv/luma need no account. `parity.ts` (`compareParity`) remains as a
 pure, unit-tested way to score one result set against another (e.g. native against a saved golden), but
-it no longer gates the native-provider cutover.
+it no longer gates an Apify cutover — there is nothing left to cut.
 
 The pure mappers (URL classify,
 shape normalization, tree-walk) are golden-fixture unit-tested; the live browser capture is smoke-only
@@ -2201,6 +2340,8 @@ POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, bl
 POST /v1/platform { platform, capability, url, limit? }
                                           -> { kind, records, engine } | { blocked, reason }
 POST /v1/search   { query, provider? }    -> { results }
+POST /v1/analyze  { prompt, sources?, format?, maxResults? }
+                                          -> { output, failures, source counts }
 POST /v1/instagram/discover
                   { referenceUrl }        -> { profile, authenticated, candidates (deprecated) }
 GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
@@ -2486,6 +2627,15 @@ routes, `403` otherwise), an authed route with **no key store configured returns
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
+`/v1/analyze` adds tighter limits after authentication. Prompts stop at 4,096 characters, the route
+uses at most 64 unique search terms, and prompt scoring reads at most the first 1,000,000 characters
+of each safe document. Three source acquisitions run across the process at once. The bounded waiter
+queue expires stalled work after ten seconds, and one response retains no more than 5 MB of source
+results.
+
+Client disconnects cancel queued search and source work. Browser capture closes a context that
+finishes opening after cancellation, and request cancellation does not count against the proxy
+circuit breaker.
 ### Connecting claude.ai or Claude Code with OAuth
 
 The HTTP MCP server speaks the standard MCP OAuth sign-in, so a claude.ai custom
@@ -3156,6 +3306,13 @@ HTTP account authentication.
 Focused validation:
 
 ```bash
+export DATABASE_URL='postgresql://.../host_db'
+export DATABASE_CONNECTION_TIMEOUT_MS=10000  # pool wait; default 10 seconds
+export DATABASE_STATEMENT_TIMEOUT_MS=30000   # server-side SQL cap; default 30 seconds
+export DATABASE_QUERY_TIMEOUT_MS=35000       # client-side query cap; default 35 seconds
+npm run db:migrate        # creates the schema and the tables inside it
+npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
+```
 npm test -- packages/cli/src/auth-gate.test.ts packages/cli/src/mcp-account-auth.test.ts packages/registry/src/api-keys.test.ts
 npm run typecheck
 ```
@@ -3296,6 +3453,46 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
 
+## Runtime seed integration
+
+The runtime includes the reviewed transactional seed helper in
+`packages/db/scripts/seed-runtime.ts`. An operator must provide `DATABASE_URL`
+and a nonempty `HYPERCRAWL_TENANT_ID` when invoking it through `tsx`. The optional
+`HYPERCRAWL_BOOTSTRAP_FIREBASE_UID` may enroll a new user in that tenant; an existing
+user keeps its tenant mapping. A conflicting mapping or deleted tenant rolls back
+the seed. Importing the helper opens no connection. Deployment does not invoke it
+until the operator opts into database migration.
+
+Runtime seeding captures the validated tenant and optional Firebase UID before it
+waits for a pool connection. Caller mutation during that wait cannot change the
+privileged seed target. The regression holds the only connection in a real
+PostgreSQL pool, mutates the caller input, and checks the persisted tenant and user.
+
+## Opt-in database provisioning
+
+`deploy/gcp/provision-db.sh` runs only with `HYPERCRAWL_PROVISION_DATABASE=1`.
+External mode keeps `DATABASE_URL` or `HYPERCRAWL_DATABASE_URL` unchanged, including
+provider TLS options. Conflicting URLs or missing configuration fail before local
+provisioning. Supply an absolute `DATABASE_URL_OUTPUT_FILE` in a trusted private
+directory; the script writes it with mode 0600 and excludes the URL from logs.
+
+Local PostgreSQL requires `HYPERCRAWL_DATABASE_MODE=local`, root, and an existing
+OS account selected with `HYPERCRAWL_USER`, with a UID greater than zero. The script refuses a configured runtime
+URL in local mode. Its peer-authenticated login uses that OS username, has
+`NOINHERIT`, and receives only `hypercrawl_service` and `hypercrawl_app` membership.
+Unexpected existing login privileges or database ownership stop provisioning.
+The canonical owner, service and app roles must have the expected privilege flags
+and no parent memberships. Existing runtime memberships must allow explicit role
+selection without ADMIN OPTION or automatic inherited access, including the
+per-membership inheritance option in PostgreSQL 16.
+This helper creates no cloud resource and does not run migrations or change the
+service environment. The tests execute the local role SQL in disposable PostgreSQL.
+
+The deployment template at `deploy/.env.example` lists the opt-in flag, external
+mode, runtime URL aliases, private output path, and local service user. Keep the
+flag at `0` until the provisioning step is approved. The template uses a
+configurable data path so copying it does not bind another host to an operator's
+home directory.
 ## Run consumer webhook transport
 
 The run consumer tree includes the reviewed exact-byte webhook signing and HTTPS

@@ -19,7 +19,7 @@
          -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -c 500
 
 ## Wiring openclaw / agents
-Expose HyperCrawl to openclaw by pointing an MCP client at `http://<tailscale-ip>:9967/mcp`. The 6 tools (`hypercrawl_status / crawl / tools / extract / generate / cookie_sync`) become callable. Loopback-only by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` (in the env file) to listen on the Tailscale interface.
+Expose HyperCrawl to openclaw by pointing an MCP client at `http://<tailscale-ip>:9967/mcp`. The MCP tools listed in [`docs/USAGE.md`](../docs/USAGE.md) become callable. Loopback-only by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` (in the env file) to listen on the Tailscale interface.
 
 ## Cookies on neb-server
 For server-side authenticated scraping, install Chrome + the Collector extension on the server, log in to target accounts (LinkedIn first), and keep that browser running. Same load-unpacked steps as the local dev flow — see `../packages/extension/README.md`. The bridge port `9867` is loopback by default; agent cookie-pull calls come in via `hypercrawl_cookie_sync` over HTTP MCP and are forwarded to the local bridge.

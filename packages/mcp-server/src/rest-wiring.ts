@@ -21,11 +21,15 @@ import {
   rankContextualSerpResults,
   normalizeSerpContext,
   serpResultsOffTopic,
+  serpRowsOffTopic,
+  envProxyPoolUrls,
+  unresponsiveEngines,
   serpResultsDegraded,
   enforceSiteOperator,
   serpOptsFromEnv,
   searchBudgetFromEnv,
   serpProviderOrder,
+  restSerpOrder,
   withDeadline,
   dataPathHealth,
   probeProxyEgress,
@@ -76,7 +80,6 @@ import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { traceAccountCaptures } from "./account-capture.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
-import { tryPublicSerp } from "./public-serp.js";
 import { readPublicMarkdown } from "./public-crawl.js";
 import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
 
@@ -632,6 +635,11 @@ export async function probeSearxng(
     if (!res.ok) {
       return { status: "down", detail: `searxng answered HTTP ${res.status}`, latencyMs, checkedAt: now() };
     }
+    // Degraded, not down: the node answers, but its upstream engines are blocked.
+    const unresponsive = unresponsiveEngines(body);
+    if (unresponsive.length > 0) {
+      return { status: "degraded", detail: `searxng upstream engines unresponsive: ${unresponsive.join(", ")}`, latencyMs: now() - started, checkedAt: now() };
+    }
     const config: unknown = body.length <= 262_144 ? JSON.parse(body) : undefined;
     if (!config || typeof config !== "object" || !Array.isArray((config as { engines?: unknown }).engines) ||
       !(config as { engines: unknown[] }).engines.every(engine => engine !== null && typeof engine === "object" &&
@@ -1130,7 +1138,7 @@ export function buildRestFacadeDeps(
       const deadline = Date.now() + budget.totalMs;
       /** Time left for the next engine: never more than its own cap. */
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
-      const order = serpProviderOrder(query, {
+      const order = restSerpOrder(query, {
         searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
         serperConfigured: Boolean(serpOpts.serperApiKey),
         ...(provider ? { preferred: provider } : {}),
@@ -1168,51 +1176,60 @@ export function buildRestFacadeDeps(
           measurement.attempt(id, "unconfigured", attemptStarted);
           continue;
         }
-        let body: string;
-        try {
-          // JSON providers use a plain GET. HTML providers first try their
-          // guarded anonymous endpoint, when available, then the existing
-          // browser path within the same engine budget.
-          //
-          // The signal is p.json, NOT the provider id. deps.fetchHtml is right
-          // for public engines, which block datacenter IPs, and wrong for a
-          // private JSON node two ways: the proxy cannot route its loopback
-          // address, and a browser wraps the JSON in <pre> so the parse fails --
-          // which is why the first SearXNG deploy fell through to Brave. Keying
-          // on p.json rather than `id === "searxng"` means a second JSON
-          // provider gets this right for free, and it matches how the MCP search
-          // path (site-tools.ts) already decides.
-          //
-          // BOTH RUNGS ARE ON A CLOCK. The plain fetch had no timeout at all, so
-          // a SearXNG node that accepted the connection and then hung would hang
-          // the whole request forever -- and it is tried FIRST. The browser rung
-          // gets the remaining budget as its navigation timeout, which cancels
-          // the page load rather than merely abandoning the wait.
-          const ms = engineBudget();
-          body = await measurement.measure("provider", () => p.json
-            ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms),
-              ...(p.id === "searxng" ? { redirect: "error" as const } : {}) }).then((r) => {
-              // A provider error page can contain rows; never treat those rows
-              // as a successful cache candidate. Keep compatibility with the
-              // tiny response doubles used by older callers by rejecting only
-              // an explicitly false `ok` value.
-              if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
-              return r.text();
-            })
-            : withDeadline((async () => {
-              const anonymous = await tryPublicSerp(p, providerQuery, ms, query, attempt => measurement.publicAttempt(attempt));
-              if (anonymous !== undefined) return anonymous;
-              const remaining = ms - (performance.now() - attemptStarted);
-              if (remaining <= 0) throw new Error("provider budget exhausted before browser fallback");
-              return deps.fetchHtml(url, { timeoutMs: remaining });
-            })(), ms, id));
-        } catch {
-          if (p.id === "searxng") recordSearxngAttempt({
-            configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl,
-          });
-          // An engine that will not answer is as unusable as one that blocks.
+        const poolSize = envProxyPoolUrls(process.env).length;
+        // Engines rate-limit by exit IP, so a block is a property of the exit. For an
+        // HTML engine with a rotation pool, the next attempt leaves from another exit.
+        const maxAttempts = !p.json && poolSize > 1 ? Math.min(3, poolSize) : 1;
+        let body = "";
+        let transportFailed = false;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            // JSON providers use a plain GET. HTML providers first try their
+            // guarded anonymous endpoint, when available, then the existing
+            // browser path within the same engine budget.
+            //
+            // The signal is p.json, NOT the provider id. deps.fetchHtml is right
+            // for public engines, which block datacenter IPs, and wrong for a
+            // private JSON node two ways: the proxy cannot route its loopback
+            // address, and a browser wraps the JSON in <pre> so the parse fails --
+            // which is why the first SearXNG deploy fell through to Brave. Keying
+            // on p.json rather than `id === "searxng"` means a second JSON
+            // provider gets this right for free, and it matches how the MCP search
+            // path (site-tools.ts) already decides.
+            //
+            // BOTH RUNGS ARE ON A CLOCK. The plain fetch had no timeout at all, so
+            // a SearXNG node that accepted the connection and then hung would hang
+            // the whole request forever -- and it is tried FIRST. The browser rung
+            // gets the remaining budget as its navigation timeout, which cancels
+            // the page load rather than merely abandoning the wait.
+            const ms = engineBudget();
+            body = await measurement.measure("provider", () => p.json
+              ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms),
+                ...(p.id === "searxng" ? { redirect: "error" as const } : {}) }).then((r) => {
+                // A provider error page can contain rows; never treat those rows
+                // as a successful cache candidate. Keep compatibility with the
+                // tiny response doubles used by older callers by rejecting only
+                // an explicitly false `ok` value.
+                if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
+                return r.text();
+              })
+              : withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id));
+          } catch {
+            if (p.id === "searxng") recordSearxngAttempt({
+              configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl,
+            });
+            // An engine that will not answer is as unusable as one that blocks.
+            blocked.push(id);
+            measurement.attempt(id, "transport_error", attemptStarted);
+            transportFailed = true;
+            break;
+          }
+          const retryFromNextExit = attempt + 1 < maxAttempts &&
+            serpLooksBlocked(body, p.parse(body, url), { json: p.json });
+          if (!retryFromNextExit) break;
+        }
+        if (transportFailed) {
           blocked.push(id);
-          measurement.attempt(id, "transport_error", attemptStarted);
           continue;
         }
         if (p.id === "searxng" && !validSearxngResponse(body)) {
@@ -1233,8 +1250,8 @@ export function buildRestFacadeDeps(
         // mixed responses; the explicit aggregate check keeps a provider that
         // returned only junk on the fallback ladder instead of treating junk as
         // a successful answer.
-        const providerOffTopic = measurement.measureSync("filter", () => serpResultsOffTopic(query, scoped.results));
-        const results = measurement.measureSync("filter", () => rankRelevantSerpResults(query, scoped.results));
+        const providerOffTopic = measurement.measureSync("filter", () => serpRowsOffTopic(query, scoped.results));
+        const results = scoped.results;
         const ignored = scoped.ignored;
         if (p.id === "searxng") recordSearxngAttempt({
           configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl, body,

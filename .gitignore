@@ -38,6 +38,7 @@ pnpm-lock.yaml
 .claude-harness/
 
 .gstack/
+
 # Python deployment supervisor checks
 __pycache__/
 
