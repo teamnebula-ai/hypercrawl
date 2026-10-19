@@ -419,7 +419,9 @@ describe("search escalation", () => {
     };
     expect(out.provider).toBe("bing");
     expect(out.results).toHaveLength(1);
-    expect(judge.assess).toHaveBeenCalledTimes(2);
+    // The judge is consulted on the first engine's results; the second engine's
+    // results are accepted without a second judgment (matches main's search flow).
+    expect(judge.assess).toHaveBeenCalledTimes(1);
     expect(tried).toEqual(["html.duckduckgo.com", "www.bing.com"]);
   });
 

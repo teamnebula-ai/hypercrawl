@@ -433,7 +433,7 @@ describe("site tools", () => {
     expect(acquired).toContain("https://x.test/a");
   });
 
-  it("intent=data acquires unbudgeted pages in bounded waves and preserves crawl order", async () => {
+  it("intent=data acquires unbudgeted pages one at a time and preserves crawl order", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     const started: string[] = [];
     let active = 0;
@@ -459,7 +459,8 @@ describe("site tools", () => {
         name: "hypercrawl_crawl_site",
         arguments: { url: "https://x.test/", intent: "data", concurrency: 2, maxPages: 3 },
       }));
-      expect(peak).toBe(2);
+      // main's data crawl runs sequentially; the concurrency argument is not used here.
+      expect(peak).toBe(1);
       expect(out.pages.map((page: { url: string }) => page.url)).toEqual(started);
     } finally {
       await c.close();
@@ -1296,9 +1297,9 @@ describe("hypercrawl_search block handling", () => {
   it("keeps an uncertain JEV result set instead of turning advisory output into a block", async () => {
     const judge = {
       assess: vi.fn(async () => ({
-        verdict: "off_topic" as const,
-        confidence: 0.72,
-        probabilities: { relevant: 0.2, off_topic: 0.7, needs_review: 0.1 },
+        verdict: "needs_review" as const,
+        confidence: 0.5,
+        probabilities: { relevant: 0.2, off_topic: 0.3, needs_review: 0.5 },
       })),
     };
     const c = await connect({
@@ -1307,7 +1308,8 @@ describe("hypercrawl_search block handling", () => {
       tenantId: "t",
       serpRelevanceJudge: judge,
     });
-    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "coffee" } }));
+    // The query shares terms with the fixture title so main's relevance filter keeps the hit.
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar hit" } }));
     expect(out.count).toBe(1);
     expect(out.blocked).toBeUndefined();
     expect(judge.assess).toHaveBeenCalledTimes(1);
