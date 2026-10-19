@@ -7,14 +7,38 @@ name: CI
 on:
   push:
     branches: [main]
+  # No `branches:` filter, so stacked PRs (base = another feature branch) are
+  # checked too. ready_for_review is listed so marking a draft ready starts the
+  # full run; the default types do not include it.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Draft PRs skip both jobs, whatever their base branch. Marking the PR ready
+  # runs them.
+  typecheck:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json
+
+  # Every stacked draft re-ran the full suite on each upward merge and
+  # saturated the shared runner pool (2026-10-13). The job runs on ready PRs,
+  # on pushes and on manual runs, so nothing reaches main without it.
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -37,8 +61,10 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Typecheck
-        run: npx tsc -p tsconfig.json
+      - name: Python operator checks
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
 
       # Chromium cannot use its sandbox on a GitHub runner and dies with
       # signal 6 without this. backend/puppeteer.ts feeds process.env through
@@ -49,3 +75,8 @@ jobs:
         run: npx vitest run
         env:
           HYPERCRAWL_BROWSER_NOSANDBOX: "1"
+
+      - name: SearXNG runtime configuration
+        run: |
+          python3 -m unittest discover -s deploy/searxng -p 'test_*.py'
+          bash -n deploy/searxng/install.sh

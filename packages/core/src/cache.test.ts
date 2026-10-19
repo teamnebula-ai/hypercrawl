@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ResponseCache } from "./cache.js";
+import { apiReplayCacheKey, cacheFromEnv, ResponseCache } from "./cache.js";
 
 describe("ResponseCache", () => {
   it("returns a stored value before the TTL elapses", () => {
@@ -61,5 +61,36 @@ describe("ResponseCache", () => {
     c.set("k", "v");
     expect(c.get("k")).toBeNull();
     expect(c.size()).toBe(0);
+  });
+});
+
+describe("apiReplayCacheKey", () => {
+  it("keys by URL and a canonical extraction schema", () => {
+    const a = apiReplayCacheKey("https://example.com/p/1", { fields: { title: "string", price: "number" } });
+    const b = apiReplayCacheKey("https://example.com/p/1", { fields: { price: "number", title: "string" } });
+    const c = apiReplayCacheKey("https://example.com/p/2", { fields: { price: "number", title: "string" } });
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+  });
+});
+
+describe("cacheFromEnv", () => {
+  it("fails closed when cache limits are malformed", () => {
+    const cache = cacheFromEnv({
+      HYPERCRAWL_CACHE_TTL_MS: "NaN",
+      HYPERCRAWL_CACHE_MAX_ENTRIES: "NaN",
+    });
+    for (let index = 0; index < 1_000; index += 1) cache.set(String(index), "value");
+    expect(cache.size()).toBe(0);
+  });
+
+  it("uses the safe entry default when only the max-entry value is malformed", () => {
+    const cache = cacheFromEnv({
+      HYPERCRAWL_CACHE_TTL_MS: "1000",
+      HYPERCRAWL_CACHE_MAX_ENTRIES: "not-a-number",
+    });
+    for (let index = 0; index < 201; index += 1) cache.set(String(index), "value");
+    expect(cache.size()).toBe(200);
+    expect(cache.get("0")).toBeNull();
   });
 });

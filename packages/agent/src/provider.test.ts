@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { resolveAgentModel } from "./provider.js";
 
 describe("resolveAgentModel", () => {
@@ -38,20 +38,50 @@ describe("resolveAgentModel", () => {
     expect(typeof m.step).toBe("function");
   });
 
-  it("wires auto WITHOUT ANTHROPIC_API_KEY -- the fallback is the local Claude CLI, not the raw API", () => {
-    // This is the actual behavioral claim of this change: a host with a working
-    // Claude Code login (CLAUDE_CODE_OAUTH_TOKEN) needs no separate API key for
-    // auto's second leg any more. Constructing the model must not throw even
-    // with ANTHROPIC_API_KEY completely absent -- createClaudeCliAgentModel()
-    // takes no required options, unlike createAnthropicAgentModel which this
-    // used to call here.
+  it("wires auto without an Anthropic key because the fallback checks Cursor at call time", () => {
     expect(() =>
       resolveAgentModel({
         HYPERCRAWL_LLM_PROVIDER: "auto",
         HERMES_LLM_URL: "http://hermes.local",
-        // ANTHROPIC_API_KEY intentionally omitted.
       }),
     ).not.toThrow();
+  });
+
+  it("selects the cursor ask client only for the exact cursor provider", async () => {
+    const ask = vi.fn().mockResolvedValue('{"tool":"finish","input":{"data":1}}');
+    const cursor = resolveAgentModel({ HYPERCRAWL_LLM_PROVIDER: "cursor" }, undefined, { ask });
+    const turn = await cursor.step([{ role: "user", content: [{ type: "text", text: "go" }] }] as never, []);
+    expect(turn.toolCalls[0]?.id).toBe("cu-1");
+    expect(ask).toHaveBeenCalledTimes(1);
+    const body = ask.mock.calls[0]?.[0];
+    expect(body.prompt).toContain("go");
+    expect(String(body.prompt).length).toBeGreaterThan(0);
+
+    const typo = resolveAgentModel({ HYPERCRAWL_LLM_PROVIDER: "Cursor", ANTHROPIC_API_KEY: "sk-test" }, undefined, { ask });
+    expect(typo).not.toBe(cursor);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the cursor ask client when the hermes leg fails under auto", async () => {
+    const ask = vi.fn().mockResolvedValue('{"tool":"finish","input":{"data":1}}');
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 401,
+      text: async () => "no",
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+    try {
+      const model = resolveAgentModel({
+        HYPERCRAWL_LLM_PROVIDER: "auto",
+        HERMES_LLM_URL: "http://h.local",
+      }, undefined, { ask });
+      const turn = await model.step([{ role: "user", content: [{ type: "text", text: "go" }] }] as never, []);
+      expect(turn.toolCalls[0]?.name).toBe("finish");
+      expect(ask).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = orig;
+    }
   });
 
   it("falls back to Anthropic under auto when HERMES_LLM_URL is absent", () => {

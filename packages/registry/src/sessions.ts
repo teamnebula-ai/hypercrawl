@@ -3,7 +3,8 @@
  *
  * A "session" is a Playwright storageState (cookies + origins) captured for an
  * authenticated domain. It is persisted ENCRYPTED at rest — AES-256-GCM with a
- * key supplied out-of-band via SESSION_ENC_KEY — one row per (tenant_id, domain).
+ * key supplied out-of-band via SESSION_ENC_KEY — one row per (tenant_id, domain,
+ * account), so several people's logins for one site are kept side by side.
  *
  * On-disk layout of sessions.storage_state_encrypted (a bytea / Buffer):
  *
@@ -18,7 +19,8 @@
  */
 
 import { normalizeHost, sessionDomainCandidates } from "./session-domains.js";
-import { and, eq } from "drizzle-orm";
+import { sessionAccount } from "./session-accounts.js";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
 import { encryptJson, decryptJson } from "./crypto.js";
 
@@ -27,6 +29,21 @@ import { encryptJson, decryptJson } from "./crypto.js";
 export interface StorageState {
   cookies: unknown[];
   origins: unknown[];
+}
+
+export interface SessionMeta {
+  domain: string;
+  /** The site's user id for this login, or "" for sites without an account rule. */
+  account: string;
+  updatedAt: Date;
+  /** When a crawl with this login last hit the login page; null if it never has. */
+  failedAt: Date | null;
+  /** When this login was seeded into a persistent server browser profile; null if never. */
+  profileSeededAt: Date | null;
+}
+
+export interface SavedSession extends SessionMeta {
+  state: StorageState;
 }
 
 export class SessionStore {
@@ -46,59 +63,125 @@ export class SessionStore {
     return this._db;
   }
 
-  /** Read + decrypt the session for (tenant, domain); null when none stored. */
-  async getSession(tenantId: string, domain: string): Promise<StorageState | null> {
-    // Exact host first, then each parent. An exact-only match meant a session
-    // captured for `linkedin.com` did not serve `www.linkedin.com`: the lookup
-    // returned null, the context opened unauthenticated, and the run ended on
-    // an authwall with nothing logged — indistinguishable from an expired
-    // login, so the obvious fix (re-capture) did not help.
+  /**
+   * Every login saved for the best-matching domain, best first: logins that have
+   * not hit a login wall, newest first, then the failed ones. Exact host first,
+   * then each parent. An exact-only match meant a session captured for
+   * `linkedin.com` did not serve `www.linkedin.com`: the lookup returned null,
+   * the context opened unauthenticated, and the run ended on an authwall with
+   * nothing logged.
+   */
+  async getSessions(tenantId: string, domain: string): Promise<SavedSession[]> {
     for (const candidate of sessionDomainCandidates(domain)) {
       const rows = await this.db
-        .select({ blob: sessions.storageStateEncrypted })
+        .select({
+          domain: sessions.domain,
+          account: sessions.account,
+          blob: sessions.storageStateEncrypted,
+          updatedAt: sessions.updatedAt,
+          failedAt: sessions.failedAt,
+          profileSeededAt: sessions.profileSeededAt,
+        })
         .from(sessions)
         .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, candidate)))
-        .limit(1);
-      const row = rows[0];
-      if (!row) continue;
-      return decryptJson<StorageState>(row.blob);
+        .orderBy(sql`${sessions.failedAt} asc nulls first`, desc(sessions.updatedAt));
+      if (rows.length === 0) continue;
+      return rows.map(({ blob, ...meta }) => ({ ...meta, state: decryptJson<StorageState>(blob) }));
     }
-    return null;
+    return [];
+  }
+
+  /** The best login for (tenant, domain), or null when none is stored. */
+  async getSession(tenantId: string, domain: string): Promise<StorageState | null> {
+    return (await this.getSessions(tenantId, domain))[0]?.state ?? null;
   }
 
   /**
-   * List stored sessions for a tenant (metadata only — never the ciphertext).
-   * Ordered by domain for a stable listing.
+   * List stored sessions for a tenant (metadata only, never the ciphertext),
+   * one entry per saved account. Ordered by domain, then newest first.
    */
-  async listSessions(tenantId: string): Promise<Array<{ domain: string; updatedAt: Date }>> {
-    const rows = await this.db
-      .select({ domain: sessions.domain, updatedAt: sessions.updatedAt })
+  async listSessions(tenantId: string): Promise<SessionMeta[]> {
+    return this.db
+      .select({
+        domain: sessions.domain,
+        account: sessions.account,
+        updatedAt: sessions.updatedAt,
+        failedAt: sessions.failedAt,
+        profileSeededAt: sessions.profileSeededAt,
+      })
       .from(sessions)
       .where(eq(sessions.tenantId, tenantId))
-      .orderBy(sessions.domain);
-    return rows;
+      .orderBy(sessions.domain, desc(sessions.updatedAt));
   }
 
   /**
-   * Delete the session saved for exactly (tenant, domain). No parent walk: a
-   * delete names one row. Returns rows deleted, 0 when there was none.
+   * Note that a crawl with this login landed on the login page. The cookies
+   * stay; lookups try this login after every working one. Returns rows marked.
    */
-  async deleteSession(tenantId: string, domain: string): Promise<number> {
+  async markSessionFailed(tenantId: string, domain: string, account: string): Promise<number> {
+    const rows = await this.db
+      .update(sessions)
+      .set({ failedAt: new Date() })
+      .where(
+        and(
+          eq(sessions.tenantId, tenantId),
+          eq(sessions.domain, normalizeHost(domain)),
+          eq(sessions.account, account),
+        ),
+      )
+      .returning({ id: sessions.id });
+    return rows.length;
+  }
+
+  /**
+   * Note that this login now also lives in a persistent server browser profile,
+   * so crawls open that profile instead of injecting these cookies. Exactly
+   * (tenant, domain, account); returns rows marked.
+   */
+  async markProfileSeeded(tenantId: string, domain: string, account: string): Promise<number> {
+    const rows = await this.db
+      .update(sessions)
+      .set({ profileSeededAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(sessions.tenantId, tenantId),
+          eq(sessions.domain, normalizeHost(domain)),
+          eq(sessions.account, account),
+        ),
+      )
+      .returning({ id: sessions.id });
+    return rows.length;
+  }
+
+  /**
+   * Delete saved sessions for exactly (tenant, domain): one account's when
+   * `account` is given, otherwise every account's. No parent walk. Returns
+   * rows deleted, 0 when there were none.
+   */
+  async deleteSession(tenantId: string, domain: string, account?: string): Promise<number> {
+    const where = [eq(sessions.tenantId, tenantId), eq(sessions.domain, normalizeHost(domain))];
+    if (account !== undefined) where.push(eq(sessions.account, account));
     const rows = await this.db
       .delete(sessions)
-      .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, normalizeHost(domain))))
+      .where(and(...where))
       .returning({ domain: sessions.domain });
     return rows.length;
   }
 
-  /** Encrypt + upsert the session for (tenant, domain). */
+  /**
+   * Encrypt + upsert the login for (tenant, domain, account). A save for one
+   * account never touches another account's row, and a fresh save clears the
+   * failed mark.
+   */
   async putSession(
     tenantId: string,
     domain: string,
     state: StorageState,
     createdBy?: string,
+    account = "",
   ): Promise<void> {
     const blob = encryptJson(state);
+    const host = normalizeHost(domain);
     // Store under the normalized host so the lookup candidate walk (which
     // normalizes first) can always find what was saved — "WWW.X.com" or a
     // host:port must not create an unreachable row.
@@ -106,18 +189,37 @@ export class SessionStore {
       .insert(sessions)
       .values({
         tenantId,
-        domain: normalizeHost(domain),
+        domain: host,
+        account,
         storageStateEncrypted: blob,
+        // The database clock, at microsecond precision: getSessions orders by this,
+        // and two saves in one JavaScript millisecond used to tie in arbitrary order.
+        updatedAt: sql`clock_timestamp()`,
         ...(createdBy ? { createdBy } : {}),
       })
       .onConflictDoUpdate({
-        target: [sessions.tenantId, sessions.domain],
+        target: [sessions.tenantId, sessions.domain, sessions.account],
         set: {
           storageStateEncrypted: blob,
-          updatedAt: new Date(),
+          updatedAt: sql`clock_timestamp()`,
+          failedAt: null,
           ...(createdBy ? { createdBy } : {}),
         },
       });
+    // A login saved before accounts were tracked sits under account "". Once
+    // the same account is saved under its id, that older copy is a duplicate.
+    if (account) {
+      const legacy = await this.db
+        .select({ id: sessions.id, blob: sessions.storageStateEncrypted })
+        .from(sessions)
+        .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, host), eq(sessions.account, "")));
+      for (const row of legacy) {
+        const old = sessionAccount(host, decryptJson<StorageState>(row.blob).cookies);
+        if (old.known && old.signedIn && old.account === account) {
+          await this.db.delete(sessions).where(eq(sessions.id, row.id));
+        }
+      }
+    }
   }
 }
 
@@ -128,19 +230,32 @@ export function getSession(tenantId: string, domain: string): Promise<StorageSta
   return _defaultStore().getSession(tenantId, domain);
 }
 
+export function getSessions(tenantId: string, domain: string): Promise<SavedSession[]> {
+  return _defaultStore().getSessions(tenantId, domain);
+}
+
 export function putSession(
   tenantId: string,
   domain: string,
   state: StorageState,
   createdBy?: string,
+  account?: string,
 ): Promise<void> {
-  return _defaultStore().putSession(tenantId, domain, state, createdBy);
+  return _defaultStore().putSession(tenantId, domain, state, createdBy, account);
 }
 
-export function listSessions(tenantId: string): Promise<Array<{ domain: string; updatedAt: Date }>> {
+export function listSessions(tenantId: string): Promise<SessionMeta[]> {
   return _defaultStore().listSessions(tenantId);
 }
 
-export function deleteSession(tenantId: string, domain: string): Promise<number> {
-  return _defaultStore().deleteSession(tenantId, domain);
+export function markSessionFailed(tenantId: string, domain: string, account: string): Promise<number> {
+  return _defaultStore().markSessionFailed(tenantId, domain, account);
+}
+
+export function markProfileSeeded(tenantId: string, domain: string, account: string): Promise<number> {
+  return _defaultStore().markProfileSeeded(tenantId, domain, account);
+}
+
+export function deleteSession(tenantId: string, domain: string, account?: string): Promise<number> {
+  return _defaultStore().deleteSession(tenantId, domain, account);
 }

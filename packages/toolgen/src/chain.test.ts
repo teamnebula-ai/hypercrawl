@@ -27,19 +27,45 @@ describe("createClaudeCliClient", () => {
     expect(await createClaudeCliClient({ exec }).complete("p")).toBe("out");
     expect(exec).toHaveBeenCalledWith("p");
   });
+
+  it("forwards cancellation to the CLI execution seam", async () => {
+    const controller = new AbortController();
+    const exec = vi.fn(async (_prompt: string, signal?: AbortSignal) => {
+      if (signal?.aborted) throw signal.reason;
+      return "out";
+    });
+    controller.abort(new Error("stop CLI"));
+
+    await expect(createClaudeCliClient({ exec }).complete("p", controller.signal))
+      .rejects.toThrow("stop CLI");
+    expect(exec).toHaveBeenCalledWith("p", controller.signal);
+  });
 });
 
 describe("resolveToolgenClient chaining", () => {
-  it("builds shim-chain + CLI-fallback under auto with NO Anthropic key", () => {
-    // The remote ladder lives in the shim itself (NEB_LLM_NEXT_URL forwarding);
-    // the client keeps only the local-CLI leg for the shim being unreachable.
+  it("builds a cursor fallback under auto without an Anthropic key", async () => {
+    const ask = vi.fn().mockResolvedValue("template");
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async () => ({ ok: false, status: 401, text: async () => "no", json: async () => ({}) })) as unknown as typeof fetch;
+    try {
+      const c = resolveToolgenClient({
+        HYPERCRAWL_LLM_PROVIDER: "auto",
+        HERMES_LLM_URL: "http://primary.local",
+      }, { ask });
+      expect(await c!.complete("build a tool")).toBe("template");
+      expect(ask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "build a tool" }));
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+
+  it("returns a cursor client that checks the key at call time", async () => {
     const c = resolveToolgenClient({
-      HYPERCRAWL_LLM_PROVIDER: "auto",
-      HERMES_LLM_URL: "http://primary.local",
-      // ANTHROPIC_API_KEY intentionally absent — the whole point.
+      HYPERCRAWL_LLM_PROVIDER: "cursor",
+      HYPERCRAWL_CURSOR_BIN: "/bin/echo",
     });
     expect(c).toBeDefined();
-    expect(typeof c!.complete).toBe("function");
+    await expect(c!.complete("x")).rejects.toThrow(/CURSOR_API_KEY/);
   });
 
   it("keeps hermes strict: single client, no chain", () => {

@@ -87,6 +87,17 @@ describe("BrowserSessionStore", () => {
     expect(store.get(fresh)).not.toBeNull();
   });
 
+  it("closes an in-use session once it passes the absolute lifetime cap", async () => {
+    let now = 1_000;
+    const store = new BrowserSessionStore({ open: fakeOpener().open, ttlMs: 100, maxAgeMs: 300, now: () => now });
+    const id = await store.open({});
+    // Keep it busy so the idle TTL never fires; only the absolute cap can close it.
+    for (now = 1_090; now < 1_300; now += 90) store.get(id);
+    now = 1_310; // 310ms since open > 300 cap; 20ms since last touch < 100 TTL
+    expect(await store.sweep()).toBe(1);
+    expect(store.get(id)).toBeNull();
+  });
+
   it("get() touches lastUsedAt so an active session survives the TTL", async () => {
     let now = 1_000;
     const store = new BrowserSessionStore({
@@ -140,4 +151,10 @@ describe("BrowserSessionStore", () => {
     expect(await store.close(id)).toBe(true);
     expect(store.get(id)).toBeNull();
   });
+});
+
+it.each([0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid browser capacity or TTL %s", (value) => {
+  const open = fakeOpener().open;
+  expect(() => new BrowserSessionStore({ open, maxSessions: value })).toThrow("capacity");
+  expect(() => new BrowserSessionStore({ open, ttlMs: value })).toThrow("TTL");
 });
