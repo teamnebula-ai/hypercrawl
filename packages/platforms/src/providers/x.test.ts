@@ -7,7 +7,9 @@ import {
   findUserResult,
   mapXProfile,
   xProvider,
+  TIMELINE_QUERY,
 } from "./x.js";
+import { urlMatches } from "./tiktok-capture.js";
 import { checkProviderShape, checkResultShape } from "../conformance.js";
 import type { PlatformContext } from "../types.js";
 
@@ -96,6 +98,26 @@ const USER_BY_SCREEN_NAME = {
           location: "SF",
           created_at: "Mon Mar 01 00:00:00 +0000 2010",
         },
+      },
+    },
+  },
+};
+
+/** Current X GraphQL response: profile fields moved out of `legacy`. */
+const USER_BY_SCREEN_NAME_CURRENT = {
+  data: {
+    user: {
+      result: {
+        __typename: "User",
+        rest_id: "999",
+        is_blue_verified: true,
+        core: { screen_name: "alice", name: "Alice A", created_at: "2010-03-01T00:00:00Z" },
+        profile_bio: { description: "bio here" },
+        relationship_counts: { followers: 5000, following: 100 },
+        tweet_counts: { tweets: 1234 },
+        action_counts: { favorites_count: 42 },
+        location: { location: "SF" },
+        verification: { verified: true },
       },
     },
   },
@@ -199,6 +221,26 @@ describe("findUserResult / mapXProfile", () => {
     expect(recs[0]!.fields.followerCount).toBe(5000);
     expect(recs[0]!.fields.verified).toBe(true);
   });
+  it("maps the current core/counts profile response without legacy", () => {
+    const recs = mapXProfile(USER_BY_SCREEN_NAME_CURRENT);
+    expect(recs).toHaveLength(1);
+    expect(recs[0]).toMatchObject({
+      id: "999",
+      url: "https://x.com/alice",
+      createdAt: "2010-03-01T00:00:00.000Z",
+      fields: {
+        handle: "alice",
+        name: "Alice A",
+        description: "bio here",
+        followerCount: 5000,
+        followingCount: 100,
+        tweetCount: 1234,
+        likeCount: 42,
+        verified: true,
+        location: "SF",
+      },
+    });
+  });
   it("returns [] when no user result present", () => {
     expect(mapXProfile({ data: {} })).toEqual([]);
     expect(findUserResult({ nope: true })).toBeNull();
@@ -223,10 +265,13 @@ describe("xProvider", () => {
     expect(r).toBeNull();
   });
 
-  it("Path B: captures the UserTweets XHR and maps posts", async () => {
+  it("Path B: captures the profile timeline XHR (either name) and maps posts", async () => {
     const browserCapture = vi.fn(async (navUrl: string, marker: string) => {
       expect(navUrl).toBe("https://x.com/alice");
-      expect(marker).toBe("UserTweets");
+      expect(marker).toBe(TIMELINE_QUERY);
+      expect(urlMatches("https://x.com/i/api/graphql/abc/UserOriginalsTimeline?variables=1", marker)).toBe(true);
+      expect(urlMatches("https://x.com/i/api/graphql/abc/UserTweets?variables=1", marker)).toBe(true);
+      expect(urlMatches("https://x.com/i/api/graphql/abc/UserByScreenName", marker)).toBe(false);
       return USER_TWEETS;
     });
     const r = await xProvider.fetch(
@@ -249,6 +294,17 @@ describe("xProvider", () => {
       { browserCapture } as unknown as PlatformContext,
     );
     expect(r!.records[0]!.fields.tweetCount).toBe(1234);
+  });
+  it("uses one response for a profile even when multi-page capture is available", async () => {
+    const browserCapture = vi.fn(async () => USER_BY_SCREEN_NAME_CURRENT);
+    const browserCaptureAll = vi.fn(async () => []);
+    const result = await xProvider.fetch(
+      { capability: "profile", input: { handle: "alice" } },
+      { browserCapture, browserCaptureAll } as unknown as PlatformContext,
+    );
+    expect(result?.records[0]?.fields.followerCount).toBe(5000);
+    expect(browserCapture).toHaveBeenCalledOnce();
+    expect(browserCaptureAll).not.toHaveBeenCalled();
   });
 
   it("Path B paginated: browserCaptureAll collects multiple UserTweets pages, deduped", async () => {
@@ -283,5 +339,66 @@ describe("xProvider", () => {
     expect(r!.records.map((x) => x.id)).toEqual(["111", "222", "333"]);
     expect(r!.records).toHaveLength(3);
     expect(browserCaptureAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("mapTweet author handle", () => {
+  it("reads screen_name from user.core, where X moved it in October 2026", () => {
+    const rec = mapTweet({
+      rest_id: "42",
+      legacy: { full_text: "hello", created_at: "Sat Oct 11 01:01:55 +0000 2026" },
+      core: { user_results: { result: { core: { screen_name: "Altimor" } } } },
+    });
+    expect(rec?.fields.screenName).toBe("Altimor");
+    expect(rec?.url).toBe("https://x.com/Altimor/status/42");
+  });
+});
+
+describe("mapTweet post context", () => {
+  it("returns the full text of a long post instead of the cut-off legacy text", () => {
+    const full = "Bootstrapping ground truth is the hard part of evals. ".repeat(8).trim();
+    const rec = mapTweet({
+      rest_id: "1",
+      legacy: { full_text: `${full.slice(0, 270)}… https://t.co/abc` },
+      note_tweet: { note_tweet_results: { result: { text: full } } },
+    });
+    expect(rec?.fields.text).toBe(full);
+  });
+
+  it("says whether a post carries media, links, a link card or a quoted post", () => {
+    const rec = mapTweet({
+      rest_id: "2",
+      legacy: {
+        full_text: "Watch the talks below https://t.co/v https://t.co/l",
+        is_quote_status: true,
+        entities: { urls: [{ expanded_url: "https://example.com/talks" }] },
+        extended_entities: { media: [{ type: "video" }, { type: "photo" }] },
+      },
+      card: { legacy: { binding_values: [{ key: "title", value: { string_value: "Agent talks" } }] } },
+      quoted_status_result: {
+        result: {
+          rest_id: "3",
+          core: { user_results: { result: { core: { screen_name: "bob" } } } },
+          legacy: { full_text: "short" },
+          note_tweet: { note_tweet_results: { result: { text: "the quoted post, in full" } } },
+        },
+      },
+    });
+    expect(rec?.fields).toMatchObject({
+      mediaTypes: ["video", "photo"],
+      urls: ["https://example.com/talks"],
+      cardTitle: "Agent talks",
+      quotedText: "the quoted post, in full",
+      quotedScreenName: "bob",
+      isRetweet: false,
+    });
+  });
+
+  it("marks a plain post with empty context fields and a retweet as a retweet", () => {
+    expect(mapTweet({ rest_id: "4", legacy: { full_text: "just text" } })?.fields).toMatchObject({
+      mediaTypes: [], urls: [], isRetweet: false,
+    });
+    expect(mapTweet({ rest_id: "5", legacy: { full_text: "RT @bob: hi", retweeted_status_result: { result: {} } } })?.fields.isRetweet).toBe(true);
   });
 });

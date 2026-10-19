@@ -1,3 +1,4 @@
+import { assertNoLinkedInStorageState } from "../linkedin-session.js";
 /**
  * PlaywrightBackend — the default backend.
  *
@@ -63,6 +64,7 @@ export class PlaywrightBackend implements BrowserBackend {
   readonly id = "playwright" as const;
 
   async open(spec: OpenPageSpec): Promise<OpenedPage> {
+    assertNoLinkedInStorageState(spec.storageState);
     // Headless by default; `headless: false` opens a real window (under Xvfb on the
     // headless server). serverBrowserArgs appends --no-sandbox/--disable-dev-shm-usage
     // when HYPERCRAWL_BROWSER_NOSANDBOX is set, merged with any caller launchArgs.
@@ -120,6 +122,7 @@ export class PlaywrightBackend implements BrowserBackend {
    * `withDrivablePage` itself (Playwright-only), not here.
    */
   async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
+    assertNoLinkedInStorageState(spec.storageState);
     const headless = spec.headless ?? true;
     const args = serverBrowserArgs(process.env, spec.launchArgs ?? []);
     const lease = await poolFor(headless, args).acquire();

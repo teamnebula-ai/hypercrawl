@@ -1,7 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { parseDuckDuckGoHtml, parseBingHtml, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv, unresponsiveEngines, searchBudgetFromEnv } from "./serp.js";
+import { parseDuckDuckGoHtml, parseBingHtml, parseBingRss, unwrapBingHref, siteOperatorHost, enforceSiteOperator, parseBraveHtml, parseSearxngJson, parseSerperJson, serpProviderOrder, SERP_PROVIDERS, getSerpProvider, serpLooksBlocked, serpOptsFromEnv, unresponsiveEngines, searchBudgetFromEnv } from "./serp.js";
 
 describe("parseDuckDuckGoHtml", () => {
+  it("parses Lite table rows, unwraps destinations and excludes ads", () => {
+    const html = `<table>
+      <tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fy.js%3Fad%3D1">Ad</a></td></tr>
+      <tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.python.org%2F3%2Flibrary%2Fasyncio.html">Python asyncio</a></td></tr>
+      <tr><td class="result-snippet">Asynchronous I/O documentation.</td></tr>
+    </table>`;
+    expect(parseDuckDuckGoHtml(html)).toEqual([{ url: "https://docs.python.org/3/library/asyncio.html", title: "Python asyncio", snippet: "Asynchronous I/O documentation." }]);
+  });
   it("decodes the /l/?uddg= redirect and pulls title + snippet", () => {
     const html = `
       <div class="result results_links web-result">
@@ -86,8 +94,8 @@ describe("parseSearxngJson", () => {
 });
 
 describe("provider registry", () => {
-  it("exposes duckduckgo/bing/brave/searxng", () => {
-    expect(Object.keys(SERP_PROVIDERS).sort()).toEqual(["bing", "brave", "duckduckgo", "searxng"]);
+  it("exposes duckduckgo/bing/brave/searxng/serper", () => {
+    expect(Object.keys(SERP_PROVIDERS).sort()).toEqual(["bing", "brave", "duckduckgo", "searxng", "serper"]);
   });
   it("getSerpProvider returns the provider or undefined", () => {
     expect(getSerpProvider("bing")?.id).toBe("bing");
@@ -101,7 +109,20 @@ describe("provider registry", () => {
   });
 });
 
+describe("parseBingRss", () => {
+  it("extracts organic RSS destinations and excludes unsafe, duplicate and internal links", () => {
+    const item = (url: string, title = "Example Domains") => `<item><title>${title}</title><link>${url}</link><description>Public example domains</description></item>`;
+    const xml = `<rss><channel>${item("https://www.iana.org/help/example-domains")}${item("https://www.iana.org/help/example-domains")}${item("javascript:alert(1)")}${item("https://www.bing.com/search?q=ignored")}</channel></rss>`;
+    expect(parseBingRss(xml)).toEqual([{ title: "Example Domains", url: "https://www.iana.org/help/example-domains", snippet: "Public example domains" }]);
+    expect(getSerpProvider("bing")!.parse(xml, "https://www.bing.com/search")).toEqual(parseBingRss(xml));
+  });
+});
+
 describe("serpLooksBlocked", () => {
+  it("recognizes DuckDuckGo Lite's large image puzzle without a captcha marker", () => {
+    const puzzle = '<form action="//duckduckgo.com/anomaly.js"><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div></form>' + " ".repeat(14000);
+    expect(serpLooksBlocked(puzzle, [])).toBe(true);
+  });
   const CHALLENGE = "<html><body>Please complete the CAPTCHA to continue</body></html>";
 
   it("flags a challenge page that parsed to zero results", () => {
@@ -262,6 +283,26 @@ describe("site: operator enforcement", () => {
     expect(out.ignored).toBe(false);
   });
 
+  it("enforces a site: operator that carries a path, as in site:linkedin.com/in", () => {
+    // 2026-10-13: "Jeff Cole Hidden Level CEO site:linkedin.com/in" was not
+    // recognised as a site: query, so Bing's Jeff Bezos pages were accepted.
+    expect(siteOperatorHost("Jeff Cole site:linkedin.com/in")).toBe("linkedin.com");
+    const out = enforceSiteOperator("Jeff Cole Hidden Level CEO site:linkedin.com/in", [
+      r("https://en.wikipedia.org/wiki/Jeff_Bezos"),
+      r("https://www.forbes.com/profile/jeff-bezos/"),
+      r("https://www.linkedin.com/company/hidden-level"),
+      r("https://www.linkedin.com/in/jeffrey-cole-b2907836"),
+      r("https://www.linkedin.com/inbox/x"),
+    ]);
+    expect(out.results.map((x) => x.url)).toEqual(["https://www.linkedin.com/in/jeffrey-cole-b2907836"]);
+    expect(out.ignored).toBe(false);
+  });
+
+  it("flags an engine that honoured neither the host nor the path", () => {
+    const out = enforceSiteOperator("x site:linkedin.com/in", [r("https://en.wikipedia.org/wiki/Jeff_Bezos")]);
+    expect(out).toEqual({ results: [], ignored: true });
+  });
+
   it("is not fooled by the host appearing in a path", () => {
     const out = enforceSiteOperator("x site:instagram.com", [r("https://spam.test/instagram.com/")]);
     expect(out.results).toEqual([]);
@@ -333,7 +374,7 @@ describe("searchBudgetFromEnv", () => {
     // Measured worst case with the egress proxy dead: ddg 22.8s + brave 30.6s +
     // bing 30.7s = ~84s, which every caller timed out on before the server could
     // report what was wrong.
-    expect(searchBudgetFromEnv({})).toEqual({ totalMs: 45_000, perEngineMs: 20_000 });
+    expect(searchBudgetFromEnv({})).toEqual({ totalMs: 20_000, perEngineMs: 6_000 });
   });
 
   it("takes an operator override", () => {
@@ -345,7 +386,37 @@ describe("searchBudgetFromEnv", () => {
   it("ignores junk and zero rather than disabling the budget", () => {
     // A budget of 0 would make every search fail before it started; "unset it by
     // typing nonsense" is not a feature.
-    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "0" }).totalMs).toBe(45_000);
-    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(45_000);
+    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "0" }).totalMs).toBe(20_000);
+    expect(searchBudgetFromEnv({ HYPERCRAWL_SEARCH_BUDGET_MS: "soon" }).totalMs).toBe(20_000);
+  });
+});
+
+describe("serper provider (paid Google results for person lookups)", () => {
+  it("parses Serper organic rows", () => {
+    const body = JSON.stringify({ organic: [
+      { title: "Chris Cairns - CEO at Skylight | The Org", link: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns", snippet: "Chris Cairns is the CEO" },
+      { title: "no link" },
+      { title: "duplicate", link: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns" },
+    ] });
+    expect(parseSerperJson(body)).toEqual([{ url: "https://theorg.com/org/skylight-digital/org-chart/chris-cairns", title: "Chris Cairns - CEO at Skylight | The Org", snippet: "Chris Cairns is the CEO" }]);
+    expect(parseSerperJson("not json")).toEqual([]);
+  });
+  it("sends the key in a header, never in the URL", () => {
+    const serper = getSerpProvider("serper")!;
+    const url = serper.searchUrl("Chris Cairns Skylight", { serperApiKey: "k-123" });
+    expect(url).toBe("https://google.serper.dev/search?q=Chris%20Cairns%20Skylight");
+    expect(url).not.toContain("k-123");
+    expect(serper.request?.("Chris Cairns Skylight", { serperApiKey: "k-123" })).toEqual({ headers: { "X-API-KEY": "k-123" } });
+  });
+  it("fails loudly when asked for without a key", () => {
+    expect(() => getSerpProvider("serper")!.searchUrl("x", {})).toThrow(/HYPERCRAWL_SERPER_API_KEY/);
+  });
+  it("reads the key from the environment", () => {
+    expect(serpOptsFromEnv({ HYPERCRAWL_SERPER_API_KEY: "k-1" })).toEqual({ serperApiKey: "k-1" });
+  });
+  it("runs after SearXNG and before the public engines, only when configured", () => {
+    expect(serpProviderOrder("Chris Cairns", { searxngConfigured: true, serperConfigured: true }).slice(0, 2)).toEqual(["searxng", "serper"]);
+    expect(serpProviderOrder("Chris Cairns", { searxngConfigured: false, serperConfigured: true })[0]).toBe("serper");
+    expect(serpProviderOrder("Chris Cairns", { searxngConfigured: true })).not.toContain("serper");
   });
 });

@@ -10,7 +10,7 @@
  */
 
 import { CookieSchema, type Cookie } from "@hypercrawl/bridge";
-import { normalizeHost } from "@hypercrawl/registry";
+import { normalizeHost, sessionAccount, signedOutError } from "@hypercrawl/registry";
 
 /** A signed-in site sets a few dozen cookies; thousands means the wrong input. */
 export const MAX_IMPORT_COOKIES = 500;
@@ -62,5 +62,9 @@ export function parseSessionImport(body: unknown): SessionImport {
     const names = foreign.map((c) => `${c.name} (${c.domain})`).join(", ");
     return { ok: false, error: `cookies do not belong to ${domain}: ${names}` };
   }
+  // A save from a signed-out browser carries cookies but no login. Storing it
+  // would push a working login down the list for nothing, so refuse it.
+  const who = sessionAccount(domain, parsed.data);
+  if (who.known && !who.signedIn) return { ok: false, error: signedOutError(domain, who.missing) };
   return { ok: true, domain, cookies: parsed.data };
 }

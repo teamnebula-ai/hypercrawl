@@ -81,6 +81,8 @@ export interface RungResult {
   blocked?: boolean;
   /** Rung-level failure reason (surfaced on the loud-blocked outcome). */
   reason?: string;
+  /** The underlying error message behind `reason`, when the rung has one. */
+  detail?: string;
 }
 
 /**
@@ -145,6 +147,8 @@ export interface AttemptRecord {
   slotSeconds: number;
   ok: boolean;
   reason?: string;
+  /** The underlying error message behind `reason` (e.g. the agent's model error). */
+  detail?: string;
 }
 
 export interface AcquireOutcome {
@@ -370,6 +374,7 @@ export async function acquire(
       slotSeconds: slot,
       ok,
       reason: ok ? undefined : (r.reason ?? "intent_not_satisfied"),
+      ...(!ok && r.detail ? { detail: r.detail } : {}),
     });
 
     if (ok) {
