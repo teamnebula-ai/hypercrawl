@@ -2167,6 +2167,19 @@ nudge, so the next request never ends on an assistant turn.
 
 ## Testing
 
+`pinnedDeliveryFetch` in `@hypercrawl/registry` accepts the addresses returned by
+`resolveSafeWebhookUrl` and connects to those addresses while preserving the
+URL hostname and TLS verification. It requires HTTPS, rejects redirects, and
+tries alternate vetted addresses under the same caller-supplied abort signal.
+Call `response.body?.cancel()` after reading the status to release the body and
+agent; bodyless responses and failed requests close their agents before returning.
+If cancellation or a request fails along with agent cleanup, the rejected
+`AggregateError` preserves both failures. Repeated cancellation shares one result.
+The pinned lookup handles both scalar and address-array callbacks used by Node.
+Worker integration follows in the run-primitives stack. Run
+`npm test -- packages/registry/src/webhook-transport.test.ts` for injected fetch
+and agent tests plus a Node socket callback check that blocks connections.
+
 Webhook helpers in `@hypercrawl/registry` sign the exact UTF-8 delivery body with
 HMAC-SHA256 and return a bare hexadecimal digest for `X-HyperCrawl-Signature`.
 Receivers must verify the raw body before parsing or reformatting JSON. Each
@@ -3793,6 +3806,10 @@ This part carries the following files from the original change. Later parts depe
 - "packages/core/src/throttle.ts"
 - "packages/core/src/index.ts"
 
+The pinned webhook transport returns the HTTP status before closing the agent,
+including bodyless responses. Call `response.body.cancel()` to close resources.
+A cleanup error remains observable without turning an acknowledged POST into a
+network failure that the delivery worker retries.
 ## Runtime seed integration
 
 The runtime includes the reviewed transactional seed helper in
