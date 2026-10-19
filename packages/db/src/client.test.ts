@@ -1,38 +1,18 @@
 import { describe, expect, it } from "vitest";
-import {
-  databasePoolTimeouts,
-  DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS,
-  DEFAULT_DATABASE_QUERY_TIMEOUT_MS,
-  DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
-} from "./client.js";
+import { serviceConnectionConfig } from "./client.js";
 
-describe("databasePoolTimeouts", () => {
-  it("bounds connection acquisition and SQL execution by default", () => {
-    expect(databasePoolTimeouts({} as NodeJS.ProcessEnv)).toEqual({
-      connectionTimeoutMillis: DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS,
-      statement_timeout: DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
-      query_timeout: DEFAULT_DATABASE_QUERY_TIMEOUT_MS,
-    });
+describe("serviceConnectionConfig", () => {
+  it("moves Neon pooler service connections to the direct endpoint", () => {
+    const out = serviceConnectionConfig(
+      "postgresql://runtime:placeholder@ep-example-pooler.c-12.us-east-1.aws.neon.tech/neondb?sslmode=require"
+    );
+    expect(new URL(out.connectionString).hostname).toBe("ep-example.c-12.us-east-1.aws.neon.tech");
+    expect(out.options).toBe("-c role=hypercrawl_service");
   });
 
-  it("accepts positive integer overrides and rejects invalid values", () => {
-    expect(databasePoolTimeouts({
-      DATABASE_CONNECTION_TIMEOUT_MS: "2500",
-      DATABASE_STATEMENT_TIMEOUT_MS: "7000",
-      DATABASE_QUERY_TIMEOUT_MS: "9000",
-    } as NodeJS.ProcessEnv)).toEqual({
-      connectionTimeoutMillis: 2500,
-      statement_timeout: 7000,
-      query_timeout: 9000,
-    });
-    expect(databasePoolTimeouts({
-      DATABASE_CONNECTION_TIMEOUT_MS: "0",
-      DATABASE_STATEMENT_TIMEOUT_MS: "nope",
-      DATABASE_QUERY_TIMEOUT_MS: "-1",
-    } as NodeJS.ProcessEnv)).toEqual({
-      connectionTimeoutMillis: DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS,
-      statement_timeout: DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
-      query_timeout: DEFAULT_DATABASE_QUERY_TIMEOUT_MS,
-    });
+  it("keeps non-Neon connections on their configured host", () => {
+    const out = serviceConnectionConfig("postgresql://runtime:placeholder@db.example.test/app");
+    expect(new URL(out.connectionString).hostname).toBe("db.example.test");
+    expect(out.options).toBe("-c role=hypercrawl_service");
   });
 });

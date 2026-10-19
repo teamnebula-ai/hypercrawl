@@ -30,6 +30,28 @@ export class EventRing {
   }
 }
 
+/**
+ * One EventRing per tenant, owned by the process.
+ *
+ * The HTTP transport builds an McpServer per request, so a ring created inside
+ * createServer was thrown away with its request: acquire wrote to one ring and
+ * events/metrics/speed read a fresh, empty one. Keying by tenant keeps one
+ * tenant's URLs out of another's events now that the ring outlives the request.
+ */
+export class TenantEventRings {
+  private readonly rings = new Map<string, EventRing>();
+  constructor(private readonly capacity = 500) {}
+
+  for(tenantId: string): EventRing {
+    let ring = this.rings.get(tenantId);
+    if (!ring) {
+      ring = new EventRing(this.capacity);
+      this.rings.set(tenantId, ring);
+    }
+    return ring;
+  }
+}
+
 /** p-th percentile of a numeric sample; 0 for an empty sample. */
 function percentile(xs: number[], p: number): number {
   if (xs.length === 0) return 0;

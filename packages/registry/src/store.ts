@@ -115,6 +115,25 @@ export class Registry {
     return rows.map(rowToTemplate);
   }
 
+  /**
+   * Delete exactly one template row, identified by its unique key
+   * (tenant_id, domain, url_pattern). Returns the number of rows removed (0 or
+   * 1) so callers can report "not found" instead of a silent success.
+   */
+  async delete(tenantId: string, domain: string, urlPattern: string): Promise<number> {
+    const removed = await this.db
+      .delete(registryEntries)
+      .where(
+        and(
+          eq(registryEntries.tenantId, tenantId),
+          eq(registryEntries.domain, domain),
+          eq(registryEntries.urlPattern, urlPattern),
+        ),
+      )
+      .returning({ id: registryEntries.id });
+    return removed.length;
+  }
+
   async bumpHit(tenantId: string, domain: string, urlPattern: string): Promise<void> {
     await this.db
       .update(registryEntries)

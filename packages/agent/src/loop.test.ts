@@ -149,8 +149,16 @@ class FakeDriver implements PageDriver {
     this.calls.push({ method: "select" });
     return { ok: false, error: "not implemented in fake" };
   }
+  async evaluate(): Promise<DriverResult> {
+    this.calls.push({ method: "evaluate" });
+    return { ok: false, error: "not implemented in fake" };
+  }
   async download(): Promise<DriverResult> {
     this.calls.push({ method: "download" });
+    return { ok: false, error: "not implemented in fake" };
+  }
+  async upload(): Promise<DriverResult> {
+    this.calls.push({ method: "upload" });
     return { ok: false, error: "not implemented in fake" };
   }
   async listTabs(): Promise<TabInfo[]> {
@@ -384,6 +392,59 @@ describe("runAgent", () => {
     assertEveryToolUseAnswered(correctiveMessages);
   });
 
+  it("carries the model's error message out when the very first call throws", async () => {
+    // The failure this covers looked like a bug in the agent: an expired
+    // ANTHROPIC_API_KEY produced stoppedReason "error", steps 0 and nothing
+    // else, so an auth problem, a blocked endpoint and a malformed request
+    // were indistinguishable from each other.
+    const model: AgentModel = {
+      async step(): Promise<AssistantTurn> {
+        throw new Error("401 invalid x-api-key");
+      },
+    };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({});
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("error");
+    expect(result.steps).toBe(0);
+    expect(result.error).toBe("401 invalid x-api-key");
+    // still a well-formed partial result
+    expect(result.finalUrl).toBe("https://example.com/");
+  });
+
+  it("stringifies a non-Error throw rather than dropping it", async () => {
+    const model: AgentModel = {
+      async step(): Promise<AssistantTurn> {
+        throw "socket hang up";
+      },
+    };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({});
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("error");
+    expect(result.error).toBe("socket hang up");
+  });
+
+  it("leaves error unset when the run did not fail", async () => {
+    const queue: AssistantTurn[] = [];
+    for (let i = 0; i < 10; i++) queue.push(turn([call("read_page", {})]));
+    const model = new FakeModel(queue);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { maxSteps: 2 } });
+    const guard = makeGuard(cfg.guard);
+
+    const result = await runAgent(cfg, { model, driver, guard, now: fixedNow });
+
+    expect(result.stoppedReason).toBe("max_steps");
+    expect(result.error).toBeUndefined();
+  });
+
   it("stops with partial result and max_steps when the step cap trips", async () => {
     // model keeps reading the page forever; never finishes
     const queue: AssistantTurn[] = [];
@@ -507,6 +568,87 @@ describe("runAgent", () => {
       ),
     );
     expect(hasImage).toBe(true);
+  });
+});
+
+describe("runAgent: timeoutMs is a hard bound", () => {
+  it("stops with timeout when a model step hangs past the deadline", async () => {
+    const model: AgentModel = { step: () => new Promise<AssistantTurn>(() => {}) };
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { timeoutMs: 50 } });
+    const started = Date.now();
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard) });
+
+    expect(result.stoppedReason).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("runAgent: a final text answer ends the run", () => {
+  // Live bug: the model answered on step 1 with end_turn, text and zero tool
+  // calls. The loop only finalized on a finish TOOL call, so it re-prompted,
+  // got the same answer three times, and stopped at max_steps with no data.
+  it("finishes on an end_turn text answer with no tool calls (no schema)", async () => {
+    const answer = "The first quote is by **Albert Einstein**.";
+    const model = new FakeModel([turn([], { text: answer, stopReason: "end_turn" })]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ guard: { maxSteps: 3 } });
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toBe(answer);
+    expect(result.finalText).toBe(answer);
+    expect(result.steps).toBe(1);
+    expect(model.stepCount).toBe(1);
+  });
+
+  it("with a schema, asks once for finish, then accepts a valid finish", async () => {
+    const schema = { type: "object", required: ["author"], properties: { author: { type: "string" } } };
+    const model = new FakeModel([
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+      turn([call("finish", { data: { author: "Albert Einstein" } })]),
+    ]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ schema });
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    expect(result.data).toEqual({ author: "Albert Einstein" });
+    // The nudge is a user message, so roles keep alternating.
+    const second = model.seen[1]!;
+    expect(second[second.length - 1]!.role).toBe("user");
+  });
+
+  it("with a schema, stops with schema_invalid (not max_steps) when the model only answers in text", async () => {
+    const schema = { type: "object", required: ["author"] };
+    const model = new FakeModel([
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+      turn([], { text: "Albert Einstein", stopReason: "end_turn" }),
+    ]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig({ schema, guard: { maxSteps: 5 } });
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("schema_invalid");
+    expect(result.data).toBeUndefined();
+    expect(result.finalText).toBe("Albert Einstein");
+    expect(result.steps).toBe(2);
+  });
+
+  it("nudges after an empty turn instead of sending two assistant messages in a row", async () => {
+    const model = new FakeModel([
+      turn([], { text: "", stopReason: "max_tokens" }),
+      turn([call("finish", { data: { ok: true } })]),
+    ]);
+    const driver = new FakeDriver();
+    const cfg = baseConfig();
+    const result = await runAgent(cfg, { model, driver, guard: makeGuard(cfg.guard), now: fixedNow });
+
+    expect(result.stoppedReason).toBe("finished");
+    // The next request must end on a user turn, not on the empty assistant turn.
+    const second = model.seen[1]!;
+    expect(second[second.length - 1]!.role).toBe("user");
   });
 });
 

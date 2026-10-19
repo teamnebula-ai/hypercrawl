@@ -1,3 +1,4 @@
+import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * Read a logged-in session straight out of a local Chromium profile.
  *
@@ -24,10 +25,9 @@
 
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
-import { existsSync, copyFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir, platform } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import type { Cookie } from "@hypercrawl/bridge";
 
 /** A Chromium-family browser we know how to read. */
@@ -116,9 +116,56 @@ export function encryptionKey(spec: BrowserSpec, plat = platform(), readPassword
     }
     return pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
   }
-  // Linux. A desktop keyring would give a per-install password; without one
-  // Chromium falls back to this constant, which is the common server case.
+  // Anything that is not darwin or Linux is refused outright rather than
+  // guessed at. Windows is the one that matters: Chromium there wraps the key
+  // with DPAPI and encrypts values as AES-256-GCM under a key stored in Local
+  // State, which has nothing to do with the PBKDF2 path below. Falling through
+  // would derive a key that decrypts to bytes, pass the httpOnly guard (that
+  // flag is read from the DB, not from the plaintext), and produce a session
+  // that looks captured and is logged out — the exact failure this command
+  // exists to prevent.
+  if (plat !== "linux") {
+    throw new Error(
+      `capturing cookies from a local browser profile is not supported on ${plat}. ` +
+        `Only macOS and Linux are implemented. On Windows, Chromium encrypts cookie values with ` +
+        `DPAPI + AES-256-GCM, which needs a different implementation — decrypting with the Linux ` +
+        `scheme would silently produce a logged-out session that still looks valid. ` +
+        `Use \`hypercrawl auth save\` from a live browser session instead.`,
+    );
+  }
+
+  // Linux, and only the no-keyring case. With a desktop keyring (GNOME Keyring,
+  // KWallet) Chromium stores a random per-install password there and the
+  // constant below is wrong, so refuse rather than derive a key that decrypts
+  // to garbage. Headless servers — the case this command is actually for — have
+  // no keyring and do use the constant.
+  if (linuxKeyringPresent()) {
+    throw new Error(
+      `${spec.label} on this machine stores its cookie encryption key in the desktop keyring, ` +
+        `which this command cannot read. Decrypting with the no-keyring constant would produce a ` +
+        `session that looks valid and is logged out. Run this on a headless profile (no keyring), ` +
+        `or use \`hypercrawl auth save\` from a live browser session. ` +
+        `Set HYPERCRAWL_ASSUME_NO_KEYRING=1 to override if you know this profile was written ` +
+        `without a keyring.`,
+    );
+  }
   return pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+}
+
+/**
+ * Is a desktop secret service likely holding this profile's key?
+ *
+ * Deliberately conservative: a false positive costs a clear error and an
+ * override flag, a false negative costs a silently logged-out session. So any
+ * sign of a session bus with a secret service counts, and the caller has to opt
+ * out explicitly.
+ */
+export function linuxKeyringPresent(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.HYPERCRAWL_ASSUME_NO_KEYRING === "1") return false;
+  // No session bus at all is the headless server case this command targets.
+  if (!env.DBUS_SESSION_BUS_ADDRESS) return false;
+  // A session bus plus a desktop session is the desktop case.
+  return Boolean(env.XDG_CURRENT_DESKTOP || env.GNOME_KEYRING_CONTROL || env.KDE_FULL_SESSION);
 }
 
 /**
@@ -129,24 +176,31 @@ export function encryptionKey(spec: BrowserSpec, plat = platform(), readPassword
  * the real value. We detect that rather than guessing from a version number,
  * because the version that changed differs across the forks in BROWSERS.
  */
-export function decryptValue(encrypted: Buffer, key: Buffer): string {
-  if (encrypted.length === 0) return "";
-  const prefix = encrypted.subarray(0, 3).toString("latin1");
+export function decryptValue(encrypted: Buffer | Uint8Array, key: Buffer): string {
+  const bytes = Buffer.isBuffer(encrypted) ? encrypted : Buffer.from(encrypted);
+  if (bytes.length === 0) return "";
+  const prefix = bytes.subarray(0, 3).toString("latin1");
   if (prefix !== "v10" && prefix !== "v11") {
     // Not encrypted at all: very old profiles stored the value in the clear.
-    return encrypted.toString("utf8");
+    return bytes.toString("utf8");
   }
   const iv = Buffer.alloc(16, " ");
   const decipher = createDecipheriv("aes-128-cbc", key, iv);
   decipher.setAutoPadding(false);
-  let out = Buffer.concat([decipher.update(encrypted.subarray(3)), decipher.final()]);
+  let out = Buffer.concat([decipher.update(bytes.subarray(3)), decipher.final()]);
 
   // Strip PKCS#7 padding by hand, since autoPadding is off: a wrong key
   // otherwise throws deep inside OpenSSL instead of here where we can explain.
   const pad = out[out.length - 1] ?? 0;
   if (pad > 0 && pad <= 16 && pad <= out.length) out = out.subarray(0, out.length - pad);
 
-  return stripDomainHash(out).toString("utf8");
+  const value = stripDomainHash(out).toString("utf8");
+  if (!looksLikeRealCookieValue(value)) {
+    throw new Error(
+      "decrypted an unreadable cookie value; the browser encryption key is wrong for this profile",
+    );
+  }
+  return value;
 }
 
 /**
@@ -160,6 +214,15 @@ export function stripDomainHash(plain: Buffer): Buffer {
   const head = plain.subarray(0, 32);
   const printable = head.every((b) => b >= 0x20 && b < 0x7f);
   return printable ? plain : plain.subarray(32);
+}
+
+/** Cookie values must stay inside Chromium's printable ASCII storage form. */
+export function looksLikeRealCookieValue(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
 }
 
 /**
@@ -199,7 +262,7 @@ export interface RawCookieRow {
   is_secure: number | bigint;
   is_httponly: number | bigint;
   samesite: number | bigint;
-  encrypted_value: Buffer;
+  encrypted_value: Buffer | Uint8Array;
 }
 
 export function rowToCookie(row: RawCookieRow, key: Buffer): Cookie {
@@ -223,10 +286,21 @@ export function rowToCookie(row: RawCookieRow, key: Buffer): Cookie {
  * The database is copied first: Chromium holds a lock on the live file, and
  * reading it while the browser is open either fails or returns a torn page.
  */
-export function readRows(dbPath: string, domain: string): RawCookieRow[] {
-  const copy = join(tmpdir(), `hypercrawl-cookies-${process.pid}-${Date.now()}.db`);
+export async function readRows(dbPath: string, domain: string): Promise<RawCookieRow[]> {
+  // 0700 directory, random name. The previous path was predictable and carried
+  // default perms, so on a shared Linux box another local user could read a
+  // decryptable copy of the cookie database for as long as this call ran.
+  // mkdtemp creates 0700 per POSIX and takes no mode option, so the chmod is
+  // belt-and-braces against a permissive umask rather than the mechanism.
+  const dir = mkdtempSync(join(tmpdir(), "hypercrawl-cookies-"));
+  chmodSync(dir, 0o700);
+  const copy = join(dir, "cookies.db");
   copyFileSync(dbPath, copy);
+  chmodSync(copy, 0o600);
   try {
+    // Node 20 does not expose node:sqlite. Keep the optional builtin out of
+    // every other CLI command and load it only for --from-browser capture.
+    const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(copy, { readOnly: true });
     try {
       const cols = db.prepare("PRAGMA table_info(cookies)").all() as Array<{ name: string }>;
@@ -245,7 +319,9 @@ export function readRows(dbPath: string, domain: string): RawCookieRow[] {
       db.close();
     }
   } finally {
-    rmSync(copy, { force: true });
+    // Remove the directory, not just the file: the temp dir is ours and would
+    // otherwise accumulate one empty 0700 dir per invocation.
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -261,10 +337,11 @@ export interface ReadOpts {
  * Shaped to drop straight into `authSave`'s `pullCookies` hook, so the save,
  * encryption and per-tenant storage path is exactly the one the bridge uses.
  */
-export function readBrowserCookies(browserId: string, domain: string, opts: ReadOpts = {}): Cookie[] {
+export async function readBrowserCookies(browserId: string, domain: string, opts: ReadOpts = {}): Promise<Cookie[]> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const spec = findBrowser(browserId);
   const dbPath = cookieDbPath(spec, opts.profile ?? "Default", opts.home, opts.plat);
-  const rows = readRows(dbPath, domain);
+  const rows = await readRows(dbPath, domain);
   if (rows.length === 0) {
     throw new Error(
       `${spec.label} has no cookies for ${domain}. Sign in to ${domain} in ${spec.label} first, then run this again.`,

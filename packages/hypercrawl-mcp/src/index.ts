@@ -34,9 +34,17 @@ async function main(): Promise<void> {
         `  Fix once with:  ${ENGINE_FIX[e.engine]}`,
     );
   }
-  if (!process.env.ANTHROPIC_API_KEY) {
+  // A Hermes-configured install has no Anthropic key on purpose, and warning
+  // about a missing one told it to fix something that was not broken. Warn only
+  // when NO model of any kind is reachable.
+  const hermesConfigured =
+    (process.env.HYPERCRAWL_LLM_PROVIDER === "hermes" ||
+      process.env.HYPERCRAWL_LLM_PROVIDER === "auto") &&
+    Boolean(process.env.HERMES_LLM_URL);
+  if (!process.env.ANTHROPIC_API_KEY && !hermesConfigured) {
     console.error(
-      "hypercrawl-mcp: ANTHROPIC_API_KEY is not set — the agent and generate tools need it.",
+      "hypercrawl-mcp: no model configured — the agent and generate tools need either " +
+        "ANTHROPIC_API_KEY, or HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL.",
     );
   }
 

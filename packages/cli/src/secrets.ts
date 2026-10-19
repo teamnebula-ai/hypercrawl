@@ -1,8 +1,9 @@
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { readFile as fsReadFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "@hypercrawl/shared";
 import type { StorageState } from "./session.js";
-import { getSession } from "@hypercrawl/registry";
+import { getSession, sessionDomainCandidates } from "@hypercrawl/registry";
 
 type Env = Record<string, string | undefined>;
 
@@ -37,8 +38,8 @@ const NOT_FOUND = 5;
  * downgrading an authed crawl to an anonymous one.
  */
 export class SessionUnavailableError extends Error {
-  constructor(domain: string) {
-    super("secret_unavailable: session/" + domain);
+  constructor(domain: string, detail?: string) {
+    super("secret_unavailable: session/" + domain + (detail ? ` — ${detail}` : ""));
     this.name = "SessionUnavailableError";
   }
 }
@@ -110,6 +111,7 @@ export async function pushSession(
   domain: string,
   opts: PushSessionOpts = {},
 ): Promise<PushSessionResult> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const project = requireProject(env);
   const cfg = loadConfig(env);
   const client = opts.client ?? (await defaultClient());
@@ -136,11 +138,14 @@ export async function pushSession(
       payload = await readFile(join(cfg.dataDir, "sessions", `${domain}.json`));
     } catch {
       throw new SessionUnavailableError(
-        `no saved session for ${domain}. Run \`hypercrawl auth save ${domain}\` first ` +
+        domain,
+        `Run \`hypercrawl auth save ${domain}\` first ` +
           `(add --from-browser <name> to read it from a local browser profile).`,
       );
     }
   }
+
+  assertNoLinkedInStorageState(JSON.parse(payload));
 
   // Create-if-missing; ignore ALREADY_EXISTS.
   try {
@@ -195,27 +200,33 @@ export async function loadSession(
 ): Promise<StorageState> {
   const project = requireProject(env);
   const client = opts.client ?? (await defaultClient());
-  const secretId = secretIdFor(domain);
-  const name = `projects/${project}/secrets/${secretId}/versions/latest`;
 
-  let data: Uint8Array | string | null | undefined;
-  try {
-    const res = await client.accessSecretVersion({ name });
-    data = res.payload?.data;
-  } catch (err) {
-    // Only a genuinely-missing secret maps to the fall-back sentinel. Every
-    // other gRPC status (PERMISSION_DENIED, UNAVAILABLE, DEADLINE_EXCEEDED),
-    // ADC/credential failure, or transport error must propagate so the caller
-    // surfaces the misconfiguration rather than silently crawling unauthed.
-    if (statusCode(err) === NOT_FOUND) {
-      throw new SessionUnavailableError(domain);
+  // Exact host first, then each parent — mirrors the DB store's
+  // sessionDomainCandidates walk so a session saved under a parent domain
+  // (e.g. `linkedin.com`) still serves a crawl of `www.linkedin.com` on this
+  // fallback path, not just the DB-first one.
+  for (const candidate of sessionDomainCandidates(domain)) {
+    const secretId = secretIdFor(candidate);
+    const name = `projects/${project}/secrets/${secretId}/versions/latest`;
+
+    let data: Uint8Array | string | null | undefined;
+    try {
+      const res = await client.accessSecretVersion({ name });
+      data = res.payload?.data;
+    } catch (err) {
+      // Only a genuinely-missing secret falls through to the next candidate.
+      // Every other gRPC status (PERMISSION_DENIED, UNAVAILABLE,
+      // DEADLINE_EXCEEDED), ADC/credential failure, or transport error must
+      // propagate so the caller surfaces the misconfiguration rather than
+      // silently crawling unauthed.
+      if (statusCode(err) === NOT_FOUND) continue;
+      throw err;
     }
-    throw err;
-  }
-  if (data === null || data === undefined) {
-    throw new SessionUnavailableError(domain);
+    if (data === null || data === undefined) continue;
+
+    const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
+    return JSON.parse(text) as StorageState;
   }
 
-  const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
-  return JSON.parse(text) as StorageState;
+  throw new SessionUnavailableError(domain);
 }

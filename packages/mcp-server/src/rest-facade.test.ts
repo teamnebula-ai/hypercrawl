@@ -7,17 +7,13 @@
 
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
-import {
-  ANALYZE_MAX_RESULT_BYTES,
-  ANALYZE_MAX_PROMPT_CHARS,
-  handleRest,
-  createRestFacade,
-  type RestFacadeDeps,
-} from "./rest-facade.js";
+import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
+import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
+import { InstagramReadError } from "./instagram-discovery.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
-  const built: RestFacadeDeps = {
+  return {
     resolveTenant: async (key) =>
       key === "hc_good" ? { tenantId: "acme" } : null,
     crawl: async (url) => ({ url, tenantSeen: currentTenant(), markdown: `# ${url}` }),
@@ -26,26 +22,70 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     instagramDiscover: async (referenceUrl, opts) => ({
       profile: { username: "someone", tenantSeen: currentTenant(), ...opts },
       candidates: [],
+      authenticated: true,
     }),
     openApiSpec: { openapi: "3.1.0", info: { title: "HyperCrawl", version: "1" }, paths: {} },
     ...overrides,
   };
-  if (!Object.prototype.hasOwnProperty.call(overrides, "acquirePublicSource")) {
-    built.acquirePublicSource = async (url, { needle }) => ({
-      url,
-      result: await built.acquire(url, { intent: "data", needle }),
-    });
-  }
-  return built;
 }
 
 const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
 
 describe("handleRest", () => {
+  it("forwards the request abort signal into expensive work", async () => {
+    const controller = new AbortController();
+    let received: AbortSignal | undefined;
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com" }, signal: controller.signal },
+      deps({ crawl: async (_url, opts) => { received = opts.signal; return { ok: true }; } }),
+    );
+    expect(res.status).toBe(200);
+    expect(received).toBe(controller.signal);
+  });
+
   it("serves health without auth", async () => {
+    const res = await handleRest(
+      { method: "GET", path: "/v1/health", headers: {}, body: undefined },
+      deps({ health: async () => ({ ok: true, status: "ok", checks: { egress: { status: "ok" } } }) }),
+    );
+    expect(res.status).toBe(200);
+    expect((res.json as { status: string }).status).toBe("ok");
+  });
+
+  it("serves liveness as a constant, separately from readiness", async () => {
+    // /v1/healthz answers the question it can actually answer — "is this process
+    // up" — so a load balancer keeps a cheap probe that never touches the proxy.
+    const res = await handleRest(
+      { method: "GET", path: "/v1/healthz", headers: {}, body: undefined },
+      deps({ health: async () => { throw new Error("readiness must not be consulted"); } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true, status: "alive" });
+  });
+
+  it("503s readiness when a critical subsystem is down", async () => {
+    // THE BUG THIS ENDPOINT EXISTS FOR. On 2026-09-10 the egress proxy rejected
+    // every CONNECT with a 407, every browser fetch hung to its 30s timeout, and
+    // search/crawl/acquire were all dead — while /v1/health answered {"ok":true}.
+    const res = await handleRest(
+      { method: "GET", path: "/v1/health", headers: {}, body: undefined },
+      deps({
+        health: async () => ({
+          ok: false,
+          status: "down",
+          checks: { egress: { status: "down", detail: "egress proxy 81.22.139.34:12323 rejected our credentials (407)" } },
+        }),
+      }),
+    );
+    expect(res.status).toBe(503);
+    expect((res.json as { checks: Record<string, { detail: string }> }).checks.egress!.detail).toContain("407");
+  });
+
+  it("says 'unknown' rather than 'ok' when nothing wired a reporter", async () => {
+    // Not being asked to check is not the same claim as having checked.
     const res = await handleRest({ method: "GET", path: "/v1/health", headers: {}, body: undefined }, deps());
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ ok: true });
+    expect(res.json).toEqual({ ok: true, status: "unknown", checks: {}, detail: "no readiness checks wired" });
   });
 
   it("serves the OpenAPI spec without auth", async () => {
@@ -148,6 +188,47 @@ describe("handleRest", () => {
     expect(search.status).toBe(200);
   });
 
+  it("validates and forwards the bounded REST search result count", async () => {
+    let seen: { provider?: string; maxResults?: number; context?: string } | undefined;
+    const search: RestFacadeDeps["search"] = async (_query, opts) => {
+      seen = opts;
+      return { results: [] };
+    };
+    const scoped = deps({ search });
+    const explicit = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", provider: "bing", maxResults: 3, context: "a bounded task hint" } },
+      scoped,
+    );
+    expect(explicit.status).toBe(200);
+    expect(seen).toMatchObject({ provider: "bing", maxResults: 3, context: "a bounded task hint" });
+
+    const defaulted = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee" } },
+      scoped,
+    );
+    expect(defaulted.status).toBe(200);
+    expect(seen?.maxResults).toBe(5);
+
+    for (const maxResults of [0, -1, 1.5, 21, "5", null]) {
+      const bad = await handleRest(
+        { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", maxResults } },
+        scoped,
+      );
+      expect(bad.status, `maxResults=${String(maxResults)}`).toBe(400);
+    }
+    for (const context of [123, "x".repeat(2001)]) {
+      const bad = await handleRest(
+        { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", context } },
+        scoped,
+      );
+      expect(bad.status, `context=${String(context).slice(0, 12)}`).toBe(400);
+    }
+    expect((await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "   " } },
+      scoped,
+    )).status).toBe(400);
+  });
+
   it("does not resolve a tenant for the unauth routes", async () => {
     let called = false;
     const d = deps({ resolveTenant: async () => { called = true; return null; } });
@@ -195,6 +276,32 @@ describe("createRestFacade (node adapter)", () => {
     req.emit("end");
     await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
     expect(res.statusCode).toBe(200);
+  });
+
+  it("returns a typed unavailable response for exhausted search without exposing provider internals", async () => {
+    const receipt = new SearchMeasurement();
+    receipt.attempt("bing", "off_topic", undefined, 10, 0);
+    const handler = createRestFacade(deps({ search: async () => {
+      throw new SearchFailure("private-query https://secret.test upstream failure", receipt.snapshot());
+    } }));
+    const req = fakeReq("127.0.0.1");
+    req.url = "/v1/search";
+    req.headers = auth("hc_good");
+    const res = fakeRes();
+    const end = vi.spyOn(res, "end");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const done = handler(req as never, res as never);
+      req.emit("data", Buffer.from(JSON.stringify({ query: "private-query" })));
+      req.emit("end");
+      await done;
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({
+        code: "SEARCH_UNAVAILABLE", blocked: true,
+        providerAttempts: [{ provider: "bing", outcome: "off_topic", acceptedCount: 0 }],
+      });
+      expect(end.mock.calls[0]![0]).not.toMatch(/private-query|secret\.test/);
+    } finally { log.mockRestore(); }
   });
 });
 
@@ -252,6 +359,23 @@ describe("POST /v1/instagram/discover", () => {
   it("requires a key, like every other authed route", async () => {
     const res = await handleRest({ method: "POST", path, headers: {}, body: { referenceUrl: "https://www.instagram.com/a/" } }, deps());
     expect(res.status).toBe(401);
+  });
+
+  it("answers 502 with a code when the profile cannot be read, not a 500", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps({ instagramDiscover: async () => { throw new InstagramReadError("TIMEOUT", true, "instagram profile could not be read (TIMEOUT)"); } }),
+    );
+    expect(res.status).toBe(502);
+    expect(res.json).toEqual({ error: "instagram profile could not be read (TIMEOUT)", code: "TIMEOUT", retryable: true });
+  });
+
+  it("passes the authenticated flag through, so a logged-out read is visible", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps({ instagramDiscover: async () => ({ profile: { username: "a" }, candidates: [], authenticated: false }) }),
+    );
+    expect(res.json).toMatchObject({ authenticated: false });
   });
 
   it("is scoped separately from crawl, because it spends proxy budget", async () => {
@@ -442,403 +566,150 @@ describe("DELETE /v1/accounts", () => {
   });
 });
 
-describe("POST /v1/analyze", () => {
-  const analyzeDeps = () => {
-    const search = vi.fn(async () => ({
-      query: "widget",
-      provider: "searxng",
-      results: [
-        { url: "https://one.test/product", title: "One" },
-        { url: "https://two.test/product", title: "Two" },
-      ],
-    }));
-    const acquire = vi.fn(async (url: string, opts: { intent?: string; needle?: string }) => ({
-      url,
-      data: { title: url.includes("one") ? "One" : "Two" },
-      via: "api-replay",
-      opts,
-    }));
-    return { search, acquire };
-  };
+describe("API key header precedence", () => {
+  const deps = {
+    resolveTenant: async (key: string) =>
+      key === "good-key" ? { tenantId: "t1" } : null,
+    crawl: async () => ({ ok: true }),
+    search: async () => ({ ok: true }),
+    acquire: async () => ({ ok: true }),
+    openApiSpec: {},
+  } as unknown as Parameters<typeof handleRest>[1];
 
-  it("fails closed when the DNS-pinned source adapter is unavailable", async () => {
-    const acquire = vi.fn(async () => ({ data: { unsafe: true } }));
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "widget", sources: ["https://one.test/product"] },
-      },
-      deps({ acquire, acquirePublicSource: undefined }),
-    );
-    expect(res).toEqual({ status: 503, json: { error: "safe source acquisition unavailable" } });
-    expect(acquire).not.toHaveBeenCalled();
+  const req = (headers: Record<string, string | undefined>) => ({
+    method: "POST",
+    path: "/v1/crawl",
+    headers,
+    body: { url: "https://example.com" },
+    remoteAddress: "10.0.0.1",
   });
 
-  it("reads the real search response shape and acquires bounded sources", async () => {
-    const { search, acquire } = analyzeDeps();
+  it("accepts the key in x-api-key", async () => {
+    const res = await handleRest(req({ "x-api-key": "good-key" }), deps);
+    expect(res.status).toBe(200);
+  });
+
+  it("still accepts authorization: Bearer, for direct callers", async () => {
+    const res = await handleRest(req({ authorization: "Bearer good-key" }), deps);
+    expect(res.status).toBe(200);
+  });
+
+  it("prefers x-api-key when authorization belongs to a fronting proxy", async () => {
+    // Cloud Run with IAM puts its own identity token in authorization. Reading
+    // that as the API key is what makes the two layers mutually exclusive.
     const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "widget", maxResults: 1 },
-      },
-      deps({ search, acquire }),
+      req({ authorization: "Bearer gcp-identity-token", "x-api-key": "good-key" }),
+      deps,
     );
     expect(res.status).toBe(200);
-    expect(search).toHaveBeenCalledWith("widget", {});
-    expect(acquire).toHaveBeenCalledWith("https://one.test/product", {
-      intent: "data",
-      needle: "widget",
-    });
-    expect(res.json).toMatchObject({
-      prompt: "widget",
-      format: "json",
-      sourcesChecked: 1,
-      sources: ["https://one.test/product"],
-      output: [{ url: "https://one.test/product" }],
-    });
   });
 
-  it("bounds source discovery and passes the disconnect signal into search", async () => {
-    const controller = new AbortController();
-    const permitCalls = vi.fn();
-    const withAnalyzePermit = async <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
-      permitCalls(signal);
-      expect(signal).toBe(controller.signal);
-      return task();
+  it("rejects a bad key in x-api-key rather than falling back to authorization", async () => {
+    const res = await handleRest(
+      req({ authorization: "Bearer good-key", "x-api-key": "wrong" }),
+      deps,
+    );
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("/v1/sessions (the Collector extension's push target)", () => {
+  const cookie = { name: "li_at", value: "secret-token", domain: ".linkedin.com", path: "/" };
+  const sessionsDep = () => {
+    const seen: Array<{ tenant: string | undefined; domain: string; count: number }> = [];
+    return {
+      seen,
+      sessions: {
+        save: async (domain: string, cookies: unknown[]) => {
+          seen.push({ tenant: currentTenant(), domain, count: cookies.length });
+          return { domain, cookieCount: cookies.length, droppedOversized: [] };
+        },
+        list: async () => [{ domain: "linkedin.com", cookieCount: 1, savedAt: "2026-09-26T00:00:00.000Z" }],
+        remove: async (domain: string) => (domain === "linkedin.com" ? 1 : 0),
+      },
     };
-    const search = vi.fn(async (_query: string, opts: { signal?: AbortSignal }) => {
-      expect(opts.signal).toBe(controller.signal);
-      return { results: [{ url: "https://one.test/product" }] };
-    });
-    const acquirePublicSource = vi.fn(async (url: string) => ({ url, result: { ok: true } }));
+  };
+  const post = (body: unknown, key = "hc_good") => ({
+    method: "POST",
+    path: "/v1/sessions",
+    headers: auth(key),
+    body,
+  });
 
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "widget" },
-        signal: controller.signal,
-      },
-      deps({ search, acquirePublicSource, withAnalyzePermit }),
-    );
-
+  it("stores the pushed cookies under the API key's tenant and never echoes them", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "www.example.com", cookies: [{ ...cookie, domain: ".example.com" }] }), deps({ sessions: d.sessions }));
     expect(res.status).toBe(200);
-    expect(permitCalls).toHaveBeenCalledTimes(2);
+    expect(d.seen).toEqual([{ tenant: "acme", domain: "www.example.com", count: 1 }]);
+    expect(JSON.stringify(res.json)).not.toContain("secret-token");
   });
 
-  it("uses caller sources without searching and formats a table", async () => {
-    const { search, acquire } = analyzeDeps();
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "widget", sources: ["https://one.test/product"], format: "table" },
-      },
-      deps({ search, acquire }),
-    );
-    expect(res.status).toBe(200);
-    expect(search).not.toHaveBeenCalled();
-    expect((res.json as { output: string }).output).toContain("| Source | Result |");
-  });
-
-  it("rejects unsafe source URLs, invalid formats, and out-of-range limits", async () => {
-    const { search, acquire } = analyzeDeps();
-    const d = deps({ search, acquire });
-    for (const body of [
-      { prompt: "widget", sources: ["file:///etc/passwd"] },
-      { prompt: "widget", format: "csv" },
-      { prompt: "widget", maxResults: 11 },
-    ]) {
-      const res = await handleRest(
-        { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body },
-        d,
-      );
-      expect(res.status).toBe(400);
-    }
-  });
-
-  it("returns 404 when search yields no usable URL", async () => {
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "nothing" },
-      },
-      deps({ search: async () => ({ query: "nothing", provider: "x", results: [] }) }),
-    );
-    expect(res.status).toBe(404);
-  });
-
-  it("uses the DNS-pinned acquisition seam", async () => {
-    const acquirePublicSource = vi.fn(async () => ({
-      url: "https://public.test/final",
-      result: { data: { title: "safe" } },
-    }));
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "title", sources: ["https://public.test/start"] },
-      },
-      deps({ acquirePublicSource }),
-    );
-    expect(res.status).toBe(200);
-    expect(acquirePublicSource).toHaveBeenCalledWith("https://public.test/start", { needle: "title" });
-    expect((res.json as { sources: string[] }).sources).toEqual(["https://public.test/final"]);
-  });
-
-  it("enforces the analyze permission scope", async () => {
-    const { search, acquire } = analyzeDeps();
-    const resolveTenant = async (key: string) =>
-      key === "hc_analyze"
-        ? { tenantId: "acme", permissions: ["analyze"] }
-        : { tenantId: "acme", permissions: ["search"] };
-    const denied = await handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_search"), body: { prompt: "widget" } },
-      deps({ resolveTenant, search, acquire }),
-    );
-    const allowed = await handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_analyze"), body: { prompt: "widget" } },
-      deps({ resolveTenant, search, acquire }),
-    );
-    expect(denied.status).toBe(403);
-    expect(allowed.status).toBe(200);
-  });
-
-  it.each([
-    { prompt: "" },
-    { prompt: "   " },
-    { prompt: "widget", sources: "https://one.test" },
-    { prompt: "widget", maxResults: 0 },
-    { prompt: "widget", maxResults: 1.5 },
-    { prompt: "x".repeat(ANALYZE_MAX_PROMPT_CHARS + 1) },
-  ])("rejects malformed analyze body %#", async (body) => {
-    const res = await handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body },
-      deps(),
-    );
+  it("answers 400 with the reason for a push it will not store", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "example.com", cookies: [] }), deps({ sessions: d.sessions }));
     expect(res.status).toBe(400);
+    expect((res.json as { error: string }).error).toContain("sign in");
+    expect(d.seen).toEqual([]);
   });
 
-  it("deduplicates search URLs and ignores malformed rows", async () => {
-    const acquire = vi.fn(async (url: string) => ({ url }));
-    const search = vi.fn(async () => ({
-      query: "widget",
-      provider: "test",
-      results: [
-        { url: "https://one.test/product" },
-        { url: "https://one.test/product" },
-        { url: "file:///etc/passwd" },
-        { title: "missing URL" },
-      ],
-    }));
-    const res = await handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "widget" } },
-      deps({ search, acquire }),
+  it("fails closed without a key, and for a key scoped away from sessions", async () => {
+    const d = sessionsDep();
+    const noKey = await handleRest(
+      { method: "POST", path: "/v1/sessions", headers: {}, body: { domain: "linkedin.com", cookies: [cookie] } },
+      deps({ sessions: d.sessions }),
     );
+    expect(noKey.status).toBe(401);
+    const scoped = await handleRest(
+      post({ domain: "linkedin.com", cookies: [cookie] }, "hc_crawl_only"),
+      deps({
+        sessions: d.sessions,
+        resolveTenant: async () => ({ tenantId: "acme", permissions: ["crawl"] }),
+      }),
+    );
+    expect(scoped.status).toBe(403);
+    expect(d.seen).toEqual([]);
+  });
+
+  it("lists and deletes by domain, 404 when there is nothing to delete", async () => {
+    const d = sessionsDep();
+    const list = await handleRest(
+      { method: "GET", path: "/v1/sessions", headers: auth("hc_good"), body: undefined },
+      deps({ sessions: d.sessions }),
+    );
+    expect(list.status).toBe(200);
+    expect(list.json).toEqual({ sessions: [expect.objectContaining({ domain: "linkedin.com" })] });
+    const del = (domain: string) =>
+      handleRest({ method: "DELETE", path: "/v1/sessions", headers: auth("hc_good"), body: { domain } }, deps({ sessions: d.sessions }));
+    expect((await del("linkedin.com")).status).toBe(200);
+    expect((await del("x.com")).status).toBe(404);
+  });
+
+  it("answers 503 when no session store is wired", async () => {
+    const res = await handleRest(post({ domain: "linkedin.com", cookies: [cookie] }), deps());
+    expect(res.status).toBe(503);
+  });
+});
+
+describe("POST /v1/platform", () => {
+  const call = (body: unknown, d = deps({ platform: async (req) => ({ kind: "posts", records: [], req, tenantSeen: currentTenant() }) })) =>
+    handleRest({ method: "POST", path: "/v1/platform", headers: auth("hc_good"), body }, d);
+
+  it("runs the platform reader under the key's tenant", async () => {
+    const res = await call({ platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 });
     expect(res.status).toBe(200);
-    expect(acquire).toHaveBeenCalledOnce();
+    expect(res.json).toMatchObject({ req: { platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 }, tenantSeen: "acme" });
   });
 
-  it("renders markdown fields and JSON fallbacks", async () => {
-    const acquire = vi
-      .fn()
-      .mockResolvedValueOnce({ markdown: "# Product" })
-      .mockResolvedValueOnce({ data: { title: "Widget" } });
-    const res = await handleRest(
-      {
-        method: "POST", path: "/v1/analyze", headers: auth("hc_good"),
-        body: { prompt: "widget", sources: ["https://one.test/", "https://two.test/"], format: "markdown" },
-      },
-      deps({ acquire }),
-    );
-    const output = (res.json as { output: string }).output;
-    expect(output).toContain("# Product");
-    expect(output).toContain('"title": "Widget"');
+  it("rejects bad input and unauthenticated calls", async () => {
+    expect((await call({ capability: "posts", url: "https://x.com/a" })).status).toBe(400);
+    expect((await call({ platform: "x", url: "https://x.com/a" })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts" })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", limit: 500 })).status).toBe(400);
+    const anon = await handleRest({ method: "POST", path: "/v1/platform", headers: {}, body: { platform: "x", capability: "posts", url: "https://x.com/a" } }, deps({ platform: async () => ({}) }));
+    expect(anon.status).toBe(401);
   });
 
-  it("escapes table pipes and newlines", async () => {
-    const res = await handleRest(
-      {
-        method: "POST", path: "/v1/analyze", headers: auth("hc_good"),
-        body: { prompt: "widget", sources: ["https://one.test/"], format: "table" },
-      },
-      deps({ acquire: async () => ({ value: "a|b\nc" }) }),
-    );
-    expect((res.json as { output: string }).output).toContain("a\\|b\\nc");
-  });
-
-  it("caps acquisition concurrency at three and preserves source order", async () => {
-    let active = 0;
-    let peak = 0;
-    const releases: Array<() => void> = [];
-    const acquire = vi.fn(async (url: string) => {
-      active += 1;
-      peak = Math.max(peak, active);
-      await new Promise<void>((resolve) => releases.push(resolve));
-      active -= 1;
-      return { url };
-    });
-    const sources = Array.from({ length: 5 }, (_, i) => `https://${i}.test/`);
-    const pending = handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "x", sources } },
-      deps({ acquire }),
-    );
-    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(3));
-    releases.splice(0).forEach((release) => release());
-    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(5));
-    releases.splice(0).forEach((release) => release());
-    const res = await pending;
-    expect(peak).toBe(3);
-    expect((res.json as { sources: string[] }).sources).toEqual(sources);
-  });
-
-  it("shares the three-work cap across simultaneous analyze requests", async () => {
-    let active = 0;
-    let peak = 0;
-    const releases: Array<() => void> = [];
-    const acquire = vi.fn(async (url: string) => {
-      active += 1;
-      peak = Math.max(peak, active);
-      await new Promise<void>((resolve) => releases.push(resolve));
-      active -= 1;
-      return { url };
-    });
-    const makeRequest = (prefix: string) => handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "x", sources: Array.from({ length: 3 }, (_, i) => `https://${prefix}-${i}.test/`) },
-      },
-      deps({ acquire }),
-    );
-
-    const pending = Promise.all([makeRequest("a"), makeRequest("b")]);
-    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(3));
-    releases.splice(0).forEach((release) => release());
-    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(6));
-    releases.splice(0).forEach((release) => release());
-    await pending;
-    expect(peak).toBe(3);
-  });
-
-  it("stops scheduling analyze sources after the request is aborted", async () => {
-    const controller = new AbortController();
-    const acquirePublicSource = vi.fn(async (
-      url: string,
-      opts: { signal?: AbortSignal },
-    ) => new Promise<{ url: string; result: unknown }>((_resolve, reject) => {
-      opts.signal?.addEventListener(
-        "abort",
-        () => reject(opts.signal?.reason ?? new Error("aborted")),
-        { once: true },
-      );
-    }));
-    const sources = Array.from({ length: 10 }, (_, index) => `https://${index}.test/`);
-    const pending = handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "x", sources },
-        signal: controller.signal,
-      },
-      deps({ acquirePublicSource }),
-    );
-
-    await vi.waitFor(() => expect(acquirePublicSource).toHaveBeenCalledTimes(3));
-    controller.abort(new Error("client disconnected"));
-    await expect(pending).rejects.toThrow("client disconnected");
-    expect(acquirePublicSource).toHaveBeenCalledTimes(3);
-  });
-
-  it("returns successful sources plus explicit per-source failures", async () => {
-    const acquire = vi.fn(async (url: string) => {
-      if (url.includes("bad")) throw new Error("upstream timeout");
-      return { data: { title: "ok" } };
-    });
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "x", sources: ["https://good.test/", "https://bad.test/"] },
-      },
-      deps({ acquire }),
-    );
-    expect(res.status).toBe(200);
-    expect(res.json).toMatchObject({
-      sourcesSucceeded: 1,
-      sourcesFailed: 1,
-      failures: [{ url: "https://bad.test/", ok: false, error: "source acquisition failed" }],
-    });
-  });
-
-  it("bounds aggregate retained analyze output", async () => {
-    const acquirePublicSource = vi.fn(async (url: string) => ({
-      url,
-      result: { body: "x".repeat(ANALYZE_MAX_RESULT_BYTES) },
-    }));
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "x", sources: ["https://large.test/"] },
-      },
-      deps({ acquirePublicSource }),
-    );
-
-    expect(res.status).toBe(502);
-    expect(res.json).toMatchObject({
-      error: "all source acquisitions failed",
-      failures: [{ url: "https://large.test/", error: "source acquisition failed" }],
-    });
-  });
-
-  it("releases the process-wide analyze permit when a source rejects", async () => {
-    const starts: string[] = [];
-    const sources = Array.from({ length: 4 }, (_, index) => `https://${index}.test/`);
-    const acquirePublicSource = vi.fn(async (url: string) => {
-      starts.push(url);
-      if (url === sources[0]) throw new Error("failed");
-      return { url, result: { ok: true } };
-    });
-    const res = await handleRest(
-      { method: "POST", path: "/v1/analyze", headers: auth("hc_good"), body: { prompt: "x", sources } },
-      deps({ acquirePublicSource }),
-    );
-
-    expect(res.status).toBe(200);
-    expect(starts).toEqual(sources);
-    expect(res.json).toMatchObject({ sourcesChecked: 4, sourcesSucceeded: 3, sourcesFailed: 1 });
-  });
-
-  it("returns 502 with source details when every acquisition fails", async () => {
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/analyze",
-        headers: auth("hc_good"),
-        body: { prompt: "x", sources: ["https://bad.test/"] },
-      },
-      deps({ acquire: async () => { throw new Error("blocked"); } }),
-    );
-    expect(res).toEqual({
-      status: 502,
-      json: {
-        error: "all source acquisitions failed",
-        failures: [{ url: "https://bad.test/", ok: false, error: "source acquisition failed" }],
-      },
-    });
+  it("says so when platform readers are not wired", async () => {
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a" }, deps())).status).toBe(503);
   });
 });

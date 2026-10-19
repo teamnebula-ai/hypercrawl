@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import type { StorageState } from "./session.js";
-import { pushSession, loadSession, type SecretClient } from "./secrets.js";
+import { pushSession, loadSession, SessionUnavailableError, type SecretClient } from "./secrets.js";
 
 const sampleState: StorageState = {
-  cookies: [{ name: "li_at", value: "tok", domain: ".linkedin.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" }],
+  cookies: [{ name: "session", value: "tok", domain: ".example.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" }],
   origins: [],
 };
 
@@ -48,7 +48,7 @@ describe("pushSession", () => {
   it("throws a clear error when HYPERCRAWL_GCP_PROJECT is unset", async () => {
     const { client } = fakeClient();
     await expect(
-      pushSession({}, "linkedin.com", { client, loadSession: async () => sampleState }),
+      pushSession({}, "example.com", { client, loadSession: async () => sampleState }),
     ).rejects.toThrow(/HYPERCRAWL_GCP_PROJECT/);
   });
 
@@ -56,19 +56,19 @@ describe("pushSession", () => {
     const { client, calls } = fakeClient({ createBehavior: "ok" });
     const result = await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
-      "linkedin.com",
+      "example.com",
       { client, loadSession: async () => sampleState },
     );
-    expect(result.domain).toBe("linkedin.com");
-    expect(result.secretId).toBe("session__linkedin_com");
+    expect(result.domain).toBe("example.com");
+    expect(result.secretId).toBe("session__example_com");
     expect(result.version).toBe("3");
 
     const create = calls.find((c) => c.method === "createSecret")!;
     expect((create.arg as any).parent).toBe("projects/hypercrawl-neb");
-    expect((create.arg as any).secretId).toBe("session__linkedin_com");
+    expect((create.arg as any).secretId).toBe("session__example_com");
 
     const add = calls.find((c) => c.method === "addSecretVersion")!;
-    expect((add.arg as any).parent).toBe("projects/hypercrawl-neb/secrets/session__linkedin_com");
+    expect((add.arg as any).parent).toBe("projects/hypercrawl-neb/secrets/session__example_com");
     expect((add.arg as any).payload.data.toString("utf8")).toBe(JSON.stringify(sampleState));
   });
 
@@ -101,12 +101,12 @@ describe("pushSession", () => {
     let fileRead = false;
     await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "p", HYPERCRAWL_TENANT_ID: "acme" },
-      "linkedin.com",
+      "example.com",
       {
         client,
         loadSession: async (tenant, domain) => {
           expect(tenant).toBe("acme");
-          expect(domain).toBe("linkedin.com");
+          expect(domain).toBe("example.com");
           return sampleState;
         },
         readFile: async () => { fileRead = true; return "{}"; },
@@ -121,7 +121,7 @@ describe("pushSession", () => {
     const { client, calls } = fakeClient({ createBehavior: "ok" });
     await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "p" },
-      "linkedin.com",
+      "example.com",
       { client, loadSession: async () => null, readFile: async () => JSON.stringify(sampleState) },
     );
     const add = calls.find((c) => c.method === "addSecretVersion")!;
@@ -130,19 +130,20 @@ describe("pushSession", () => {
 
   it("names the fix when neither source has a session", async () => {
     const { client } = fakeClient({ createBehavior: "ok" });
-    await expect(
-      pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", {
+    const attempt = pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "example.com", {
         client,
         loadSession: async () => null,
         readFile: async () => { throw new Error("ENOENT"); },
-      }),
-    ).rejects.toThrow(/auth save linkedin\.com/);
+      });
+
+    await expect(attempt).rejects.toThrow(/auth save example\.com/);
+    await expect(attempt).rejects.toBeInstanceOf(SessionUnavailableError);
   });
 
   it("defaults the tenant to local", async () => {
     const { client } = fakeClient({ createBehavior: "ok" });
     let seen = "";
-    await pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", {
+    await pushSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "example.com", {
       client,
       loadSession: async (t) => { seen = t; return sampleState; },
     });
@@ -154,21 +155,62 @@ describe("pushSession", () => {
 describe("loadSession", () => {
   it("accesses the latest version and parses the StorageState", async () => {
     const { client, calls } = fakeClient({ accessPayload: JSON.stringify(sampleState) });
-    const state = await loadSession({ HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" }, "linkedin.com", { client });
+    const state = await loadSession({ HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" }, "example.com", { client });
     expect(state).toEqual(sampleState);
     const access = calls.find((c) => c.method === "accessSecretVersion")!;
-    expect((access.arg as any).name).toBe("projects/hypercrawl-neb/secrets/session__linkedin_com/versions/latest");
+    expect((access.arg as any).name).toBe("projects/hypercrawl-neb/secrets/session__example_com/versions/latest");
   });
 
   it("throws secret_unavailable on NOT_FOUND", async () => {
     const { client } = fakeClient({ accessPayload: null });
     await expect(
-      loadSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "linkedin.com", { client }),
-    ).rejects.toThrow("secret_unavailable: session/linkedin.com");
+      loadSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "example.com", { client }),
+    ).rejects.toThrow("secret_unavailable: session/example.com");
   });
 
   it("throws a clear error when HYPERCRAWL_GCP_PROJECT is unset", async () => {
     const { client } = fakeClient({ accessPayload: JSON.stringify(sampleState) });
-    await expect(loadSession({}, "linkedin.com", { client })).rejects.toThrow(/HYPERCRAWL_GCP_PROJECT/);
+    await expect(loadSession({}, "example.com", { client })).rejects.toThrow(/HYPERCRAWL_GCP_PROJECT/);
+  });
+
+  // A session pushed for the apex domain (`example.com`) must still serve a
+  // crawl resolved as `www.example.com` on this fallback path — mirrors the
+  // DB store's exact-host-then-parent walk so both sources agree.
+  it("falls back from the exact host to a parent domain's secret", async () => {
+    const calls: string[] = [];
+    const client: SecretClient = {
+      async createSecret() {
+        throw new Error("not used");
+      },
+      async addSecretVersion() {
+        throw new Error("not used");
+      },
+      async accessSecretVersion(req) {
+        calls.push(req.name);
+        if (req.name.includes("session__example_com")) {
+          return { payload: { data: Buffer.from(JSON.stringify(sampleState), "utf8") } };
+        }
+        const err = new Error("not found") as Error & { code?: number };
+        err.code = 5; // NOT_FOUND
+        throw err;
+      },
+    };
+    const state = await loadSession(
+      { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
+      "www.example.com",
+      { client },
+    );
+    expect(state).toEqual(sampleState);
+    expect(calls).toEqual([
+      "projects/hypercrawl-neb/secrets/session__www_example_com/versions/latest",
+      "projects/hypercrawl-neb/secrets/session__example_com/versions/latest",
+    ]);
+  });
+
+  it("throws secret_unavailable when neither the exact host nor any parent has a secret", async () => {
+    const { client } = fakeClient({ accessPayload: null });
+    await expect(
+      loadSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "www.example.com", { client }),
+    ).rejects.toThrow("secret_unavailable: session/www.example.com");
   });
 });

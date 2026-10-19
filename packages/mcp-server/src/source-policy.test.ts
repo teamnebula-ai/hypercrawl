@@ -34,7 +34,7 @@ describe("analyze source egress policy", () => {
     expect(requestImpl).toHaveBeenCalledWith(
       new URL("https://public.test/page"),
       { address: "8.8.8.8", family: 4 },
-      { timeoutMs: 10_000, maxBodyBytes: 5_000_000 },
+      expect.objectContaining({ timeoutMs: expect.any(Number), maxBodyBytes: 5_000_000, signal: expect.any(AbortSignal) }),
     );
   });
 
@@ -173,6 +173,74 @@ describe("analyze source egress policy", () => {
       { maxRedirects: 1 },
     )).resolves.toBeNull();
     expect(requestImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("settles while DNS remains pending after caller cancellation", async () => {
+    const controller = new AbortController();
+    let resolveDns!: (addresses: { address: string; family: number }[]) => void;
+    const lookup = vi.fn(() => new Promise<{ address: string; family: number }[]>(resolve => { resolveDns = resolve; }));
+    const requestImpl = vi.fn();
+    const result = fetchPublicSource("https://public.test/", lookup, requestImpl, { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort();
+    await expect(result).resolves.toBeNull();
+    resolveDns([{ address: "8.8.8.8", family: 4 }]);
+    await Promise.resolve();
+    expect(requestImpl).not.toHaveBeenCalled();
+  });
+  it("bounds unresolved DNS by the overall deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const requestImpl = vi.fn();
+      const result = fetchPublicSource("https://public.test/", () => new Promise(() => {}), requestImpl, { timeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(result).resolves.toBeNull();
+      expect(requestImpl).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+  it("does not start DNS for an aborted caller", async () => {
+    const controller = new AbortController(); controller.abort();
+    const lookup = vi.fn(); const requestImpl = vi.fn();
+    await expect(fetchPublicSource("https://public.test/", lookup, requestImpl, { signal: controller.signal })).resolves.toBeNull();
+    expect(lookup).not.toHaveBeenCalled(); expect(requestImpl).not.toHaveBeenCalled();
+  });
+
+  it("settles cancellation for an injected transport and consumes its late rejection", async () => {
+    const controller = new AbortController();
+    let rejectRequest!: (error: Error) => void;
+    const requestImpl = vi.fn(() => new Promise<never>((_, reject) => { rejectRequest = reject; }));
+    const result = fetchPublicSource("https://8.8.8.8/", undefined, requestImpl, { signal: controller.signal });
+    await vi.waitFor(() => expect(requestImpl).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(result).resolves.toBeNull();
+    rejectRequest(new Error("late failure"));
+    await Promise.resolve();
+  });
+  it("shares the overall deadline across redirects and DNS", async () => {
+    vi.useFakeTimers();
+    try {
+      const lookup = vi.fn().mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }])
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const requestImpl = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        return { status: 302, location: "/again", contentType: null, body: "" };
+      });
+      const result = fetchPublicSource("https://public.test/", lookup, requestImpl, { timeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(result).resolves.toBeNull();
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(requestImpl).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+  it("rejects invalid limits before DNS or transport dispatch", async () => {
+    const lookup = vi.fn(); const requestImpl = vi.fn();
+    for (const opts of [{ timeoutMs: 0 }, { timeoutMs: 2_147_483_648 }, { maxRedirects: -1 },
+      { maxRedirects: 0.5 }, { maxBodyBytes: 0 }, { maxBodyBytes: Number.NaN }]) {
+      await expect(fetchPublicSource("https://public.test/", lookup, requestImpl, opts)).resolves.toBeNull();
+    }
+    expect(lookup).not.toHaveBeenCalled(); expect(requestImpl).not.toHaveBeenCalled();
   });
 
 });

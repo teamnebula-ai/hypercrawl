@@ -2,12 +2,13 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Page } from "puppeteer";
 // Import from ../browser.js FIRST: it anchors the module graph (browser -> registry ->
 // puppeteer -> browser is a cycle; loading browser.js first lets puppeteer.ts finish its class
 // declaration before registry.ts instantiates the singletons, the same order index.ts and every
 // other test use). Importing ./puppeteer.js before ../browser.js trips the cycle's TDZ.
 import { DEFAULT_USER_AGENT, gotoWithFallback } from "../browser.js";
-import { PuppeteerBackend } from "./puppeteer.js";
+import { newPuppeteerTab, PuppeteerBackend } from "./puppeteer.js";
 
 /**
  * GATED integration smoke — launches a REAL Puppeteer Chromium (headless AND headful) against
@@ -85,6 +86,29 @@ afterAll(async () => {
 });
 
 describe.skipIf(!INSTALLED)("PuppeteerBackend real smoke (headless + headful)", () => {
+  it("preserves refreshed shared localStorage when opening a child tab", async () => {
+    const { rawPage, close } = await new PuppeteerBackend().openDrivable({
+      headless: true,
+      storageState: {
+        cookies: [],
+        origins: [{ origin, localStorage: [{ name: "token", value: "old" }] }],
+      },
+    });
+    const page = rawPage as Page;
+    try {
+      await page.goto(origin, { waitUntil: "domcontentloaded" });
+      expect(await page.evaluate("localStorage.getItem('token')")).toBe("old");
+      await page.evaluate("localStorage.setItem('token', 'new')");
+
+      const child = await newPuppeteerTab(page);
+      await child.goto(origin, { waitUntil: "domcontentloaded" });
+      expect(await child.evaluate("localStorage.getItem('token')")).toBe("new");
+      expect(await page.evaluate("localStorage.getItem('token')")).toBe("new");
+    } finally {
+      await close();
+    }
+  }, 60000);
+
   for (const headless of [true, false] as const) {
     // Headful needs a display server; skip that single case (not the whole suite) when none exists.
     const runner = headless ? it : it.skipIf(!HEADFUL_OK);

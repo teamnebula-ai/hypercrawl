@@ -80,6 +80,8 @@ describe.skipIf(!RUN)("ApiKeyStore (tenant resolution boundary)", () => {
     });
     const resolved = await store.resolveTenant(apiKey);
     expect(resolved!.tenantId).toBe("other");
+    const [listed] = await store.list("other");
+    expect(listed?.expiresAt?.getTime()).toBe(future.getTime());
   });
 
   it("mints distinct keys", async () => {
@@ -87,4 +89,30 @@ describe.skipIf(!RUN)("ApiKeyStore (tenant resolution boundary)", () => {
     const b = await store.create("local", { userId: "user-local", name: "b" });
     expect(a.apiKey).not.toBe(b.apiKey);
   });
+  it("resolves only existing non-deleted tenant assignments for verified users", async () => {
+    expect(await store.resolveUserTenant("missing-user")).toBeNull();
+    expect(await store.resolveUserTenant("user-local")).toBeNull();
+    await env.admin.query("UPDATE users SET active_tenant_id = 'local' WHERE id = 'user-local'");
+    expect(await store.resolveUserTenant("user-local")).toBe("local");
+    await env.admin.query("UPDATE users SET active_tenant_id = 'missing-tenant' WHERE id = 'user-local'");
+    expect(await store.resolveUserTenant("user-local")).toBeNull();
+    await env.admin.query("UPDATE users SET active_tenant_id = 'other' WHERE id = 'user-local'");
+    await env.admin.query("UPDATE tenants SET deleted_at = now() WHERE id = 'other'");
+    expect(await store.resolveUserTenant("user-local")).toBeNull();
+  });
+
+  it("revokes the named key only within its owning tenant", async () => {
+    const { apiKey, id } = await store.create("local", { userId: "user-local", name: "revoke-boundary" });
+    await store.revoke("other", id);
+    expect((await store.resolveTenant(apiKey))?.tenantId).toBe("local");
+    await store.revoke("local", id);
+    expect(await store.resolveTenant(apiKey)).toBeNull();
+  });
+
+  it("rejects keys belonging to a deleted tenant", async () => {
+    const { apiKey } = await store.create("other", { userId: "user-other", name: "deleted-tenant" });
+    await env.admin.query("UPDATE tenants SET deleted_at = now() WHERE id = 'other'");
+    expect(await store.resolveTenant(apiKey)).toBeNull();
+  });
+
 });

@@ -42,6 +42,16 @@ export interface DriverHandle {
   type(text: string): Promise<void>;
   /** Press Enter on the element (submit). */
   pressEnter(): Promise<void>;
+  /**
+   * Attach files to an `<input type="file">` (Playwright `locator.setInputFiles`,
+   * Puppeteer `el.uploadFile`). Additive and used only by the upload action; every
+   * existing consumer of `DriverHandle` is unaffected.
+   *
+   * Set on the input directly rather than by driving the OS file picker, which is a
+   * native dialog no browser automation can reach. A site that hides its input behind
+   * a styled button still works, because a hidden input is still in the DOM.
+   */
+  setInputFiles(paths: string[]): Promise<void>;
 }
 
 /**
@@ -83,6 +93,17 @@ export interface DownloadParams {
   filename?: string;
 }
 
+export interface UploadParams {
+  /**
+   * CSS selector for the `<input type="file">` itself, not the button that opens it.
+   * Sites usually hide the input and style a button over it; the hidden input is the
+   * target, because the picker the button opens is a native dialog.
+   */
+  selector: string;
+  /** Absolute paths to attach. Every one must resolve inside the upload root. */
+  paths: string[];
+}
+
 export interface CloseTabParams {
   /** Zero-based tab index, in open order. */
   index: number;
@@ -94,6 +115,11 @@ export interface TabInfo {
   active: boolean;
 }
 
+export interface NavigationResponseInfo {
+  status: number;
+  contentType?: string;
+}
+
 export interface DriverPage {
   /** Current URL of the active page (sync, like Playwright's `page.url()`). */
   url(): string;
@@ -103,6 +129,8 @@ export interface DriverPage {
   content(): Promise<string>;
   /** Navigate, waiting for the given lifecycle event. */
   goto(url: string, opts: { waitUntil: WaitUntil }): Promise<void>;
+  /** Final response from the last navigation, when the backend exposes it. */
+  navigationResponse?(): NavigationResponseInfo | undefined;
   /**
    * Run a function (or string expression) in the page. The function is passed as a
    * STRING or a `(arg) => T` callback so the same call works across runtimes; `arg`

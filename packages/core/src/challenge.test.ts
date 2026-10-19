@@ -28,6 +28,25 @@ describe("waitForChallengeResolved", () => {
     expect(page.waitForTimeout).not.toHaveBeenCalled();
   });
 
+  it("waits through a redirect before reading the destination page", async () => {
+    const page = fakePage([realPage]);
+    vi.mocked(page.content)
+      .mockRejectedValueOnce(new Error("page.content: Unable to retrieve content because the page is navigating and changing the content."));
+
+    const result = await waitForChallengeResolved(page);
+
+    expect(result).toEqual({ solved: true, html: realPage });
+    expect(page.waitForTimeout).toHaveBeenCalledWith(100);
+  });
+
+  it("propagates content errors unrelated to navigation", async () => {
+    const page = fakePage([realPage]);
+    vi.mocked(page.content).mockRejectedValueOnce(new Error("page closed"));
+
+    await expect(waitForChallengeResolved(page)).rejects.toThrow("page closed");
+    expect(page.waitForTimeout).not.toHaveBeenCalled();
+  });
+
   it("polls until an AWS WAF challenge resolves to real content", async () => {
     // stub, stub, then the real page after the challenge solves + reloads
     const page = fakePage([wafStub, wafStub, realPage]);

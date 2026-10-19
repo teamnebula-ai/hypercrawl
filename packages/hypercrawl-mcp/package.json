@@ -9,7 +9,7 @@
     "hypercrawl-mcp": "dist/index.cjs"
   },
   "files": ["dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=18" },
+  "engines": { "node": ">=22" },
   "publishConfig": { "access": "public" },
   "scripts": {
     "build": "tsup",
@@ -19,7 +19,7 @@
     "playwright": "^1.49.0"
   },
   "optionalDependencies": {
-    "better-sqlite3": "^11.7.0"
+    "better-sqlite3": "^13.0.3"
   },
   "devDependencies": {
     "@hypercrawl/core": "*",

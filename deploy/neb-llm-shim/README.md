@@ -1,30 +1,37 @@
 # neb-llm-shim
 
-Serves HyperCrawl's `/llm/generate` contract from Team Nebula's Hermes instance,
-with the Claude CLI as fallback. Runs on `neb-ops-gcp` (project `teamnebula-ai`,
-zone `us-east5-a`) as the systemd **user** unit `neb-llm-shim.service`.
+Serves the authenticated `/llm/generate` HTTP contract for HyperCrawl and email
+agents. Runs on `neb-ops-gcp` (project `teamnebula-ai`, zone `us-east5-a`) as the
+systemd **user** unit `neb-llm-shim.service`.
 
-## Why it exists
+## Backends and wiring
 
-`model-hermes.ts` POSTs `{system, prompt, model?, maxTokens}` to
-`${HERMES_LLM_URL}/llm/generate` and reads `{"text": "..."}`.
-
-Nothing served that. Hermes registers no HTTP LLM route, and `hermes proxy`
-fronts only the `nous` and `xai` upstreams — **not `openai-codex`**, which is the
-provider the TMN box is logged into. So the Codex session cannot be proxied and
-must be driven through the CLI's one-shot `-z` mode. This process is that adapter.
-
-The endpoint it replaces lived on `neb-brain-hostinger`, decommissioned
-2026-08-21. Nothing implementing it survived there, so this is a reimplementation
-against the contract, not a port.
-
-## Wiring
+`NEB_LLM_BACKEND=codex` invokes native Codex on the VM and has no fallback.
+The default `claude` mode preserves the existing Claude primary, backup, and
+optional next-shim ladder for installations that have not migrated.
 
 ```
-hypercrawl-vm  --HTTPS-->  neb-ops-gcp Funnel /llm  -->  127.0.0.1:8646 (this)
-                                                          |-- primary : hermes -z  (openai-codex)
-                                                          `-- fallback: claude -p
+HyperCrawl / email agents --> authenticated HTTP --> neb-llm-shim
+                                                    | cursor mode: agent -p --mode ask
+                                                    | codex mode: native codex exec
+                                                    | claude mode: primary -> backup -> optional next
 ```
+
+`model-hermes.ts` is the legacy HTTP adapter name. Its request contract is
+`{system, prompt, model?, maxTokens, imageB64?}` and its response includes `text`.
+The adapter name does not determine which agent executes. The unused historical
+`call_hermes` helper is not part of either active backend.
+
+### Prompt transport
+
+The Claude legs hand the prompt to `claude -p` **on stdin**, never argv. Linux
+caps one argv element at 128 KiB; a two-hour meeting transcript is about 100 KB
+before its writing spec, and on 2026-09-03 the recap path died here with
+`[Errno 7] Argument list too long` for every prompt between that ceiling and
+`MAX_PROMPT_CHARS`. `claude -p` with no positional prompt reads it from stdin
+(verified on the box with a 140K-character prompt). The system prompt stays on
+argv (`--system-prompt`): it is short. `MAX_PROMPT_CHARS` (default 200,000)
+remains as the request-body ceiling and answers 413.
 
 Tailscale Funnel **strips the path prefix**, so `HERMES_LLM_URL` is the `/llm`
 base and the backend sees `/llm/generate`:
@@ -42,25 +49,46 @@ is fine for the agent tier (a few calls per page, bounded by `maxSlotSeconds`).
 It is not viable for classifying tens of thousands of rows: spawn overhead
 dominates and a single OAuth session serialises. Use a batch API for that.
 
-## Operating
+## Operating the default Claude backend
 
 - Config: `~/neb-llm-shim/shim.env` (0600, contains the bearer token)
 - `systemctl --user status neb-llm-shim`
-- `curl -s localhost:8646/health` → `{status, primary, fallback}`
-- Responses carry `via` (`hermes-codex` | `claude-fallback`) so a silent failover
-  is visible; the previous outage went unnoticed for five days precisely because
-  nothing surfaced which backend was serving.
+- `curl -s localhost:8646/health` → `{status, primary, fallback, next}`. It needs no
+  bearer, so it reports structure only: `primary` is `claude-admin` or
+  `unconfigured`, `fallback` is `claude-backup` or `absent`, each true exactly
+  when the Claude CLI is installed and that leg has its token. It never names the
+  account, email or org behind a leg; an earlier revision did, to anyone who could
+  reach the port.
+- Responses carry `via` (`claude-admin` | `claude-backup` | `next:<leg>`) so a
+  silent failover is visible; the previous outage went unnoticed for five days
+  precisely because nothing surfaced which backend was serving.
+- Tests: `python3 -m unittest deploy/neb-llm-shim/test_neb_llm_shim.py -v` pins
+  the stdin transport with a fake `claude` on disk.
 
-## Credentials
+## Default Claude credentials
 
-- **Codex (primary):** already logged in on the box (`hermes status` →
-  `OpenAI Codex ✓`). To move it to a dedicated TMN account: `hermes logout` then
-  `hermes login`, which is an interactive device flow.
-- **Claude (fallback):** authenticated **headlessly** via
-  `CLAUDE_CODE_OAUTH_TOKEN` in `shim.env`, sourced from the long-existing
-  `CLAUDE_CODE_OAUTH_TOKEN` secret in Secret Manager (project `nebos-dev`). No
-  interactive login was required. Rotate by updating that secret and re-copying
-  it into `shim.env`.
+Both legs are `claude -p`, authenticated **headlessly** by a setup token in
+`shim.env`. `call_claude` refuses to run a leg whose token is empty rather than
+fall back to whatever token the environment happens to hold, so each leg always
+bills the account it names.
+
+- **Primary (`claude-admin`):** `CLAUDE_CODE_OAUTH_TOKEN`, the admin@teamnebula.ai
+  account. Before the 2026-08-27 split this variable held the single Claude
+  token, sourced from the `CLAUDE_CODE_OAUTH_TOKEN` secret in Secret Manager
+  (project `nebos-dev`); confirm that secret now holds the admin token before
+  rotating from it.
+- **Backup (`claude-backup`):** `NEB_LLM_CLAUDE_TOKEN_BACKUP`, a second account.
+  The repo does not record where this token is stored; add it here at the next
+  rotation. Unset, the backup leg reports `absent` and a primary failure goes
+  straight to `next` (or a 502).
+
+Rotate a leg by updating its token at the source and re-copying it into
+`shim.env`, then `systemctl --user restart neb-llm-shim`; check `/health` shows
+both legs configured. A rotation that updates only one variable leaves the other
+leg on the old token.
+
+The retired Codex leg needed `hermes login`, an interactive device flow; nothing
+calls it now.
 
 ## System prompts are per-backend, deliberately
 
@@ -74,3 +102,67 @@ injection, so the model correctly declines it. This was caught in a failover
 drill: the fallback routed fine but returned a refusal instead of the answer.
 Any future backend added here gets the same treatment — use its native system
 channel if it has one.
+
+## Native Codex mode
+
+Set `NEB_LLM_BACKEND=codex`, `NEB_LLM_CODEX_BIN` to the installed Codex
+executable's absolute path, and `NEB_LLM_CODEX_HOME` to an existing authenticated
+Codex profile. `NEB_LLM_CODEX_MODEL` optionally pins a model supported by that CLI.
+Deploy both `neb_llm_shim.py` and `codex_backend.py` together. Restart the existing
+user service only after the tests and an isolated generation probe pass.
+
+This mode keeps the authenticated `/llm/generate` contract and returns `via=codex`.
+It invokes native `codex exec` on the serving VM and uses OpenAI-hosted inference.
+It never calls Hermes, Claude, or the next shim, including on failure. The existing
+profile supplies authentication; callers cannot override its model or credentials.
+Startup requires a bearer token and rejects ambient machine-managed Codex config.
+The child receives only its Codex profile and basic runtime environment, disables
+MCP, hooks, plugins, host tools and web search, and runs in an ephemeral read-only
+working directory. System instructions use Codex's developer-instruction setting;
+user content travels on stdin. Images are attached with Codex's image argument.
+A timed-out invocation and its descendants are terminated; partial output is rejected.
+
+For HyperCrawl installations using the existing HTTP adapter, select the strict
+`HYPERCRAWL_LLM_PROVIDER=hermes` transport, not `auto`, and point its URL to this
+Codex endpoint. Also set `HYPERCRAWL_VISION_PROVIDER=hermes` and `HERMES_LLM_API=native`
+when vision is enabled. The explicit API shape makes the direct vision tool use
+this endpoint’s native image transport instead of the older OpenAI-shaped loop.
+Here `hermes` names the legacy JSON transport; no Hermes agent executes. `auto`
+would permit the client's local Claude fallback and is not Codex-only.
+Email agents can set `TMN_EMAIL_AGENT_LLM_URL` to the endpoint's `/llm` base
+(they append `/generate`) with the existing bearer secret. Preserve mailbox pause,
+dry-run, identity and delivery gates. Do not reactivate retired worker copies.
+
+Verify authenticated generation, native Codex process execution, and each real
+consumer's result. Health alone proves neither inference nor delivery.
+
+## Cursor ask mode
+
+Set `NEB_LLM_BACKEND=cursor` and `NEB_LLM_CURSOR_BIN` to the absolute path of
+the Cursor `agent` binary. Put `CURSOR_API_KEY` in `shim.env` (mode 0600).
+`NEB_LLM_CURSOR_MODEL` optionally pins a model. The request's `model` field
+does not select one. Restart the user service only after the tests below pass.
+Leave the live `neb-ops-gcp` unit on Codex until that restart.
+
+The handler writes the system text to `instructions.txt` and the user prompt
+to `prompt.txt` inside an empty temporary workspace, then runs:
+
+```
+agent -p --mode ask --output-format text --sandbox enabled --workspace <dir>
+```
+
+The short instruction is the only argv text. A page-sized prompt stays in the
+file, because Linux caps one argv element at 128 KiB. A screenshot is copied
+in as `image.png`. The child environment is `PATH`, `HOME`, `TMPDIR`, `LANG`,
+and `CURSOR_API_KEY`. The shim bearer stays out of that environment. The
+process group is killed on timeout. A non-zero exit or an empty answer becomes
+HTTP 502 with `via` omitted. Claude, Codex, and the next shim are not called.
+
+HyperCrawl keeps `HYPERCRAWL_LLM_PROVIDER=hermes` and points `HERMES_LLM_URL`
+at this shim. The name `hermes` is the JSON shape. Cursor performs the
+generation. Bulk classification of tens of thousands of rows still needs a
+batch API. One agent process per request is the DOM-agent tier.
+
+```bash
+python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
+```

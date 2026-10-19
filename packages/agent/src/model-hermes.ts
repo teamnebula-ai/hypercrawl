@@ -43,8 +43,14 @@ export type HermesTransport = (body: {
 }) => Promise<string>;
 
 export interface CreateHermesAgentModelOptions {
-  /** Base URL of the Hermes gateway (default transport POSTs `${baseUrl}/llm/generate`). */
+  /** Base URL of the Hermes gateway. The path depends on `apiShape`. */
   baseUrl: string;
+  /**
+   * Which HTTP shape this Hermes speaks. Defaults to "native"
+   * (`POST /llm/generate`); "openai" targets `POST /v1/chat/completions`,
+   * which is the only API R2H OS's Hermes exposes.
+   */
+  apiShape?: HermesApiShape;
   /** Optional bearer token; sent as `Authorization: Bearer <token>` when present. */
   token?: string;
   /** Model id forwarded to the gateway (Hermes is flat-cost/OAuth). */
@@ -85,8 +91,41 @@ function isRetryable(status: number | null): boolean {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Build the default HTTP transport: POST the rendered request to
- * `${baseUrl}/llm/generate` (Bearer token when present) and return `json.text`.
+ * Which HTTP shape a Hermes speaks.
+ *
+ * "native" is Hermes's own `POST /llm/generate` taking `{system, prompt}` and
+ * answering `{text}`. "openai" is the OpenAI-compatible
+ * `POST /v1/chat/completions` taking a `messages` array and answering
+ * `{choices:[{message:{content}}]}`.
+ *
+ * Both exist in the wild. R2H OS serves its Hermes through the OpenAI-shaped
+ * API only: `/llm/generate` there is a 404, so an agent pointed at it produced
+ * an empty completion on every step and the run died with no explanation.
+ * Default stays "native" so nothing that works today changes.
+ */
+export type HermesApiShape = "native" | "openai";
+
+/**
+ * Drops trailing "/" from a base URL. A loop, not `replace(/\/+$/, "")`: that
+ * regex backtracks quadratically on a long run of slashes that is not at the
+ * end, and the base URL comes from config the caller controls (CodeQL
+ * js/polynomial-redos).
+ */
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end--;
+  return url.slice(0, end);
+}
+
+/**
+ * Build the default HTTP transport for the given API shape, with the Bearer
+ * token when one is present.
+ *
+ * A non-2xx THROWS. It used to read the body regardless and return `""` for
+ * anything it could not find text in, so a 404 from the wrong path, a 401 from
+ * a stale token and a genuinely empty completion were the same event: an empty
+ * string, an unparseable action, and a run that stopped with no reason. The
+ * status and a slice of the body are worth more than a tidy fallback.
  *
  * Retries transient failures with exponential backoff plus jitter. Backoff is
  * kept SMALL on purpose: when the provider is `auto`, a genuinely dead Hermes
@@ -96,6 +135,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *
  * Jitter matters because the agent loop issues many sequential steps; without it
  * a shared upstream hiccup would resynchronise every retry into the same spike.
+ *
+ * A 404 on the native path is NOT retryable and never was — it is the wrong URL,
+ * not a blip — so the shape hint below fires immediately instead of after the
+ * backoff budget.
  */
 function makeHttpTransport(
   baseUrl: string,
@@ -103,27 +146,58 @@ function makeHttpTransport(
   maxTokens: number,
   retries: number,
   timeoutMs: number,
+  shape: HermesApiShape = "native",
 ): HermesTransport {
+  const root = stripTrailingSlashes(baseUrl);
   return async (body) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token) {
       headers.authorization = `Bearer ${token}`;
     }
-    const payload = JSON.stringify({ ...body, maxTokens });
+
+    const url =
+      shape === "openai" ? `${root}/v1/chat/completions` : `${root}/llm/generate`;
+    const payload = JSON.stringify(
+      shape === "openai"
+        ? {
+            model: body.model,
+            messages: [
+              ...(body.system ? [{ role: "system", content: body.system }] : []),
+              { role: "user", content: body.prompt },
+            ],
+            max_tokens: maxTokens,
+          }
+        : { ...body, maxTokens },
+    );
     let lastErr: Error | null = null;
 
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       let status: number | null = null;
       try {
-        const res = await fetch(`${baseUrl}/llm/generate`, {
+        const res = await fetch(url, {
           method: "POST",
           headers,
           body: payload,
           signal: AbortSignal.timeout(timeoutMs),
         });
         status = res.status;
-        if (!res.ok) throw new Error(`hermes ${res.status}`);
-        const json = (await res.json()) as { text?: unknown };
+        if (!res.ok) {
+          const detail = (await res.text().catch(() => "")).slice(0, 200);
+          throw new Error(
+            `hermes ${res.status} from ${url}${detail ? `: ${detail}` : ""}` +
+              (res.status === 404 && shape === "native"
+                ? ' — this Hermes may speak the OpenAI shape; set HERMES_LLM_API=openai'
+                : ""),
+          );
+        }
+        const json = (await res.json()) as {
+          text?: unknown;
+          choices?: Array<{ message?: { content?: unknown } }>;
+        };
+        if (shape === "openai") {
+          const content = json.choices?.[0]?.message?.content;
+          return typeof content === "string" ? content : "";
+        }
         return typeof json.text === "string" ? json.text : "";
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
@@ -300,6 +374,7 @@ export function createHermesAgentModel(
       maxTokens,
       opts.retries ?? DEFAULT_RETRIES,
       opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      opts.apiShape ?? "native",
     );
 
   // Deterministic synthetic tool-call ids: hc-1, hc-2, ... closed over this

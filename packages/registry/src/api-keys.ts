@@ -7,9 +7,10 @@
  * itself run under a tenant context.
  */
 
+import { authorizeNebosOwner } from "./nebos-credentials.js";
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
-import { getDb, apiKeys, type Db } from "@hypercrawl/db";
+import { and, eq, gt, isNull, lte, sql } from "drizzle-orm";
+import { getDb, apiKeys, users, tenants, type Db } from "@hypercrawl/db";
 
 /**
  * sha256 hex of a raw API key — the only form ever persisted.
@@ -32,6 +33,9 @@ export function hashApiKey(raw: string): string {
 export function generateApiKey(): string {
   return `hc_${randomBytes(24).toString("hex")}`;
 }
+
+const BROKER_KEY_LIFETIME_MS = 30 * 86400_000;
+const BROKER_KEY_RENEW_WINDOW_MS = 14 * 86400_000;
 
 export interface ResolvedTenant {
   tenantId: string;
@@ -95,12 +99,37 @@ export class ApiKeyStore {
         expiresAt: apiKeys.expiresAt,
       })
       .from(apiKeys)
-      .where(eq(apiKeys.keyHash, keyHash))
+      .innerJoin(tenants, eq(apiKeys.tenantId, tenants.id))
+      .where(and(eq(apiKeys.keyHash, keyHash), isNull(tenants.deletedAt)))
       .limit(1);
     const row = rows[0];
     if (!row) return null;
     if (!row.isActive) return null;
     if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
+
+    const brokerKey = row.tenantId.startsWith("nebos:") || row.userId.startsWith("nebos:");
+    if (brokerKey) {
+      const match = /^nebos:([A-Za-z0-9_-]{1,128}):([A-Za-z0-9_-]{1,128})$/.exec(row.userId);
+      if (!match || row.tenantId !== `nebos:${match[1]}` ||
+          !await authorizeNebosOwner({ tenantId: match[1]!, actorId: match[2]! })) return null;
+
+      // A successful, currently authorized use renews a personal broker key
+      // before it expires. Keep the 30-day idle limit and never revive a key
+      // that was revoked or expired while this request was in flight.
+      if (row.expiresAt && row.expiresAt.getTime() <= now.getTime() + BROKER_KEY_RENEW_WINDOW_MS) {
+        try {
+          await this.db.update(apiKeys)
+            .set({ expiresAt: new Date(now.getTime() + BROKER_KEY_LIFETIME_MS), lastUsedAt: now })
+            .where(and(
+              eq(apiKeys.id, row.id), eq(apiKeys.isActive, true),
+              gt(apiKeys.expiresAt, now), lte(apiKeys.expiresAt, new Date(now.getTime() + BROKER_KEY_RENEW_WINDOW_MS)),
+            ));
+        } catch {
+          // A transient renewal failure must not block a still-valid request.
+          // The next authenticated call retries while the key remains valid.
+        }
+      }
+    }
 
     // Best-effort usage stamp — fire-and-forget so it never adds a write
     // round-trip to the hot auth path, and never fails the resolution.
@@ -115,6 +144,17 @@ export class ApiKeyStore {
       userId: row.userId,
       permissions: (row.permissions as string[] | null) ?? [],
     };
+  }
+
+  /** Resolve a verified Firebase UID through the existing server-owned tenant assignment. */
+  async resolveUserTenant(uid: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ tenantId: tenants.id })
+      .from(users)
+      .innerJoin(tenants, eq(users.activeTenantId, tenants.id))
+      .where(and(eq(users.id, uid), isNull(tenants.deletedAt)))
+      .limit(1);
+    return row?.tenantId ?? null;
   }
 
   /** Revoke a key by id (tenant-scoped). Sets is_active = false. */

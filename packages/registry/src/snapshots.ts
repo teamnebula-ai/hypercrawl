@@ -8,7 +8,7 @@
  * tenant isolation is enforced in code by filtering tenant_id explicitly.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getDb, crawlSnapshots, type Db } from "@hypercrawl/db";
 
 export interface CrawlSnapshot {
@@ -18,6 +18,9 @@ export interface CrawlSnapshot {
   hashes: Record<string, string>;
   updatedAt: Date;
 }
+
+/** One stream's baseline without its {url: hash} map (for listings). */
+export type CrawlSnapshotSummary = Omit<CrawlSnapshot, "hashes"> & { pageCount: number };
 
 export class SnapshotStore {
   private _db: Db | undefined;
@@ -77,5 +80,33 @@ export class SnapshotStore {
           updatedAt: new Date(),
         },
       });
+  }
+
+  /** The tenant's tracked streams, most recently updated first, without hash maps. */
+  async listSnapshots(tenantId: string): Promise<CrawlSnapshotSummary[]> {
+    const rows = await this.db
+      .select({
+        streamKey: crawlSnapshots.streamKey,
+        intent: crawlSnapshots.intent,
+        seedUrl: crawlSnapshots.seedUrl,
+        pageCount: crawlSnapshots.pageCount,
+        updatedAt: crawlSnapshots.updatedAt,
+      })
+      .from(crawlSnapshots)
+      .where(eq(crawlSnapshots.tenantId, tenantId))
+      .orderBy(desc(crawlSnapshots.updatedAt), desc(crawlSnapshots.streamKey));
+    return rows.map((row) => ({ ...row, intent: row.intent as CrawlSnapshot["intent"] }));
+  }
+
+  /**
+   * Delete exactly one stream's baseline, keyed by (tenant_id, stream_key).
+   * Returns the rows removed (0 or 1) so callers can fail loudly on a miss.
+   */
+  async deleteSnapshot(tenantId: string, streamKey: string): Promise<number> {
+    const removed = await this.db
+      .delete(crawlSnapshots)
+      .where(and(eq(crawlSnapshots.tenantId, tenantId), eq(crawlSnapshots.streamKey, streamKey)))
+      .returning({ id: crawlSnapshots.id });
+    return removed.length;
   }
 }

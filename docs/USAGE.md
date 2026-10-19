@@ -31,9 +31,11 @@ Tools exposed:
 - `hypercrawl_crawl`
 - `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`, tunable `concurrency` (default 3)
 - `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) or `intent=data` (acquire() ladder per page, aggregate budget). Auth/scope-aware; opt-in `respectRobots`, tunable `concurrency`. Change tracking, both intents: stateless — every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged + top-level `removed`. Stateful — pass `track=true` (optional `trackAs` stream name) and the server stores the baseline per stream in Postgres and returns a `tracking` summary ({stream, firstRun, changes, removed, saved}); needs `DATABASE_URL`, degrades loud without it
+- `hypercrawl_track_list` / `hypercrawl_track_get` / `hypercrawl_track_delete` — list, inspect (`stream`; hash map, first 100 URLs when larger) or delete the tenant's stored tracking baselines; a missing stream is an error
 - `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
 - `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. Providers: `reddit` (posts/search/comments, native), `beehiiv` (posts, native RSS), `linkedin` (profile/company/posts, Apify-backed until milestone 7). Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose.
 - `hypercrawl_tools`
+- `hypercrawl_tool_get` / `hypercrawl_tool_rename` / `hypercrawl_tool_delete` — inspect, rename or delete one generated tool (`domain`, `tool`, optional `url_pattern`); API-request credentials are redacted, and a missing tool is an error
 - `hypercrawl_extract`
 - `hypercrawl_generate`
 - `hypercrawl_cookie_sync`
@@ -73,6 +75,7 @@ there is no element target and no horizontal axis.
 | `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime |
 | `HYPERCRAWL_CACHE_MAX_ENTRIES` | 200 | Response-cache entry cap; oldest evicted first |
 | `HYPERCRAWL_BLOCK_RESOURCES` | *(empty)* | Comma-separated resource types to abort (`image,font,media,stylesheet`). Playwright only. Do not block `stylesheet` when you need a screenshot |
+| `HYPERCRAWL_BROWSER_CDP` | *(unset)* | CDP endpoint (e.g. `http://localhost:9222`) of an already-running Chromium to attach to and drive, instead of launching one. Incompatible with a saved session/storageState — attach uses the running browser's own signed-in context |
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |
 | `HYPERCRAWL_CB_RESET_MS` | 60000 | How long a tripped proxy stays skipped |
 | `DATABASE_CONNECTION_TIMEOUT_MS` | 10000 | Maximum wait for a service-pool connection |
@@ -84,7 +87,7 @@ The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chr
 
 1. Start the bridge: `npx tsx packages/cli/src/index.ts serve` (ws://localhost:9867).
 2. `chrome://extensions` → Developer mode → "Load unpacked" → select `packages/extension/`.
-3. Open the popup to verify "Connected to bridge" and (optionally) set a per-domain allowlist.
+3. Open the popup to verify "Local HyperCrawl connected". Press Save on a signed-in site to allow it, or edit the list under Settings.
 
 `hypercrawl_cookie_sync` (MCP) and `hypercrawl cookies sync <domain>` (CLI) then return live cookies for any domain you're signed into.
 

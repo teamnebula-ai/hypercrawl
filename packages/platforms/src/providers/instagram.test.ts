@@ -161,6 +161,23 @@ describe("mapUserTimeline / mapProfile", () => {
     expect(mapUserTimeline({})).toEqual([]);
     expect(mapProfile({})).toEqual([]);
   });
+
+  it.each([12345, "12345", "9007199254740993"])("preserves a provider identity %s as a string", (id) => {
+    expect(mapProfile({ ...CLASSIC_USER, id })[0]?.id).toBe(String(id));
+  });
+
+  it("reads the pk identity from the modern profile shape", () => {
+    expect(mapProfile({ ...CLASSIC_USER, id: undefined, pk: 12345 })[0]?.id).toBe("12345");
+  });
+
+  it.each([undefined, null, "", "alice", true, {}, -1, 1.5, Infinity, NaN, 9007199254740992])(
+    "keeps an unusable identity %s distinct from a numeric username",
+    (id) => {
+      const [record] = mapProfile({ ...CLASSIC_USER, username: "12345", id });
+      expect(record?.fields.username).toBe("12345");
+      expect(record?.id).toBe("username:12345");
+    },
+  );
 });
 
 describe("findUserObject / extractEmbeddedUser", () => {

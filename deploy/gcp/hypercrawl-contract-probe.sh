@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Verify the complete HyperCrawl request path, including proxy egress.
+#
+# Required environment:
+#   HYPERCRAWL_URL       REST origin including /v1
+#   HYPERCRAWL_REST_TOKEN REST bearer token
+# Optional:
+#   HYPERCRAWL_PROBE_URL URL used for the egress check (default: api.ipify.org)
+set -euo pipefail
+
+: "${HYPERCRAWL_URL:?HYPERCRAWL_URL is required}"
+: "${HYPERCRAWL_REST_TOKEN:?HYPERCRAWL_REST_TOKEN is required}"
+PROBE_URL="${HYPERCRAWL_PROBE_URL:-https://api.ipify.org?format=json}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+health="$(curl --fail-with-body --silent --show-error --max-time 20 \
+  -H "Authorization: Bearer ${HYPERCRAWL_REST_TOKEN}" \
+  "${HYPERCRAWL_URL%/}/health")"
+healthz="$(curl --fail-with-body --silent --show-error --max-time 20 \
+  "${HYPERCRAWL_URL%/}/healthz")"
+
+crawl="$(curl --fail-with-body --silent --show-error --max-time 120 \
+  -H "Authorization: Bearer ${HYPERCRAWL_REST_TOKEN}" \
+  -H 'content-type: application/json' \
+  -d "$(PROBE_URL="$PROBE_URL" python3 -c 'import json,os; print(json.dumps({"url":os.environ["PROBE_URL"]}))')" \
+  "${HYPERCRAWL_URL%/}/crawl")"
+
+proxy_ip="$(python3 "${SCRIPT_DIR}/extract-egress-ip.py" "$crawl")"
+direct_ip="$(python3 - <<'PY'
+import json
+import urllib.request
+
+with urllib.request.urlopen("https://api.ipify.org?format=json", timeout=15) as response:
+    print(json.load(response)["ip"])
+PY
+)"
+
+if [[ "${direct_ip}" == "${proxy_ip}" ]]; then
+  echo 'proxy_bypass=yes' >&2
+  exit 1
+fi
+
+printf 'health=ok healthz=ok crawl=ok proxy_split=yes\n'

@@ -56,6 +56,12 @@ describe("doctor", () => {
     expect(out).toContain("/tmp/hc-doctor-1");
     expect(out).toContain("Anthropic key: present");
   });
+  it("includes the capability report without exposing proxy credentials", async () => {
+    const out = await doctor({ HYPERCRAWL_PROXIES: "http://fixture:synthetic-password@proxy.invalid:8080" });
+    expect(out).toContain("capabilities armed: native-capture (via HYPERCRAWL_PROXIES), rotation-pool (1 exit)");
+    expect(out).not.toContain("synthetic-password");
+    expect(out).not.toContain("proxy.invalid");
+  });
   it("flags a missing anthropic key", async () => {
     const out = await doctor({ HYPERCRAWL_DATA_DIR: "/tmp/hc-doctor-2" });
     expect(out).toContain("Anthropic key: MISSING");
@@ -222,7 +228,9 @@ describe.skipIf(!RUN)("agentCmd", () => {
       async screenshot() { return ""; },
       async solveCaptcha() { return { text: "no solvable captcha detected on this page" }; },
       async select() { return { ok: false, error: "not implemented in fake" }; },
+      async evaluate() { return { ok: false, error: "not implemented in fake" }; },
       async download() { return { ok: false, error: "not implemented in fake" }; },
+      async upload() { return { ok: false, error: "not implemented in fake" }; },
       async listTabs() { return []; },
       async closeTab() { return { ok: false, error: "not implemented in fake" }; },
       currentUrl() { return url; },

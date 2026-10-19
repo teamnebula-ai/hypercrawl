@@ -54,34 +54,35 @@ let _db: Db | null = null;
  */
 let _pool: Pool | null = null;
 
-export const DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS = 10_000;
-export const DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS = 30_000;
-export const DEFAULT_DATABASE_QUERY_TIMEOUT_MS = 35_000;
-
-function positiveMilliseconds(value: string | undefined, fallback: number): number {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-/** Bound pool acquisition and SQL execution so background jobs cannot hold a worker forever. */
-export function databasePoolTimeouts(env: NodeJS.ProcessEnv = process.env): {
-  connectionTimeoutMillis: number;
-  statement_timeout: number;
-  query_timeout: number;
-} {
+export function serviceConnectionConfig(connectionString: string): { connectionString: string; options: string } {
+  const requiredRole = "-c role=hypercrawl_service";
+  let uri: URL;
+  try {
+    uri = new URL(connectionString);
+  } catch {
+    if (!connectionString.includes("?")) return { connectionString, options: requiredRole };
+    throw new Error("DATABASE_URL contains unsupported startup options");
+  }
+  // Neon pooler endpoints reject all startup `options`, including the role
+  // setting that keeps the service client inside its BYPASSRLS role. Use the
+  // matching direct endpoint for this one service pool; request-scoped access
+  // continues to use the pooled app client and SET LOCAL ROLE boundary.
+  if (uri.hostname.endsWith(".neon.tech") && uri.hostname.includes("-pooler.")) {
+    uri.hostname = uri.hostname.replace("-pooler.", ".");
+  }
+  const values = uri.searchParams.getAll("options");
+  if (values.length === 0) return { connectionString: uri.toString(), options: requiredRole };
+  const existing = values[0]!;
+  const trailingEscapes = existing.match(/\\+$/)?.[0].length ?? 0;
+  if (values.length !== 1 || existing.includes("\0") || trailingEscapes % 2 !== 0) {
+    throw new Error("DATABASE_URL contains unsupported startup options");
+  }
+  // pg lets URI options override Pool options. Move them into one explicit
+  // setting and put our role last, retaining provider startup configuration.
+  uri.searchParams.delete("options");
   return {
-    connectionTimeoutMillis: positiveMilliseconds(
-      env.DATABASE_CONNECTION_TIMEOUT_MS,
-      DEFAULT_DATABASE_CONNECTION_TIMEOUT_MS,
-    ),
-    statement_timeout: positiveMilliseconds(
-      env.DATABASE_STATEMENT_TIMEOUT_MS,
-      DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
-    ),
-    query_timeout: positiveMilliseconds(
-      env.DATABASE_QUERY_TIMEOUT_MS,
-      DEFAULT_DATABASE_QUERY_TIMEOUT_MS,
-    ),
+    connectionString: uri.toString(),
+    options: existing ? `${existing} ${requiredRole}` : requiredRole,
   };
 }
 
@@ -92,8 +93,7 @@ export function getDb(): Db {
     throw new Error("DATABASE_URL environment variable is required");
   }
   _pool = new Pool({
-    connectionString,
-    ...databasePoolTimeouts(process.env),
+    ...serviceConnectionConfig(connectionString),
     ssl: isSupabaseConnectionString(connectionString)
       ? { rejectUnauthorized: false }
       : undefined,

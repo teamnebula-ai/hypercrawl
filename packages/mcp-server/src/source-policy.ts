@@ -123,7 +123,8 @@ export const requestPinned: RequestPinned = (url, pinned, opts) =>
       if (status >= 300 && status < 400) {
         settled = true;
         resolve({ status, location, contentType, body: "" });
-        res.resume();
+        res.destroy();
+        req.destroy();
         return;
       }
       const chunks: Buffer[] = [];
@@ -154,6 +155,22 @@ export const requestPinned: RequestPinned = (url, pinned, opts) =>
     req.end();
   });
 
+/** Settle cancellation even when DNS or an injected transport cannot cancel its own work. */
+function abortable<T>(task: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const finish = (callback: () => void): void => {
+      signal.removeEventListener("abort", onAbort);
+      callback();
+    };
+    const onAbort = (): void => finish(() => reject(signal.reason));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve().then(() => { signal.throwIfAborted(); return task(); }).then(
+      value => finish(() => resolve(value)), error => finish(() => reject(error)),
+    );
+  });
+}
+
 /**
  * Fetch one public document through a DNS-pinned transport. Validation and the
  * request share the same resolved address, so DNS rebinding cannot swap in a
@@ -174,36 +191,36 @@ export async function fetchPublicSource(
   const maxRedirects = opts.maxRedirects ?? 5;
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const maxBodyBytes = opts.maxBodyBytes ?? 5_000_000;
+  if (!Number.isSafeInteger(maxRedirects) || maxRedirects < 0 ||
+      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647 ||
+      !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) return null;
+  const deadline = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([deadline.signal, opts.signal]) : deadline.signal;
+  const timer = setTimeout(() => deadline.abort(new Error("public source deadline exceeded")), timeoutMs);
+  const expiresAt = performance.now() + timeoutMs;
   let current = value;
-
-  for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const addresses = await publicAddresses(current, lookup);
-    if (!addresses) return null;
-    let response: PinnedResponse;
-    try {
-      response = await requestImpl(new URL(current), addresses[0]!, {
-        timeoutMs,
-        maxBodyBytes,
-        ...(opts.signal ? { signal: opts.signal } : {}),
-      });
-    } catch {
-      return null;
-    }
-    if (response.status >= 300 && response.status < 400) {
-      if (!response.location || hop === maxRedirects) return null;
-      try {
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const addresses = await abortable(() => publicAddresses(current, lookup), signal);
+      signal.throwIfAborted();
+      if (!addresses) return null;
+      const remainingMs = Math.ceil(expiresAt - performance.now());
+      if (remainingMs <= 0) return null;
+      const response = await abortable(() => requestImpl(new URL(current), addresses[0]!, {
+        timeoutMs: Math.min(timeoutMs, remainingMs), maxBodyBytes, signal,
+      }), signal);
+      signal.throwIfAborted();
+      if (response.status >= 300 && response.status < 400) {
+        if (!response.location || hop === maxRedirects) return null;
         current = new URL(response.location, current).href;
-      } catch {
-        return null;
+        continue;
       }
-      continue;
+      return { url: new URL(current).href, status: response.status, contentType: response.contentType, body: response.body };
     }
-    return {
-      url: new URL(current).href,
-      status: response.status,
-      contentType: response.contentType,
-      body: response.body,
-    };
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
-  return null;
 }

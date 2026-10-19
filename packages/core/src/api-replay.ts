@@ -1,3 +1,4 @@
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 export interface CapturedRequest {
   url: string;
   method: string;
@@ -21,6 +22,7 @@ export async function replayApi(
   req: CapturedRequest,
   opts: ReplayOptions = {},
 ): Promise<ApiReplayResult> {
+  if (isLinkedInUrl(req.url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const timeoutMs = opts.timeoutMs ?? 15_000;
 

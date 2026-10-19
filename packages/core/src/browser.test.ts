@@ -1,10 +1,11 @@
+import { DEFAULT_PROXY_BYPASS } from "./proxy.js";
 import { describe, it, expect, afterAll, vi } from "vitest";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser } from "playwright";
-import { fetchRenderedHtml, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
+import { chromium, type Browser } from "playwright";
+import { fetchRenderedHtml, fetchRenderedDocument, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -87,7 +88,13 @@ describe("fetchRenderedHtml", () => {
     expect(html).toBe("<html>via-proxy</html>");
     expect((browser.newContext as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
       expect.objectContaining({
-        proxy: { server: "http://gw.residential.io:8080", username: "resi", password: "p@ss" },
+        proxy: {
+          server: "http://gw.residential.io:8080",
+          username: "resi",
+          password: "p@ss",
+          // .gov/.mil route direct: the vendor answers CONNECT for them with 403.
+          bypass: DEFAULT_PROXY_BYPASS,
+        },
       }),
     );
   });
@@ -107,6 +114,63 @@ describe("fetchRenderedHtml", () => {
     await fetchRenderedHtml("https://example.com", { browser, solveChallenge: false });
     const passed = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(passed).not.toHaveProperty("proxy");
+  });
+
+  it("returns the final URL with the rendered document", async () => {
+    const page = {
+      goto: vi.fn().mockResolvedValue(undefined),
+      content: vi.fn().mockResolvedValue("<html>final</html>"),
+      url: vi.fn().mockReturnValue("https://example.com/final"),
+    };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = { newContext: vi.fn().mockResolvedValue(context), newPage: vi.fn(), close: vi.fn() } as unknown as Browser;
+    await expect(fetchRenderedDocument("https://example.com/start", { browser, solveChallenge: false })).resolves.toEqual({
+      html: "<html>final</html>", finalUrl: "https://example.com/final",
+    });
+  });
+
+  it("does not open a browser for an already-aborted request", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("caller stopped"));
+    const browser = {
+      newContext: vi.fn(),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+
+    await expect(fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    })).rejects.toThrow("caller stopped");
+    expect((browser.newContext as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+  it("closes a context acquired after cancellation while it was opening", async () => {
+    const controller = new AbortController();
+    let releaseContext!: () => void;
+    const contextReady = new Promise<void>((resolve) => { releaseContext = resolve; });
+    const close = vi.fn().mockResolvedValue(undefined);
+    const context = {
+      newPage: vi.fn(),
+      close,
+    };
+    const browser = {
+      newContext: vi.fn(async () => { await contextReady; return context; }),
+      newPage: vi.fn(),
+      close: vi.fn(),
+    } as unknown as Browser;
+    const pending = fetchRenderedHtml("https://example.com", {
+      browser,
+      solveChallenge: false,
+      signal: controller.signal,
+    });
+    controller.abort(new Error("caller stopped"));
+    releaseContext();
+
+    await expect(pending).rejects.toThrow("caller stopped");
+    expect(close).toHaveBeenCalled();
+    expect((context.newPage as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
   });
 
   it("sends a realistic (non-headless) User-Agent by default", async () => {
@@ -210,6 +274,68 @@ describe("withDrivablePage", () => {
     await withDrivablePage({ browser });
     const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(opts.storageState).toBeUndefined();
+  });
+
+  const makePersistentContext = () => {
+    const page = { close: vi.fn() };
+    const context = {
+      addInitScript: vi.fn().mockResolvedValue(undefined),
+      addCookies: vi.fn().mockResolvedValue(undefined),
+      pages: vi.fn().mockReturnValue([page]),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    return { page, context };
+  };
+
+  it("launches a persistent context for userDataDir, reusing its pre-opened page", async () => {
+    const { page, context } = makePersistentContext();
+    const launch = vi
+      .spyOn(chromium, "launchPersistentContext")
+      .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
+    try {
+      const { page: returnedPage, close } = await withDrivablePage({
+        userDataDir: "/tmp/hc-profile",
+        executablePath: "/opt/comet/comet",
+      });
+
+      expect(launch).toHaveBeenCalledWith(
+        "/tmp/hc-profile",
+        expect.objectContaining({
+          headless: true,
+          executablePath: "/opt/comet/comet",
+          userAgent: expect.stringMatching(/Chrome\/\d/),
+          viewport: { width: 1366, height: 900 },
+        }),
+      );
+      // Reuses the context's pre-opened page instead of orphaning a blank tab.
+      expect(returnedPage).toBe(page);
+      expect(context.newPage).not.toHaveBeenCalled();
+      expect(context.close).not.toHaveBeenCalled();
+
+      await close();
+      expect(context.close).toHaveBeenCalledTimes(1);
+    } finally {
+      launch.mockRestore();
+    }
+  });
+
+  it("seeds the persistent profile's cookies from storageState (once, then the profile owns them)", async () => {
+    const { context } = makePersistentContext();
+    const launch = vi
+      .spyOn(chromium, "launchPersistentContext")
+      .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
+    try {
+      const cookies = [{ name: "session_id", value: "tok", domain: ".example.test", path: "/" }];
+      await withDrivablePage({ userDataDir: "/tmp/hc-profile", storageState: { cookies, origins: [] } });
+      expect(context.addCookies).toHaveBeenCalledWith(cookies);
+
+      context.addCookies.mockClear();
+      await withDrivablePage({ userDataDir: "/tmp/hc-profile" });
+      expect(context.addCookies).not.toHaveBeenCalled();
+    } finally {
+      launch.mockRestore();
+    }
   });
 });
 

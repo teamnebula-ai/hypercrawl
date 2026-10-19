@@ -1,7 +1,7 @@
 -- =============================================================================
 -- HyperCrawl — RLS Bootstrap
 -- =============================================================================
--- Run ONCE per environment:  npm run db:rls-bootstrap
+-- Run per environment: npm run db:rls-bootstrap --workspace @hypercrawl/db
 -- Idempotent — safe to re-run.
 --
 -- This script sets up everything Drizzle cannot manage directly in its
@@ -10,7 +10,7 @@
 --   1. Roles     hypercrawl_service (BYPASSRLS) + hypercrawl_app (RLS-bound)
 --   2. Grants    privileges on existing + future tables / sequences
 --   3. Helper    current_tenant_id() reads app.current_tenant_id session var
---   4. Revokes   column-level: sessions.storage_state_encrypted, api_keys.key_hash
+--   4. Revokes   credential columns on sessions, API keys, platform accounts and webhooks
 --
 -- The ENABLE RLS statements and CREATE POLICY statements live in the Drizzle
 -- schema (src/schema.ts) via pgPolicy() and .enableRLS(); they are emitted by
@@ -21,8 +21,15 @@
 --   - This script owns role DDL (roles are cluster-level, not schema-level)
 --     plus the GUC helper and column REVOKEs Drizzle can't express.
 --
--- ORDER: run the generated migration FIRST (creates the tables), then this
--- script (the REVOKEs below target columns that must already exist).
+-- ORDER for a fresh dedicated HyperCrawl database, from the repo root:
+--   npm run db:rls-bootstrap --workspace @hypercrawl/db
+--   npm run db:migrate --workspace @hypercrawl/db
+--   npm run db:rls-bootstrap --workspace @hypercrawl/db
+-- First pass supplies roles + helper required by migration policies. Drizzle's
+-- journal includes 0004, which moves tables into `hypercrawl`.
+-- The second bootstrap supplies grants and credential-column restrictions.
+-- Historical migrations can reuse host public tables; use a dedicated database
+-- for this sequence. See README before integrating with an occupied host DB.
 -- =============================================================================
 
 
@@ -52,6 +59,24 @@ END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hypercrawl_app') THEN
     CREATE ROLE hypercrawl_app NOLOGIN NOINHERIT;
+  END IF;
+END $$;
+
+-- Existing canonical roles must enforce the same boundary as fresh roles.
+-- Reject drift before grants; do not change the operator's role attributes or
+-- memberships. The dedicated provisioning helpers apply the same checks.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT FROM pg_roles
+    WHERE rolname IN ('hypercrawl_service', 'hypercrawl_app') AND
+      (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+        OR rolbypassrls <> (rolname = 'hypercrawl_service')
+        OR (rolname = 'hypercrawl_app' AND rolinherit))
+  ) OR EXISTS (
+    SELECT FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member
+    WHERE u.rolname IN ('hypercrawl_service', 'hypercrawl_app')
+  ) THEN
+    RAISE EXCEPTION 'Canonical database roles have unexpected privileges';
   END IF;
 END $$;
 
@@ -111,10 +136,10 @@ GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_
 
 
 -- =============================================================================
--- 4.  ENCRYPTED-CREDENTIAL COLUMN REVOKES
+-- 4.  CREDENTIAL COLUMN REVOKES
 -- =============================================================================
 -- RLS policies let hypercrawl_app see rows belonging to the current tenant —
--- but we don't want the app role to read raw ciphertext or key hashes even
+-- but we don't want the app role to read raw ciphertext, key hashes or signing secrets even
 -- within its own tenant. Decryption / comparison happens in the service layer
 -- (which uses the BYPASSRLS hypercrawl_service role).
 --
@@ -123,32 +148,44 @@ GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_
 -- while the table-level grant stands. To make a single column unreadable, the
 -- role must hold *column-level* SELECT on the other columns and NOT hold
 -- table-level SELECT. So for each sensitive table we:
---   1. REVOKE the broad table-level SELECT granted in section 2, then
---   2. GRANT column-level SELECT on every column EXCEPT the sensitive one.
+--   1. REVOKE the broad table-level SELECT granted in section 2,
+--   2. REVOKE any older explicit SELECT grant on the sensitive column, then
+--   3. GRANT column-level SELECT on every other column.
 -- INSERT/UPDATE/DELETE table grants are left untouched.
 --
 -- fn_grant_select_except() rebuilds the column grant idempotently, so this is
 -- safe to re-run and resilient to columns being added to these tables later.
 
+-- One table can hide several columns (VARIADIC). The old one-column signature
+-- is dropped so a two-argument call cannot resolve to it instead.
+DROP FUNCTION IF EXISTS fn_grant_select_except(text, text);
 CREATE OR REPLACE FUNCTION fn_grant_select_except(
   p_table  text,
-  p_except text
+  VARIADIC p_except text[]
 ) RETURNS void
   LANGUAGE plpgsql
   SET search_path = hypercrawl
 AS $$
 DECLARE
   col_list text;
+  present  text[];
+  col      text;
 BEGIN
-  IF NOT EXISTS (
-    SELECT FROM information_schema.columns
-    WHERE table_schema = 'hypercrawl' AND table_name = p_table AND column_name = p_except
-  ) THEN
-    RETURN; -- table/column not present yet — nothing to do
+  -- Hide the sensitive columns that exist now; a column a later migration adds
+  -- is picked up when the bootstrap runs again after it.
+  SELECT array_agg(column_name::text)
+    INTO present
+    FROM information_schema.columns
+   WHERE table_schema = 'hypercrawl' AND table_name = p_table AND column_name = ANY (p_except);
+  IF present IS NULL THEN
+    RETURN; -- table/columns not present yet — nothing to do
   END IF;
 
   -- Drop the table-wide SELECT so the column grant becomes authoritative.
   EXECUTE format('REVOKE SELECT ON %I FROM hypercrawl_app', p_table);
+  FOREACH col IN ARRAY present LOOP
+    EXECUTE format('REVOKE SELECT (%I) ON %I FROM hypercrawl_app', col, p_table);
+  END LOOP;
 
   -- 'hypercrawl', NOT 'public'. This lookup was missed when the tables moved
   -- schema, and the consequence was silent and total: the REVOKE above still
@@ -160,7 +197,7 @@ BEGIN
     FROM information_schema.columns
    WHERE table_schema = 'hypercrawl'
      AND table_name = p_table
-     AND column_name <> p_except;
+     AND column_name <> ALL (p_except);
 
   IF col_list IS NOT NULL THEN
     EXECUTE format('GRANT SELECT (%s) ON %I TO hypercrawl_app', col_list, p_table);
@@ -174,8 +211,15 @@ SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
 -- api_keys.key_hash (sha256 of the raw key — service role only)
 SELECT fn_grant_select_except('api_keys', 'key_hash');
 
--- platform_accounts.storage_state_encrypted (AES ciphertext — service role only)
-SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
+-- platform_accounts.storage_state_encrypted and proxy_url_encrypted
+-- (AES ciphertext — service role only)
+SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted', 'proxy_url_encrypted');
+
+-- webhooks.secret (delivery signing key — service role only)
+SELECT fn_grant_select_except('webhooks', 'secret');
+
+-- oauth_tokens.token_hash (sha256 of OAuth codes and tokens — service role only)
+SELECT fn_grant_select_except('oauth_tokens', 'token_hash');
 
 
 -- =============================================================================
@@ -193,7 +237,7 @@ BEGIN
 
   SELECT COUNT(*) INTO pol_count
     FROM pg_policies
-   WHERE schemaname = 'public' AND policyname LIKE 'hc_%';
+   WHERE schemaname = 'hypercrawl' AND policyname LIKE 'hc_%';
 
   RAISE NOTICE 'Bootstrap complete. Roles: hypercrawl_service, hypercrawl_app.';
   RAISE NOTICE '  Tables with RLS enabled: %', rls_count;

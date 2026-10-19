@@ -1,3 +1,5 @@
+import { buildLinkedInReader } from "./linkedin-vm-read.js";
+import { isLinkedInUrl } from "@hypercrawl/core";
 /**
  * buildServerDeps — the single source of the MCP server's default wiring.
  *
@@ -13,14 +15,17 @@
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
-  fetchRenderedDocument,
+  crawlThrottleFromEnv,
+  DEFAULT_CRAWL_DELAY_MS,
+  RobotsDelayCache,
+  robotsTextFetchFromEnv,
+  type RobotsTextFetch,
   fetchWithEscalation,
   looksBlocked,
   solverFromEnv,
-  cacheFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
-import { platformFetchHtml } from "@hypercrawl/platforms";
+import { platformFetchHtml, resolveProviderByUrl } from "@hypercrawl/platforms";
 import {
   buildBrowserCapture,
   buildBrowserCaptureAll,
@@ -36,10 +41,13 @@ type Env = Record<string, string | undefined>;
 export interface BuildServerDepsOptions {
   /** Version string the server reports (caller owns its own source of truth). */
   version: string;
-  /** Override the rendered-HTML fetcher (e.g. a session-seeded one). */
+  /** Override the complete fetch pipeline (tests and callers supplying their own recovery). */
   fetchHtml?: ServerDeps["fetchHtml"];
-  /** Redirect-aware override. Omit when an injected fetcher cannot report its final URL. */
-  fetchDocument?: ServerDeps["fetchDocument"];
+  /** Session-aware browser fetch used inside the normal recovery pipeline. */
+  renderHtml?: typeof fetchRenderedHtml;
+  resolveStorageState?: ServerDeps["resolveStorageState"];
+  /** Override how robots.txt is fetched for Crawl-delay (tests). Defaults to a plain HTTP GET. */
+  robotsFetch?: RobotsTextFetch;
   /** Override the registry (e.g. one bound to an ephemeral Postgres in tests). */
   registry?: Registry;
   /**
@@ -53,14 +61,17 @@ export interface BuildServerDepsOptions {
   getCookies?: ServerDeps["getCookies"];
   authSave?: ServerDeps["authSave"];
   authList?: ServerDeps["authList"];
+  authLoad?: ServerDeps["authLoad"];
+  authImport?: ServerDeps["authImport"];
+  authDelete?: ServerDeps["authDelete"];
+  authMarkProfile?: ServerDeps["authMarkProfile"];
   accountSave?: ServerDeps["accountSave"];
+  accountRemove?: ServerDeps["accountRemove"];
   accountList?: ServerDeps["accountList"];
   accountVerify?: ServerDeps["accountVerify"];
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
-  /** Override the shared API-replay cache (tests); defaults from env. */
-  responseCache?: ServerDeps["responseCache"];
 }
 
 /** Build the base ServerDeps, applying any caller overrides. */
@@ -79,8 +90,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // site that must preserve it.
   const defaultTenant = opts.tenantId || env.HYPERCRAWL_TENANT_ID || "local";
 
-  // Tiered fetcher: a per-domain specialist short-circuits the browser (LinkedIn ->
-  // Apify); otherwise direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
+  // LinkedIn uses the current-profile Collector before this ladder. Other sites
+  // use a per-domain specialist, then direct -> residential proxy (HYPERCRAWL_RESIDENTIAL_PROXY) ->
   // general managed unblocker (HYPERCRAWL_UNBLOCKER_*), each tried only when the prior
   // result looks blocked. Every new tier is inert without its credential, so the
   // common case is unchanged. An injected fetchHtml (tests) is used verbatim.
@@ -90,10 +101,11 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const unblockerZone = env.HYPERCRAWL_UNBLOCKER_ZONE;
   // Path-B native capture seam (puppeteer-stealth browser through a residential
   // proxy). Undefined when no proxy is configured, so native providers stay inert.
-  // When a DB is configured, the ban-heavy platforms (IG/X/FB/LinkedIn — proven to
+  // When a DB is configured, the ban-heavy platforms (IG/X/FB — proven to
   // login-wall anonymous browsers) route through the AccountPool: the account-aware
   // capture picks a healthy pooled session, drives it, and writes the health
   // transition back, falling through to the anonymous capture when no account applies.
+  const collectorRead = buildLinkedInReader(env, () => currentTenant() ?? defaultTenant);
   const anonCapture = buildBrowserCapture(env);
   const anonCaptureAll = buildBrowserCaptureAll(env);
   const anonRenderHtml = buildBrowserRenderHtml(env);
@@ -105,7 +117,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     : undefined;
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
-  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const regularRender = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const browserRenderHtml = async (url: string) => isLinkedInUrl(url)
+    ? (await collectorRead(url)).html : regularRender ? regularRender(url) : null;
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -116,16 +130,53 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // unchanged (no wasted work, no accidental paid solves). When present, a blocked
   // page carrying a solvable captcha widget is re-fetched with solving enabled.
   const captchaSolverConfigured = solverFromEnv(env) !== null;
+  const renderHtml = opts.renderHtml ?? fetchRenderedHtml;
+  // One throttle for the whole server. Every request the fetch pipeline sends waits on
+  // it: the direct fetch and each escalation rung inside fetchWithEscalation, and the
+  // injected fetch below. Callers such as the site crawl do not wait again. The rungs
+  // must share per-host state, or four rungs each "wait" against an empty map and none
+  // of them actually waits.
+  // Polite by default. Shipping this off unless a deployment remembers an env var
+  // would leave the crawler able to hammer one host. HYPERCRAWL_CRAWL_DELAY_MS=0
+  // turns HyperCrawl's own delay off.
+  // Each host is spaced by the longer of that delay and the site's robots.txt
+  // Crawl-delay, looked up once per origin per hour and capped at 60 seconds.
+  const robotsDelays = new RobotsDelayCache({
+    fetchText: opts.robotsFetch ?? robotsTextFetchFromEnv(env),
+  });
+  const escalationThrottle = crawlThrottleFromEnv(
+    env,
+    undefined,
+    DEFAULT_CRAWL_DELAY_MS,
+    (u) => robotsDelays.delayMs(u),
+  );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const r = await fetchWithEscalation(u, {
-      fetchHtml: (uu, proxy) => fetchRenderedHtml(uu, proxy ? { ...fopts, proxy } : fopts),
+      ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
+      onRungError: (rung, error) => {
+        // A failing rung is otherwise indistinguishable from an absent one: a
+        // wrong solver key makes every blocked page try, fail and fall through
+        // in silence, so the rung is dead and nothing says so.
+        console.warn(
+          `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      },
+      fetchHtml: (uu, proxy) => renderHtml(uu, proxy ? { ...fopts, proxy } : fopts),
       env,
-      specialistFetch: (uu) =>
-        platformFetchHtml(uu, {
-          ...(browserCapture ? { browserCapture } : {}),
-          ...(browserCaptureAll ? { browserCaptureAll } : {}),
-          ...(browserRenderHtml ? { browserRenderHtml } : {}),
-        }),
+      // Wired only for a domain a platform provider handles. For any other domain the
+      // specialist returns null without a request, and its paced rung would still take
+      // a throttle slot, doubling the spacing of every ordinary page.
+      ...(resolveProviderByUrl(u)
+        ? {
+            specialistFetch: (uu: string) =>
+              platformFetchHtml(uu, {
+                ...(browserCapture ? { browserCapture } : {}),
+                ...(browserCaptureAll ? { browserCaptureAll } : {}),
+                browserRenderHtml,
+              }),
+          }
+        : {}),
       unblockerFetch: (uu) =>
         runUnblocker(uu, {
           provider: unblockerProvider,
@@ -135,29 +186,44 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         }),
       ...(captchaSolverConfigured
         ? {
+            // No .catch here: fetchWithEscalation's rung wrapper reports the
+            // failure through onRungError and then falls through, so a dead
+            // solver is visible instead of silent.
             captchaFetch: (uu: string) =>
-              fetchRenderedHtml(uu, { ...fopts, solveCaptcha: true }).catch(() => null),
+              renderHtml(uu, { ...fopts, solveCaptcha: true }),
           }
         : {}),
     });
     return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
   };
 
-  // An injected fetchHtml (tests, session-seeded fetchers) is used verbatim, and must
+  // An injected fetchHtml (tests, session-seeded fetchers) replaces the ladder, and must
   // also back fetchPage so the two never disagree about what a given URL returns. The
   // injected path has no escalation ladder to report, so its verdict comes from the same
-  // block heuristic the ladder itself gates on.
+  // block heuristic the ladder itself gates on. It waits on the same throttle, since
+  // the ladder's own pacing does not run on this path.
   const injected = opts.fetchHtml;
-  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = injected
+  const pacedInjected: ServerDeps["fetchHtml"] | undefined = injected
     ? async (u, fopts) => {
-        const html = await injected(u, fopts);
+        if (escalationThrottle) await escalationThrottle.wait(u);
+        return injected(u, fopts);
+      }
+    : undefined;
+  const regularFetchPage: NonNullable<ServerDeps["fetchPage"]> = pacedInjected
+    ? async (u, fopts) => {
+        const html = await pacedInjected(u, fopts);
         return { html, blocked: looksBlocked(html), via: "direct" as const };
       }
     : escalatePage;
-  const fetchHtml: ServerDeps["fetchHtml"] =
-    injected ?? (async (u, fopts) => (await fetchPage(u, fopts)).html);
-  const fetchDocument: ServerDeps["fetchDocument"] | undefined =
-    opts.fetchDocument ?? (injected ? undefined : fetchRenderedDocument);
+  const fetchPage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+    if (isLinkedInUrl(u)) {
+      if (fopts?.actions?.length) throw new Error("LinkedIn Collector supports page reads only; browser actions are disabled.");
+      const page = await collectorRead(u);
+      return { html: page.html, blocked: false, via: page.source };
+    }
+    return regularFetchPage(u, fopts);
+  };
+  const fetchHtml: ServerDeps["fetchHtml"] = async (u, fopts) => (await fetchPage(u, fopts)).html;
 
   // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
   // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
@@ -168,15 +234,16 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
 
   return {
     fetchHtml,
-    ...(fetchDocument ? { fetchDocument } : {}),
     fetchPage,
+    collectorRead,
+    ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     registry,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled
     // platform without building a second browser stack. Spread-conditional
     // because each is undefined when no proxy is configured.
     ...(browserCapture ? { browserCapture } : {}),
     ...(browserCaptureAll ? { browserCaptureAll } : {}),
-    ...(browserRenderHtml ? { browserRenderHtml } : {}),
+    browserRenderHtml,
     // Live getter: resolves the current request's tenant, else the process
     // default. Reading deps.tenantId in a handler running inside runWithTenant
     // yields that request's tenant.
@@ -184,12 +251,17 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       return currentTenant() ?? defaultTenant;
     },
     version: opts.version,
-    responseCache: opts.responseCache ?? cacheFromEnv(env),
     ...(generate ? { generate } : {}),
     ...(opts.getCookies ? { getCookies: opts.getCookies } : {}),
     ...(opts.authSave ? { authSave: opts.authSave } : {}),
+    ...(opts.resolveStorageState ? { resolveStorageState: opts.resolveStorageState } : {}),
     ...(opts.authList ? { authList: opts.authList } : {}),
+    ...(opts.authLoad ? { authLoad: opts.authLoad } : {}),
+    ...(opts.authImport ? { authImport: opts.authImport } : {}),
+    ...(opts.authDelete ? { authDelete: opts.authDelete } : {}),
+    ...(opts.authMarkProfile ? { authMarkProfile: opts.authMarkProfile } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
+    ...(opts.accountRemove ? { accountRemove: opts.accountRemove } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
     ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
     ...(opts.doctor ? { doctor: opts.doctor } : {}),

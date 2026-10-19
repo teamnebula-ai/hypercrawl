@@ -176,6 +176,11 @@ export interface InitScriptTarget {
   addInitScript(script: string): Promise<void> | void;
 }
 
+// A CDP-attached browser reuses its default context. Avoid registering the same
+// property-defining scripts again when that context serves another page.
+const stealthAppliedTargets = new WeakSet<InitScriptTarget>();
+const evalShimAppliedTargets = new WeakSet<InitScriptTarget>();
+
 /**
  * Define a no-op esbuild `__name` helper in page context. Functions passed to
  * page.evaluate are rewritten by esbuild/tsx with `__name(fn,"fn")` refs that don't exist
@@ -186,7 +191,9 @@ export interface InitScriptTarget {
  */
 export async function applyEvalShim(target: InitScriptTarget | undefined): Promise<void> {
   if (!target || typeof target.addInitScript !== "function") return;
+  if (evalShimAppliedTargets.has(target)) return;
   await target.addInitScript("globalThis.__name=globalThis.__name||function(f){return f};");
+  evalShimAppliedTargets.add(target);
 }
 
 /**
@@ -218,11 +225,13 @@ export async function applyStealth(
 ): Promise<number> {
   if (!stealthEnabled(option, env)) return 0;
   if (!target || typeof target.addInitScript !== "function") return 0;
+  if (stealthAppliedTargets.has(target)) return 0;
   const scripts = buildStealthScripts(sampleFingerprint(rng));
   let n = 0;
   for (const script of scripts) {
     await target.addInitScript(script);
     n++;
   }
+  stealthAppliedTargets.add(target);
   return n;
 }

@@ -355,3 +355,20 @@ describe("acquire (ladder loop)", () => {
     expect(out.reason).toBe("no_rung_satisfied_intent");
   });
 });
+
+describe("acquire: attempt detail", () => {
+  it("copies a rung's underlying error message onto its attempt record", async () => {
+    const out = await acquire("https://x.test", { kind: "data" }, {
+      ladder: [
+        rung(3, {
+          via: "agent",
+          costUsd: 0,
+          blocked: true,
+          reason: "error",
+          detail: "The operation was aborted due to timeout",
+        }),
+      ],
+    });
+    expect(out.attempts[0]).toMatchObject({ reason: "error", detail: "The operation was aborted due to timeout" });
+  });
+});

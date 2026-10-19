@@ -1,0 +1,82 @@
+# The test suite had never run in CI. Only codeql.yml existed, so 1,435 tests
+# across 133 files were green or red purely on whoever happened to run them
+# locally — and a security fix to the auth gate could have landed with the whole
+# suite failing and nothing would have said so.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # No `branches:` filter, so stacked PRs (base = another feature branch) are
+  # checked too. ready_for_review is listed so marking a draft ready starts the
+  # full run; the default types do not include it.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Draft PRs skip both jobs, whatever their base branch. Marking the PR ready
+  # runs them.
+  typecheck:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json
+
+  # Every stacked draft re-ran the full suite on each upward merge and
+  # saturated the shared runner pool (2026-10-13). The job runs on ready PRs,
+  # on pushes and on manual runs, so nothing reaches main without it.
+  test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Node 22 on purpose. better-sqlite3 ships a prebuilt binary for
+      # NODE_MODULE_VERSION 127, and packages/registry's importLegacy test loads
+      # it. On Node 26 (ABI 147) that test dies with a module-version mismatch
+      # that reads like a code failure but is only an ABI skew.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # packages/core and packages/agent drive a real browser
+      # (browser.test.ts, driver.test.ts), so the runner needs the Chromium
+      # Playwright expects. Without it the suite fails on a missing executable,
+      # which is a CI setup gap rather than a code failure.
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Python operator checks
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
+
+      # Chromium cannot use its sandbox on a GitHub runner and dies with
+      # signal 6 without this. backend/puppeteer.ts feeds process.env through
+      # serverBrowserArgs, which turns this into --no-sandbox and
+      # --disable-dev-shm-usage. The Cloud Run deployment sets it for the same
+      # reason.
+      - name: Test
+        run: npx vitest run
+        env:
+          HYPERCRAWL_BROWSER_NOSANDBOX: "1"
+
+      - name: SearXNG runtime configuration
+        run: |
+          python3 -m unittest discover -s deploy/searxng -p 'test_*.py'
+          bash -n deploy/searxng/install.sh

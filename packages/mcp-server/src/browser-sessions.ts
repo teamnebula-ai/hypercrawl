@@ -4,6 +4,7 @@ import type { PageDriver } from "@hypercrawl/agent";
 
 /** A live session: the owned page handle plus the driver bound to it. */
 export interface SessionEntry {
+  tenantId: string;
   drivable: DrivablePage;
   driver: PageDriver;
   openedAt: number;
@@ -39,6 +40,12 @@ export interface BrowserSessionStoreOptions {
  */
 export class BrowserSessionStore {
   private readonly sessions = new Map<string, SessionEntry>();
+  private readonly owned = new Map<string, SessionEntry>();
+  private readonly closing = new Map<string, Promise<void>>();
+  private readonly pending = new Set<Promise<unknown>>();
+  private pendingOpens = 0;
+  private disposed = false;
+  private disposal?: Promise<void>;
   private readonly opener: BrowserSessionStoreOptions["open"];
   private readonly maxSessions: number;
   private readonly ttlMs: number;
@@ -48,52 +55,75 @@ export class BrowserSessionStore {
     this.opener = opts.open;
     this.maxSessions = opts.maxSessions ?? 4;
     this.ttlMs = opts.ttlMs ?? 5 * 60_000;
+    if (!Number.isSafeInteger(this.maxSessions) || this.maxSessions < 1)
+      throw new Error("Browser capacity must be a positive safe integer");
+    if (!Number.isSafeInteger(this.ttlMs) || this.ttlMs < 1)
+      throw new Error("Browser TTL must be a positive safe integer");
     this.now = opts.now ?? Date.now;
   }
 
+  private track<T>(operation: Promise<T>): Promise<T> {
+    this.pending.add(operation);
+    void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation));
+    return operation;
+  }
+
+  private closeOwned(id: string, entry: SessionEntry): Promise<void> {
+    const existing = this.closing.get(id);
+    if (existing) return existing;
+    const operation = Promise.resolve().then(() => entry.drivable.close()).then(() => { this.owned.delete(id); });
+    this.closing.set(id, operation);
+    void operation.then(() => this.closing.delete(id), () => this.closing.delete(id));
+    return operation;
+  }
+
   /** Open a session. Throws `max_sessions` when the cap is already met. */
-  async open(opts: DrivablePageOptions): Promise<string> {
-    if (this.sessions.size >= this.maxSessions) {
+  async open(opts: DrivablePageOptions, tenantId = "local"): Promise<string> {
+    if (this.disposed) throw new Error("browser session store is disposed");
+    if (this.owned.size + this.pendingOpens >= this.maxSessions) {
       throw new Error(
-        `max_sessions: ${this.sessions.size}/${this.maxSessions} browser sessions are open. ` +
+        `max_sessions: ${this.owned.size + this.pendingOpens}/${this.maxSessions} browser pages are open, opening, or awaiting cleanup. ` +
           `Close one with hypercrawl_browser_close, or raise HYPERCRAWL_MAX_SESSIONS.`,
       );
     }
-    const { drivable, driver } = await this.opener(opts);
-    const id = randomUUID();
-    const t = this.now();
-    this.sessions.set(id, { drivable, driver, openedAt: t, lastUsedAt: t });
-    return id;
+    this.pendingOpens++;
+    const opening = Promise.resolve().then(() => this.opener(opts)).then((opened) => {
+      this.pendingOpens--;
+      const id = randomUUID();
+      const entry = { tenantId, drivable: opened.drivable, driver: opened.driver, openedAt: 0, lastUsedAt: 0 };
+      this.owned.set(id, entry);
+      const t = this.now();
+      entry.openedAt = t; entry.lastUsedAt = t;
+      if (this.disposed) throw new Error("browser session store is disposed");
+      this.sessions.set(id, entry);
+      return id;
+    }, (error: unknown) => { this.pendingOpens--; throw error; });
+    return this.track(opening);
   }
 
   /** Fetch a session and mark it active (resets its idle clock). */
-  get(id: string): SessionEntry | null {
+  get(id: string, tenantId = "local"): SessionEntry | null {
     const s = this.sessions.get(id);
-    if (!s) return null;
+    if (!s || s.tenantId !== tenantId) return null;
     s.lastUsedAt = this.now();
     return s;
   }
 
   /**
-   * Release a session. Returns false for an unknown id. A close() that throws
-   * (page already gone) still drops the entry — otherwise a dead handle would
-   * occupy a slot forever.
+   * Release a visible session. Returns false for an unknown id. Failed closes
+   * hide the entry but retain ownership and capacity until disposal retries.
    */
-  async close(id: string): Promise<boolean> {
+  async close(id: string, tenantId = "local"): Promise<boolean> {
     const s = this.sessions.get(id);
-    if (!s) return false;
+    if (!s || s.tenantId !== tenantId) return false;
     this.sessions.delete(id);
-    try {
-      await s.drivable.close();
-    } catch {
-      // Handle is gone; reclaiming the slot is what mattered.
-    }
-    return true;
+    // Keep failed handles owned so terminal disposal can retry or report them.
+    return this.track(this.closeOwned(id, s).then(() => true, () => true));
   }
 
-  list(): SessionInfo[] {
+  list(tenantId = "local"): SessionInfo[] {
     const t = this.now();
-    return [...this.sessions.entries()].map(([id, s]) => ({
+    return [...this.sessions.entries()].filter(([, s]) => s.tenantId === tenantId).map(([id, s]) => ({
       id,
       url: s.driver.currentUrl(),
       openedAt: s.openedAt,
@@ -105,13 +135,33 @@ export class BrowserSessionStore {
   async sweep(): Promise<number> {
     const t = this.now();
     const stale = [...this.sessions.entries()]
-      .filter(([, s]) => t - s.lastUsedAt > this.ttlMs)
-      .map(([id]) => id);
-    for (const id of stale) await this.close(id);
-    return stale.length;
+      .filter(([, s]) => t - s.lastUsedAt > this.ttlMs);
+    return this.track((async () => {
+      for (const [id, s] of stale) await this.close(id, s.tenantId);
+      return stale.length;
+    })());
   }
 
   async closeAll(): Promise<void> {
-    for (const id of [...this.sessions.keys()]) await this.close(id);
+    return this.track((async () => {
+      for (const [id, s] of [...this.sessions.entries()]) await this.close(id, s.tenantId);
+    })());
+  }
+
+  /** Fence new opens and await all owned pages, including unfinished opens/closes. */
+  dispose(): Promise<void> {
+    if (this.disposal) return this.disposal;
+    this.disposed = true;
+    this.sessions.clear();
+    const disposal = (async () => {
+      await Promise.allSettled([...this.pending]);
+      const results = await Promise.allSettled([...this.owned].map(([id, entry]) => this.closeOwned(id, entry)));
+      const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Failed to dispose browser sessions");
+    })();
+    this.disposal = disposal;
+    // A later call may retry failed handles; the store stays closed to new opens.
+    void disposal.catch(() => { if (this.disposal === disposal) this.disposal = undefined; });
+    return disposal;
   }
 }
