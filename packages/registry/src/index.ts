@@ -5,6 +5,7 @@ export * from "./session-accounts.js";
 export * from "./promote.js";
 export * from "./capability.js";
 export * from "./snapshots.js";
+export * from "./webhook-delivery.js";
 export * from "./datasets.js";
 export * from "./api-keys.js";
 export * from "./oauth-tokens.js";
