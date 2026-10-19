@@ -1456,7 +1456,10 @@ npx tsx packages/cli/src/index.ts browser serve
 
 Keep the proxy value in a mode-600 service environment file. The named proxy session
 pins password entry, verification, and later requests to one exit. HyperCrawl rejects a
-proxy without that stable session. It also rejects an external CDP URL in the browser
+proxy without that stable session. The session can sit in the proxy username
+(`user,session-<id>`) or in the password suffix that IPRoyal uses
+(`password_country-us_state-california_session-<id>_lifetime-7d`, where `<id>` is 8
+letters or digits). A password-suffix session is used exactly as written. It also rejects an external CDP URL in the browser
 daemon's environment, so owned-profile and operator-owned attach modes cannot overlap.
 The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
 the persistent profile before exit. Check the loopback endpoint with

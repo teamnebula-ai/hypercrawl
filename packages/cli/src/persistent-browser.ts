@@ -83,15 +83,27 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
         "HYPERCRAWL_BROWSER_PROXY_SESSION is required with HYPERCRAWL_BROWSER_PROXY",
       );
     }
-    proxy = parseProxyUrl(proxyUrl, proxySession, {} as NodeJS.ProcessEnv);
-    if (!proxy) {
+    const safeSession = proxySession.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+    if (!safeSession) {
+      throw new Error("HYPERCRAWL_BROWSER_PROXY_SESSION must contain letters, digits, '-' or '_'");
+    }
+    const token = `session-${safeSession}`;
+    const bare = parseProxyUrl(proxyUrl, undefined, {} as NodeJS.ProcessEnv);
+    if (!bare) {
       throw new Error("HYPERCRAWL_BROWSER_PROXY must be a valid proxy URL");
     }
-    const safeSession = proxySession.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
-    if (!safeSession || !proxy.username?.includes(`session-${safeSession}`)) {
-      throw new Error(
-        "HYPERCRAWL_BROWSER_PROXY must use username authentication so the configured proxy session pins one exit",
-      );
+    // IPRoyal carries the session in the password suffix (`_session-<id>_lifetime-...`).
+    // A session already there pins the exit as written; otherwise the session is added to
+    // the username, which must then carry it.
+    if (bare.password?.includes(token)) {
+      proxy = bare;
+    } else {
+      proxy = parseProxyUrl(proxyUrl, proxySession, {} as NodeJS.ProcessEnv);
+      if (!proxy?.username?.includes(token)) {
+        throw new Error(
+          "HYPERCRAWL_BROWSER_PROXY must carry the proxy session in its username or password so it pins one exit",
+        );
+      }
     }
   }
 
