@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import "./registry.js"; // load the registry first: it constructs the backends that puppeteer.ts defines
 import { createEnginePage } from "./puppeteer.js";
 
 describe("createEnginePage", () => {
