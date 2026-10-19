@@ -13,10 +13,11 @@
  * falls through to the next instead of throwing out of acquireData.
  */
 
-import { replayApi, type CapturedRequest } from "./api-replay.js";
+import { isCacheSafeReplayRequest, replayApi, type CapturedRequest } from "./api-replay.js";
 import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
 import { findDataResponse, type CapturedResponse } from "./network.js";
 import { htmlToMarkdown } from "./markdown.js";
+import { apiReplayCacheKey, type ResponseCache } from "./cache.js";
 
 export interface AcquireDeps {
   /** Replay a stored API request. Defaults to replayApi from ./api-replay.js. */
@@ -31,6 +32,12 @@ export interface AcquireDeps {
   storeApiTemplate?: (domain: string, urlPattern: string, req: CapturedRequest) => void;
   /** Fresh cookies supplied to replay (the stored template omits volatile auth). */
   cookies?: string;
+  /** Optional cache for successful API-replay payloads. */
+  responseCache?: ResponseCache;
+  /** Caller-defined extraction shape. It forms part of the replay cache key. */
+  extractionSchema?: unknown;
+  /** Tenant or credential boundary. Prevents private replay payloads crossing callers. */
+  cacheScope?: string;
 }
 
 export interface AcquireResult {
@@ -39,6 +46,7 @@ export interface AcquireResult {
   embedded?: EmbeddedDataRecord[];
   markdown?: string;
   learned?: boolean;
+  cached?: boolean;
 }
 
 /** Derive {host (sans leading www.), pathname} from a URL; null when unparseable. */
@@ -60,8 +68,29 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
     try {
       const found = deps.findApiTemplate(loc.host, loc.path);
       if (found) {
+        const credentialedReplay = Boolean(deps.cookies || !isCacheSafeReplayRequest(found.request));
+        const cacheKey = apiReplayCacheKey(url, {
+          scope: deps.cacheScope ?? "",
+          schema: {
+            extraction: deps.extractionSchema ?? null,
+            replay: found.request,
+          },
+        });
+        const cached = credentialedReplay ? null : deps.responseCache?.get(cacheKey);
+        if (cached !== null && cached !== undefined) {
+          try {
+            return { source: "api-replay", data: JSON.parse(cached), cached: true };
+          } catch {
+            // A corrupt entry is ignored. The live replay below refreshes it.
+          }
+        }
         const res = await replay(found.request, { cookies: deps.cookies });
         if (res.ok && res.data !== null && res.data !== undefined) {
+          try {
+            if (!credentialedReplay) deps.responseCache?.set(cacheKey, JSON.stringify(res.data));
+          } catch {
+            // Non-serializable data still returns; it is simply not cached.
+          }
           return { source: "api-replay", data: res.data };
         }
       }

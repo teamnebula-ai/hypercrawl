@@ -1,3 +1,4 @@
+import { assertNoLinkedInStorageState } from "../linkedin-session.js";
 /**
  * PuppeteerBackend — the stealth/anti-bot escalation backend.
  *
@@ -32,6 +33,24 @@ const stealthPuppeteer = puppeteerExtra.use(StealthPlugin());
 // The plain runtime (no stealth plugin) for the stealth:false path. Imported lazily so we
 // only pull it in when a job opts out of stealth.
 type PuppeteerModule = typeof import("puppeteer");
+
+// Keep page setup in memory; child tabs must authenticate before the caller navigates.
+const tabPreparers = new WeakMap<Page, (page: Page) => Promise<void>>();
+
+/** Open a tab in the same context and inherit the backend's per-page setup. */
+export async function newPuppeteerTab(source: Page): Promise<Page> {
+  const page = await source.browserContext().newPage();
+  const prepare = tabPreparers.get(source);
+  if (!prepare) return page;
+  try {
+    await prepare(page);
+    tabPreparers.set(page, prepare);
+    return page;
+  } catch (err) {
+    await page.close().catch(() => {});
+    throw err;
+  }
+}
 
 /**
  * A localStorage origin entry from a Playwright-shaped storageState. Declared locally
@@ -99,6 +118,7 @@ export class PuppeteerBackend implements BrowserBackend {
   readonly id = "puppeteer" as const;
 
   async open(spec: OpenPageSpec): Promise<OpenedPage> {
+    assertNoLinkedInStorageState(spec.storageState);
     const { browser, page } = await this.launchAndPreparePage(spec);
     const enginePage = page as unknown as EnginePage;
     return {
@@ -121,6 +141,7 @@ export class PuppeteerBackend implements BrowserBackend {
    * adapter to wrap (see `OpenedDrivablePage` for the core/agent split rationale).
    */
   async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
+    assertNoLinkedInStorageState(spec.storageState);
     const { browser, page } = await this.launchAndPreparePage(spec);
     const enginePage = page as unknown as EnginePage;
     return {
@@ -150,7 +171,15 @@ export class PuppeteerBackend implements BrowserBackend {
     // scheme+host+port only); credentials go through page.authenticate, not the arg. We
     // reuse parseProxyUrl so the host:port + userinfo split matches the Playwright path.
     const parsedProxy = parseProxyUrl(spec.proxyUrl);
-    const proxyArgs = parsedProxy ? [`--proxy-server=${parsedProxy.server}`] : [];
+    // Chromium takes the bypass list as its own launch arg. Playwright sets it from
+    // `proxy.bypass`; on this path we pass it explicitly so a Puppeteer job reaches
+    // .gov/.mil direct too, instead of the vendor's 403 on CONNECT.
+    const proxyArgs = parsedProxy
+      ? [
+          `--proxy-server=${parsedProxy.server}`,
+          ...(parsedProxy.bypass ? [`--proxy-bypass-list=${parsedProxy.bypass}`] : []),
+        ]
+      : [];
 
     // serverBrowserArgs appends --no-sandbox/--disable-dev-shm-usage on the headless
     // server (HYPERCRAWL_BROWSER_NOSANDBOX), merged with caller launchArgs + the proxy arg.
@@ -163,38 +192,8 @@ export class PuppeteerBackend implements BrowserBackend {
 
     try {
       const page = await browser.newPage();
-
-      // Authenticate to the proxy when the URL carried user:pass (must precede navigation).
-      if (parsedProxy?.username) {
-        await page.authenticate({
-          username: parsedProxy.username,
-          password: parsedProxy.password ?? "",
-        });
-      }
-
-      // Realistic fingerprint: UA, viewport, locale (via Accept-Language), extra headers.
-      await page.setUserAgent(spec.userAgent ?? DEFAULT_USER_AGENT);
-      const viewport: Viewport = spec.viewport ?? { width: 1366, height: 900 };
-      await page.setViewport(viewport);
-      const headers = { ...(spec.extraHTTPHeaders ?? {}) };
-      // Match the Playwright path's default Accept-Language unless the caller overrides it.
-      if (headers["Accept-Language"] === undefined) {
-        const locale = spec.locale ?? "en-US";
-        headers["Accept-Language"] = `${locale},en;q=0.9`;
-      }
-      if (Object.keys(headers).length > 0) {
-        await page.setExtraHTTPHeaders(headers);
-      }
-
-      // esbuild __name identity shim, injected before any navigation so future in-page
-      // `evaluate` with named functions works (parity with the Playwright applyEvalShim).
-      await page.evaluateOnNewDocument(
-        "globalThis.__name=globalThis.__name||function(f){return f};",
-      );
-
-      // Authed session: seed cookies + localStorage from the encrypted store's storageState.
-      await this.seedSession(page, spec.storageState);
-
+      await this.preparePage(page, spec, parsedProxy, true);
+      tabPreparers.set(page, (child) => this.preparePage(child, spec, parsedProxy, false));
       return { browser, page };
     } catch (err) {
       // Avoid leaking the browser if setup fails before we hand back close().
@@ -203,8 +202,47 @@ export class PuppeteerBackend implements BrowserBackend {
     }
   }
 
+  private async preparePage(
+    page: Page,
+    spec: OpenPageSpec,
+    parsedProxy: ReturnType<typeof parseProxyUrl>,
+    seedStorageState: boolean,
+  ): Promise<void> {
+    // Authenticate to the proxy when the URL carried user:pass (must precede navigation).
+    if (parsedProxy?.username) {
+      await page.authenticate({
+        username: parsedProxy.username,
+        password: parsedProxy.password ?? "",
+      });
+    }
+
+    // Realistic fingerprint: UA, viewport, locale (via Accept-Language), extra headers.
+    await page.setUserAgent(spec.userAgent ?? DEFAULT_USER_AGENT);
+    const viewport: Viewport = spec.viewport ?? { width: 1366, height: 900 };
+    await page.setViewport(viewport);
+    const headers = { ...(spec.extraHTTPHeaders ?? {}) };
+    // Match the Playwright path's default Accept-Language unless the caller overrides it.
+    if (headers["Accept-Language"] === undefined) {
+      const locale = spec.locale ?? "en-US";
+      headers["Accept-Language"] = `${locale},en;q=0.9`;
+    }
+    if (Object.keys(headers).length > 0) {
+      await page.setExtraHTTPHeaders(headers);
+    }
+
+    // esbuild __name identity shim, injected before any navigation so future in-page
+    // `evaluate` with named functions works (parity with the Playwright applyEvalShim).
+    await page.evaluateOnNewDocument(
+      "globalThis.__name=globalThis.__name||function(f){return f};",
+    );
+
+    // Child tabs share cookies and origin localStorage. Reseeding either would overwrite
+    // changes made by the live session, so only the initial page loads saved storage.
+    if (seedStorageState) await this.seedSession(page, spec.storageState);
+  }
+
   /** Map a Playwright-shaped StorageState onto a Puppeteer page (cookies + localStorage). */
-  private async seedSession(page: Page, storageState?: StorageState): Promise<void> {
+  private async seedSession(page: Page, storageState: StorageState | undefined): Promise<void> {
     if (!storageState) return;
 
     // Cookies → page.setCookie(...cookies). Normalize each entry (sameSite/expires) and

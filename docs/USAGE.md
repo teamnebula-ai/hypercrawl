@@ -36,9 +36,11 @@ Tools exposed:
 - `hypercrawl_crawl`
 - `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`, tunable `concurrency` (default 3)
 - `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) or `intent=data` (acquire() ladder per page, aggregate budget). Auth/scope-aware; opt-in `respectRobots`, tunable `concurrency`. Change tracking, both intents: stateless — every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged + top-level `removed`. Stateful — pass `track=true` (optional `trackAs` stream name) and the server stores the baseline per stream in Postgres and returns a `tracking` summary ({stream, firstRun, changes, removed, saved}); needs `DATABASE_URL`, degrades loud without it
+- `hypercrawl_track_list` / `hypercrawl_track_get` / `hypercrawl_track_delete` — list, inspect (`stream`; hash map, first 100 URLs when larger) or delete the tenant's stored tracking baselines; a missing stream is an error
 - `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
 - `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. Native providers: `tiktok` / `instagram` / `x` / `facebook` / `linkedin` (profile + posts, Path-B capture through the account pool), `reddit` (profile/posts/search/comments, public JSON), `beehiiv` (posts, native RSS), `luma` (events/guests/contact). The existing Apify adapter remains in the codebase temporarily, but it is not wired into production requests and native failures do not fall back to it. Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose. See **Native platforms & the account pool** below.
 - `hypercrawl_tools`
+- `hypercrawl_tool_get` / `hypercrawl_tool_rename` / `hypercrawl_tool_delete` — inspect, rename or delete one generated tool (`domain`, `tool`, optional `url_pattern`); API-request credentials are redacted, and a missing tool is an error
 - `hypercrawl_extract`
 - `hypercrawl_generate`
 - `hypercrawl_cookie_sync`
@@ -104,13 +106,16 @@ there is no element target and no horizontal axis.
 | `HYPERCRAWL_NATIVE_PROXY` | *(empty)* | Sticky residential endpoint for native Path-B capture (falls back to `HYPERCRAWL_PROXY`). A `{session}` placeholder is rotated per capture. Native social providers stay inert without it |
 | `DATABASE_URL` | *(empty)* | Postgres for the registry + the `platform_accounts` account pool. Absent → the account pool is inert, so the login-walled platforms (IG/X/FB/LinkedIn) can't authenticate and return nothing |
 | `SESSION_ENC_KEY` | *(empty)* | AES-256-GCM key (hex-64 or base64→32B) encrypting stored sessions + pooled account state at rest |
+| `DATABASE_CONNECTION_TIMEOUT_MS` | 10000 | Maximum wait for a service-pool connection |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | 30000 | PostgreSQL limit for one service-role SQL statement |
+| `DATABASE_QUERY_TIMEOUT_MS` | 35000 | Client-side limit for one service-role query |
 
 ## Cookie Collector extension
 The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chrome on demand. Load it once:
 
 1. Start the bridge: `npx tsx packages/cli/src/index.ts serve` (ws://localhost:9867).
 2. `chrome://extensions` → Developer mode → "Load unpacked" → select `packages/extension/`.
-3. Open the popup to verify "Connected to bridge" and (optionally) set a per-domain allowlist.
+3. Open the popup to verify "Local HyperCrawl connected". Press Save on a signed-in site to allow it, or edit the list under Settings.
 
 `hypercrawl_cookie_sync` (MCP) and `hypercrawl cookies sync <domain>` (CLI) then return live cookies for any domain you're signed into.
 

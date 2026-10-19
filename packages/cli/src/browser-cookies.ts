@@ -1,3 +1,4 @@
+import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * Read a logged-in session straight out of a local Chromium profile.
  *
@@ -337,6 +338,7 @@ export interface ReadOpts {
  * encryption and per-tenant storage path is exactly the one the bridge uses.
  */
 export async function readBrowserCookies(browserId: string, domain: string, opts: ReadOpts = {}): Promise<Cookie[]> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const spec = findBrowser(browserId);
   const dbPath = cookieDbPath(spec, opts.profile ?? "Default", opts.home, opts.plat);
   const rows = await readRows(dbPath, domain);

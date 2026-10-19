@@ -6,11 +6,14 @@ import {
   RunExecutor,
   Scheduler,
   WebhookWorker,
+  DatasetRetention,
+  DATASET_RETENTION_INTERVAL_MS,
   prepareWebhook,
   type RunHandler,
 } from "@hypercrawl/registry";
 import { withTenantContext, type Db } from "@hypercrawl/db";
-import type { RunToolsDeps, ScheduleView } from "./run-tools.js";
+import type { RunToolsDeps, RunView, ScheduleView } from "./run-tools.js";
+import type { RestFacadeDeps } from "./rest-facade.js";
 
 export interface RunStores {
   runStore: RunStore;
@@ -56,6 +59,17 @@ function scheduleView(s: {
   };
 }
 
+function runView(r: {
+  id: string;
+  kind: string;
+  status: string;
+  datasetId: string | null;
+  error: string | null;
+  costUsd: number;
+}): RunView {
+  return { id: r.id, kind: r.kind, status: r.status, datasetId: r.datasetId, error: r.error, costUsd: r.costUsd };
+}
+
 /** Map the stores + handlers into the RunToolsDeps the MCP tools consume. */
 export function buildRunSeams(
   tenantId: string | (() => string),
@@ -73,17 +87,10 @@ export function buildRunSeams(
     getRun: (t, runId) =>
       inTenant(t, async ({ runStore }) => {
         const r = await runStore.get(t, runId);
-        return r
-          ? {
-              id: r.id,
-              kind: r.kind,
-              status: r.status,
-              datasetId: r.datasetId,
-              error: r.error,
-              costUsd: r.costUsd,
-            }
-          : null;
+        return r ? runView(r) : null;
       }),
+    listRuns: (t, q) =>
+      inTenant(t, async ({ runStore }) => (await runStore.list(t, q)).map(runView)),
     getDataset: (t, datasetId, q) =>
       inTenant(t, async ({ datasetStore }) => {
         const ds = await datasetStore.get(t, datasetId);
@@ -107,6 +114,16 @@ export function buildRunSeams(
       inTenant(t, async ({ scheduleStore }) =>
         (await scheduleStore.list(t, limit)).map(scheduleView),
       ),
+    // setEnabled reports nothing when no row matches, so read the schedule back:
+    // a missing or other-tenant ID comes out as null, never as a quiet success.
+    setScheduleEnabled: (t, scheduleId, enabled) =>
+      inTenant(t, async ({ scheduleStore }) => {
+        await scheduleStore.setEnabled(t, scheduleId, enabled);
+        const s = await scheduleStore.get(t, scheduleId);
+        return s ? scheduleView(s) : null;
+      }),
+    deleteSchedule: (t, scheduleId) =>
+      inTenant(t, ({ scheduleStore }) => scheduleStore.delete(t, scheduleId)),
     createWebhook: async (t, input) => {
       const prepared = await prepareWebhook(t, input);
       return inTenant(t, async ({ webhookStore }) => {
@@ -123,17 +140,63 @@ export function buildRunSeams(
           enabled: w.enabled,
         })),
       ),
+    setWebhookEnabled: (t, webhookId, enabled) =>
+      inTenant(t, async ({ webhookStore }) => {
+        const w = await webhookStore.setEnabled(t, webhookId, enabled);
+        return w ? { id: w.id, event: w.event, url: w.url, enabled: w.enabled } : null;
+      }),
+    deleteWebhook: (t, webhookId) =>
+      inTenant(t, ({ webhookStore }) => webhookStore.delete(t, webhookId)),
+  };
+}
+
+/**
+ * Save "Scrape this page" uploads and read the tenant's datasets, each inside
+ * the request tenant's RLS transaction. The store hides other tenants' and
+ * expired datasets, so both reads answer null for them.
+ */
+export function buildPageDatasets(
+  tenantId: () => string, inTenant: WithTenantStores = withTenantStores,
+): NonNullable<RestFacadeDeps["pageDatasets"]> {
+  return {
+    create: (input) => {
+      const t = tenantId();
+      return inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.createPageScrape(t, input);
+        return { datasetId: ds.id, itemCount: ds.itemCount, expiresAt: ds.expiresAt!.toISOString() };
+      });
+    },
+    get: (datasetId) => {
+      const t = tenantId();
+      return inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.get(t, datasetId);
+        return ds ? {
+          datasetId: ds.id, name: ds.name, runId: ds.runId, itemCount: ds.itemCount,
+          expiresAt: ds.expiresAt ? ds.expiresAt.toISOString() : null, createdAt: ds.createdAt.toISOString(),
+        } : null;
+      });
+    },
+    // The 404 decision and the page share one tenant transaction.
+    items: (datasetId, page) => {
+      const t = tenantId();
+      return inTenant(t, async ({ datasetStore }) => {
+        const ds = await datasetStore.get(t, datasetId);
+        if (!ds) return null;
+        return { itemCount: ds.itemCount, items: await datasetStore.items(t, datasetId, page) };
+      });
+    },
   };
 }
 
 export interface RunWorkers { stopAndWait(): Promise<void> }
-export interface RunWorkerIntervals { executorMs?: number; schedulerMs?: number; webhookMs?: number }
+export interface RunWorkerIntervals { executorMs?: number; schedulerMs?: number; webhookMs?: number; retentionMs?: number }
 
 /** Start once in the serving process, after its resources are ready. */
 export async function startRunWorkers(
   stores: RunStores, handlers: Record<string, RunHandler>, intervals: RunWorkerIntervals = {},
 ): Promise<RunWorkers> {
-  const delays = [intervals.executorMs ?? 1000, intervals.schedulerMs ?? 30_000, intervals.webhookMs ?? 15_000];
+  const delays = [intervals.executorMs ?? 1000, intervals.schedulerMs ?? 30_000, intervals.webhookMs ?? 15_000,
+    intervals.retentionMs ?? DATASET_RETENTION_INTERVAL_MS];
   for (const delay of delays) {
     if (!Number.isSafeInteger(delay) || delay < 1 || delay > 2_147_483_647)
       throw new Error("Run worker intervals must be supported positive integers");
@@ -142,7 +205,9 @@ export async function startRunWorkers(
     handlers: Object.assign(Object.create(null), handlers) });
   const scheduler = new Scheduler({ scheduleStore: stores.scheduleStore });
   const webhook = new WebhookWorker({ store: stores.webhookStore });
-  const workers = [executor, scheduler, webhook];
+  // Deletes expired page-scrape datasets at startup and hourly (reads hide them sooner).
+  const retention = new DatasetRetention({ store: stores.datasetStore });
+  const workers = [executor, scheduler, webhook, retention];
   let stopping: Promise<void> | undefined;
   const stopAndWait = (): Promise<void> => {
     if (stopping) return stopping;

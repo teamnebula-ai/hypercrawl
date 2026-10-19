@@ -41,3 +41,6 @@ pnpm-lock.yaml
 
 # Python deployment supervisor checks
 __pycache__/
+
+# Installer-written hosted server and key (tmn-hypercrawl prepare_collector.py). Never commit.
+packages/extension/hosted.json

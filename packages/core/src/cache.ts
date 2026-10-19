@@ -65,10 +65,34 @@ export class ResponseCache {
   }
 }
 
+/**
+ * Build the API-replay cache key from the requested URL and extraction schema.
+ * Object keys are sorted recursively so semantically identical schemas do not
+ * miss the cache because their properties were inserted in a different order.
+ */
+export function apiReplayCacheKey(url: string, extractionSchema: unknown): string {
+  return JSON.stringify([url, canonicalize(extractionSchema)]);
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const child = (value as Record<string, unknown>)[key];
+      if (child !== undefined) out[key] = canonicalize(child);
+    }
+    return out;
+  }
+  return value;
+}
+
 /** Build a cache from env: HYPERCRAWL_CACHE_TTL_MS, HYPERCRAWL_CACHE_MAX_ENTRIES. */
 export function cacheFromEnv(env: NodeJS.ProcessEnv = process.env): ResponseCache {
+  const ttlRaw = Number(env.HYPERCRAWL_CACHE_TTL_MS ?? 0);
+  const maxRaw = Number(env.HYPERCRAWL_CACHE_MAX_ENTRIES ?? 200);
   return new ResponseCache({
-    ttlMs: Number(env.HYPERCRAWL_CACHE_TTL_MS ?? 0),
-    maxEntries: Number(env.HYPERCRAWL_CACHE_MAX_ENTRIES ?? 200),
+    ttlMs: Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : 0,
+    maxEntries: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 200,
   });
 }

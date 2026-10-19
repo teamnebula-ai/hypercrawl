@@ -1,10 +1,16 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+// Keep anonymous transport deterministic; individual tests supply its response.
+vi.mock("./public-fetch.js", async original => ({
+  ...await original<typeof import("./public-fetch.js")>(),
+  fetchPublicText: vi.fn(async () => { throw new Error("anonymous transport unavailable"); }),
+}));
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerSiteTools, classifyCrawlBody, classifyCrawlError } from "./site-tools.js";
 import { buildServerDeps } from "./deps.js";
-import { UnsafePublicUrl } from "./public-fetch.js";
+import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
+afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const SITE: Record<string, string> = {
   "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
@@ -71,6 +77,59 @@ async function connectTracked(snapshots?: ReturnType<typeof fakeSnapshots>["seam
 }
 
 describe("site tools", () => {
+  it("recovers a missing publisher topic before the MCP cap without replacing the user's query", async () => {
+    const query = "Internet Assigned Numbers Authority example domains";
+    const server = new McpServer({ name: "topic-recovery", version: "0" });
+    const upstream = vi.fn<(url: string, init?: RequestInit) => Promise<string>>();
+    upstream.mockImplementationOnce(async () => JSON.stringify({ results: [
+      { title: "Root Zone Database - Internet Assigned Numbers Authority", url: "https://www.iana.org/domains/root/db" },
+      { title: "IANA-managed Reserved Domains", url: "https://www.iana.org/domains/reserved", content: "Example domains maintained for documentation." },
+    ] })).mockResolvedValueOnce(JSON.stringify({ results: [
+      { title: "Example Domains", url: "https://www.iana.org/help/example-domains" },
+    ] }));
+    const browser = vi.fn(async () => { throw new Error("browser must not run"); });
+    registerSiteTools(server, { fetchHtml: browser, httpFetch: upstream, registry: { recordRequest: async () => undefined }, tenantId: "t" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const result = parse(await client.callTool({ name: "hypercrawl_search", arguments: { query, provider: "searxng", searxngBaseUrl: "https://sx.test", maxResults: 1 } }));
+      expect(result.results[0].url).toBe("https://www.iana.org/help/example-domains");
+      expect(new URL(upstream.mock.calls[0]![0]).searchParams.get("q")).toBe(query);
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(fetchPublicText).not.toHaveBeenCalled();
+      expect(new URL(upstream.mock.calls[1]![0]).searchParams.get("q")).toBe("site:iana.org example domains");
+      expect(result.topicRecovery).toEqual({ provider: "searxng", addedCount: 1 });
+      expect(browser).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
+  it.each([1, 5])("ranks the IANA source before MCP cap %s without changing the query", async maxResults => {
+    const server = new McpServer({ name: "iana-ranking", version: "0" });
+    let querySent = "";
+    registerSiteTools(server, {
+      fetchHtml: async () => "",
+      httpFetch: async url => {
+        querySent = new URL(url).searchParams.get("q")!;
+        return JSON.stringify({ results: [
+          { title: "IANA Time Zones Database", url: "https://datetime.app/iana-timezones", content: "Browse IANA time zones." },
+          { title: "IANA.Network - Home", url: "https://www.iana.network/", content: "Innovation Across Nucleic Acids (IANA) network." },
+          { title: "Internet Assigned Numbers Authority", url: "https://www.iana.org/", content: "IANA coordinates Internet protocol resources." },
+        ] });
+      },
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const result = parse(await client.callTool({ name: "hypercrawl_search", arguments: {
+        query: "IANA", provider: "searxng", searxngBaseUrl: "https://sx.test", maxResults,
+      } }));
+      expect(result.results[0].url).toBe("https://www.iana.org/");
+      expect(result.count).toBe(Math.min(3, maxResults));
+      expect(querySent).toBe("IANA");
+    } finally { await client.close(); await server.close(); }
+  });
   it.each([undefined, "public-http-first"])("keeps the browser default and fails closed on unsafe public fetches: %s", async (fetchMode) => {
     const server = new McpServer({ name: "mode-test", version: "0" });
     const calls: string[] = [];
@@ -293,6 +352,38 @@ describe("site tools", () => {
   it("hypercrawl_map honors maxPages with a stopped reason", async () => {
     const out = parse(await client.callTool({ name: "hypercrawl_map", arguments: { url: "https://x.test/", maxPages: 1 } }));
     expect(out.stoppedReason).toBe("max_pages");
+    // The inventory itself is bounded: sitemap + on-page links must not overflow maxPages.
+    expect(out.urls).toEqual(["https://x.test/"]);
+    expect(out.count).toBe(1);
+  });
+
+  it("hypercrawl_map includePaths without a wildcard keeps pages under that path", async () => {
+    const DOCS: Record<string, string> = {
+      "https://d.test/3/tutorial/": `<a href="appetite.html">a</a><a href="interpreter.html">i</a><a href="../library/">lib</a>`,
+      "https://d.test/3/tutorial/appetite.html": `<h1>A</h1>`,
+      "https://d.test/3/tutorial/interpreter.html": `<h1>I</h1>`,
+      "https://d.test/3/library/": `<h1>L</h1>`,
+    };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async (url) => DOCS[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(
+      await c.callTool({
+        name: "hypercrawl_map",
+        arguments: { url: "https://d.test/3/tutorial/", maxPages: 15, maxDepth: 1, includePaths: ["/3/tutorial/"] },
+      }),
+    );
+    expect(out.urls).toEqual([
+      "https://d.test/3/tutorial/",
+      "https://d.test/3/tutorial/appetite.html",
+      "https://d.test/3/tutorial/interpreter.html",
+    ]);
   });
 
   it("hypercrawl_crawl_site tracks changes against previousHashes (new/unchanged/changed/removed)", async () => {
@@ -402,9 +493,9 @@ describe("site tools", () => {
 
   it("hypercrawl_search returns parsed DDG results and honors maxResults", async () => {
     const DDG = `
-      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>
-      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F2">Hit Two</a>
-      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F3">Hit Three</a>`;
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Foo Bar Hit One</a>
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F2">Foo Bar Hit Two</a>
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F3">Foo Bar Hit Three</a>`;
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, {
       fetchHtml: async (url) => (url.startsWith("https://html.duckduckgo.com/html/") ? DDG : ""),
@@ -418,12 +509,27 @@ describe("site tools", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect(all.results.map((r: any) => r.url)).toEqual(["https://hit.test/1", "https://hit.test/2", "https://hit.test/3"]);
     expect(all.count).toBe(3);
+    expect(all.timings).toEqual(expect.objectContaining({
+      totalMs: expect.any(Number),
+      providerMs: expect.any(Number),
+      filterMs: expect.any(Number),
+      captureMs: 0,
+      recordMs: expect.any(Number),
+    }));
+    expect(all.providerAttempts).toEqual([
+      expect.objectContaining({
+        provider: "duckduckgo",
+        outcome: "results",
+        rawCount: 3,
+        acceptedCount: 3,
+      }),
+    ]);
     const capped = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar", maxResults: 1 } }));
     expect(capped.count).toBe(1);
   });
 
   it("hypercrawl_search scrape=true renders each result to markdown", async () => {
-    const DDG = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>`;
+    const DDG = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Foo Bar Hit One</a>`;
     const PAGES: Record<string, string> = { "https://hit.test/1": "<h1>Page One Body</h1>" };
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, {
@@ -436,10 +542,12 @@ describe("site tools", () => {
     await Promise.all([server.connect(a), c.connect(b)]);
     const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo", scrape: true } }));
     expect(out.results[0].markdown).toContain("Page One Body");
+    expect(out.timings.captureMs).toEqual(expect.any(Number));
+    expect(out.timings.recordMs).toEqual(expect.any(Number));
   });
 
   it("hypercrawl_search provider=bing hits the bing endpoint and parses b_algo results", async () => {
-    const BING = `<ol id="b_results"><li class="b_algo"><h2><a href="https://b.test/1">Bing One</a></h2><div class="b_caption"><p>bing snip</p></div></li></ol>`;
+    const BING = `<ol id="b_results"><li class="b_algo"><h2><a href="https://b.test/1">Bing One hi there</a></h2><div class="b_caption"><p>bing snip</p></div></li></ol>`;
     let hitUrl = "";
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, {
@@ -455,7 +563,7 @@ describe("site tools", () => {
     await Promise.all([server.connect(a), c.connect(b)]);
     const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "hi there", provider: "bing" } }));
     expect(hitUrl).toBe("https://www.bing.com/search?q=hi%20there");
-    expect(out.results).toEqual([{ url: "https://b.test/1", title: "Bing One", snippet: "bing snip" }]);
+    expect(out.results).toEqual([{ url: "https://b.test/1", title: "Bing One hi there", snippet: "bing snip" }]);
   });
 
   it("hypercrawl_search provider=searxng uses httpFetch (JSON) and errors without a base URL", async () => {
@@ -475,6 +583,44 @@ describe("site tools", () => {
     const err = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "x", provider: "searxng" } }));
     expect(err.error).toMatch(/base URL/i);
     expect(err.count).toBe(0);
+    expect(err.providerAttempts).toEqual([
+      expect.objectContaining({ provider: "searxng", outcome: "unconfigured", durationMs: 0 }),
+    ]);
+  });
+
+  it("hypercrawl_search preserves contextual fallback while recording provider diagnostics", async () => {
+    let searchUrl = "";
+    const server = new McpServer({ name: "t", version: "0" });
+    registerSiteTools(server, {
+      fetchHtml: async () => "",
+      httpFetch: async (url) => {
+        searchUrl = url;
+        return JSON.stringify({ results: [
+          { title: "loveholidays", url: "https://loveholidays.com/holidays" },
+          {
+            title: "Running local models on a flight",
+            content: "A loveholidays engineer used a laptop for the trip",
+            url: "https://deploy.live/article",
+          },
+        ] });
+      },
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+      query: "loveholidays M5 Max flight",
+      context: "local models offline loveholidays engineer laptop",
+      provider: "searxng",
+      searxngBaseUrl: "https://sx.test",
+    } }));
+    expect(out.results).toEqual([{ title: "Running local models on a flight", snippet: "A loveholidays engineer used a laptop for the trip", url: "https://deploy.live/article" }]);
+    expect(new URL(searchUrl).searchParams.get("q")).toContain("local models offline");
+    expect(out.providerAttempts).toEqual([
+      expect.objectContaining({ provider: "searxng", outcome: "results", rawCount: 2, acceptedCount: 1 }),
+    ]);
   });
 
   it("hypercrawl_map recurses a sitemap index into its child sitemaps", async () => {
@@ -826,7 +972,7 @@ describe("crawl envelope (TMN-1813)", () => {
 
 describe("hypercrawl_search block handling", () => {
   const CHALLENGE = "<html><body>Please complete the captcha to continue</body></html>";
-  const DDG_HIT = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Hit One</a>`;
+  const DDG_HIT = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhit.test%2F1">Foo Bar Hit One</a>`;
 
   async function connect(deps: Parameters<typeof registerSiteTools>[1]) {
     const server = new McpServer({ name: "t", version: "0" });
@@ -849,6 +995,309 @@ describe("hypercrawl_search block handling", () => {
     expect(out.count).toBe(0);
     expect(out.blocked).toBe(true);
     expect(out.error).toContain("challenge");
+    expect(out.timings).toEqual(expect.objectContaining({
+      totalMs: expect.any(Number),
+      providerMs: expect.any(Number),
+      filterMs: expect.any(Number),
+      captureMs: 0,
+      recordMs: expect.any(Number),
+    }));
+    expect(out.providerAttempts).toEqual([
+      expect.objectContaining({ provider: "duckduckgo", outcome: "blocked", rawCount: 0, acceptedCount: 0 }),
+      expect.objectContaining({ provider: "bing", outcome: "blocked" }),
+      expect.objectContaining({ provider: "brave", outcome: "blocked" }),
+    ]);
+  });
+
+  describe("provider ladder", () => {
+    const BING = `<ol id="b_results"><li class="b_algo"><h2><a href="https://b.test/1">Bing One hi there</a></h2><div class="b_caption"><p>bing snip</p></div></li></ol>`;
+    const SX = JSON.stringify({ results: [{ url: "https://sx.test/1", title: "SX One", content: "q" }] });
+    const EMPTY = "<html><body><form id='search_form'></form><p>No results.</p>" +
+      `<footer>${"about privacy settings help ".repeat(80)}</footer></body></html>`;
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([
+      ["site:iana.org example domains", "https://www.iana.org/help/example-domains", "Example Domains"],
+      ["site:iana.org reserved domains", "https://www.iana.org/domains/reserved", "IANA reserved domains"],
+    ])("continues from an empty preferred engine for %s to configured scoped results", async (query, url, title) => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+      const fetchHtml = vi.fn(async () => EMPTY);
+      const httpFetch = vi.fn(async () => JSON.stringify({ results: [
+        { url: "https://unrelated.test/", title },
+        { url, title },
+      ] }));
+      const c = await connect({ fetchHtml, httpFetch,
+        registry: { recordRequest: async () => undefined }, tenantId: "t" });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+        query, provider: "duckduckgo", maxResults: 1,
+      } }));
+      expect(out).toMatchObject({ provider: "searxng", count: 1,
+        results: [{ url }] });
+      expect(out.blocked).toBeUndefined();
+      expect(out.providerAttempts).toEqual([
+        expect.objectContaining({ provider: "duckduckgo", outcome: "empty", acceptedCount: 0 }),
+        expect.objectContaining({ provider: "searxng", outcome: "results", acceptedCount: 1 }),
+      ]);
+      expect(fetchHtml).toHaveBeenCalledTimes(1);
+      expect(httpFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps mixed empty and challenged engines visibly incomplete", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_SERPER_API_KEY", "");
+      const c = await connect({
+        fetchHtml: async url => url.includes("duckduckgo.com") ? EMPTY : CHALLENGE,
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+        query: "q", provider: "duckduckgo",
+      } }));
+      expect(out).toMatchObject({ count: 0, results: [], blocked: true });
+      expect(out.provider).toBeUndefined();
+      expect(out.providerAttempts.map((a: { outcome: string }) => a.outcome)).toEqual([
+        "empty", "blocked", "blocked",
+      ]);
+    });
+
+    it("does not turn empty plus transport failures into an exhaustive empty answer", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_SERPER_API_KEY", "");
+      const c = await connect({
+        fetchHtml: async url => {
+          if (url.includes("duckduckgo.com")) return EMPTY;
+          throw new Error("engine unavailable");
+        },
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+        query: "q", provider: "duckduckgo",
+      } }));
+      expect(out).toMatchObject({ count: 0, results: [], blocked: true });
+      expect(out.provider).toBeUndefined();
+      expect(out.providerAttempts.map((a: { outcome: string }) => a.outcome)).toEqual([
+        "empty", "transport_error", "transport_error",
+      ]);
+    });
+
+    it("marks untried engines after an empty answer consumes the remaining budget", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_SERPER_API_KEY", "");
+      vi.stubEnv("HYPERCRAWL_SEARCH_BUDGET_MS", "50");
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      try {
+        const fetchHtml = vi.fn(async () => { clock.mockReturnValue(100); return EMPTY; });
+        const c = await connect({ fetchHtml,
+          registry: { recordRequest: async () => undefined }, tenantId: "t" });
+        const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+          query: "q", provider: "duckduckgo",
+        } }));
+        expect(out).toMatchObject({ count: 0, results: [], blocked: true });
+        expect(out.provider).toBeUndefined();
+        expect(out.providerAttempts.map((a: { outcome: string }) => a.outcome)).toEqual([
+          "empty", "untried", "untried",
+        ]);
+        expect(fetchHtml).toHaveBeenCalledTimes(1);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("accepts an exhaustive empty ladder without repeating empty proxy exits", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_SERPER_API_KEY", "");
+      vi.stubEnv("HYPERCRAWL_PROXIES", "http://x:1,http://y:2,http://z:3");
+      const fetchHtml = vi.fn(async () => EMPTY);
+      const c = await connect({ fetchHtml,
+        registry: { recordRequest: async () => undefined }, tenantId: "t" });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+        query: "q", provider: "duckduckgo", maxAttempts: 3,
+      } }));
+      expect(out).toMatchObject({ count: 0, results: [], provider: "brave" });
+      expect(out.blocked).toBeUndefined();
+      expect(out.providerAttempts.map((a: { provider: string }) => a.provider)).toEqual([
+        "duckduckgo", "bing", "brave",
+      ]);
+      expect(out.providerAttempts.every((a: { outcome: string }) => a.outcome === "empty")).toBe(true);
+      expect(fetchHtml).toHaveBeenCalledTimes(3);
+    });
+
+    it("defaults to the configured SearXNG node, honors an explicit provider, and falls back to SearXNG", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "https://sx.test");
+      const c = await connect({
+        fetchHtml: async (url) => (url.startsWith("https://www.bing.com/") ? BING : CHALLENGE),
+        httpFetch: async () => SX,
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+      expect(out).toMatchObject({ count: 1, provider: "searxng" });
+      expect(out.providerAttempts.map((a: { provider: string }) => a.provider)).toEqual(["searxng"]);
+      const bing = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "bing one", provider: "bing" } }));
+      expect(bing).toMatchObject({ provider: "bing", results: [{ url: "https://b.test/1" }] });
+      const ddg = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", provider: "duckduckgo" } }));
+      expect(ddg.providerAttempts.map((a: { provider: string }) => a.provider)).toEqual(["duckduckgo", "searxng"]);
+    });
+
+    it("falls back to the next engine when the selected one is challenged", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      const c = await connect({
+        fetchHtml: async (url) => (url.startsWith("https://www.bing.com/") ? BING : CHALLENGE),
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "bing one" } }));
+      expect(out.blocked).toBeUndefined();
+      expect(out).toMatchObject({ provider: "bing", results: [{ url: "https://b.test/1" }] });
+      expect(out.providerAttempts).toEqual([
+        expect.objectContaining({ provider: "duckduckgo", outcome: "blocked" }),
+        expect.objectContaining({ provider: "bing", outcome: "results" }),
+      ]);
+    });
+
+    it("bounds each attempt so a hanging engine cannot hold the search", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS", "50");
+      const c = await connect({
+        fetchHtml: async (url) => (url.startsWith("https://www.bing.com/") ? BING : new Promise<string>(() => {})),
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "bing one" } }));
+      expect(out).toMatchObject({ provider: "bing", count: 1 });
+      expect(out.providerAttempts[0]).toMatchObject({ provider: "duckduckgo", outcome: "transport_error" });
+      expect(out.providerAttempts[0].durationMs).toBeLessThan(1000);
+    });
+
+    it("states the real pool state, and suggests a pool only when none exists", async () => {
+      vi.stubEnv("HYPERCRAWL_SEARXNG_URL", "");
+      vi.stubEnv("HYPERCRAWL_PROXIES", "http://a:1,http://b:2,http://c:3,http://d:4");
+      const c = await connect({
+        fetchHtml: async () => CHALLENGE,
+        fetchPage: async () => ({ html: CHALLENGE, blocked: true }),
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const pooled = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", provider: "duckduckgo" } }));
+      expect(pooled.blocked).toBe(true);
+      expect(pooled.error).toContain("3 of the pool's 4 exits");
+      expect(pooled.error).not.toMatch(/Configure a rotation pool|no rotation pool is configured/);
+      vi.stubEnv("HYPERCRAWL_PROXIES", "");
+      vi.stubEnv("HYPERCRAWL_PROXY_TEMPLATE", "");
+      const bare = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
+      expect(bare.error).toContain("no rotation pool is configured");
+    });
+  });
+
+  it("rejects junk JSON and records the failed search", async () => {
+    const statuses: string[] = [];
+    const c = await connect({
+      fetchHtml: async () => "",
+      httpFetch: async () => JSON.stringify({ results: [{ title: "Pokémon Type Calculator", url: "https://pkmn.help/" }] }),
+      registry: { recordRequest: async (_t, _h, status) => { statuses.push(status); } },
+      tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+      query: "loveholidays 35B M5 Max flight", provider: "searxng", searxngBaseUrl: "https://sx.test",
+    } }));
+    expect(out).toMatchObject({ results: [], count: 0, blocked: true });
+    expect(out.error).toContain("off-topic");
+    expect(statuses).toEqual(["blocked"]);
+  });
+
+  it("filters and ranks the full response before applying maxResults", async () => {
+    const c = await connect({
+      fetchHtml: async () => "",
+      httpFetch: async () => JSON.stringify({ results: [
+        { title: "loveholidays VP", url: "https://linkedin.com/profile" },
+        { title: "M5 flight", url: "https://other.test" },
+        { title: "35B M5 flight", content: "loveholidays engineer", url: "https://deploy.live/post" },
+      ] }),
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: {
+      query: "loveholidays 35B M5 Max flight", provider: "searxng", searxngBaseUrl: "https://sx.test", maxResults: 1,
+    } }));
+    expect(out).toMatchObject({ count: 1, results: [{ url: "https://deploy.live/post" }] });
+    expect(out.blocked).toBeUndefined();
+  });
+
+  it("enforces site restrictions before returning MCP search results", async () => {
+    const c = await connect({
+      fetchHtml: async () => DDG_HIT,
+      registry: { recordRequest: async () => undefined }, tenantId: "t",
+    });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "site:iana.org domains" } }));
+    expect(out).toMatchObject({ results: [], count: 0, blocked: true });
+  });
+
+  it("recovers a site query through the anonymous endpoint before browser work", async () => {
+    vi.mocked(fetchPublicText).mockResolvedValueOnce('<rss><channel><item><link>https://docs.python.org/3/library/asyncio.html</link><title>Python asyncio documentation</title></item></channel></rss>');
+    const browser = vi.fn(async () => { throw new Error("browser must not run"); });
+    const c = await connect({ fetchHtml: browser,
+      registry: { recordRequest: async () => undefined }, tenantId: "t" });
+    const query = "site:python.org asyncio documentation";
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query, maxResults: 1 } }));
+    expect(out).toMatchObject({ provider: "bing", count: 1, results: [{ url: "https://docs.python.org/3/library/asyncio.html" }] });
+    expect(new URL(vi.mocked(fetchPublicText).mock.calls.at(-1)![0]).searchParams.get("q")).toBe(query);
+    expect(browser).not.toHaveBeenCalled();
+  });
+
+  it("retries off-topic HTML on another exit and returns useful evidence", async () => {
+    const prev = process.env.HYPERCRAWL_PROXIES;
+    process.env.HYPERCRAWL_PROXIES = "http://x:1,http://y:2";
+    try {
+      let calls = 0;
+      const c = await connect({
+        fetchHtml: async () => ++calls === 1
+          ? '<a class="result__a" href="https://pkmn.help/">Pokémon Type Calculator</a>'
+          : '<a class="result__a" href="https://deploy.live/post">Local LLMs on an M5 flight</a>',
+        registry: { recordRequest: async () => undefined }, tenantId: "t",
+      });
+      const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "loveholidays 35B M5 Max flight" } }));
+      expect(calls).toBe(2);
+      expect(out.blocked).toBeUndefined();
+      expect(out.results[0].url).toBe("https://deploy.live/post");
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
+      else process.env.HYPERCRAWL_PROXIES = prev;
+    }
+  });
+
+  it("flags an off-topic result set instead of returning it as a real answer", async () => {
+    // Observed on hypercrawl-vm 2026-09-14: a query about ATARC/federal-agency
+    // events returned ten well-formed rows about a distance calculator, and
+    // another returned Chinese-language pizza pages. Every row parsed cleanly,
+    // so count>0 read as success -- the failure a caller cannot detect.
+    const JUNK =
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://calc.test/distance")}">Distance Calculator</a>`;
+    const c = await connect({
+      fetchHtml: async () => JUNK,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const out = parse(
+      await c.callTool({
+        name: "hypercrawl_search",
+        arguments: { query: "ATARC AI working group federal agency events" },
+      }),
+    );
+    expect(out.count).toBe(0);
+    expect(out.blocked).toBe(true);
+    expect(out.error).toMatch(/off-topic/i);
+  });
+
+  it("passes an on-topic result set through untouched", async () => {
+    const ON_TOPIC =
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://atarc.test/wg")}">ATARC AI working group events</a>`;
+    const c = await connect({
+      fetchHtml: async () => ON_TOPIC,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+    });
+    const out = parse(
+      await c.callTool({
+        name: "hypercrawl_search",
+        arguments: { query: "ATARC AI working group federal agency events" },
+      }),
+    );
+    expect(out.count).toBe(1);
+    expect(out.blocked).toBeUndefined();
   });
 
   it("leaves a genuine zero-hit query unflagged", async () => {
@@ -921,7 +1370,7 @@ describe("hypercrawl_search block handling", () => {
         const response = await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } });
         expect(response.isError).not.toBe(true);
         const out = parse(response);
-        expect(out).toMatchObject({ results: [], count: 0, blocked: true, attempts: 2 });
+        expect(out).toMatchObject({ results: [], count: 0, blocked: true, attempts: 3 });
         expect(out.error).toContain("proxy pool is cooling down");
         expect(calls).toBe(2);
         expect(statuses).toEqual(["blocked"]);
@@ -931,6 +1380,19 @@ describe("hypercrawl_search block handling", () => {
       }
     },
   );
+
+  it("can use anonymous Bing when the browser proxy pool is cooling down", async () => {
+    vi.mocked(fetchPublicText).mockImplementation(async raw => {
+      if (new URL(raw).hostname !== "www.bing.com") throw new Error("DuckDuckGo unavailable");
+      return '<rss><channel><item><link>https://www.nasa.gov/</link><title>NASA</title></item></channel></rss>';
+    });
+    const browser = vi.fn(async () => { throw new Error("No healthy proxy available; configured proxy pool is cooling down"); });
+    const c = await connect({ fetchHtml: browser,
+      registry: { recordRequest: async () => undefined }, tenantId: "t" });
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "NASA", provider: "duckduckgo" } }));
+    expect(out).toMatchObject({ provider: "bing", count: 1, results: [{ url: "https://www.nasa.gov/" }] });
+    expect(browser).toHaveBeenCalledTimes(1);
+  });
 
   it("does not retry when no rotation pool is configured (same IP, futile)", async () => {
     const prev = process.env.HYPERCRAWL_PROXIES;
@@ -947,9 +1409,10 @@ describe("hypercrawl_search block handling", () => {
         tenantId: "t",
       });
       const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "q" } }));
-      expect(calls).toBe(1);
+      expect(calls).toBe(3);
+      expect(out.providerAttempts.filter((a: { provider: string }) => a.provider === "duckduckgo")).toHaveLength(1);
       expect(out.blocked).toBe(true);
-      expect(out.attempts).toBe(1);
+      expect(out.attempts).toBe(3);
     } finally {
       if (prev !== undefined) process.env.HYPERCRAWL_PROXIES = prev;
     }
@@ -972,8 +1435,9 @@ describe("hypercrawl_search block handling", () => {
       const out = parse(
         await c.callTool({ name: "hypercrawl_search", arguments: { query: "q", maxAttempts: 10 } }),
       );
-      expect(calls).toBe(2);
-      expect(out.attempts).toBe(2);
+      expect(out.providerAttempts.filter((a: { provider: string }) => a.provider === "duckduckgo")).toHaveLength(2);
+      expect(calls).toBe(4);
+      expect(out.attempts).toBe(4);
     } finally {
       if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
       else process.env.HYPERCRAWL_PROXIES = prev;
