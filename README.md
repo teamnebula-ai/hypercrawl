@@ -3334,6 +3334,11 @@ The run-primitives schema and restricted app/service clients include the
 reviewed cron helper. Schedule storage and atomic firing follow in separate
 changes. Check the combined base with the cron and runtime-fixture test files.
 
+The run-primitives schema and restricted runtime fixture now include the reviewed
+webhook URL guard. Subscription storage follows in a separate change. Check this
+combined base with the URL-guard and runtime-fixture test files before integrating
+storage or delivery code.
+
 `RunStore.get` and `list` hide retained runs when their tenant is soft-deleted.
 The read query checks both the supplied tenant ID and its current active state;
 app-role reads also use the caller's transaction tenant. Status filters, limits,
