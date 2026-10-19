@@ -1,4 +1,4 @@
-import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, createSerpRelevanceJudgeFromEnv, shouldRetryForJev, type SerpRelevanceJudge } from "@hypercrawl/core";
 /**
  * rest-wiring — build the REST façade's operations from the server deps, and the
  * OpenAPI document it serves. Keeps createRestFacade decoupled from the engine:
@@ -89,6 +89,7 @@ function cloneSearchResult<T>(value: T): T {
 }
 
 export interface BuildRestFacadeOptions {
+  serpRelevanceJudge?: SerpRelevanceJudge;
   /** Inject the account pool store (tests); omitted -> a lazily built DB-backed AccountStore. */
   accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
   /** Inject the org-dedicated Instagram account store (tests); omitted -> DB-backed. */
@@ -756,6 +757,7 @@ export function buildRestFacadeDeps(
   const linkedInProfiles = createLinkedInVmProfiles(process.env);
   const siteProfiles = createSiteProfiles(process.env);
   const searchCache = new PublicSearchCache();
+  const serpRelevanceJudge = opts.serpRelevanceJudge ?? createSerpRelevanceJudgeFromEnv(process.env);
   const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
@@ -1271,6 +1273,13 @@ export function buildRestFacadeDeps(
           continue;
         }
         if (results.length > 0) {
+          if (serpRelevanceJudge) {
+            const relevance = await serpRelevanceJudge.assess(query, results, Math.min(3_000, engineBudget()));
+            if (shouldRetryForJev(relevance)) {
+              blocked.push(id);
+              continue;
+            }
+          }
           measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
           const recovered = contextHint || p.id !== "searxng" ? { results, addedCount: 0 }
             : await recoverSerpTopic(query, results, engineBudget(), measurement, async (query, signal) => {

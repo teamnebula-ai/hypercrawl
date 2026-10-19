@@ -433,6 +433,41 @@ describe("site tools", () => {
     expect(acquired).toContain("https://x.test/a");
   });
 
+  it("intent=data acquires unbudgeted pages one at a time and preserves crawl order", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    const started: string[] = [];
+    let active = 0;
+    let peak = 0;
+    registerSiteTools(server, {
+      fetchHtml: async (url) => SITE[url] ?? "",
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      runAcquire: async (url) => {
+        started.push(url);
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => setTimeout(resolve, url === "https://x.test/" ? 20 : 2));
+        active--;
+        return { data: { u: url }, via: "hydration", blocked: false };
+      },
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      const out = parse(await c.callTool({
+        name: "hypercrawl_crawl_site",
+        arguments: { url: "https://x.test/", intent: "data", concurrency: 2, maxPages: 3 },
+      }));
+      // main's data crawl runs sequentially; the concurrency argument is not used here.
+      expect(peak).toBe(1);
+      expect(out.pages.map((page: { url: string }) => page.url)).toEqual(started);
+    } finally {
+      await c.close();
+      await server.close();
+    }
+  });
+
   it("hypercrawl_crawl_site intent=data halts on the aggregate USD budget", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     let calls = 0;
@@ -1257,6 +1292,27 @@ describe("hypercrawl_search block handling", () => {
       if (prev === undefined) delete process.env.HYPERCRAWL_PROXIES;
       else process.env.HYPERCRAWL_PROXIES = prev;
     }
+  });
+
+  it("keeps an uncertain JEV result set instead of turning advisory output into a block", async () => {
+    const judge = {
+      assess: vi.fn(async () => ({
+        verdict: "needs_review" as const,
+        confidence: 0.5,
+        probabilities: { relevant: 0.2, off_topic: 0.3, needs_review: 0.5 },
+      })),
+    };
+    const c = await connect({
+      fetchHtml: async () => DDG_HIT,
+      registry: { recordRequest: async () => undefined },
+      tenantId: "t",
+      serpRelevanceJudge: judge,
+    });
+    // The query shares terms with the fixture title so main's relevance filter keeps the hit.
+    const out = parse(await c.callTool({ name: "hypercrawl_search", arguments: { query: "foo bar hit" } }));
+    expect(out.count).toBe(1);
+    expect(out.blocked).toBeUndefined();
+    expect(judge.assess).toHaveBeenCalledTimes(1);
   });
 
   it("flags an off-topic result set instead of returning it as a real answer", async () => {

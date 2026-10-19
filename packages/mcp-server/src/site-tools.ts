@@ -5,7 +5,7 @@ import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
-import { looksBlocked } from "@hypercrawl/core";
+import { looksBlocked, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
@@ -52,6 +52,8 @@ export interface SiteToolDeps {
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
   httpFetch?: (url: string, init?: RequestInit) => Promise<string>;
+  /** Optional advisory JEV judge for ambiguous SERP result sets. */
+  serpRelevanceJudge?: SerpRelevanceJudge;
   /** Anonymous public HTTP transport; never the authenticated/session browser path. */
   publicHttpFetch?: (url: string) => Promise<string>;
   /** DB-backed snapshot store for `track` (structural — keeps this module decoupled).
@@ -404,6 +406,7 @@ function traverseOpts(a: ScopeArgs): { maxPages?: number; maxDepth?: number; con
 
 /** Register the multi-page traversal tools (hypercrawl_map + hypercrawl_crawl_site). */
 export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
+  const serpRelevanceJudge = deps.serpRelevanceJudge ?? createSerpRelevanceJudgeFromEnv(process.env);
   server.registerTool(
     "hypercrawl_map",
     {
@@ -751,6 +754,10 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
           };
         });
         hits = (relevant.length > 0 ? relevant : contextual).slice(0, s.maxResults ?? 10);
+        if (hits.length > 0 && serpRelevanceJudge) {
+          const relevance = await serpRelevanceJudge.assess(s.query, hits);
+          if (shouldRetryForJev(relevance)) hits = [];
+        }
         const acceptedCount = hits.length;
         if (rejectedRelevance) (serpResultsDegraded(s.query, scoped.results) ? degraded : offTopic).add(id);
         // A genuine empty answer needs no proxy retry, but another configured engine

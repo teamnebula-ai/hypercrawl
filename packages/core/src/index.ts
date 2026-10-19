@@ -17,6 +17,8 @@ export * from "./traverse.js";
 export * from "./robots.js";
 export * from "./serp.js";
 export * from "./serp-relevance.js";
+export * from "./jev-relevance.js";
+export * from "./jev-decisions.js";
 // Explicit so callers get one serpResultsOffTopic; serp.ts has its own rule, reachable as serpRowsOffTopic.
 export { serpResultsOffTopic } from "./serp-relevance.js";
 export { serpResultsOffTopic as serpRowsOffTopic } from "./serp.js";

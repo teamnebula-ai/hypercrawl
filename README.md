@@ -513,6 +513,55 @@ The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
 so a node that accepted the connection and then hung would have hung the whole
 request with no ceiling at all.
 
+### Optional JEV relevance review
+
+HyperCrawl can ask JEV to review an ambiguous SERP after its deterministic
+checks pass. The REST search façade and `hypercrawl_search` use the same adapter.
+The adapter sends the query and at most ten bounded result summaries to the
+JEV Decisions API. It never sends page screenshots or crawled page content.
+
+Enable it only when the deployment has the dedicated credential and flag:
+
+```sh
+HYPERCRAWL_JEV_RELEVANCE=1
+JEV_OPENROUTER_API_KEY=...
+```
+
+JEV uses `typesafe/jev-1.13` at
+`https://openrouter.ai/api/alpha/decisions`. The SERP adapter uses the shared
+bounded Decisions client, so its endpoint, credential, response validation, and
+no-retry behavior stay consistent with other JEV judgments. A high-confidence, well-separated
+`off_topic` result triggers the existing provider retry. A relevant,
+`needs_review`, low-confidence, unavailable, or invalid response keeps the
+deterministically accepted results. HyperCrawl does not use this credential for
+generation, vision, extraction, or crawling, and it never retries an uncertain
+JEV request.
+
+### Optional JEV browser checkpoint
+
+The visual browser loops can ask JEV for a bounded checkpoint recommendation before
+each visual-model turn. The recommendation helps the visual model choose between
+extracting, scrolling, opening the next item, expanding content, retrying a capture,
+or stopping on a block. The deterministic policy accepts only a recommendation with
+at least 0.80 confidence and a 0.20 probability lead over its strongest alternative.
+
+Enable it separately:
+
+```sh
+HYPERCRAWL_JEV_BROWSER_CHECKPOINT=1
+JEV_OPENROUTER_API_KEY=...
+```
+
+The checkpoint sends only bounded URL path, title, visible body text, headings,
+interactive labels, the crawl goal, and a safe summary of the last action. It never
+sends screenshots, form values, or browser coordinates. JEV cannot click, type,
+submit, change permissions, or authorize an external action. Disable the flag for
+authenticated or confidential pages unless that evidence flow has been approved.
+
+The checkpoint is wired into both the Anthropic Computer Use loop and the Hermes visual
+loop. `hypercrawl_acquire` and `hypercrawl_agent` pass the same opt-in judge to those
+paths. The loop keeps JEV cost separate in `jevUsdSpent` and includes it in the
+combined visual rung budget.
 ### A failure is never an empty list
 
 `/v1/search` returns `{ query, provider, results }`, and when nothing could
@@ -1223,6 +1272,31 @@ dataset and an expired page scrape all answer 404, so a key cannot learn whether
 tenant's id exists. Both routes need the same `datasets` scope as the POST, and answer
 503 without run storage. `GET /v1/openapi.json` describes both.
 
+## Concurrency: the browser pool cap
+
+Captures used to call `chromium.launch()` each for themselves, with nothing bounding how
+many ran at once. Measured on `hypercrawl-vm` (e2-medium: 2 vCPU, 3.9 GB), each launch
+costs **6 OS processes and ~460 MB RSS**:
+
+| concurrent captures | processes | browser RSS | free memory after |
+|---|---|---|---|
+| 4  | 24 | ~1.7 GB | 2.17 GB |
+| 10 | 60 | ~4.6 GB | 1.65 GB |
+
+Past roughly a dozen in flight the box is out of memory, and the run fails in a
+characteristic order: individual fetches time out, then a fetch of `example.com` dies with
+`Connection closed` as Chromium is OOM-killed mid-handshake, then the server stops
+answering at all. Nothing leaks — the teardown path was always correct — the machine was
+simply asked to run more browsers than it can hold.
+
+Every capture now takes a lease from a bounded pool:
+
+```bash
+HYPERCRAWL_BROWSER_MAX_CONCURRENCY=3   # default: CPU count, clamped to [2, 6]
+HYPERCRAWL_BROWSER_MAX_USES=20         # retire a browser after N leases
+HYPERCRAWL_BROWSER_REUSE=0             # launch per capture, still capped
+```
+
 Over the cap, callers **queue** rather than launch, and fail after
 `queueTimeoutMs` (60s) with a named error rather than waiting forever — sustained overload
 becomes a slow, attributable error instead of an outage. Browsers are reused between
@@ -1234,6 +1308,10 @@ The cap counts leases, not live browsers — gating on the total would deadlock 
 the idle set filled it — and a slot is claimed in the same synchronous turn as the
 decision to admit, so a burst of simultaneous callers cannot slip past it.
 
+For `hypercrawl_crawl_site` with `intent: "data"`, pages without an aggregate budget are
+acquired in bounded waves using the request's `concurrency` value (default 3), while the
+response stays in traversal order. Supplying `maxUsd` or `maxSlotSeconds` keeps extraction
+sequential so the total budget remains exact.
 Two backstops sit behind the cap in the systemd unit, for anything that bypasses it:
 `MemoryHigh=2500M` / `MemoryMax=3G` with `OOMPolicy=stop` confine a blow-up to the
 service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
