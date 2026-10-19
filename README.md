@@ -241,6 +241,23 @@ wrong here:
 - Its JSON output is off by default; the instance must set `search.formats:
 [html, json]`, and the escalation asks for `&format=json`.
 
+- **SearXNG needs its own outbound proxies, and they are not HyperCrawl's.** It
+  is a metasearch front end: it queries Brave, DuckDuckGo, Google CSE and
+  Startpage *itself*, from the node's own IP. `HYPERCRAWL_PROXIES` configures
+  HyperCrawl's browser fetches and never reaches those requests. On
+  hypercrawl-vm 2026-09-14 that left every engine suspended at once --
+  `[["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],["google
+  cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]` --
+  and `/search` answered with an empty result set that read as "no hits".
+  `deploy/searxng/install.sh` now writes an `outgoing.proxies` pool into
+  `settings.yml` from `HYPERCRAWL_SEARXNG_PROXIES`, else `HYPERCRAWL_PROXIES`,
+  else `HYPERCRAWL_RESIDENTIAL_PROXY`, and **regenerates that block on every
+  run** between markers. Re-run the installer after changing the pool; the old
+  script only wrote `settings.yml` when absent, so a deployed node kept its
+  proxy-less config forever. Measured on the VM: the same query went from 0
+  results to 20 relevant ones. Proxy URLs carry credentials and live only in
+  `settings.yml` (mode 600, owned by `searxng`) -- never echoed, never committed.
+
 When `HYPERCRAWL_SEARXNG_URL` is unset, search skips SearXNG entirely and behaves
 exactly as below — and on a datacenter host that is not a graceful degradation.
 Every public engine blocks the Cloud Run egress range, so `/v1/search` walked
@@ -318,14 +335,24 @@ to report as "no matches", each of which it used to:
   enforced; an engine that honours none of it is treated as unusable.
 - **One engine's silence.** DuckDuckGo indexes `site:instagram.com` poorly and
   answers zero in ~2s; Brave returns twenty profiles for the same query. An
-  empty result is only returned once EVERY engine agrees, and if all of them
-  were blocked the call throws instead.
+  empty result is only returned once EVERY engine agrees.
 - **A metasearch node whose own engines all failed.** SearXNG answers 200 with
   `{"results": [], "unresponsive_engines": [["brave","Suspended: too many
   requests"], ["duckduckgo","CAPTCHA"], ["startpage","Suspended: CAPTCHA"]]}`,
   which reads as an honest zero if you parse the results and stop. That exact
   body came back on hypercrawl-vm on 2026-09-10. `unresponsiveEngines()` reads
   the field, and a JSON zero that names failed upstreams counts as blocked.
+- **A result set that answers a different question.** The worst shape available,
+  because it wears the costume of a real answer: on 2026-09-14 an
+  "ATARC AI working group federal agency events" query returned ten well-formed
+  organic rows about a *distance calculator*, and another returned
+  Chinese-language pizza pages. Every row parsed cleanly, so `results.length > 0`
+  read as success. `serpResultsOffTopic` rejects a set that shares no vocabulary
+  with the query and the engine is treated as blocked. It is deliberately the
+  weakest test that still catches this -- junk only when NOT ONE result carries
+  ANY query term, across title, snippet and URL, and only for queries with three
+  or more scoreable terms -- because a false positive here silently breaks
+  working search, which is worse than the junk it prevents.
 
 Search relevance also applies to one- and two-term queries such as `IANA` or
 `python asyncio`. Every meaningful term must occur in the result title, snippet,
@@ -438,20 +465,50 @@ The per-engine value does two jobs, because one engine is not one page load:
 then residential proxy, then managed unblocker. It goes to the browser as a
 navigation timeout, which cancels a doomed page load, and the ladder also stops
 waiting after the same interval so four tiers cannot spend four times the cap.
-Run out of clock and you get an error naming what happened:
+Run out of clock and the response carries `blocked: true` and an `error` naming what happened:
 
 ```
 search exhausted its 45000ms budget before the engines agreed
 (blocked or unreachable: brave, duckduckgo; out of time before: bing)
 ```
 
-Running out of time never returns `[]`. One engine reporting zero plus three
+Running out of time never returns a bare `[]`. One engine reporting zero plus three
 engines never tried is not agreement, and reporting it as an empty result would
 be the same silent failure wearing a different hat.
 
 The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
 so a node that accepted the connection and then hung would have hung the whole
 request with no ceiling at all.
+
+### A failure is never an empty list
+
+`/v1/search` returns `{ query, provider, results }`, and when nothing could
+answer it adds **`blocked: true` with `attempts` and a human-readable `error`**,
+`results` being `[]`. That is the same shape `hypercrawl_search` documents on the
+MCP side, so one contract describes both surfaces. An empty `results` *without*
+`blocked` means the query genuinely had no hits. REST used to throw here, which
+the façade rendered as a 500 carrying a prose string: callers could tell
+something broke but not what, and nothing machine-readable distinguished "every
+engine blocked" from "your query is bad".
+
+### `provider` pins the engine; it does not merely reorder
+
+Omit `provider` and search escalates across engines. **Pass one and that engine
+is the only one tried.** It used to be just the head of the ladder, so a blocked
+engine fell through and the response echoed whoever answered -- requests naming
+`duckduckgo` and `searxng` both came back `"provider":"bing"`. A caller
+comparing engines was silently measuring one engine, and a caller pinning our own
+SearXNG node was silently back on a public one. The `provider` echoed now always
+equals the one requested; a pinned engine that cannot answer is reported blocked.
+
+Blocked HTML engines are also **retried from the next exit** before the ladder
+moves on, which the MCP path always did and REST never did. This matters more
+than it sounds: measured across the VM's four residential exits on 2026-09-14,
+exactly one got through to Brave (`HTTP 200`) while the other three were
+rate-limited, so a single-shot attempt had a one-in-four chance on an engine that
+was in fact reachable. An honest zero is *not* retried -- the answer is the same
+from every IP, and burning the pool to rediscover it is the cost the zero-hit
+case exists to avoid.
 
 Bing's `ck/a?u=a1<base64url>` click wrappers are unwrapped to their destination.
 Returning them verbatim gave callers ten `bing.com` strings, so anything
@@ -1136,6 +1193,18 @@ cookies, storage or proxy state between jobs.
 The cap counts leases, not live browsers — gating on the total would deadlock as soon as
 the idle set filled it — and a slot is claimed in the same synchronous turn as the
 decision to admit, so a burst of simultaneous callers cannot slip past it.
+
+Two backstops sit behind the cap in the systemd unit, for anything that bypasses it:
+`MemoryHigh=2500M` / `MemoryMax=3G` with `OOMPolicy=stop` confine a blow-up to the
+service's cgroup instead of taking SearXNG and sshd down with it, and `Restart=always`
+(not `on-failure`) brings the service back however it died. Because the observed outage
+left the process *running but unanswering* — a state `Restart=` cannot see — a
+`hypercrawl-health.timer` probes `GET /healthz` every minute and restarts the service after
+two consecutive failures. It probes liveness, not `/health`: `/health` is the readiness report
+and answers 503 while egress or SearXNG is down, and restarting cannot fix a dead proxy account,
+so a readiness probe would restart the service every minute through an outage. The probe unit loads the same `~/.config/hypercrawl/env` as the
+service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listens on
+(9967 when unset); a probe stuck on the default port would restart-loop a healthy server.
 
 ## Browser sessions
 
