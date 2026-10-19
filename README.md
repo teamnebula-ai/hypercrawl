@@ -2622,8 +2622,17 @@ preserves the cookie value and Chromium domain-hash handling. Run
 `npm test -- packages/cli/src/browser-cookies.test.ts` for synthetic encrypted,
 plaintext, empty and byte-view controls, including an in-memory SQLite query.
 
+**Per-site exits.** `HYPERCRAWL_NATIVE_PROXY_<HOST>` sends one site's captures through
+its own exit. The host has dots turned into underscores and `www.` dropped, so
+`HYPERCRAWL_NATIVE_PROXY_X_COM` covers `x.com` and `www.x.com`. Every other site keeps
+`HYPERCRAWL_NATIVE_PROXY`. A malformed value fails the capture with an error. X needs a
+residential exit: X refused the shared exit in testing, and LinkedIn's connection failed
+through the residential exit. Set the per-site variable for X and leave the shared exit for
+the other platforms.
+
 Native capture resolves proxy configuration from the supplied server environment
-in this order: a pinned account exit, `HYPERCRAWL_NATIVE_PROXY`,
+in this order: a pinned account exit, a per-site `HYPERCRAWL_NATIVE_PROXY_<HOST>`,
+`HYPERCRAWL_NATIVE_PROXY`,
 `HYPERCRAWL_PROXY`, then the shared `HYPERCRAWL_PROXIES` list or
 `HYPERCRAWL_PROXY_TEMPLATE` pool. Anonymous JSON, multi-page JSON and HTML capture
 all accept pool-only configuration and select an exit for each capture. Account
