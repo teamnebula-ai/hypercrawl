@@ -5,6 +5,7 @@ import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
+import { saveBrowserLogin } from "./browser-login.js";
 import { registerRegistryTools } from "./registry-tools.js";
 import { registerTrackTools } from "./track-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
@@ -976,16 +977,22 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description:
         "Capture the current logged-in browser session for a domain and store it encrypted, " +
-        "so later headless crawls of that domain run authenticated. Requires the Chrome " +
-        "Collector extension to be connected.",
-      inputSchema: { domain: z.string().describe("Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read") },
+        "so later headless crawls run authenticated. With sessionId, capture directly from " +
+        "HyperCrawl's own browser without an extension. Otherwise use the Collector bridge. " +
+        "LinkedIn uses hypercrawl_linkedin_read.",
+      inputSchema: {
+        domain: z.string().describe("Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read"),
+        sessionId: z.string().optional().describe("Owned browser where the user completed login."),
+      },
     },
-    async ({ domain }) => {
-      if (!deps.authSave) {
+    async ({ domain, sessionId }) => {
+      if (sessionId ? !deps.authImport : !deps.authSave) {
         return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
       }
       try {
-        const result = await deps.authSave(domain);
+        const result = sessionId
+          ? await saveBrowserLogin(browserSessions, sessionId, deps.tenantId, domain, deps.authImport!)
+          : await deps.authSave!(domain);
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
       } catch (err) {
         return {

@@ -131,7 +131,7 @@ BLOCKED_403, BLOCKED_429, UNREACHABLE, EMPTY, UNKNOWN, NO_PROVIDERS). The succes
 
 HyperCrawl's process-level health endpoints are necessary but not sufficient. `/v1/healthz` proves liveness, while `/v1/health` reports readiness and recent subsystem outcomes. Neither endpoint alone proves that a fresh crawl uses the configured proxy pool.
 
-For an operational contract check, run `deploy/gcp/hypercrawl-contract-probe.sh` with `HYPERCRAWL_URL` and `HYPERCRAWL_REST_TOKEN`. It checks both health endpoints, performs a real crawl of `api.ipify.org`, compares the crawl egress IP with direct VM egress, and exits non-zero if the crawl bypasses the proxy. The extractor accepts both structured `{"ip":"..."}` crawl data and the current markdown-wrapped JSON response from the REST crawl shim. Use it from the three-hour Hermes self-healer or a systemd timer. The script prints only stable status fields, never credentials or IP addresses.
+For an operational contract check, run `deploy/gcp/hypercrawl-contract-probe.sh` **on the HyperCrawl VM** with `HYPERCRAWL_URL` and a tenant `hc_` API key in `HYPERCRAWL_REST_TOKEN`. The legacy 64-character REST secret only authorizes older routes and returns 401 on `/v1/crawl`. The probe checks both health endpoints, performs a real crawl of `api.ipify.org`, compares its egress with direct **VM** egress, and exits non-zero on proxy bypass. Do not run its direct-IP comparison on Hermes or another host: those hosts have different egress. The script prints only stable status fields, never credentials or IP addresses. The extractor accepts structured data and markdown-wrapped JSON responses.
 
 The probe deliberately does not mark a crawl successful merely because the HTTP service answered 200. A proxy 407, a dead upstream, a crawl timeout, or direct-IP egress is a failure.
 The old runbook step, `GET :9967/health -> {"ok":true}`, confirmed a socket:
@@ -719,7 +719,8 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
 | unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`)                                                                           |
 | `hermes`                      | Hermes only (`HERMES_LLM_URL`). A failure fails the tier.                                                 |
-| `auto`                        | **Shim chain primary → local Claude Code CLI.** The full remote ladder lives inside the shim (see below). |
+| `auto`                        | Shim chain primary, then the local Cursor ask client.                                                     |
+| `cursor`                      | Local Cursor agent. Needs `HYPERCRAWL_CURSOR_BIN` and `CURSOR_API_KEY`.                                   |
 
 ### Transport resilience
 
@@ -792,12 +793,22 @@ The live neb-ops-gcp unit stays on Codex until an operator deploys this mode.
 Bulk row classification stays off the one-process shim. See
 `deploy/neb-llm-shim/README.md`.
 
-Clients therefore keep exactly ONE fallback of their own — the local Claude
-CLI, which exists for the one failure the shim cannot cover: the shim being
-unreachable at all. `HERMES_LLM_FALLBACK_URL` is no longer read by the DOM
-path.
+`HYPERCRAWL_LLM_PROVIDER=cursor` sends the DOM agent and template generator
+through that same ask shape on the machine running HyperCrawl.
+`HYPERCRAWL_CURSOR_BIN` is an absolute path to `agent`. The prompt goes in a
+file. `CURSOR_API_KEY` goes in the child process. `auto` uses this client when
+the shim cannot be reached. Production keeps `HYPERCRAWL_LLM_PROVIDER=hermes`.
+Vision stays on its Claude transports. An unrecognized provider value selects
+Anthropic.
+
+The DOM agent and template generator keep one fallback of their own, the local
+Cursor ask client, for a shim that cannot be reached. Vision keeps the local
+Claude CLI for that same gap. `HERMES_LLM_FALLBACK_URL` is no longer read by
+the DOM path.
 
 ### Fallback of last resort: the local Claude Code CLI, not the Anthropic API
+
+Vision uses this CLI. The DOM agent and template generator use the Cursor ask client described above.
 
 `auto`'s fallback (`model-claude-cli.ts`) spawns `claude -p` as a local
 subprocess rather than calling `createAnthropicAgentModel` against the raw
@@ -847,9 +858,9 @@ address.
 `resolveToolgenClient` (template generation) and the CLI's `agent`/`generate`
 commands now resolve their LLM exactly like the MCP server does: under `auto`
 with `HERMES_LLM_URL`, the shim chain is the primary (the shim itself cascades
-Codex → its Claude → the next shim) and the local Claude CLI is the single
-client-side fallback. `hermes` stays strict; the Anthropic default is
-unchanged. Before this, `generate` and the CLI `agent` command were hard-wired
+Codex → its Claude → the next shim) and the local Cursor ask client is the
+single client-side fallback. `hermes` stays strict; the Anthropic default is
+unchanged. `HYPERCRAWL_LLM_PROVIDER=cursor` selects that ask client directly. Before this, `generate` and the CLI `agent` command were hard-wired
 to `ANTHROPIC_API_KEY` — dead on the production VM for months — even when the
 Hermes path was configured and working.
 
@@ -1017,6 +1028,19 @@ browser context using the server's direct IP. Search returns its structured
 `blocked: true` response with the cooldown error and attempt count. With no proxy
 configured, direct requests remain available.
 
+Drivable browsers report main-document proxy tunnel failures to the pool. New
+browsers can avoid an exit whose breaker has tripped; an active login keeps its
+selected exit. MCP browser open and URL navigation retry a tunnel failure once
+in the same browser. Clicks and submissions are not replayed. Target HTTP blocks,
+authentication checkpoints, and configured direct routes do not count as tunnel
+failures. A repeated tunnel error still reaches the caller.
+
+For an IPRoyal failure, inspect the CONNECT response through the actual caller's
+route before changing credentials. A `407` with an authentication challenge
+indicates proxy authentication; an upstream CONNECT `403` indicates a refused
+tunnel. Chromium can report both as a tunnel error. Verify recovery with an IP
+echo page in the same browser; a working tunnel does not prove the target login.
+
 `{session}` is substituted with 1..N. The template stays vendor-neutral — it covers
 Webshare (`user-US-7`), Bright Data (`user-session-7`), and Apify
 (`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template _missing_
@@ -1142,6 +1166,25 @@ server route `POST /v1/datasets`; with no server set the popup shows an error
 and saves nothing. See `packages/extension/README.md`.
 
 ## Signed-in crawls: push a session to POST /v1/sessions
+
+### Sign in through HyperCrawl's hosted browser
+
+Open `/connect` on the HyperCrawl HTTP host from a phone or desktop. Enter an
+existing tenant API key with the `mcp` permission, open the site's HTTPS URL,
+and sign in through the displayed browser. Use the field picker for text entry
+and tap the image to click. Complete verification challenges yourself, then
+choose **Save login and close**. No extension is needed on the user's device:
+HyperCrawl captures its own browser's cookies and stores only the chosen domain
+in the existing encrypted tenant store. The API key stays in page memory.
+
+Hermes and other MCP clients can also call `hypercrawl_auth_save` with `domain`
+and the `sessionId` from `hypercrawl_browser_open`. The caller must own that
+tenant's browser session and finish login on that HTTPS domain. The tool returns
+domain and cookie count, never cookies. Future browser opens and crawls use the
+saved tenant session; verify a real authenticated read because cookie presence
+does not prove access. The browser uses the server's configured IPRoyal pool.
+Close it when finished; idle sessions expire after five minutes and the login
+page closes its browser after twenty minutes.
 
 `POST /v1/sessions` stores cookies for supported sites other than LinkedIn. A LinkedIn save
 (`domain: "linkedin.com"`, `li_at` required, optional `userAgent`) never reaches that store:
@@ -1336,6 +1379,12 @@ and `networkidle` maps to Puppeteer's `networkidle0`. This keeps challenge polli
 and paginated captures from failing on missing Playwright methods. The real
 browser regression in `packages/core/src/backend/puppeteer.smoke.test.ts` covers
 navigation, replacement and clearing, waiting, clicking, and content capture.
+
+On the GCP VM, install the memory safety drop-in as `zz-memory-safety.conf` so
+it takes precedence over the legacy `hardening.conf`. Confirm the effective
+1800 MiB high watermark and 2300 MiB ceiling with `systemctl show`, as described
+in [the operator runbook](deploy/gcp/README.md). Checking the file contents alone
+can miss a later drop-in that restores the old 3 GiB ceiling.
 
 The GCP SSH stdio bridge admits two client engines at a time and one browser
 session per client. Its file leases survive the Node exec and release on exit.
@@ -1956,8 +2005,8 @@ cookies are encrypted under that browser's OS keychain). See the doc comments on
 
 ## Which model drives the agent
 
-`HYPERCRAWL_LLM_PROVIDER` picks it: `anthropic` (default), or `hermes`/`auto` when
-`HERMES_LLM_URL` is set. Hermes has no native tool-calling, so the multi-turn loop is emulated
+`HYPERCRAWL_LLM_PROVIDER` picks it: `anthropic` (default), `cursor` for the local
+Cursor agent, or `hermes`/`auto` when `HERMES_LLM_URL` is set. Hermes has no native tool-calling, so the multi-turn loop is emulated
 with a ReAct-over-text shim (see `model-hermes.ts`).
 
 **Two Hermes HTTP shapes exist, and the wrong one fails silently.** `HERMES_LLM_API=openai`
@@ -3398,6 +3447,67 @@ Update both the plugin source and its installed cache, then reconnect the MCP cl
 or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
+
+### Hermes connection repair
+
+The hosted Hermes connector uses `https://hypercrawl-mcp.teamnebula.ai/mcp`
+with OAuth. It exposes `hypercrawl_status`, `hypercrawl_list_tools`, and
+`hypercrawl_call`; the latter dispatches the REST operations listed by the connector.
+Configure and authorize it from the Hermes home used by the affected gateway:
+
+```bash
+hermes mcp add hypercrawl --url https://hypercrawl-mcp.teamnebula.ai/mcp --auth oauth
+hermes mcp login hypercrawl
+hermes mcp test hypercrawl
+```
+
+The gateway's systemd unit loads `$HERMES_HOME/mcp.env`. A standalone `hermes`
+command does not load that file by itself, so source it before testing a server
+whose header uses an environment variable:
+
+```bash
+set -a
+. "$HERMES_HOME/mcp.env"
+set +a
+hermes mcp test nebos
+```
+
+Without that source step, `hermes mcp test nebos` can send an empty or stale
+`NEBOS_MCP_TOKEN` and return `401` even while the running gateway is healthy.
+The successful test should show transport connection and tool discovery. Keep
+the file mode `0600` and do not copy its values into chat or shell history.
+
+On a remote VM, forward the callback port printed by `mcp login` before opening
+the authorization URL. Keep the login process alive until authorization finishes.
+Hermes stores the client registration and refreshable OAuth credentials under
+`$HERMES_HOME/mcp-tokens/`; protect those files with mode `0600`.
+
+Check the caller's endpoint before replacing a key:
+
+| Connection | Credential | Verification |
+| --- | --- | --- |
+| Hosted connector at `hypercrawl-mcp.teamnebula.ai/mcp` | OAuth access token and refresh token | Initialize, discover tools, then invoke a crawl |
+| Engine REST routes at `https://<vm-host>/v1/*` | Tenant `hc_` API key with the route's scope | Authenticated `POST /v1/crawl` |
+| Legacy engine route at `https://<vm-host>/crawl` | Engine's configured `HYPERCRAWL_REST_TOKEN` | Authenticated `POST /crawl` |
+
+For the hosted connector, a public crawl probe takes this argument shape:
+
+```json
+{"tool_name":"post_v1_crawl","arguments":{"body":{"url":"https://www.iana.org/help/example-domains"}}}
+```
+
+Pass it to `hypercrawl_call`, then check the returned HTTP status and page content.
+The OpenAPI bridge's `HYPERCRAWL_URL` includes `/v1`; direct scripts that append
+`/v1/crawl` need the engine origin without that suffix. A URL pointing at
+`127.0.0.1:9870` requires a listening service on the **caller** VM.
+
+Inspect the active gateway's `config.yaml`, `.env`, routed profile, and systemd
+`EnvironmentFiles` for conflicting settings. Remove duplicate URL or token entries
+and replace placeholders from a validated protected credential source. Preserve the
+legacy `/crawl` credential when repairing a tenant API key. Reload the affected
+client after changing its MCP configuration. A successful `/health` response or
+tool listing does not establish crawl access; check a real crawl and confirm that
+an invalid API key returns `401`.
 
 ### Stored cookies through MCP
 
