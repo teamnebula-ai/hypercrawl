@@ -163,6 +163,32 @@ provider authentication, proxy connectivity or a successful social-site login.
 A retained Chromium sandbox is the default; the report does not advise disabling it.
 
 
+## Artifact gap status
+
+The August 2026 gap review produced five concrete items. Four now run through
+existing HyperCrawl paths:
+
+| Gap | Status | Production path |
+|---|---|---|
+| API-replay response cache | implemented | Successful replay payloads use a key that covers the URL, extraction schema, replay template, and tenant. HyperCrawl caches only public, bodyless GET templates with known-safe headers and no query string. Cookies, authorization data, API keys, tokens, signed parameters, request bodies, query parameters, and unknown headers bypass the cache. Configure `HYPERCRAWL_CACHE_TTL_MS`; `0` disables caching. `HYPERCRAWL_CACHE_MAX_ENTRIES` defaults to `200`. |
+| Self-healing extraction | implemented | Selector misses run the structural heal cascade first. When at least 30% of the stored fields still miss and an LLM generator is configured, HyperCrawl queues one regeneration job per tenant and tool. The bounded queue gives tenants separate worker capacity, limits retained HTML, and applies a one-minute cooldown. HyperCrawl binds recovery to the stored host and path, merges concurrent selector updates with optimistic locking, and promotes only extract tools that preserve the stored field contract and repair an original field on the captured page and an independent refetch. Proven selector heals persist even if regeneration fails. Recovery passes its deadline signal into promotion, and the service database pool caps connection wait and SQL execution time. |
+| Deep fingerprint evasion | implemented | Browser contexts use the supported init-script layer in `packages/core/src/stealth.ts`: coherent rotating device profiles, Canvas and audio noise, WebGL vendor/renderer masking, WebRTC leak blocking, screen/device properties, and browser shims. HyperCrawl does not claim that JavaScript or request headers can change Chromium's TLS fingerprint. |
+| Unified prompt-to-data route | implemented | `POST /v1/analyze` accepts a prompt of up to 4,096 characters plus optional HTTP(S) sources. Without sources it reads the real `/v1/search` response and selects up to ten unique URLs. HyperCrawl fetches each source through a DNS-pinned transport that validates every GET redirect and rejects URL credentials or DNS answers in loopback, private, transition, link-local, multicast, or reserved ranges. The route returns `503` when that safe adapter is unavailable. Search discovery and source acquisition share a process-wide semaphore capped at three and honor client disconnects. The response retains at most 5 MB of results, and partial failures do not discard successful sources. HyperCrawl selects exact-URL learned tools from prompt terms or returns bounded prompt-relevant passages from the safe response body. A source with no relevant answer reports a failure instead of raw markdown. Output supports `json`, `markdown`, and `table`; OpenAPI documents the route at `/v1/openapi.json`. |
+| Horizontal browser workers | deferred | Add remote workers after sustained queue depth, browser saturation, or customer latency proves that the current in-process claim queue cannot keep up. The run store already uses claim semantics that support that split. |
+
+The REST façade checks per-route API-key scopes, validates request bodies, and
+serves the same contracts through OpenAPI. Session state stays encrypted at
+rest, and neither account routes nor cache keys expose credentials.
+
+Example prompt-to-data request:
+
+```bash
+curl -sS https://hypercrawl.example/v1/analyze \
+  -H "Authorization: Bearer $HYPERCRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"current product name and price","sources":["https://example.com/product"],"format":"json"}'
+```
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled
@@ -564,6 +590,13 @@ records the original Cloud SQL proposal and the later configuration findings.
 The spec's nine milestones cover three independent subsystems, so they split into five plans. Each
 ships working software on its own:
 
+| Plan | Covers | Status | Blocked on |
+|---|---|---|---|
+| [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | — |
+| [5 — Ghost browser surface](docs/superpowers/plans/2026-08-07-ghost-browser-surface.md) | Session handle + 15 browser tools, `analyze`/`quality`, auth + ops tools, API-replay cache, self-healing extraction, deep fingerprint evasion, unified prompt-to-data API | written | nothing — DB-free |
+| 2 — Run primitives | Runs, schedules, datasets, webhooks | not written | Postgres provisioned |
+| 3 — Identity isolation + account pool | WebRTC/WebGL spoofing, sticky proxies, `platform_accounts` | not written | accounts + residential IPs sourced |
+| 4 — Medium/hard natives | TikTok, X, Instagram, LinkedIn, Facebook | not written | Plans 1 and 3 |
 | Plan                                                                                              | Covers                                                                                            | Status          | Blocked on                               |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------- |
 | [1 — Platform provider contract](docs/superpowers/plans/2026-08-07-platform-provider-contract.md) | Structured `PlatformProvider`, LinkedIn migration, native beehiiv + Reddit, `hypercrawl_platform` | **implemented** | —                                        |
@@ -2294,6 +2327,8 @@ POST /v1/acquire  { url, intent? }        -> { data | markdown, via, costUsd, bl
 POST /v1/platform { platform, capability, url, limit? }
                                           -> { kind, records, engine } | { blocked, reason }
 POST /v1/search   { query, provider? }    -> { results }
+POST /v1/analyze  { prompt, sources?, format?, maxResults? }
+                                          -> { output, failures, source counts }
 POST /v1/instagram/discover
                   { referenceUrl }        -> { profile, authenticated, candidates (deprecated) }
 GET  /v1/health                           -> per-subsystem readiness; 503 when a critical one is down
@@ -2579,6 +2614,15 @@ routes, `403` otherwise), an authed route with **no key store configured returns
 misleading `401`/`500`), and the `500` path returns a generic message (internals are logged, never
 returned). The API-key `last_used` stamp is fire-and-forget, off the hot auth path.
 
+`/v1/analyze` adds tighter limits after authentication. Prompts stop at 4,096 characters, the route
+uses at most 64 unique search terms, and prompt scoring reads at most the first 1,000,000 characters
+of each safe document. Three source acquisitions run across the process at once. The bounded waiter
+queue expires stalled work after ten seconds, and one response retains no more than 5 MB of source
+results.
+
+Client disconnects cancel queued search and source work. Browser capture closes a context that
+finishes opening after cancellation, and request cancellation does not count against the proxy
+circuit breaker.
 ### Connecting claude.ai or Claude Code with OAuth
 
 The HTTP MCP server speaks the standard MCP OAuth sign-in, so a claude.ai custom
@@ -3249,6 +3293,13 @@ HTTP account authentication.
 Focused validation:
 
 ```bash
+export DATABASE_URL='postgresql://.../host_db'
+export DATABASE_CONNECTION_TIMEOUT_MS=10000  # pool wait; default 10 seconds
+export DATABASE_STATEMENT_TIMEOUT_MS=30000   # server-side SQL cap; default 30 seconds
+export DATABASE_QUERY_TIMEOUT_MS=35000       # client-side query cap; default 35 seconds
+npm run db:migrate        # creates the schema and the tables inside it
+npm run db:rls-bootstrap  # roles, grants, current_tenant_id(), column revokes
+```
 npm test -- packages/cli/src/auth-gate.test.ts packages/cli/src/mcp-account-auth.test.ts packages/registry/src/api-keys.test.ts
 npm run typecheck
 ```
