@@ -1,6 +1,8 @@
+import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
+import { isIP } from "node:net";
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
-import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult } from "./proxy.js";
+import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult, isProxyTunnelFailure, shouldBypassProxy } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
@@ -117,6 +119,8 @@ export interface FetchOptions {
   backend?: BackendId;
   /** Run a real (non-headless) window. Default true (headless). */
   headless?: boolean;
+  /** Cancel navigation/capture and close the owned page context. */
+  signal?: AbortSignal;
 }
 
 /** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
@@ -257,6 +261,7 @@ export function buildContextOptions(opts: {
   storageState?: StorageState | unknown;
   proxyUrl?: string;
 }): Parameters<Browser["newContext"]>[0] {
+  assertNoLinkedInStorageState(opts.storageState);
   // Route through a residential/rotating proxy when one is configured (the caller has
   // already resolved the URL via resolveProxyUrl) so requests don't originate from a
   // flagged datacenter IP. No proxy key is added when none resolves.
@@ -298,6 +303,7 @@ export async function gotoWithFallback(
   url: string,
   opts: { waitUntil: WaitUntil; timeout: number },
 ): Promise<void> {
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   try {
     await page.goto(url, opts);
   } catch (err) {
@@ -369,6 +375,19 @@ async function runCapturePipeline<T>(
   return capture(page);
 }
 
+function capturedHtml(result: unknown): string | null {
+  if (typeof result === "string") return result;
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    "html" in result &&
+    typeof (result as { html?: unknown }).html === "string"
+  ) {
+    return (result as { html: string }).html;
+  }
+  return null;
+}
+
 /**
  * The injected-Playwright-browser capture path (the test escape hatch). Opens a
  * realistic Playwright context inside the supplied browser (same UA/session/proxy as
@@ -382,6 +401,7 @@ async function withContextPage<T>(
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
+  opts.signal?.throwIfAborted();
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -397,7 +417,13 @@ async function withContextPage<T>(
     proxyUrl,
   });
   const context = await browser.newContext(contextOpts);
+  const abort = () => { void context.close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
   try {
+    // An abort can arrive while newContext() is still opening. EventTarget does
+    // not replay an earlier abort to a listener added later, so recheck after
+    // ownership transfers to us and let finally close the late context.
+    opts.signal?.throwIfAborted();
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
@@ -406,15 +432,18 @@ async function withContextPage<T>(
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
     // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
     // a bad residential exit eventually trips out of rotation; anything else is a success.
-    const blocked = typeof result === "string" && looksBlocked(result);
+    const html = capturedHtml(result);
+    const blocked = html !== null && looksBlocked(html);
     reportEnvProxyResult(proxyUrl, !blocked);
     return result;
   } catch (err) {
     // Navigation/proxy errors (timeout, connection refused/reset) are the strongest
-    // signal a proxy exit is dead — report the failure before propagating.
-    reportEnvProxyResult(proxyUrl, false);
+    // signal a proxy exit is dead. Caller cancellation says nothing about proxy
+    // health, so do not trip the breaker when the request itself stopped.
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
     throw err;
   } finally {
+    opts.signal?.removeEventListener("abort", abort);
     await context.close();
   }
 }
@@ -430,6 +459,7 @@ async function withBackendPage<T>(
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
 ): Promise<T> {
+  opts.signal?.throwIfAborted();
   const goto = {
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
@@ -437,27 +467,54 @@ async function withBackendPage<T>(
   const proxyUrl = resolveProxyUrl(opts.proxy);
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
+  const abort = () => { void close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
   try {
+    // backend.open() may complete after the caller has already disconnected.
+    opts.signal?.throwIfAborted();
     await gotoWithFallback(page, url, goto);
     const result = await runCapturePipeline(page, opts, capture);
-    const blocked = typeof result === "string" && looksBlocked(result);
+    const html = capturedHtml(result);
+    const blocked = html !== null && looksBlocked(html);
     reportEnvProxyResult(proxyUrl, !blocked);
     return result;
   } catch (err) {
-    reportEnvProxyResult(proxyUrl, false);
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
     throw err;
   } finally {
+    opts.signal?.removeEventListener("abort", abort);
     await close();
   }
 }
 
-export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
+export interface RenderedDocument {
+  html: string;
+  finalUrl: string;
+}
+
+/** Fetch rendered HTML while preserving the final URL after browser redirects. */
+export async function fetchRenderedDocument(
+  url: string,
+  opts: FetchOptions = {},
+): Promise<RenderedDocument> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   // Injected-browser escape hatch stays on the Playwright path; otherwise route through
   // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
   if (opts.browser) {
-    return withContextPage(opts.browser, url, opts, (page) => page.content());
+    return withContextPage(opts.browser, url, opts, async (page) => ({
+      html: await page.content(),
+      finalUrl: typeof page.url === "function" ? page.url() : url,
+    }));
   }
-  return withBackendPage(url, opts, (page) => page.content());
+  return withBackendPage(url, opts, async (page) => ({
+    html: await page.content(),
+    finalUrl: typeof page.url === "function" ? page.url() : url,
+  }));
+}
+
+export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
+  return (await fetchRenderedDocument(url, opts)).html;
 }
 
 /**
@@ -574,6 +631,99 @@ export interface DrivablePage {
   close: () => Promise<void>;
 }
 
+interface ProxyFeedbackRequest {
+  url(): string;
+  isNavigationRequest(): boolean;
+  frame(): unknown;
+  failure(): { errorText: string } | null;
+}
+
+interface ProxyFeedbackResponse {
+  url(): string;
+  status(): number;
+  request(): ProxyFeedbackRequest;
+  fromCache?(): boolean;
+  fromServiceWorker?(): boolean;
+}
+
+interface ProxyFeedbackPage {
+  mainFrame(): unknown;
+  on(event: "response", listener: (response: ProxyFeedbackResponse) => void): unknown;
+  on(event: "requestfailed", listener: (request: ProxyFeedbackRequest) => void): unknown;
+}
+
+interface ProxyFeedbackContext {
+  on?: (event: string, listener: (value: never) => unknown) => unknown;
+}
+
+/** Observe transport outcomes without replaying an action or changing a live exit. */
+function observeDrivableProxy(
+  initialPage: ProxyFeedbackPage,
+  proxyUrl: string | undefined,
+  context: ProxyFeedbackContext | undefined,
+  backend: BackendId,
+): void {
+  const proxy = parseProxyUrl(proxyUrl);
+  if (!proxy) return;
+  // Snapshot the bypass configuration used to open this browser. Direct responses
+  // must not reset a proxy's breaker, even if the process env changes later.
+  const bypassEnv = { HYPERCRAWL_PROXY_BYPASS: proxy.bypass ?? "" };
+  // Playwright removes Chromium's implicit local bypass; Puppeteer retains it
+  // unless the configured list explicitly includes <-loopback>.
+  const implicitBypass = backend === "puppeteer" &&
+    !proxy.bypass?.split(/[;,]/).some((rule) => rule.trim().toLowerCase() === "<-loopback>");
+  const proxied = (url: string): boolean => {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+      const ip = isIP(host);
+      const local = host === "localhost" || host.endsWith(".localhost") ||
+        (ip === 4 && /^(127\.|169\.254\.)/.test(host)) ||
+        (ip === 6 && (host === "::1" || /^fe[89ab][0-9a-f]:/.test(host)));
+      return /^https?:$/.test(parsed.protocol) && !(implicitBypass && local) && !shouldBypassProxy(url, bypassEnv);
+    } catch {
+      return false;
+    }
+  };
+  const observed = new WeakSet<object>();
+  const attach = (page: ProxyFeedbackPage): void => {
+    if (observed.has(page) || typeof page.on !== "function" || typeof page.mainFrame !== "function") return;
+    observed.add(page);
+    const mainDocument = (request: ProxyFeedbackRequest): boolean => {
+      // Playwright can emit a navigation before its frame exists or after it
+      // detached. An observer must not throw into the browser's event loop.
+      try {
+        return request.isNavigationRequest() && request.frame() === page.mainFrame();
+      } catch {
+        return false;
+      }
+    };
+    page.on("response", (response) => {
+      // A target HTTP block says nothing about a dead CONNECT tunnel. Ignore it,
+      // while a successful proxied main document clears prior transport failures.
+      if (!response.fromCache?.() && !response.fromServiceWorker?.() &&
+          mainDocument(response.request()) && proxied(response.url()) && response.status() < 400) {
+        reportEnvProxyResult(proxyUrl, true);
+      }
+    });
+    page.on("requestfailed", (request) => {
+      if (mainDocument(request) && proxied(request.url()) && isProxyTunnelFailure(request.failure()?.errorText)) {
+        reportEnvProxyResult(proxyUrl, false);
+      }
+    });
+  };
+  attach(initialPage);
+  if (backend === "playwright") {
+    context?.on?.("page", attach);
+  } else {
+    context?.on?.("targetcreated", (target: { type(): string; page(): Promise<ProxyFeedbackPage | null> }) => {
+      if (target.type() !== "page") return;
+      // A target can close before page() resolves; teardown needs no feedback.
+      return target.page().then((page) => { if (page) attach(page); }).catch(() => {});
+    });
+  }
+}
+
 /**
  * Open a realistic browser context (same UA/viewport/extraHTTPHeaders + optional
  * storageState as the fetch helpers) and a page inside it, and hand them back to
@@ -597,6 +747,7 @@ export interface DrivablePage {
  * unaffected.
  */
 export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
+  assertNoLinkedInStorageState(opts.storageState);
   // Attach to a browser that is already running, and drive ITS profile.
   //
   // The subtle part, and the whole reason this path is separate: on a
@@ -663,11 +814,12 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // is never closed out from under its owner.
   if (opts.browser) {
     const browser = opts.browser;
+    const proxyUrl = resolveProxyUrl(opts.proxy);
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: opts.userAgent,
         storageState: opts.storageState,
-        proxyUrl: resolveProxyUrl(opts.proxy),
+        proxyUrl,
       }),
     );
     try {
@@ -677,6 +829,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       await applyEvalShim(context as unknown as InitScriptTarget);
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
       const close = async (): Promise<void> => {
         // Only the context is torn down; the injected browser is the caller's to close.
         await context.close();
@@ -694,7 +847,8 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // path is built around launch()+newContext(), which by construction cannot
   // reuse a profile.
   if (opts.userDataDir) {
-    const persistentProxy = parseProxyUrl(resolveProxyUrl(opts.proxy));
+    const proxyUrl = resolveProxyUrl(opts.proxy);
+    const persistentProxy = parseProxyUrl(proxyUrl);
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
       ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
@@ -719,6 +873,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       // leaving an orphan blank tab behind.
       const page = context.pages()[0] ?? (await context.newPage());
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
       return {
         page,
         close: async (): Promise<void> => {
@@ -760,6 +915,12 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   if (backendId === "playwright") {
     await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
   }
+  const feedbackPage = rawPage as ProxyFeedbackPage & {
+    context?: () => ProxyFeedbackContext;
+    browserContext?: () => ProxyFeedbackContext;
+  };
+  observeDrivableProxy(feedbackPage, proxyUrl,
+    backendId === "playwright" ? feedbackPage.context?.() : feedbackPage.browserContext?.(), backendId);
   return { page, close };
 }
 
@@ -861,6 +1022,8 @@ export async function fetchRenderedPages(
   url: string,
   opts: FetchOptions & { paginate: PaginateOptions },
 ): Promise<string[]> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const capture = (page: EnginePage) => paginateCapture(page, opts.paginate);
   // Injected-browser escape hatch stays on the Playwright path; otherwise route through
   // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).

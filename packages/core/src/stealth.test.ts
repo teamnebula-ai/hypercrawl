@@ -4,6 +4,7 @@ import {
   buildStealthScripts,
   stealthEnabled,
   applyStealth,
+  applyEvalShim,
   type InitScriptTarget,
 } from "./stealth.js";
 import { FINGERPRINT_PROFILES } from "./fingerprint.js";
@@ -72,6 +73,19 @@ describe("applyStealth", () => {
     expect(n).toBe(STEALTH_SCRIPTS.length);
     expect(target.addInitScript).toHaveBeenCalledTimes(STEALTH_SCRIPTS.length);
     expect(target.addInitScript).toHaveBeenCalledWith(STEALTH_SCRIPTS[0]);
+  });
+
+  it("does not register scripts twice on a reused context", async () => {
+    const target = { addInitScript: vi.fn().mockResolvedValue(undefined) };
+    const first = await applyStealth(target, true, {});
+    const shim = await applyEvalShim(target);
+    const second = await applyStealth(target, true, {});
+    const shimAgain = await applyEvalShim(target);
+    expect(first).toBe(STEALTH_SCRIPTS.length);
+    expect(second).toBe(0);
+    expect(shim).toBeUndefined();
+    expect(shimAgain).toBeUndefined();
+    expect(target.addInitScript).toHaveBeenCalledTimes(STEALTH_SCRIPTS.length + 1);
   });
 
   it("injects the sampled profile's fingerprint (rng picks the profile)", async () => {

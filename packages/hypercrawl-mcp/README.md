@@ -50,6 +50,7 @@ The server still starts without it (non-browser tools work) and prints this remi
 | `hypercrawl_extract` | Run a generated site tool to pull structured data. |
 | `hypercrawl_generate` | Generate reusable extraction tools for a site from its HTML. |
 | `hypercrawl_tools` | List generated site tools in the registry. |
+| `hypercrawl_tool_get` / `_rename` / `_delete` | Inspect, rename or delete one generated site tool. |
 | `hypercrawl_cookie_sync` | Pull cookies for a domain (requires the Collector bridge — use `hypercrawl serve`). |
 | `hypercrawl_status` | Report version + registry tool count. |
 

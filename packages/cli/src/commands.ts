@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
-import { loadConfig } from "@hypercrawl/shared";
+import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import {
@@ -66,6 +66,7 @@ export async function doctor(env: Env = process.env): Promise<string> {
       `Engine ${engine}: ${s.installed ? "installed" : "NOT installed"}${s.path ? ` (${s.path})` : ""}`,
     );
   }
+  lines.push(...formatCapabilities(resolveCapabilities(env)));
   return lines.join("\n");
 }
 
@@ -196,10 +197,8 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
         ? // An explicit model-id override is an Anthropic-specific knob; honor
           // it only when the key to use it exists.
           createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model })
-        : // Same env-driven ladder as the MCP server (Hermes -> local Claude
-          // CLI -> SRC shim under auto). Before this, the CLI agent command was
-          // hard-wired to the raw API even on hosts whose only working Claude
-          // auth is the CLI's OAuth token.
+        : // Same env-driven ladder as the MCP server. auto falls back to the
+          // local Cursor ask client when the shim cannot be reached.
           resolveAgentModel(env);
 
   // Driver: injected fake in tests; otherwise launch a real, session-seeded
@@ -257,9 +256,9 @@ export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}
   const llm = opts.llm ?? resolveToolgenClient(env) ?? null;
   if (!llm) {
     return (
-      "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, or " +
-      "set HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL (and " +
-      "HERMES_LLM_API=openai for an OpenAI-shaped Hermes), then retry."
+      "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, " +
+      "HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, or " +
+      "HYPERCRAWL_LLM_PROVIDER=cursor with HYPERCRAWL_CURSOR_BIN and CURSOR_API_KEY."
     );
   }
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
@@ -300,20 +299,23 @@ export interface CookiesOpts {
 }
 
 export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts = {}): Promise<string> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const cfg = loadConfig(env);
   if (opts.pullCookies) {
     const cookies = await opts.pullCookies(domain);
+    assertNoLinkedInStorageState({ cookies });
     return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
   }
   // Production path: ephemeral bridge, wait for Collector extension, pull, shut down.
-  const bridge = await startBridgeServer({ port: cfg.wsPort, handlers: {} });
+  const bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
   try {
     const deadline = Date.now() + 30_000;
     let lastErr: unknown;
     while (Date.now() < deadline) {
       try {
         const cookies = await bridge.callExtension<Cookie[]>({ type: "cookies.pull", domain }, 5_000);
-        return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
+        assertNoLinkedInStorageState({ cookies });
+    return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
       } catch (err) {
         lastErr = err;
         if (!(err instanceof Error) || !/bridge_unavailable/.test(err.message)) throw err;
