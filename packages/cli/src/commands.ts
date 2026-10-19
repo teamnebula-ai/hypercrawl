@@ -197,10 +197,8 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
         ? // An explicit model-id override is an Anthropic-specific knob; honor
           // it only when the key to use it exists.
           createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model })
-        : // Same env-driven ladder as the MCP server (Hermes -> local Claude
-          // CLI -> SRC shim under auto). Before this, the CLI agent command was
-          // hard-wired to the raw API even on hosts whose only working Claude
-          // auth is the CLI's OAuth token.
+        : // Same env-driven ladder as the MCP server. auto falls back to the
+          // local Cursor ask client when the shim cannot be reached.
           resolveAgentModel(env);
 
   // Driver: injected fake in tests; otherwise launch a real, session-seeded
@@ -258,9 +256,9 @@ export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}
   const llm = opts.llm ?? resolveToolgenClient(env) ?? null;
   if (!llm) {
     return (
-      "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, or " +
-      "set HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL (and " +
-      "HERMES_LLM_API=openai for an OpenAI-shaped Hermes), then retry."
+      "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, " +
+      "HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, or " +
+      "HYPERCRAWL_LLM_PROVIDER=cursor with HYPERCRAWL_CURSOR_BIN and CURSOR_API_KEY."
     );
   }
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;

@@ -8,17 +8,27 @@
  * is configured, so the "generate only when a client exists" contract is kept.
  */
 
+import type { CursorAsk } from "@hypercrawl/shared";
 import type { LlmClient } from "./generate.js";
 import { createAnthropicClient } from "./anthropic.js";
 import { createHermesClient } from "./hermes.js";
-import { createClaudeCliClient, createFailoverLlmClient } from "./chain.js";
+import { createFailoverLlmClient } from "./chain.js";
+import { createCursorClient } from "./cursor.js";
 
 type Env = Record<string, string | undefined>;
 
-export function resolveToolgenClient(env: Env): LlmClient | undefined {
+export interface ResolveToolgenDeps {
+  ask?: CursorAsk;
+}
+
+export function resolveToolgenClient(env: Env, deps?: ResolveToolgenDeps): LlmClient | undefined {
   const raw = env.HYPERCRAWL_LLM_PROVIDER;
   // Unknown values (a typo, "claude", "") fall back to the documented default.
-  const provider = raw === "hermes" || raw === "auto" ? raw : "anthropic";
+  // Exact "cursor" is the only value that spawns the local agent.
+  const provider = raw === "hermes" || raw === "auto" || raw === "cursor" ? raw : "anthropic";
+  const cursor = () => createCursorClient(env, deps?.ask);
+
+  if (provider === "cursor") return cursor();
 
   if ((provider === "hermes" || provider === "auto") && env.HERMES_LLM_URL) {
     const primary = createHermesClient({
@@ -29,15 +39,13 @@ export function resolveToolgenClient(env: Env): LlmClient | undefined {
     });
     if (provider === "hermes") return primary;
 
-    // auto matches the DOM agent's client-side shape exactly: the shim chain
-    // is the primary (the shim ITSELF cascades Codex -> its Claude -> the next
-    // shim via NEB_LLM_NEXT_URL forwarding), and the local Claude CLI is the
-    // single client-side fallback -- the leg for the shim being unreachable.
+    // auto matches the DOM agent: the shim is primary, and the local Cursor
+    // ask client runs when that shim cannot be reached.
     return createFailoverLlmClient({
       primary,
-      fallback: createClaudeCliClient(),
+      fallback: cursor(),
       onFailover: (e) =>
-        console.error(`[toolgen] primary Hermes leg (shim chain) failed, falling back to the local Claude CLI: ${e instanceof Error ? e.message : String(e)}`),
+        console.error(`[toolgen] primary Hermes leg failed, falling back to the local Cursor agent: ${e instanceof Error ? e.message : String(e)}`),
     });
   }
   if (env.ANTHROPIC_API_KEY) {
