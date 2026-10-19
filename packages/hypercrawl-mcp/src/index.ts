@@ -41,10 +41,12 @@ async function main(): Promise<void> {
     (process.env.HYPERCRAWL_LLM_PROVIDER === "hermes" ||
       process.env.HYPERCRAWL_LLM_PROVIDER === "auto") &&
     Boolean(process.env.HERMES_LLM_URL);
-  if (!process.env.ANTHROPIC_API_KEY && !hermesConfigured) {
+  const cursorConfigured = process.env.HYPERCRAWL_LLM_PROVIDER === "cursor";
+  if (!process.env.ANTHROPIC_API_KEY && !hermesConfigured && !cursorConfigured) {
     console.error(
-      "hypercrawl-mcp: no model configured — the agent and generate tools need either " +
-        "ANTHROPIC_API_KEY, or HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL.",
+      "hypercrawl-mcp: no model configured — the agent and generate tools need " +
+        "ANTHROPIC_API_KEY, HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, or " +
+        "HYPERCRAWL_LLM_PROVIDER=cursor with HYPERCRAWL_CURSOR_BIN and CURSOR_API_KEY.",
     );
   }
 

@@ -58,11 +58,12 @@ describe("loadConfig", () => {
     expect(loadConfig({}).hasAnthropicKey).toBe(false);
     expect(Object.values(loadConfig({ ANTHROPIC_API_KEY: "sk-abc" }))).not.toContain("sk-abc");
   });
-  it("defaults llmProvider to 'anthropic' and honors the three valid values", () => {
+  it("defaults llmProvider to 'anthropic' and honors the valid values", () => {
     expect(loadConfig({}).llmProvider).toBe("anthropic");
     expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "anthropic" }).llmProvider).toBe("anthropic");
     expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "hermes" }).llmProvider).toBe("hermes");
     expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "auto" }).llmProvider).toBe("auto");
+    expect(loadConfig({ HYPERCRAWL_LLM_PROVIDER: "cursor" }).llmProvider).toBe("cursor");
   });
   it("falls back to 'anthropic' when HYPERCRAWL_LLM_PROVIDER is unrecognized (never leaks a bad provider)", () => {
     // Same philosophy as the wsPort NaN guard: an env typo ("claude", "openai",

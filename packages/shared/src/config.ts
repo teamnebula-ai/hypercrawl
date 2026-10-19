@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export type LlmProvider = "anthropic" | "hermes" | "auto";
+export type LlmProvider = "anthropic" | "hermes" | "auto" | "cursor";
 
 export interface HyperCrawlConfig {
   dataDir: string;
@@ -19,7 +19,7 @@ export interface HyperCrawlConfig {
 
 type Env = Record<string, string | undefined>;
 
-const LLM_PROVIDERS = ["anthropic", "hermes", "auto"] as const;
+const LLM_PROVIDERS = ["anthropic", "hermes", "auto", "cursor"] as const;
 
 // Mirror the pickNum finiteness guard for the provider enum: an env value that
 // isn't one of the exact allowed strings (a typo, "claude", "openai", "") must

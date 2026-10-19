@@ -719,7 +719,8 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
 | unset / anything unrecognized | Anthropic (`ANTHROPIC_API_KEY`)                                                                           |
 | `hermes`                      | Hermes only (`HERMES_LLM_URL`). A failure fails the tier.                                                 |
-| `auto`                        | **Shim chain primary → local Claude Code CLI.** The full remote ladder lives inside the shim (see below). |
+| `auto`                        | Shim chain primary, then the local Cursor ask client.                                                     |
+| `cursor`                      | Local Cursor agent. Needs `HYPERCRAWL_CURSOR_BIN` and `CURSOR_API_KEY`.                                   |
 
 ### Transport resilience
 
@@ -792,12 +793,22 @@ The live neb-ops-gcp unit stays on Codex until an operator deploys this mode.
 Bulk row classification stays off the one-process shim. See
 `deploy/neb-llm-shim/README.md`.
 
-Clients therefore keep exactly ONE fallback of their own — the local Claude
-CLI, which exists for the one failure the shim cannot cover: the shim being
-unreachable at all. `HERMES_LLM_FALLBACK_URL` is no longer read by the DOM
-path.
+`HYPERCRAWL_LLM_PROVIDER=cursor` sends the DOM agent and template generator
+through that same ask shape on the machine running HyperCrawl.
+`HYPERCRAWL_CURSOR_BIN` is an absolute path to `agent`. The prompt goes in a
+file. `CURSOR_API_KEY` goes in the child process. `auto` uses this client when
+the shim cannot be reached. Production keeps `HYPERCRAWL_LLM_PROVIDER=hermes`.
+Vision stays on its Claude transports. An unrecognized provider value selects
+Anthropic.
+
+The DOM agent and template generator keep one fallback of their own, the local
+Cursor ask client, for a shim that cannot be reached. Vision keeps the local
+Claude CLI for that same gap. `HERMES_LLM_FALLBACK_URL` is no longer read by
+the DOM path.
 
 ### Fallback of last resort: the local Claude Code CLI, not the Anthropic API
+
+Vision uses this CLI. The DOM agent and template generator use the Cursor ask client described above.
 
 `auto`'s fallback (`model-claude-cli.ts`) spawns `claude -p` as a local
 subprocess rather than calling `createAnthropicAgentModel` against the raw
@@ -847,9 +858,9 @@ address.
 `resolveToolgenClient` (template generation) and the CLI's `agent`/`generate`
 commands now resolve their LLM exactly like the MCP server does: under `auto`
 with `HERMES_LLM_URL`, the shim chain is the primary (the shim itself cascades
-Codex → its Claude → the next shim) and the local Claude CLI is the single
-client-side fallback. `hermes` stays strict; the Anthropic default is
-unchanged. Before this, `generate` and the CLI `agent` command were hard-wired
+Codex → its Claude → the next shim) and the local Cursor ask client is the
+single client-side fallback. `hermes` stays strict; the Anthropic default is
+unchanged. `HYPERCRAWL_LLM_PROVIDER=cursor` selects that ask client directly. Before this, `generate` and the CLI `agent` command were hard-wired
 to `ANTHROPIC_API_KEY` — dead on the production VM for months — even when the
 Hermes path was configured and working.
 
@@ -1987,8 +1998,8 @@ cookies are encrypted under that browser's OS keychain). See the doc comments on
 
 ## Which model drives the agent
 
-`HYPERCRAWL_LLM_PROVIDER` picks it: `anthropic` (default), or `hermes`/`auto` when
-`HERMES_LLM_URL` is set. Hermes has no native tool-calling, so the multi-turn loop is emulated
+`HYPERCRAWL_LLM_PROVIDER` picks it: `anthropic` (default), `cursor` for the local
+Cursor agent, or `hermes`/`auto` when `HERMES_LLM_URL` is set. Hermes has no native tool-calling, so the multi-turn loop is emulated
 with a ReAct-over-text shim (see `model-hermes.ts`).
 
 **Two Hermes HTTP shapes exist, and the wrong one fails silently.** `HERMES_LLM_API=openai`
