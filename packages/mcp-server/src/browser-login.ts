@@ -1,4 +1,5 @@
 import type { Cookie } from "@hypercrawl/bridge";
+import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import type { BrowserSessionStore } from "./browser-sessions.js";
 import { parseSessionImport } from "./session-import.js";
 
@@ -15,6 +16,8 @@ export async function saveBrowserLogin(
   const session = store.get(id, tenantId);
   if (!session) throw new Error("no open browser session for this tenant");
   const host = domain.toLowerCase().replace(/^\./, "");
+  // LinkedIn cookies never enter the cookie store; they go through the tenant profile path.
+  if (isLinkedInDomain(host)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   // Validate the requested host before reading any browser credentials.
   const validation = parseSessionImport({ domain: host, cookies: [{ name: "check", value: "", domain: host, path: "/" }] });
   if (!validation.ok) throw new Error(validation.error);

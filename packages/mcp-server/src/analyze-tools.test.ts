@@ -96,6 +96,31 @@ describe("scoreTool", () => {
     expect(q.fields.find((f) => f.field === "title")!.matchedSelector).toBe("h1.title");
   });
 
+  it("labels a selector tool as kind selectors", () => {
+    expect(scoreTool(tool, HTML).kind).toBe("selectors");
+  });
+
+  it("reports an API-replay tool as such instead of a zero-field extractor", () => {
+    // Live finding 2026-10-11: both lu.ma_api templates replayed fine through
+    // hypercrawl_data, but quality scored them 0 healthy / 0 broken, which read
+    // as empty templates worth deleting.
+    const api = {
+      name: "lu.ma_api",
+      _ghost_meta: {
+        type: "api",
+        domain: "lu.ma",
+        url_pattern: "/discover",
+        request: { url: "https://api.lu.ma/discover", method: "GET", headers: {} },
+      },
+    };
+    const q = scoreTool(api, HTML);
+    expect(q.kind).toBe("api-replay");
+    expect(q.urlPattern).toBe("/discover");
+    expect(q.note).toMatch(/hypercrawl_data/);
+    expect(q.fields).toEqual([]);
+    expect(q.broken).toBe(0);
+  });
+
   it("treats a malformed selector as unmatched rather than throwing", () => {
     const bad = {
       name: "t",

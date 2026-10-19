@@ -21,7 +21,7 @@
  */
 
 import type { Locator, Page } from "playwright";
-import type { DriverHandle, DriverPage, MouseButton } from "@hypercrawl/core";
+import type { DriverHandle, DriverPage, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
 
 /** Wrap a resolved Playwright Locator as a backend-neutral DriverHandle. */
@@ -42,6 +42,7 @@ function handleFor(loc: Locator): DriverHandle {
  * the Playwright path unchanged after the loop logic was extracted into `createDriver`.
  */
 export function createPlaywrightDriverPage(page: Page): DriverPage {
+  let navigationResponse: NavigationResponseInfo | undefined;
   return {
     url(): string {
       return page.url();
@@ -53,8 +54,16 @@ export function createPlaywrightDriverPage(page: Page): DriverPage {
       return page.content();
     },
     async goto(url: string, opts: { waitUntil: WaitUntil }): Promise<void> {
-      await page.goto(url, { waitUntil: opts.waitUntil });
+      navigationResponse = undefined;
+      const response = await page.goto(url, { waitUntil: opts.waitUntil });
+      if (response) {
+        navigationResponse = {
+          status: response.status(),
+          contentType: response.headers()["content-type"],
+        };
+      }
     },
+    navigationResponse: () => navigationResponse,
     // Playwright's page.evaluate accepts a (arg) => T callback and a serializable arg,
     // exactly the shape the agent's read_page snapshot uses. The DriverPage signature
     // also permits a string expression; both are valid Playwright evaluate inputs.

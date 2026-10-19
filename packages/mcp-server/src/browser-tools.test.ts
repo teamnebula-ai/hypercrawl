@@ -256,3 +256,25 @@ describe("registerBrowserTools", () => {
     expect(textOf(res as never)).toContain("max_sessions");
   });
 });
+
+describe("LinkedIn browser session boundary", () => {
+  it("rejects LinkedIn URLs, auth domains, and imported state before opening", async () => {
+    const s = fakeServer(); const { store } = storeWithFakeDriver();
+    const open = vi.spyOn(store, "open"); const resolveSession = vi.fn();
+    registerBrowserTools(s as never, store, undefined, () => "local", { resolveSession });
+    for (const args of [
+      { url: "https://www.linkedin.com/feed/" }, { authDomain: "linkedin.com" },
+      { url: "https://example.test/", storageState: { cookies: [{ domain: ".linkedin.com", value: "fixture" }], origins: [] } },
+    ]) expect(textOf(await s.call("hypercrawl_browser_open", args))).toContain("current Chrome profile");
+    expect(open).not.toHaveBeenCalled(); expect(resolveSession).not.toHaveBeenCalled();
+  });
+  it("cannot navigate, open a tab, or download LinkedIn from an unrelated session", async () => {
+    const s = fakeServer(); const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(s as never, store);
+    const sessionId = JSON.parse(textOf(await s.call("hypercrawl_browser_open", {}))).sessionId;
+    for (const name of ["hypercrawl_browser_navigate", "hypercrawl_browser_tab_open", "hypercrawl_browser_download"])
+      expect(textOf(await s.call(name, { sessionId, url: "https://www.linkedin.com/feed/" }))).toContain("current Chrome profile");
+    expect(driver.navigate).not.toHaveBeenCalled(); expect(driver.openTab).not.toHaveBeenCalled(); expect(driver.download).not.toHaveBeenCalled();
+    await store.dispose();
+  });
+});

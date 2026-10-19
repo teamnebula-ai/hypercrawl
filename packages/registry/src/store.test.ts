@@ -216,6 +216,106 @@ describe.skipIf(!RUN)("Registry", () => {
     expect(wrote).toBe(false);
   });
 
+  it("merges concurrent healed selectors without reverting either repair", async () => {
+    const current = tmpl("heal-race.com");
+    current.tools = [
+      {
+        name: "product",
+        description: "product",
+        inputSchema: {},
+        _ghost_meta: {
+          domain: "heal-race.com",
+          url_pattern: "heal-race.com/{slug}",
+          type: "extract",
+          version: 1,
+          generated_at: "2026-02-23T00:00:00.000Z",
+          selectors: {
+            title: {
+              primary: { method: "by_context", selector: ".old-title", confidence: 1 },
+              fallbacks: [],
+            },
+            price: {
+              primary: { method: "by_context", selector: ".old-price", confidence: 1 },
+              fallbacks: [],
+            },
+          },
+        },
+      },
+    ];
+    await reg.upsert(T, current);
+
+    await Promise.all([
+      reg.promoteHealedSelector(
+        T, "heal-race.com", "heal-race.com/{slug}", "title",
+        { selector: ".new-title", confidence: 0.8 },
+      ),
+      reg.promoteHealedSelector(
+        T, "heal-race.com", "heal-race.com/{slug}", "price",
+        { selector: ".new-price", confidence: 0.8 },
+      ),
+    ]);
+
+    const got = await reg.get(T, "heal-race.com", "heal-race.com/{slug}");
+    const meta = got!.tools[0]!._ghost_meta;
+    if (!("selectors" in meta)) throw new Error("expected selectors");
+    expect(meta.selectors.title!.fallbacks.map((selector) => selector.selector)).toContain(".new-title");
+    expect(meta.selectors.price!.fallbacks.map((selector) => selector.selector)).toContain(".new-price");
+    expect(got?.version).toBe(3);
+  });
+
+  it("merges concurrent regenerated sibling tools without reverting either repair", async () => {
+    const makeTool = (name: string, selector: string) => ({
+      name,
+      description: name,
+      inputSchema: {},
+      _ghost_meta: {
+        domain: "race.com",
+        url_pattern: "race.com/{slug}",
+        type: "extract" as const,
+        version: 1,
+        generated_at: "2026-02-23T00:00:00.000Z",
+        selectors: {
+          value: {
+            primary: { method: "by_context" as const, selector, confidence: 1 },
+            fallbacks: [],
+          },
+        },
+      },
+    });
+    await reg.upsert(T, {
+      ...tmpl("race.com"),
+      tools: [makeTool("first", ".old-first"), makeTool("second", ".old-second")],
+    });
+
+    await Promise.all([
+      reg.promoteRegeneratedTool(T, "race.com", "race.com/{slug}", makeTool("first", ".new-first")),
+      reg.promoteRegeneratedTool(T, "race.com", "race.com/{slug}", makeTool("second", ".new-second")),
+    ]);
+
+    const got = await reg.get(T, "race.com", "race.com/{slug}");
+    const selectors = Object.fromEntries(got!.tools.map((tool) => {
+      const meta = tool._ghost_meta;
+      if (!("selectors" in meta)) throw new Error("expected selector tool");
+      return [tool.name, meta.selectors.value!.primary.selector];
+    }));
+    expect(selectors).toEqual({ first: ".new-first", second: ".new-second" });
+    expect(got?.version).toBe(3);
+  });
+
+  it("does not start regenerated-tool promotion after recovery is aborted", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("recovery deadline exceeded"));
+    const tool = tmpl("abort.com").tools[0]!;
+
+    await expect(reg.promoteRegeneratedTool(
+      T,
+      "abort.com",
+      "abort.com/{slug}",
+      tool,
+      { signal: controller.signal },
+    )).rejects.toThrow("recovery deadline exceeded");
+  });
+
   it("importLegacy copies rows from an old-shape registry.db into the tenant", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hc-store-legacy-"));
     try {

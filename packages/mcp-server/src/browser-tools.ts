@@ -1,3 +1,4 @@
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
@@ -6,6 +7,12 @@ import type { BrowserSessionStore } from "./browser-sessions.js";
 
 type TextResult = { content: Array<{ type: "text"; text: string }> };
 const text = (t: string): TextResult => ({ content: [{ type: "text" as const, text: t }] });
+
+export type StorageStateLike = { cookies?: unknown[]; origins?: unknown[] };
+export type SessionResolver = (domain: string) => Promise<StorageStateLike | null>;
+export interface BrowserToolsOptions {
+  resolveSession?: SessionResolver;
+}
 
 /**
  * The stateful browser surface. Every primitive takes a `sessionId` because
@@ -21,6 +28,7 @@ export function registerBrowserTools(
   store: BrowserSessionStore,
   resolveStorageState?: (url: string) => Promise<StorageState | undefined>,
   tenantId: () => string = () => "local",
+  opts: BrowserToolsOptions = {},
 ): void {
   const sessionId = z.string().describe("Session id from hypercrawl_browser_open.");
 
@@ -36,6 +44,7 @@ export function registerBrowserTools(
           `list live sessions with hypercrawl_browser_list.`,
       );
     }
+    if (isLinkedInUrl(s.driver.currentUrl())) return text(LINKEDIN_PROFILE_REQUIRED);
     return fn(s.driver);
   };
 
@@ -47,21 +56,40 @@ export function registerBrowserTools(
         "hypercrawl_browser_* tool takes that id, so a multi-step interaction " +
         "(click, type, submit) acts on ONE page. Sessions are capped " +
         "(HYPERCRAWL_MAX_SESSIONS, default 4) and idle-swept — close yours when done. " +
-        "A URL with a saved authenticated session seeds the new browser before navigation.",
+        "Supply storageState inline or authDomain for a stored session. Inline state wins. " +
+        "A URL with a saved session also seeds the browser before navigation. " +
+        "The auth field reports the selected source, not whether the site accepted the login.",
       inputSchema: {
         url: z.string().url().optional().describe("Navigate here immediately after opening."),
         headless: z.boolean().optional(),
         proxy: z.string().optional(),
+        authDomain: z.string().trim().min(1).optional().describe("Stored session host; refuses a missing or unavailable session before opening."),
+        storageState: z.object({ cookies: z.array(z.unknown()).default([]), origins: z.array(z.unknown()).default([]) })
+          .passthrough().optional().describe("Inline Playwright state; takes precedence over host or URL lookup and needs no database."),
       },
     },
-    async ({ url, headless, proxy }) => {
+    async ({ url, headless, proxy, authDomain, storageState: inline }) => {
       let id: string | undefined;
       const owner = tenantId();
       try {
-        const storageState = url ? await resolveStorageState?.(url) : undefined;
+        if ((url && isLinkedInUrl(url)) || (authDomain && isLinkedInDomain(authDomain))) return text(LINKEDIN_PROFILE_REQUIRED);
+        assertNoLinkedInStorageState(inline);
+        let storageState: StorageState | undefined = inline;
+        let auth = inline ? "inline" : "none";
+        if (!inline && authDomain !== undefined) {
+          if (!opts.resolveSession) return text("hypercrawl_browser_open: no session store wired; pass storageState inline or use hypercrawl serve with a session store.");
+          const found = await opts.resolveSession(authDomain);
+          if (!found) return text(`hypercrawl_browser_open: no stored session for "${authDomain}"; capture one or pass storageState inline.`);
+          storageState = { ...found, cookies: found.cookies ?? [], origins: found.origins ?? [] };
+          auth = `session:${authDomain}`;
+        } else if (!inline && url) {
+          storageState = await resolveStorageState?.(url);
+          if (storageState) auth = `session:${new URL(url).hostname}`;
+        }
+        assertNoLinkedInStorageState(storageState);
         id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
         if (url) await store.get(id, owner)?.driver.navigate({ url, waitUntil: "domcontentloaded" });
-        return text(JSON.stringify({ sessionId: id, url: url ?? null }, null, 2));
+        return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
       } catch (err) {
         if (id) await store.close(id, owner);
         return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);
@@ -99,7 +127,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, url, waitUntil }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.navigate({ url, waitUntil })))),
+      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.navigate({ url, waitUntil })))),
   );
 
   server.registerTool(
@@ -264,7 +292,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, url: z.string().url(), filename: z.string().optional() },
     },
     async ({ sessionId: id, url, filename }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
+      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
   );
 
   server.registerTool(
@@ -274,7 +302,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, url: z.string().url().optional() },
     },
     async ({ sessionId: id, url }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),
+      url && isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),
   );
 
   server.registerTool(

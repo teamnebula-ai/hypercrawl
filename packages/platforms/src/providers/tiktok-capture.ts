@@ -45,6 +45,15 @@ export interface CaptureOptions {
 }
 
 /**
+ * `match` is a URL substring, or several separated by `|` when a platform serves
+ * the same data under more than one request name (X renamed its profile
+ * timeline query from UserTweets to UserOriginalsTimeline in October 2026).
+ */
+export function urlMatches(url: string, match: string): boolean {
+  return match.split("|").some((part) => part.length > 0 && url.includes(part));
+}
+
+/**
  * Subscribe to responses, navigate, and resolve with the first JSON body whose
  * URL contains `matchUrlSubstring` — or null if none arrives within the budget.
  * Never throws: a navigation error or a non-JSON body degrades to null so the
@@ -67,7 +76,7 @@ export async function captureJsonAfterNavigate(
     } catch {
       return;
     }
-    if (!url.includes(matchUrlSubstring)) return;
+    if (!urlMatches(url, matchUrlSubstring)) return;
     // Skip empty bodies: an anti-bot layer (TikTok) can answer 200 with an EMPTY
     // body until the page's own JS establishes its token, so res.json() throws
     // "Unexpected end of JSON input" — swallow and keep polling for a full one.
@@ -114,7 +123,7 @@ export async function captureAllJsonAfterNavigate(
     } catch {
       return;
     }
-    if (!url.includes(matchUrlSubstring)) return;
+    if (!urlMatches(url, matchUrlSubstring)) return;
     // Same skip-empty-bodies rationale as captureJsonAfterNavigate: a non-JSON or
     // empty body throws on res.json() — swallow and keep collecting the rest.
     void res
