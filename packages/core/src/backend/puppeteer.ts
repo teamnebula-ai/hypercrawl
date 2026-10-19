@@ -325,13 +325,14 @@ export class PuppeteerBackend implements BrowserBackend {
     }
   }
 
-  /** Puppeteer's bundled Chromium path, or null when it can't be resolved/installed. */
+  /**
+   * The Chromium Puppeteer launches, or null when unset. Puppeteer 25 resolves its own
+   * download asynchronously and the install probe is synchronous, so this reports the
+   * PUPPETEER_EXECUTABLE_PATH binary HyperCrawl launches with (the VM and the Dockerfile
+   * both set it).
+   */
   executablePath(): string | null {
-    try {
-      const p = stealthPuppeteer.executablePath();
-      return p || null;
-    } catch {
-      return null;
-    }
+    const p = process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+    return p || null;
   }
 }

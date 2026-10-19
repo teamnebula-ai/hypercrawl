@@ -167,7 +167,7 @@ export interface DriverPage {
   /**
    * Double-click at viewport coordinates (Batch 3). Backs the Computer-Use
    * `double_click` action. Playwright `mouse.click(x, y, { clickCount: 2 })`,
-   * Puppeteer `mouse.click(x, y, { clickCount: 2 })`. Left button only (matching
+   * Puppeteer `mouse.click(x, y, { count: 2 })`. Left button only (matching
    * the Computer-Use action, which has no button option on double_click).
    */
   mouseDoubleClick(x: number, y: number): Promise<void>;
