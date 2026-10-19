@@ -138,25 +138,37 @@ consumer's result. Health alone proves neither inference nor delivery.
 
 ## Cursor ask mode
 
-Set `NEB_LLM_BACKEND=cursor` and `NEB_LLM_CURSOR_BIN` to the absolute path of
-the Cursor `agent` binary. Put `CURSOR_API_KEY` in `shim.env` (mode 0600).
-`NEB_LLM_CURSOR_MODEL` optionally pins a model. The request's `model` field
-does not select one. Restart the user service only after the tests below pass.
-Leave the live `neb-ops-gcp` unit on Codex until that restart.
+Set `NEB_LLM_BACKEND=cursor`. Set `NEB_LLM_CURSOR_BIN` to the absolute path of
+the Cursor `agent` binary. Set `NEB_LLM_CURSOR_AUTH_FILE` to the CLI login
+file, `~/.config/cursor/auth.json`. Each request symlinks that file into a
+temporary home and leaves the original in place. The child environment has
+`PATH`, `HOME`, `TMPDIR`, and `LANG`. It has no `CURSOR_API_KEY`.
+
+`NEB_LLM_CURSOR_MODEL` pins a model when it is set. The request `model` field
+does not select one. Restart the user service after a generate call returns
+`via` of `cursor`.
 
 The handler writes the system text to `instructions.txt` and the user prompt
 to `prompt.txt` inside an empty temporary workspace, then runs:
 
 ```
-agent -p --mode ask --output-format text --sandbox enabled --workspace <dir>
+agent -p --output-format text --trust --sandbox disabled --workspace <dir> --mode ask
 ```
+
+Ask mode is read-only. `--sandbox disabled` is required on neb-ops-gcp because
+AppArmor refuses the sandbox helper there. The flag is per process and does
+not change the user CLI config.
 
 The short instruction is the only argv text. A page-sized prompt stays in the
 file, because Linux caps one argv element at 128 KiB. A screenshot is copied
-in as `image.png`. The child environment is `PATH`, `HOME`, `TMPDIR`, `LANG`,
-and `CURSOR_API_KEY`. The shim bearer stays out of that environment. The
+in as `image.png`. The shim bearer stays out of the child environment. The
 process group is killed on timeout. A non-zero exit or an empty answer becomes
 HTTP 502 with `via` omitted. Claude, Codex, and the next shim are not called.
+
+Callers on this machine keep sending the shim bearer. A Cloud Run caller that
+has no copy of that bearer sends a Google identity token instead. Set
+`NEB_LLM_GOOGLE_AUDIENCE` to the token audience and `NEB_LLM_GOOGLE_CALLER_SA`
+to that caller service account.
 
 HyperCrawl keeps `HYPERCRAWL_LLM_PROVIDER=hermes` and points `HERMES_LLM_URL`
 at this shim. The name `hermes` is the JSON shape. Cursor performs the
