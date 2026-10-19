@@ -3382,6 +3382,13 @@ database leases require an explicit heartbeat within that timer limit.
 `onError` observes attempt and heartbeat errors; `onLoopError` observes queue errors.
 Throwing or rejected diagnostic callbacks leave persistence running. Default logs
 identify the phase and run ID without including SQL parameters or crawl input.
+Publication errors use a fixed tenant-visible message. Default log metadata uses
+the captured claim ID even if an observer changes the diagnostic row.
+`stop()` finishes the current background job and leaves the next queued job
+unclaimed. Process owners can await `stopAndWait()` before closing database or
+browser resources; it resolves after the active polling loop finishes its claim
+renewal and result publication. Idle and repeated shutdown calls are safe.
+
 Publication errors use a fixed tenant-visible message. `stop()` finishes the
 current background job and leaves the next queued job unclaimed. Process owners
 await `RunExecutor.stopAndWait()` before closing resources so claim renewal and
@@ -3389,6 +3396,8 @@ publication finish first. Default logs keep the captured claim ID even if an
 observer changes the diagnostic row.
 Run `npm test -- packages/registry/src/executor.test.ts` to check dispatch, billing,
 lease renewal, database-error recovery, and stopping against restricted PostgreSQL.
+Shutdown checks hold a real publication row lock for both immediate and scheduled
+polling loops and verify that shutdown waits for the terminal state and dataset.
 
 The standalone MCP run handlers build dependencies for each job inside its claimed
 tenant context. A host supplies a factory that constructs fresh fetch and acquire
