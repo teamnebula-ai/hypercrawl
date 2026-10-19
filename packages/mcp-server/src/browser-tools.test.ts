@@ -188,6 +188,95 @@ describe("registerBrowserTools", () => {
     expect(store.list()).toHaveLength(0);
   });
 
+  it("retries one refused tunnel on initial navigation without reopening or reseeding", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    const open = vi.spyOn(store, "open");
+    const resolve = vi.fn(async () => ({ cookies: [], origins: [] }));
+    let errorDocumentPending = true;
+    vi.mocked(driver.navigate).mockImplementationOnce(async () => {
+      setTimeout(() => { errorDocumentPending = false; }, 100);
+      throw new Error("net::ERR_TUNNEL_CONNECTION_FAILED");
+    }).mockImplementationOnce(async () => {
+      if (errorDocumentPending) throw new Error("navigation interrupted by chrome-error://chromewebdata/");
+      return { ok: true, detail: "navigated" };
+    });
+    registerBrowserTools(s as never, store, resolve);
+
+    const result = await s.call("hypercrawl_browser_open", { url: "https://social.example/people" });
+
+    expect(JSON.parse(textOf(result as never)).sessionId).toBeTypeOf("string");
+    expect(driver.navigate).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it("closes the initial browser after the bounded tunnel retry also fails", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    vi.mocked(driver.navigate).mockRejectedValue(new Error("net::ERR_TUNNEL_CONNECTION_FAILED"));
+    registerBrowserTools(s as never, store);
+
+    const result = await s.call("hypercrawl_browser_open", { url: "https://social.example/people" });
+
+    expect(textOf(result as never)).toContain("ERR_TUNNEL_CONNECTION_FAILED");
+    expect(driver.navigate).toHaveBeenCalledTimes(2);
+    expect(store.list()).toHaveLength(0);
+  });
+
+  it("retries navigation on the existing session and keeps it after final failure", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(s as never, store);
+    const { sessionId } = JSON.parse(textOf((await s.call("hypercrawl_browser_open", {})) as never));
+    vi.mocked(driver.navigate).mockRejectedValue(new Error("net::ERR_PROXY_CONNECTION_FAILED"));
+
+    await expect(s.call("hypercrawl_browser_navigate", {
+      sessionId, url: "https://social.example/people", waitUntil: "domcontentloaded",
+    })).rejects.toThrow("ERR_PROXY_CONNECTION_FAILED");
+    expect(driver.navigate).toHaveBeenCalledTimes(2);
+    expect(driver.navigate).toHaveBeenNthCalledWith(2, {
+      url: "https://social.example/people", waitUntil: "domcontentloaded",
+    });
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it.each([
+    ["https://social.example/people", "HTTP 403 Forbidden"],
+    ["https://social.example/checkpoint", "authentication checkpoint"],
+    ["https://social.example/people", "navigation TimeoutError"],
+    ["https://records.gov/search", "net::ERR_TUNNEL_CONNECTION_FAILED"],
+    ["file:///tmp/report.html", "net::ERR_TUNNEL_CONNECTION_FAILED"],
+  ])("does not retry target/auth errors or bypass routes: %s / %s", async (url, error) => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    vi.mocked(driver.navigate).mockRejectedValue(new Error(error));
+    registerBrowserTools(s as never, store);
+
+    const result = await s.call("hypercrawl_browser_open", { url });
+
+    expect(textOf(result as never)).toContain(error);
+    expect(driver.navigate).toHaveBeenCalledTimes(1);
+    expect(store.list()).toHaveLength(0);
+  });
+
+  it("does not replay a click or a type-and-submit when its action hits a tunnel error", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    registerBrowserTools(s as never, store);
+    const { sessionId } = JSON.parse(textOf((await s.call("hypercrawl_browser_open", {})) as never));
+    vi.mocked(driver.click).mockRejectedValue(new Error("net::ERR_TUNNEL_CONNECTION_FAILED"));
+    vi.mocked(driver.type).mockRejectedValue(new Error("net::ERR_TUNNEL_CONNECTION_FAILED"));
+
+    await expect(s.call("hypercrawl_browser_click", { sessionId, selector: "#submit" }))
+      .rejects.toThrow("ERR_TUNNEL_CONNECTION_FAILED");
+    await expect(s.call("hypercrawl_browser_type", { sessionId, selector: "#password", text: "fixture", submit: true }))
+      .rejects.toThrow("ERR_TUNNEL_CONNECTION_FAILED");
+    expect(driver.click).toHaveBeenCalledTimes(1);
+    expect(driver.type).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps browser sessions inside their request tenant", async () => {
     const s = fakeServer();
     const { store } = storeWithFakeDriver();

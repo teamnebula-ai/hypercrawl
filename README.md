@@ -1017,6 +1017,19 @@ browser context using the server's direct IP. Search returns its structured
 `blocked: true` response with the cooldown error and attempt count. With no proxy
 configured, direct requests remain available.
 
+Drivable browsers report main-document proxy tunnel failures to the pool. New
+browsers can avoid an exit whose breaker has tripped; an active login keeps its
+selected exit. MCP browser open and URL navigation retry a tunnel failure once
+in the same browser. Clicks and submissions are not replayed. Target HTTP blocks,
+authentication checkpoints, and configured direct routes do not count as tunnel
+failures. A repeated tunnel error still reaches the caller.
+
+For an IPRoyal failure, inspect the CONNECT response through the actual caller's
+route before changing credentials. A `407` with an authentication challenge
+indicates proxy authentication; an upstream CONNECT `403` indicates a refused
+tunnel. Chromium can report both as a tunnel error. Verify recovery with an IP
+echo page in the same browser; a working tunnel does not prove the target login.
+
 `{session}` is substituted with 1..N. The template stays vendor-neutral — it covers
 Webshare (`user-US-7`), Bright Data (`user-session-7`), and Apify
 (`groups-RESIDENTIAL,session-7`) without core knowing any of them. A template _missing_

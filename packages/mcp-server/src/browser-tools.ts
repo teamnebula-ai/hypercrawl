@@ -2,11 +2,20 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
-import type { StorageState } from "@hypercrawl/core";
+import { isProxyTunnelFailure, shouldBypassProxy, type StorageState } from "@hypercrawl/core";
 import type { BrowserSessionStore } from "./browser-sessions.js";
 
 type TextResult = { content: Array<{ type: "text"; text: string }> };
 const text = (t: string): TextResult => ({ content: [{ type: "text" as const, text: t }] });
+
+/** Retry one failed CONNECT for a GET navigation on the same browser and exit. */
+async function navigateWithTunnelRetry<T>(url: string, navigate: () => Promise<T>): Promise<T> {
+  try { return await navigate(); } catch (err) {
+    if (!/^https?:$/.test(new URL(url).protocol) || shouldBypassProxy(url) || !isProxyTunnelFailure(err)) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return navigate();
+  }
+}
 
 export type StorageStateLike = { cookies?: unknown[]; origins?: unknown[] };
 export type SessionResolver = (domain: string) => Promise<StorageStateLike | null>;
@@ -88,7 +97,11 @@ export function registerBrowserTools(
         }
         assertNoLinkedInStorageState(storageState);
         id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
-        if (url) await store.get(id, owner)?.driver.navigate({ url, waitUntil: "domcontentloaded" });
+        if (url) {
+          const target = url;
+          const openedId = id;
+          await navigateWithTunnelRetry(target, () => store.get(openedId, owner)!.driver.navigate({ url: target, waitUntil: "domcontentloaded" }));
+        }
         return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
       } catch (err) {
         if (id) await store.close(id, owner);
@@ -127,7 +140,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, url, waitUntil }) =>
-      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.navigate({ url, waitUntil })))),
+      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await navigateWithTunnelRetry(url, () => d.navigate({ url, waitUntil }))))),
   );
 
   server.registerTool(
