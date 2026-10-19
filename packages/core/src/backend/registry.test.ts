@@ -14,9 +14,12 @@ describe("resolveBackend", () => {
     expect(resolveBackend("playwright", { HYPERCRAWL_BACKEND: "puppeteer" })).toBe("playwright");
   });
 
-  it("falls back to HYPERCRAWL_BACKEND env when no option is given", () => {
-    expect(resolveBackend(undefined, { HYPERCRAWL_BACKEND: "puppeteer" })).toBe("puppeteer");
+  it("reads HYPERCRAWL_BACKEND=playwright when no option is given", () => {
     expect(resolveBackend(undefined, { HYPERCRAWL_BACKEND: "playwright" })).toBe("playwright");
+  });
+
+  it("refuses HYPERCRAWL_BACKEND=puppeteer loudly instead of routing crawls onto it", () => {
+    expect(() => resolveBackend(undefined, { HYPERCRAWL_BACKEND: "puppeteer" })).toThrow(/no longer supported/);
   });
 
   it("defaults to playwright when neither option nor env is set", () => {

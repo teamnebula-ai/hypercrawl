@@ -34,20 +34,20 @@ export interface CrawlSnapshotLike {
 /** Narrow slice of ServerDeps the site tools need (keeps this module decoupled). */
 export interface SiteToolDeps {
   /** Fetches a page. The server's fetchHtml paces each request per host, so these tools do not wait on their own. */
-  fetchHtml: (url: string, opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean; timeoutMs?: number }) => Promise<string>;
+  fetchHtml: (url: string, opts?: { backend?: "playwright"; headless?: boolean; timeoutMs?: number }) => Promise<string>;
   /** Like fetchHtml but keeps the escalation verdict, so search can tell a challenge page
    *  apart from a genuinely empty result set and retry the former on the next proxy exit.
    *  Optional: callers that only supply fetchHtml lose retries, not correctness. */
   fetchPage?: (
     url: string,
-    opts?: { backend?: "playwright" | "puppeteer"; headless?: boolean; timeoutMs?: number },
+    opts?: { backend?: "playwright"; headless?: boolean; timeoutMs?: number },
   ) => Promise<{ html: string; blocked: boolean; via?: string }>;
   registry: { recordRequest: (tenantId: string, host: string, status: string) => Promise<unknown> };
   tenantId: string;
   /** Run the acquire() ladder on one URL (buildAcquireRunner). Enables crawl_site's data intent. */
   runAcquire?: (
     url: string,
-    opts?: { needle?: string; maxUsd?: number; maxSlotSeconds?: number; backend?: "playwright" | "puppeteer"; headless?: boolean },
+    opts?: { needle?: string; maxUsd?: number; maxSlotSeconds?: number; backend?: "playwright"; headless?: boolean },
   ) => Promise<AcquireOutcomeLike>;
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
@@ -77,7 +77,7 @@ const scopeShape = {
   excludePaths: z.array(z.string()).optional().describe("Pathname patterns to drop, same syntax as includePaths; exclude wins."),
   respectRobots: z.boolean().optional(),
   concurrency: z.number().int().positive().optional(),
-  backend: z.enum(["playwright", "puppeteer"]).optional(),
+  backend: z.literal("playwright").optional(),
   headless: z.boolean().optional(),
   fetchMode: z.enum(["browser", "public-http-first"]).optional(),
 };
@@ -93,7 +93,7 @@ interface ScopeArgs {
   respectRobots?: boolean;
   /** Pages fetched in parallel per wave (default 3). */
   concurrency?: number;
-  backend?: "playwright" | "puppeteer";
+  backend?: "playwright";
   headless?: boolean;
   fetchMode?: "browser" | "public-http-first";
 }
@@ -128,7 +128,7 @@ interface CrawlArgs extends ScopeArgs {
   trackAs?: string;
 }
 
-function fetchOptsOf(a: ScopeArgs): { backend?: "playwright" | "puppeteer"; headless?: boolean } {
+function fetchOptsOf(a: ScopeArgs): { backend?: "playwright"; headless?: boolean } {
   return {
     ...(a.backend ? { backend: a.backend } : {}),
     ...(a.headless !== undefined ? { headless: a.headless } : {}),
@@ -590,7 +590,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         maxResults: z.number().int().positive().optional(),
         maxAttempts: z.number().int().positive().optional(),
         scrape: z.boolean().optional(),
-        backend: z.enum(["playwright", "puppeteer"]).optional(),
+        backend: z.literal("playwright").optional(),
         headless: z.boolean().optional(),
       },
     },
@@ -602,7 +602,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       maxResults?: number;
       maxAttempts?: number;
       scrape?: boolean;
-      backend?: "playwright" | "puppeteer";
+      backend?: "playwright";
       headless?: boolean;
     }) => {
       const measurement = new SearchMeasurement();
