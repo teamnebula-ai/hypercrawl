@@ -12,14 +12,16 @@ import { PlaywrightBackend } from "./playwright.js";
 import { PuppeteerBackend } from "./puppeteer.js";
 
 /**
- * Resolve which backend a job runs on: an explicit `opt` wins; otherwise
- * `HYPERCRAWL_BACKEND` (only "puppeteer"/"playwright" are honored — anything else is
- * ignored); otherwise the unchanged default "playwright".
+ * Resolve which backend a job runs on. An explicit `opt` wins: the platform-capture stealth
+ * path still passes "puppeteer" that way. Otherwise the job runs on "playwright". Generic
+ * crawls never reach Puppeteer through the environment: `HYPERCRAWL_BACKEND=puppeteer` is
+ * refused with an error, so a stale deploy setting cannot quietly route crawls onto it.
  */
 export function resolveBackend(opt?: BackendId, env: NodeJS.ProcessEnv = process.env): BackendId {
   if (opt) return opt;
-  const e = env.HYPERCRAWL_BACKEND;
-  if (e === "puppeteer" || e === "playwright") return e;
+  if (env.HYPERCRAWL_BACKEND === "puppeteer") {
+    throw new Error("HYPERCRAWL_BACKEND=puppeteer is no longer supported: crawls run on Playwright. Unset it.");
+  }
   return "playwright";
 }
 

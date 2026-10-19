@@ -1377,6 +1377,14 @@ service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listen
 
 ## Browser sessions
 
+**Generic crawls run on Playwright only.** The `backend` option on the `search` and
+`crawl_site` tools accepts only `"playwright"`, so a request for `"puppeteer"` is rejected.
+Setting `HYPERCRAWL_BACKEND=puppeteer` now fails the job with an error instead of
+switching the browser, so a stale deploy setting cannot route crawls onto Puppeteer.
+Puppeteer still runs in three internal places until they are migrated: the X, Instagram
+and Facebook capture path (their stealth requirement), authenticated account sessions,
+and the vision, agent and learn modes.
+
 The Puppeteer capture backend adapts the shared crawl actions to Puppeteer 24:
 `waitForTimeout` uses a host timer, `fill` replaces input or textarea contents,
 and `networkidle` maps to Puppeteer's `networkidle0`. This keeps challenge polling

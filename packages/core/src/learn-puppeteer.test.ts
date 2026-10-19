@@ -62,12 +62,11 @@ describe("openRecordingSession — backend routing", () => {
     expect(withDrivablePageMock.mock.calls[0]![0]?.backend).toBe("puppeteer");
   });
 
-  it("honors HYPERCRAWL_BACKEND=puppeteer when no explicit backend is given", async () => {
+  it("refuses HYPERCRAWL_BACKEND=puppeteer when no explicit backend is given", async () => {
     process.env.HYPERCRAWL_BACKEND = "puppeteer";
     const { openRecordingSession } = await import("./learn-browser.js");
-    await openRecordingSession();
-    expect(withDrivablePageMock).toHaveBeenCalledTimes(1);
-    expect(withDrivablePageMock.mock.calls[0]![0]?.backend).toBe("puppeteer");
+    expect(() => openRecordingSession()).toThrow(/no longer supported/);
+    expect(withDrivablePageMock).not.toHaveBeenCalled();
   });
 });
 
