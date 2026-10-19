@@ -2202,6 +2202,18 @@ defensive fixtures with injected DNS and no network or database access.
   gets a green but *smaller* run. Check the skipped count before reading a pass as coverage.
 - **Real-browser suites** drive the Playwright Chromium the crawler itself uses.
 
+`@hypercrawl/registry` exports `nextRun(cron, timezone, after)` and `isValidCron(cron)`.
+For hashed `H` expressions, both helpers use the expression as a stable parser seed.
+Validation and calculation choose the same hashed fields across timezones and boundary
+dates, so repeated calculations retain the same local schedule as `after` advances.
+The helpers use `cron-parser` with five-field, six-field, and named expression
+support. `nextRun` requires an explicit IANA timezone and a valid boundary date;
+it returns a new `Date` strictly after that boundary. Empty expressions and invalid
+timezone/date inputs produce clear errors. Run
+`npm test -- packages/registry/src/cron.test.ts` for UTC boundaries, stepped
+schedules, and both DST transitions. These helpers calculate dates without
+persisting schedules or executing jobs; scheduler integration follows in the stack.
+
 `packages/cli/src/authed-run.test.ts` is the end-to-end one: it runs `auth save` through
 encrypted Postgres, resolves the session through the parent-domain walk, opens a real
 Chromium context, and asserts against a local HTTP origin that decides what to serve by
