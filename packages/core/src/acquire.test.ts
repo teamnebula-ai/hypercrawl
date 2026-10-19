@@ -501,6 +501,9 @@ describe("acquire — refused proxy tunnel", () => {
     expect(visited).toEqual([0, 1]); // a normal failure is still worth escalating
     expect(out.blocked).toBe(false);
     expect(out.via).toBe("extract");
+  });
+});
+
 describe("acquire: attempt detail", () => {
   it("copies a rung's underlying error message onto its attempt record", async () => {
     const out = await acquire("https://x.test", { kind: "data" }, {
