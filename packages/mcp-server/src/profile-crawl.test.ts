@@ -129,3 +129,39 @@ describe("signed-in crawls reuse the (tenant, domain, account) profile", () => {
     expect(h.marked).toEqual([["B", "x.com", "42"]]);
   });
 });
+
+describe("profile crawl readiness", () => {
+  function fakeProfiles(content: string) {
+    const goto = vi.fn(async () => {});
+    const markFailed = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const profiles = {
+      status: vi.fn(async () => "ready" as const),
+      open: vi.fn(async () => ({
+        browser: { page: { goto, url: () => "https://x.com/nasa", content: async () => content } },
+        close,
+      })),
+      seed: vi.fn(),
+      markFailed,
+      failedMessage: () => "login failed",
+    } as unknown as Parameters<typeof buildProfileCrawler>[0];
+    return { profiles, goto, markFailed };
+  }
+
+  it("waits for the full page load by default, not just DOMContentLoaded", async () => {
+    const { profiles, goto } = fakeProfiles("<html>NASA posts</html>");
+    const crawler = buildProfileCrawler(profiles, { tenantId: () => "A", markProfile: vi.fn() });
+    await crawler.fetch("https://x.com/nasa", xLogin("866790666"));
+    expect(goto).toHaveBeenCalledWith("https://x.com/nasa", expect.objectContaining({ waitUntil: "load" }));
+  });
+
+  it("returns X's error page as a failure and does not mark the profile as failed", async () => {
+    const { profiles, markFailed } = fakeProfiles("<html>Something went wrong, but don't fret</html>");
+    const onError = vi.fn();
+    const crawler = buildProfileCrawler(profiles, { tenantId: () => "A", markProfile: vi.fn(), onError });
+    const result = await crawler.fetch("https://x.com/nasa", xLogin("866790666"));
+    expect(result.kind).toBe("failed");
+    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/error page/));
+    expect(markFailed).not.toHaveBeenCalled();
+  });
+});

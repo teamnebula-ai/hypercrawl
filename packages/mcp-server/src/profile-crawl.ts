@@ -80,13 +80,21 @@ export function buildProfileCrawler(
       const opened = await profiles.open(key, { mode: "read", headless: true, wait: true, waitMs: deps.waitMs ?? 60_000 });
       try {
         const page = opened.browser.page as unknown as CrawlPage;
-        await page.goto(url, { waitUntil: opts.waitUntil ?? "domcontentloaded", timeout: deps.navTimeoutMs ?? 30_000 });
+        // "load", not "domcontentloaded": X renders the signed-in timeline after DOMContentLoaded,
+        // and a read that stops early returns its "Something went wrong" error page as content.
+        await page.goto(url, { waitUntil: opts.waitUntil ?? "load", timeout: deps.navTimeoutMs ?? 30_000 });
         const finalUrl = page.url();
         if (looksLikeLoginPage(finalUrl)) {
           await profiles.markFailed(key);
           return { kind: "failed", message: profiles.failedMessage(key) };
         }
-        return { kind: "page", html: await page.content(), finalUrl };
+        const html = await page.content();
+        if (/Something went wrong, but don(?:’|')t fret/.test(html)) {
+          // Not a login failure, so the profile stays usable. Fail loudly instead of returning the error page.
+          log(`hypercrawl: ${candidate.domain} returned its error page through the saved-login profile for ${url}; the page was not used`);
+          return { kind: "failed", message: `${candidate.domain} returned an error page for this signed-in read; try again` };
+        }
+        return { kind: "page", html, finalUrl };
       } finally {
         await opened.close();
       }
