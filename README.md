@@ -22,6 +22,10 @@ The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3
 
 The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
+## Hosted browser sign-in limits
+
+A saved login refuses a bare public suffix (for example `co.uk` or `com.au`) or a single-label host, before any cookie is read. The built-in list is conservative, not the full Public Suffix List. Every browser session closes 20 minutes after it opens, even while it is in use, so a sign-in tab cannot stay alive past its promised window.
+
 ## Search provider lookup
 
 Provider names are looked up as own properties only, so inherited object names such as `constructor` never resolve to a provider. Search budget values are whole milliseconds: a fractional or sub-millisecond setting falls back to the default instead of disabling the budget.
