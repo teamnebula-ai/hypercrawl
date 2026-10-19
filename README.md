@@ -3392,6 +3392,67 @@ or start a new task. Existing connected clients retain their original process.
 Validate with MCP initialize, tools/list, and a crawl of an IP echo endpoint; compare
 the returned address with the configured proxy exits.
 
+### Hermes connection repair
+
+The hosted Hermes connector uses `https://hypercrawl-mcp.teamnebula.ai/mcp`
+with OAuth. It exposes `hypercrawl_status`, `hypercrawl_list_tools`, and
+`hypercrawl_call`; the latter dispatches the REST operations listed by the connector.
+Configure and authorize it from the Hermes home used by the affected gateway:
+
+```bash
+hermes mcp add hypercrawl --url https://hypercrawl-mcp.teamnebula.ai/mcp --auth oauth
+hermes mcp login hypercrawl
+hermes mcp test hypercrawl
+```
+
+The gateway's systemd unit loads `$HERMES_HOME/mcp.env`. A standalone `hermes`
+command does not load that file by itself, so source it before testing a server
+whose header uses an environment variable:
+
+```bash
+set -a
+. "$HERMES_HOME/mcp.env"
+set +a
+hermes mcp test nebos
+```
+
+Without that source step, `hermes mcp test nebos` can send an empty or stale
+`NEBOS_MCP_TOKEN` and return `401` even while the running gateway is healthy.
+The successful test should show transport connection and tool discovery. Keep
+the file mode `0600` and do not copy its values into chat or shell history.
+
+On a remote VM, forward the callback port printed by `mcp login` before opening
+the authorization URL. Keep the login process alive until authorization finishes.
+Hermes stores the client registration and refreshable OAuth credentials under
+`$HERMES_HOME/mcp-tokens/`; protect those files with mode `0600`.
+
+Check the caller's endpoint before replacing a key:
+
+| Connection | Credential | Verification |
+| --- | --- | --- |
+| Hosted connector at `hypercrawl-mcp.teamnebula.ai/mcp` | OAuth access token and refresh token | Initialize, discover tools, then invoke a crawl |
+| Engine REST routes at `https://<vm-host>/v1/*` | Tenant `hc_` API key with the route's scope | Authenticated `POST /v1/crawl` |
+| Legacy engine route at `https://<vm-host>/crawl` | Engine's configured `HYPERCRAWL_REST_TOKEN` | Authenticated `POST /crawl` |
+
+For the hosted connector, a public crawl probe takes this argument shape:
+
+```json
+{"tool_name":"post_v1_crawl","arguments":{"body":{"url":"https://www.iana.org/help/example-domains"}}}
+```
+
+Pass it to `hypercrawl_call`, then check the returned HTTP status and page content.
+The OpenAPI bridge's `HYPERCRAWL_URL` includes `/v1`; direct scripts that append
+`/v1/crawl` need the engine origin without that suffix. A URL pointing at
+`127.0.0.1:9870` requires a listening service on the **caller** VM.
+
+Inspect the active gateway's `config.yaml`, `.env`, routed profile, and systemd
+`EnvironmentFiles` for conflicting settings. Remove duplicate URL or token entries
+and replace placeholders from a validated protected credential source. Preserve the
+legacy `/crawl` credential when repairing a tenant API key. Reload the affected
+client after changing its MCP configuration. A successful `/health` response or
+tool listing does not establish crawl access; check a real crawl and confirm that
+an invalid API key returns `401`.
+
 ### Stored cookies through MCP
 
 `hypercrawl_cookie_sync` reports the cookie source and count without returning
