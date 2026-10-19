@@ -132,11 +132,25 @@ export function createEnginePage(page: Page): EnginePage {
       try {
         await element.focus();
         await element.evaluate(el => {
-          const input = el as unknown as { tagName: string; select(): void };
-          if (input.tagName !== "INPUT" && input.tagName !== "TEXTAREA") {
-            throw new Error("fill requires an input or textarea");
+          const node = el as unknown as { tagName: string; isContentEditable?: boolean; select?(): void };
+          if (node.tagName === "INPUT" || node.tagName === "TEXTAREA") {
+            node.select?.();
+            return;
           }
-          input.select();
+          // Contenteditable (what Playwright's fill accepts): select its contents.
+          if (node.isContentEditable) {
+            const dom = globalThis as unknown as {
+              document: { createRange(): { selectNodeContents(n: unknown): void } };
+              getSelection(): { removeAllRanges(): void; addRange(r: unknown): void } | null;
+            };
+            const range = dom.document.createRange();
+            range.selectNodeContents(el);
+            const selection = dom.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            return;
+          }
+          throw new Error("fill requires an input, textarea, or contenteditable element");
         });
         await page.keyboard.press("Backspace");
         if (value) await element.type(value);

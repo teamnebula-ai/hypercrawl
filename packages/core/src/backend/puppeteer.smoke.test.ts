@@ -63,6 +63,7 @@ const FIXTURE_HTML = `<!doctype html><html><body>
   <div id="cookie"></div>
   <input id="query" value="old value"><button id="apply" onclick="document.getElementById('result').textContent=document.getElementById('query').value">Apply</button>
   <div id="result"></div>
+  <div id="editor" contenteditable="true">draft</div>
   <script>
     document.getElementById('wd').textContent = 'wd=' + String(navigator.webdriver);
     document.getElementById('ua').textContent = 'ua=' + navigator.userAgent;
@@ -106,6 +107,15 @@ describe.skipIf(!INSTALLED)("PuppeteerBackend real smoke (headless + headful)", 
         { type: "click", selector: "#apply" },
       ]);
       expect(await page.content()).toContain('<div id="result"></div>');
+    } finally { await close(); }
+  }, 30000);
+
+  it("fills a contenteditable element the way Playwright does", async () => {
+    const { page, close } = await new PuppeteerBackend().open({ headless: true });
+    try {
+      await gotoWithFallback(page, origin, { waitUntil: "networkidle", timeout: 10000 });
+      await runActions(page, [{ type: "fill", selector: "#editor", value: "replaced text" }]);
+      expect(await page.content()).toContain('<div id="editor" contenteditable="true">replaced text</div>');
     } finally { await close(); }
   }, 30000);
 
