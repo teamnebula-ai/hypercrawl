@@ -3330,6 +3330,11 @@ configures worker access through the service role. Tenant assertions call the
 production app wrapper. Teardown closes the runtime pools and restores the
 prior environment; failed setup also stops its container.
 
+The run-primitives schema and restricted runtime fixture now include the reviewed
+webhook URL guard. Subscription storage follows in a separate change. Check this
+combined base with the URL-guard and runtime-fixture test files before integrating
+storage or delivery code.
+
 `RunStore.get` and `list` hide retained runs when their tenant is soft-deleted.
 The read query checks both the supplied tenant ID and its current active state;
 app-role reads also use the caller's transaction tenant. Status filters, limits,
