@@ -2046,3 +2046,26 @@ mode, runtime URL aliases, private output path, and local service user. Keep the
 flag at `0` until the provisioning step is approved. The template uses a
 configurable data path so copying it does not bind another host to an operator's
 home directory.
+
+## Opt-in database migration
+
+`deploy/gcp/db-migrate.sh` requires `HYPERCRAWL_MIGRATE_DATABASE=1`,
+`HYPERCRAWL_DATABASE_IS_DEDICATED=1`, an explicit `HYPERCRAWL_TENANT_ID`, a runtime
+`DATABASE_URL`, and a one-shot administrator `MIGRATION_DATABASE_URL`. The two
+URLs must name the same endpoint and database; the validator accepts the paired
+Neon pooled/unpooled hostname forms. It compares the effective Node PostgreSQL targets and rejects ambiguous routing
+parameters or dot-only paths that would fall back to a username or `PGDATABASE`.
+Historical migrations require a dedicated database because they can reuse host
+public tables. Migrations 0000 through 0004 remain unchanged.
+
+The operator runs this helper from a trusted release. It checks existing canonical
+roles and runtime memberships before bootstrap or schema changes, and rejects a
+canonical role used as the runtime login. It applies bootstrap, recorded migrations, and bootstrap
+again with administrator authority, then grants the two runtime roles,
+and tests explicit service/app access through the runtime connection. Finally,
+the reviewed seed preserves the selected tenant and existing user mappings.
+The helper uses Node PostgreSQL clients for role preflight and keeps credentials
+in environment variables. It prints fixed failure diagnostics and stops on a
+provider refusal. It neither replaces the provider nor writes migration
+credentials into the runtime environment. The tests migrate disposable PostgreSQL
+and repeat the full sequence with a restricted runtime login.
