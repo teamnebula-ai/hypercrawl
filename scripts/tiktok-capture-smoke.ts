@@ -3,9 +3,9 @@
  * own hardened browser through a residential/mobile proxy. TikTok's own JS signs
  * and fetches item_list; we capture it and map it. No signer, no KYC.
  *
- * Requires a residential/mobile proxy (e.g. IPRoyal) — set HYPERCRAWL_PROXY:
+ * Requires a residential/mobile proxy (e.g. IPRoyal) — set HYPERCRAWL_NATIVE_PROXY:
  *
- *   HYPERCRAWL_PROXY=http://user:pass@host:port \
+ *   HYPERCRAWL_NATIVE_PROXY=http://user:pass@host:port \
  *     npx tsx scripts/tiktok-capture-smoke.ts <tiktok-username>
  *
  * Prints the engine, the record count, and a sample. A datacenter IP (no proxy)
@@ -16,9 +16,10 @@ import { withDrivablePage } from "@hypercrawl/core";
 import { platformFetch, captureJsonAfterNavigate, type CaptureablePage } from "@hypercrawl/platforms";
 
 const username = process.argv[2] ?? "tiktok";
-const proxy = process.env.HYPERCRAWL_PROXY;
+// Same native-first fallback as the server: the documented native proxy, then the general one.
+const proxy = process.env.HYPERCRAWL_NATIVE_PROXY || process.env.HYPERCRAWL_PROXY;
 if (!proxy) {
-  console.error("Set HYPERCRAWL_PROXY to a residential/mobile proxy URL (e.g. IPRoyal).");
+  console.error("Set HYPERCRAWL_NATIVE_PROXY (or HYPERCRAWL_PROXY) to a residential/mobile proxy URL (e.g. IPRoyal).");
   process.exit(1);
 }
 
