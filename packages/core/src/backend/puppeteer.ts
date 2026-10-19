@@ -115,7 +115,7 @@ function buildLocalStorageInitScript(entry: OriginEntry): string {
 }
 
 /** Adapt the capture surface; modern Puppeteer has no fill or waitForTimeout. */
-function createEnginePage(page: Page): EnginePage {
+export function createEnginePage(page: Page): EnginePage {
   return {
     goto: (url, opts) => page.goto(url, {
       ...opts,
@@ -147,6 +147,8 @@ function createEnginePage(page: Page): EnginePage {
     content: () => page.content(),
     url: () => page.url(),
     title: () => page.title(),
+    // Captcha solving and the shared challenge pipeline call evaluate with an expression string.
+    evaluate: (expression: string) => page.evaluate(expression),
     on: (event, handler) => { page.on(event, handler); },
     off: (event, handler) => { page.off(event, handler); },
   };
