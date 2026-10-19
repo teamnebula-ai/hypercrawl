@@ -29,7 +29,6 @@ playwright-profiles/
 # backed npx generates this file, and `git add -A` has swept it into a commit
 # twice. Ignore it so it cannot happen again.
 pnpm-lock.yaml
-.claude/.evidence-reads
 
 # Claude Harness - per-repo scaffold, never shared
 # The plugin ignores only sessions/ and two memory subdirs, on the assumption that
@@ -37,6 +36,8 @@ pnpm-lock.yaml
 # still empty, so the blanket rule keeps them out of the history. Narrow it if
 # someone populates the tree.
 .claude-harness/
+
+.gstack/
 
 # Python deployment supervisor checks
 __pycache__/
