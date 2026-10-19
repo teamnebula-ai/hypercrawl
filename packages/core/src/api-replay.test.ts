@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { replayApi, toApiTemplateMeta } from "./api-replay.js";
+import { isCacheSafeReplayRequest, replayApi, toApiTemplateMeta } from "./api-replay.js";
 import type { CapturedRequest } from "./api-replay.js";
 
 const req: CapturedRequest = {
@@ -128,5 +128,39 @@ describe("toApiTemplateMeta", () => {
     };
     const meta = toApiTemplateMeta("api.example.com", "api.example.com/v1", upper, now);
     expect(meta.request.headers).toEqual({ "X-Trace": "keep" });
+  });
+});
+
+describe("isCacheSafeReplayRequest", () => {
+  it("allows explicit public bodyless GET templates", () => {
+    expect(isCacheSafeReplayRequest({
+      url: "https://api.example.com/items",
+      method: "GET",
+      headers: { accept: "application/json", "sec-fetch-mode": "cors" },
+    })).toBe(true);
+  });
+
+  it.each([
+    { url: "https://api.example.com/items?api_key=secret", method: "GET", headers: {} },
+    { url: "https://api.example.com/items?sig=opaque", method: "GET", headers: {} },
+    { url: "https://api.example.com/items", method: "GET", headers: { "X-API-Key": "secret" } },
+    { url: "https://api.example.com/items", method: "GET", headers: { "X-Custom": "unknown" } },
+    { url: "https://api.example.com/items", method: "POST", headers: {}, body: "{}" },
+  ] satisfies CapturedRequest[])("rejects credentialed or non-public replay shape %#", (request) => {
+    expect(isCacheSafeReplayRequest(request as CapturedRequest)).toBe(false);
+  });
+
+  it("strips token-like headers before persistence", () => {
+    const meta = toApiTemplateMeta(
+      "api.example.com",
+      "api.example.com/items",
+      {
+        url: "https://api.example.com/items",
+        method: "GET",
+        headers: { "X-API-Key": "secret", "X-CSRF-Token": "csrf", accept: "application/json" },
+      },
+      () => new Date("2026-03-01T12:00:00.000Z"),
+    );
+    expect(meta.request.headers).toEqual({ accept: "application/json" });
   });
 });

@@ -41,6 +41,9 @@ export async function startBridgeServer(opts: { port: number; host?: string; han
         else if (req.type === "cookies.pull") {
           if (!opts.handlers.cookiesPull) throw new Error("no cookiesPull handler");
           result = await opts.handlers.cookiesPull(req.domain);
+        } else if (req.type === "page.read") {
+          if (!opts.handlers.pageRead) throw new Error("no pageRead handler");
+          result = await opts.handlers.pageRead(req.url);
         }
         reply(ws, { id: req.id, ok: true, result });
       } catch (err) {

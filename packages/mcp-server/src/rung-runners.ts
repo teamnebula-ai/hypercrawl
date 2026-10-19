@@ -64,6 +64,7 @@ export function normalizeAgent(
     slotSeconds: opts.slotSeconds ?? 0,
     blocked,
     reason: blocked ? r.stoppedReason : undefined,
+    ...(blocked && r.error ? { detail: r.error } : {}),
   };
 }
 
@@ -80,7 +81,7 @@ export function normalizeVision(
   return {
     via: "vision",
     data: r.finalText,
-    costUsd: opts.costUsd,
+    costUsd: opts.costUsd + (r.jevUsdSpent ?? 0),
     slotSeconds: opts.slotSeconds ?? 0,
     blocked,
     reason: blocked ? r.stoppedReason : undefined,

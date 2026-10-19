@@ -56,6 +56,27 @@ describe.skipIf(!hasContainerRuntime())("WebhookStore restricted subscriptions",
     expect((await store.forEvent("A", settings.event))[0]?.secret).toBe(settings.secret);
   });
 
+  it("pauses, resumes and deletes only the requested tenant's webhook, without the secret", async () => {
+    const own = await store.create("A", settings);
+    expect(await store.setEnabled("B", own.id, false)).toBeNull();
+    expect(await store.delete("B", own.id)).toBe(0);
+    const paused = await store.setEnabled("A", own.id, false);
+    expect(paused).toMatchObject({ id: own.id, enabled: false });
+    expect(paused).not.toHaveProperty("secret");
+    expect(await store.forEvent("A", settings.event)).toEqual([]);
+    expect((await withTenantContext("A", (tx) => new WebhookStore(tx).setEnabled("A", own.id, true)))?.enabled).toBe(true);
+    expect(await withTenantContext("B", (tx) => new WebhookStore(tx).delete("B", own.id))).toBe(0);
+    expect(await withTenantContext("A", (tx) => new WebhookStore(tx).delete("A", own.id))).toBe(1);
+    expect(await store.list("A")).toEqual([]);
+  });
+
+  it("rejects malformed webhook IDs and coerced enabled values before any write", async () => {
+    const own = await store.create("A", settings);
+    await expect(store.delete("A", "not-a-uuid")).rejects.toThrow(/identifier/);
+    await expect(store.setEnabled("A", own.id, "false" as unknown as boolean)).rejects.toThrow(/boolean/);
+    expect((await store.list("A"))[0]?.enabled).toBe(true);
+  });
+
   it("selects only enabled subscriptions for the requested tenant and event", async () => {
     const own = await store.create("A", settings);
     await store.create("B", settings);

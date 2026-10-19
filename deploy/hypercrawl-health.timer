@@ -1,0 +1,13 @@
+[Unit]
+Description=Probe HyperCrawl's /healthz every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+# Spread the probe slightly so it never lands in lockstep with other minute-aligned work.
+RandomizedDelaySec=10
+AccuracySec=5s
+Unit=hypercrawl-health.service
+
+[Install]
+WantedBy=timers.target
