@@ -115,6 +115,11 @@ export interface TabInfo {
   active: boolean;
 }
 
+export interface NavigationResponseInfo {
+  status: number;
+  contentType?: string;
+}
+
 export interface DriverPage {
   /** Current URL of the active page (sync, like Playwright's `page.url()`). */
   url(): string;
@@ -124,6 +129,8 @@ export interface DriverPage {
   content(): Promise<string>;
   /** Navigate, waiting for the given lifecycle event. */
   goto(url: string, opts: { waitUntil: WaitUntil }): Promise<void>;
+  /** Final response from the last navigation, when the backend exposes it. */
+  navigationResponse?(): NavigationResponseInfo | undefined;
   /**
    * Run a function (or string expression) in the page. The function is passed as a
    * STRING or a `(arg) => T` callback so the same call works across runtimes; `arg`

@@ -14,3 +14,15 @@ export function isInstagramProfileUrl(value: unknown): value is string {
     return false;
   }
 }
+
+/**
+ * A profile read that failed. The REST façade answers 502 with `code` (see
+ * docs/error-codes.md) instead of a 500, so a caller can tell "Instagram would
+ * not let us read it" from "HyperCrawl broke". `message` is safe to return.
+ */
+export class InstagramReadError extends Error {
+  constructor(readonly code: string, readonly retryable: boolean, message: string) {
+    super(message);
+    this.name = "InstagramReadError";
+  }
+}

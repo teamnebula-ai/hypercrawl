@@ -79,6 +79,32 @@ describe("hypercrawl_agent vision provider dispatch without an injected runner",
     }
   });
 
+  it("uses the native image transport for an explicitly native endpoint", async () => {
+    configure({ name: "native Codex", pin: "hermes", url: true, route: "hermes" });
+    vi.stubEnv("HERMES_LLM_API", "native");
+    try {
+      const result = await callVision();
+      expect(result.isError).not.toBe(true);
+      expect(seams.runVisionLoop).toHaveBeenCalledWith(expect.objectContaining({ transport: seams.hermesVision }));
+      expect(seams.runHermesVisionLoop).not.toHaveBeenCalled();
+      expect(seams.createClaudeCliComputerUseTransport).not.toHaveBeenCalled();
+      expect(seams.createFailoverComputerUseTransport).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("surfaces native vision failure without falling back to another provider", async () => {
+    configure({ name: "native Codex", pin: "hermes", url: true, route: "hermes" });
+    vi.stubEnv("HERMES_LLM_API", "native");
+    seams.runVisionLoop.mockRejectedValue(new Error("native endpoint unavailable"));
+    try {
+      const result = await callVision();
+      expect(result.isError).toBe(true);
+      expect(seams.runHermesVisionLoop).not.toHaveBeenCalled();
+      expect(seams.createClaudeCliComputerUseTransport).not.toHaveBeenCalled();
+      expect(seams.createFailoverComputerUseTransport).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("keeps an injected vision runner ahead of both real loops", async () => {
     configure({ name: "Hermes", pin: "hermes", url: true, route: "hermes" });
     const injected = vi.fn(async () => visionResult);

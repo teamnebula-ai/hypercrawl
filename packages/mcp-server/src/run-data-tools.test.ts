@@ -11,6 +11,7 @@ function fakes(overrides: Partial<RunDataToolsDeps> = {}): RunDataToolsDeps {
   return { tenantId: "A", knownKinds: ["crawl", "crawl_site"],
     enqueueRun: vi.fn(async (_tenant, kind) => ({ id: runId, status: "queued", kind, private: "fixture-private" })),
     getRun: vi.fn(async () => ({ id: runId, kind: "crawl", status: "succeeded", datasetId, error: null, costUsd: 0.2, input: "fixture-private" })),
+    listRuns: vi.fn(async () => [{ id: runId, kind: "crawl", status: "failed", datasetId: null, error: "blocked", costUsd: 0.1, input: "fixture-private" }]),
     getDataset: vi.fn(async () => ({ dataset: { id: datasetId, name: "result", itemCount: 1, runId, secret: "fixture-private" },
       items: [{ seq: 1, data: null, private: "fixture-private" }] })), onError: vi.fn(), ...overrides };
 }
@@ -25,9 +26,9 @@ function output(reply: Awaited<ReturnType<Client["callTool"]>>) {
 }
 
 describe("run and dataset MCP controllers", () => {
-  it("registers three standalone controllers", async () => {
+  it("registers four standalone controllers", async () => {
     const deps = fakes(), client = await connect(deps);
-    expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["hypercrawl_dataset_get", "hypercrawl_run", "hypercrawl_run_get"]);
+    expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["hypercrawl_dataset_get", "hypercrawl_run", "hypercrawl_run_get", "hypercrawl_run_list"]);
   });
 
   it("projects only public response fields even when dependency objects contain more", async () => {
@@ -101,5 +102,22 @@ describe("run and dataset MCP controllers", () => {
       const reply = output(await client.callTool({ name, arguments: args })); expect(reply.error).toBe(true);
       expect(reply.text).toContain("not found"); expect(reply.text).not.toContain("fixture-private");
     }
+  });
+
+  it("lists runs for the caller's tenant with only the public fields", async () => {
+    let tenant = "A"; const deps = fakes({ tenantId: () => tenant }), client = await connect(deps);
+    const reply = await client.callTool({ name: "hypercrawl_run_list", arguments: { status: "failed", limit: 5 } });
+    const text = (reply.content as Array<{ text: string }>)[0]!.text;
+    expect(deps.listRuns).toHaveBeenCalledWith("A", { status: "failed", limit: 5 });
+    expect(JSON.parse(text)).toEqual([{ id: runId, kind: "crawl", status: "failed", datasetId: null, error: "blocked", costUsd: 0.1 }]);
+    expect(text).not.toContain("fixture-private");
+    tenant = "B"; await client.callTool({ name: "hypercrawl_run_list", arguments: {} });
+    expect(deps.listRuns).toHaveBeenLastCalledWith("B", {});
+  });
+
+  it("refuses an unknown run status before touching the store", async () => {
+    const deps = fakes(), client = await connect(deps);
+    const reply = await client.callTool({ name: "hypercrawl_run_list", arguments: { status: "cancelled" } });
+    expect(reply.isError).toBe(true); expect(deps.listRuns).not.toHaveBeenCalled();
   });
 });
