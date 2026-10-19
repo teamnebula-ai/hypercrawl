@@ -2629,7 +2629,7 @@ plaintext, empty and byte-view controls, including an in-memory SQLite query.
 its own exit. The host has dots turned into underscores and `www.` dropped, so
 `HYPERCRAWL_NATIVE_PROXY_X_COM` covers `x.com` and `www.x.com`. Every other site keeps
 `HYPERCRAWL_NATIVE_PROXY`. A malformed value fails the capture with an error. X needs a
-residential exit: X refused the shared exit in testing, and LinkedIn's connection failed
+residential exit. Saved-login site profiles use the same per-site exit, since they pick their exit from the shared pool otherwise: X refused the shared exit in testing, and LinkedIn's connection failed
 through the residential exit. Set the per-site variable for X and leave the shared exit for
 the other platforms.
 

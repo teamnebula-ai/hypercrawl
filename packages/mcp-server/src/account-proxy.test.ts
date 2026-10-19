@@ -52,3 +52,15 @@ describe("LoginAttemptLimiter", () => {
     expect(() => l.take("x:a", 60 * 60_000 + 1)).not.toThrow();
   });
 });
+
+describe("assignAccountProxy per-site exit for a site profile", () => {
+  const RESIDENTIAL = "http://u:pw_country-us_session-xcomprof_lifetime-7d@geo.example:12321";
+  it("uses HYPERCRAWL_NATIVE_PROXY_X_COM for the x.com profile, not the shared pool", () => {
+    const env = { HYPERCRAWL_PROXIES: B, HYPERCRAWL_NATIVE_PROXY_X_COM: RESIDENTIAL };
+    expect(assignAccountProxy({ env, tenantId: "t", platform: "x.com", label: "profile:acct", existing: [] })).toBe(RESIDENTIAL);
+  });
+  it("keeps the shared pool for other site profiles", () => {
+    const env = { HYPERCRAWL_PROXIES: B, HYPERCRAWL_NATIVE_PROXY_X_COM: RESIDENTIAL };
+    expect(assignAccountProxy({ env, tenantId: "t", platform: "linkedin.com", label: "profile:acct", existing: [] })).toBe(B);
+  });
+});
