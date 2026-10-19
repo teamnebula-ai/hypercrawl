@@ -76,6 +76,13 @@ describe("normalizeAgent", () => {
     expect(out.reason).toBe("max_steps");
   });
 
+  it("error → carries the agent's error message as detail", () => {
+    const r: AgentResult = { ...base, data: undefined, stoppedReason: "error", error: "aborted due to timeout" };
+    const out = normalizeAgent(r);
+    expect(out.reason).toBe("error");
+    expect(out.detail).toBe("aborted due to timeout");
+  });
+
   it("honors a som via override for rung 4", () => {
     const r: AgentResult = { ...base, data: { ok: true }, stoppedReason: "finished" };
     expect(normalizeAgent(r, { via: "som" }).via).toBe("som");

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
@@ -301,9 +301,11 @@ export interface CookiesOpts {
 }
 
 export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts = {}): Promise<string> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const cfg = loadConfig(env);
   if (opts.pullCookies) {
     const cookies = await opts.pullCookies(domain);
+    assertNoLinkedInStorageState({ cookies });
     return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
   }
   // Production path: ephemeral bridge, wait for Collector extension, pull, shut down.
@@ -314,7 +316,8 @@ export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts
     while (Date.now() < deadline) {
       try {
         const cookies = await bridge.callExtension<Cookie[]>({ type: "cookies.pull", domain }, 5_000);
-        return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
+        assertNoLinkedInStorageState({ cookies });
+    return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
       } catch (err) {
         lastErr = err;
         if (!(err instanceof Error) || !/bridge_unavailable/.test(err.message)) throw err;

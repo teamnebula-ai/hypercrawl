@@ -35,7 +35,7 @@ if (RUN) {
   beforeAll(async () => {
     // SESSION_ENC_KEY is required for put() to encrypt the storageState.
     process.env.SESSION_ENC_KEY ??= Buffer.alloc(32, 7).toString("base64");
-    env = await startRegistryTestDb(["local"]);
+    env = await startRegistryTestDb(["local", "other"]);
     store = new AccountStore(env.db);
   }, 180_000);
   afterAll(async () => {
@@ -83,5 +83,17 @@ describe.skipIf(!RUN)("account enrolment is immediately selectable", () => {
     const removed = await store.deleteAccount("local", "x", "temp");
     expect(removed).toBe(1);
     expect(selectAccount(await metas("x"), "x", Date.now())).toBeNull();
+  });
+
+  it("another tenant cannot remove this tenant's account", async () => {
+    await store.put({
+      tenantId: "local",
+      platform: "linkedin",
+      label: "kept",
+      storageState: STATE,
+      health: "healthy",
+    });
+    expect(await store.deleteAccount("other", "linkedin", "kept")).toBe(0);
+    expect((await metas("linkedin")).map((a) => a.label)).toContain("kept");
   });
 });

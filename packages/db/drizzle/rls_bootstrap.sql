@@ -156,26 +156,36 @@ GRANT EXECUTE ON FUNCTION current_tenant_id() TO hypercrawl_service, hypercrawl_
 -- fn_grant_select_except() rebuilds the column grant idempotently, so this is
 -- safe to re-run and resilient to columns being added to these tables later.
 
+-- One table can hide several columns (VARIADIC). The old one-column signature
+-- is dropped so a two-argument call cannot resolve to it instead.
+DROP FUNCTION IF EXISTS fn_grant_select_except(text, text);
 CREATE OR REPLACE FUNCTION fn_grant_select_except(
   p_table  text,
-  p_except text
+  VARIADIC p_except text[]
 ) RETURNS void
   LANGUAGE plpgsql
   SET search_path = hypercrawl
 AS $$
 DECLARE
   col_list text;
+  present  text[];
+  col      text;
 BEGIN
-  IF NOT EXISTS (
-    SELECT FROM information_schema.columns
-    WHERE table_schema = 'hypercrawl' AND table_name = p_table AND column_name = p_except
-  ) THEN
-    RETURN; -- table/column not present yet — nothing to do
+  -- Hide the sensitive columns that exist now; a column a later migration adds
+  -- is picked up when the bootstrap runs again after it.
+  SELECT array_agg(column_name::text)
+    INTO present
+    FROM information_schema.columns
+   WHERE table_schema = 'hypercrawl' AND table_name = p_table AND column_name = ANY (p_except);
+  IF present IS NULL THEN
+    RETURN; -- table/columns not present yet — nothing to do
   END IF;
 
   -- Drop the table-wide SELECT so the column grant becomes authoritative.
   EXECUTE format('REVOKE SELECT ON %I FROM hypercrawl_app', p_table);
-  EXECUTE format('REVOKE SELECT (%I) ON %I FROM hypercrawl_app', p_except, p_table);
+  FOREACH col IN ARRAY present LOOP
+    EXECUTE format('REVOKE SELECT (%I) ON %I FROM hypercrawl_app', col, p_table);
+  END LOOP;
 
   -- 'hypercrawl', NOT 'public'. This lookup was missed when the tables moved
   -- schema, and the consequence was silent and total: the REVOKE above still
@@ -187,7 +197,7 @@ BEGIN
     FROM information_schema.columns
    WHERE table_schema = 'hypercrawl'
      AND table_name = p_table
-     AND column_name <> p_except;
+     AND column_name <> ALL (p_except);
 
   IF col_list IS NOT NULL THEN
     EXECUTE format('GRANT SELECT (%s) ON %I TO hypercrawl_app', col_list, p_table);
@@ -201,11 +211,15 @@ SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
 -- api_keys.key_hash (sha256 of the raw key — service role only)
 SELECT fn_grant_select_except('api_keys', 'key_hash');
 
--- platform_accounts.storage_state_encrypted (AES ciphertext — service role only)
-SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted');
+-- platform_accounts.storage_state_encrypted and proxy_url_encrypted
+-- (AES ciphertext — service role only)
+SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted', 'proxy_url_encrypted');
 
 -- webhooks.secret (delivery signing key — service role only)
 SELECT fn_grant_select_except('webhooks', 'secret');
+
+-- oauth_tokens.token_hash (sha256 of OAuth codes and tokens — service role only)
+SELECT fn_grant_select_except('oauth_tokens', 'token_hash');
 
 
 -- =============================================================================

@@ -4,6 +4,18 @@ import { getDb, datasets, datasetItems, runs, tenants, type Db, type DatasetRow 
 export interface DatasetItem { seq: number; data: unknown }
 export interface ItemsQuery { limit?: number; offset?: number }
 
+/** Page scrapes from the Collector are kept 72 hours, then hidden and purged. Not caller-configurable. */
+export const PAGE_SCRAPE_TTL_MS = 72 * 60 * 60 * 1000;
+export const PAGE_SCRAPE_RUN_KIND = "page_scrape";
+export interface PageScrapeInput {
+  name: string; sourceUrl: string; title: string; kind: string; rows: Record<string, unknown>[];
+}
+
+/** An expired dataset reads as absent even before the retention sweep deletes it. */
+export function datasetLive() {
+  return sql`(${datasets.expiresAt} IS NULL OR ${datasets.expiresAt} > now())`;
+}
+
 function requireScope(tenantId: string, id: string): void {
   if (typeof tenantId !== "string" || tenantId.trim().length === 0) {
     throw new Error("DatasetStore requires a nonempty tenant ID");
@@ -28,7 +40,7 @@ function jsonItems(items: unknown[]): string[] {
 
 /** Include the active tenant and both directions of any published run link. */
 function visible(tenantId: string, datasetId: string) {
-  return and(eq(datasets.tenantId, tenantId), eq(datasets.id, datasetId),
+  return and(eq(datasets.tenantId, tenantId), eq(datasets.id, datasetId), datasetLive(),
     sql`EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${tenantId} AND ${tenants.deletedAt} IS NULL)`,
     sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.tenantId} = ${tenantId}
       AND ${runs.id} = ${datasets.runId} AND (${runs.datasetId} IS NULL OR ${runs.datasetId} = ${datasets.id}))`,
@@ -88,6 +100,50 @@ export class DatasetStore {
     });
   }
 
+  /**
+   * Save one user-initiated page scrape as a finished run plus its dataset, in
+   * one transaction under the caller's tenant. The row expires PAGE_SCRAPE_TTL_MS
+   * after the database's own clock, so reads and the purge agree on "expired".
+   */
+  async createPageScrape(tenantId: string, input: PageScrapeInput): Promise<DatasetRow> {
+    if (typeof tenantId !== "string" || tenantId.trim().length === 0) {
+      throw new Error("DatasetStore requires a nonempty tenant ID");
+    }
+    const values = jsonItems(input?.rows);
+    if (typeof input.name !== "string" || input.name.trim().length === 0) {
+      throw new Error("dataset name must be nonempty");
+    }
+    return this.db.transaction(async (tx) => {
+      await this.lockTenant(tx as Db, tenantId);
+      const [run] = await tx.insert(runs).values({
+        tenantId, kind: PAGE_SCRAPE_RUN_KIND, status: "succeeded",
+        input: { sourceUrl: input.sourceUrl, title: input.title, kind: input.kind },
+        startedAt: sql`now()`, finishedAt: sql`now()`,
+      }).returning({ id: runs.id });
+      const [dataset] = await tx.insert(datasets).values({
+        tenantId, name: input.name, runId: run!.id, itemCount: values.length,
+        expiresAt: sql`now() + make_interval(secs => ${PAGE_SCRAPE_TTL_MS / 1000})`,
+      }).returning();
+      for (let offset = 0; offset < values.length; offset += 1000) {
+        await tx.insert(datasetItems).values(values.slice(offset, offset + 1000).map((data, index) =>
+          ({ tenantId, datasetId: dataset!.id, seq: offset + index + 1, data: sql`${data}::jsonb` })));
+      }
+      await tx.update(runs).set({ datasetId: dataset!.id })
+        .where(and(eq(runs.tenantId, tenantId), eq(runs.id, run!.id)));
+      return dataset!;
+    });
+  }
+
+  /**
+   * System retention: hard-delete every expired dataset across tenants. Deleting
+   * the owning run cascades to the dataset and its items. Returns datasets removed.
+   */
+  async purgeExpired(): Promise<number> {
+    const deleted = await this.db.delete(runs).where(sql`${runs.id} IN (SELECT ${datasets.runId} FROM ${datasets}
+      WHERE ${datasets.expiresAt} IS NOT NULL AND ${datasets.expiresAt} <= now())`).returning({ id: runs.id });
+    return deleted.length;
+  }
+
   private async write(tenantId: string, datasetId: string, items: unknown[], replace: boolean): Promise<number> {
     requireScope(tenantId, datasetId);
     const values = jsonItems(items);
@@ -141,4 +197,58 @@ export class DatasetStore {
       .where(and(eq(datasetItems.tenantId, tenantId), eq(datasetItems.datasetId, datasetId), visible(tenantId, datasetId)))
       .orderBy(asc(datasetItems.seq)).limit(limit).offset(offset);
   }
+}
+
+/** Process-owned retention sweep for expiring datasets (page scrapes keep 72 hours). */
+
+export const DATASET_RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
+export interface DatasetRetentionOptions {
+  store: Pick<DatasetStore, "purgeExpired">;
+  onError?: (error: unknown) => void | Promise<void>;
+  log?: (message: string) => void;
+}
+
+/** Sweeps once at start, then on every interval; reads already hide expired rows. */
+export class DatasetRetention {
+  private readonly store: DatasetRetentionOptions["store"];
+  private readonly onError: NonNullable<DatasetRetentionOptions["onError"]>;
+  private readonly log: NonNullable<DatasetRetentionOptions["log"]>;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private activeTick: Promise<unknown> | undefined;
+
+  constructor(options: DatasetRetentionOptions) {
+    this.store = options.store;
+    this.onError = options.onError ?? ((error) => console.error("HyperCrawl retention sweep failed", error));
+    this.log = options.log ?? ((message) => console.log(message));
+  }
+
+  async tick(): Promise<number> {
+    const deleted = await this.store.purgeExpired();
+    this.log(`HyperCrawl retention: deleted ${deleted} expired page-scrape datasets`);
+    return deleted;
+  }
+
+  private runTick(): void {
+    if (this.activeTick) return;
+    this.activeTick = this.tick().catch(async (error) => {
+      try { await this.onError(error); } catch { console.error("HyperCrawl retention error reporter failed"); }
+    }).finally(() => { this.activeTick = undefined; });
+  }
+
+  start(intervalMs = DATASET_RETENTION_INTERVAL_MS): void {
+    if (this.timer) return;
+    if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647)
+      throw new Error("retention interval must be a supported positive integer");
+    this.timer = setInterval(() => this.runTick(), intervalMs);
+    this.timer.unref?.();
+    this.runTick();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  async stopAndWait(): Promise<void> { this.stop(); await this.activeTick; }
 }

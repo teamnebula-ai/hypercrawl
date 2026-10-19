@@ -75,7 +75,7 @@ describe("HTTP MCP account authentication", () => {
     ]);
     expect(currentTenant()).toBeUndefined();
   });
-  it("rejects missing, malformed, unknown, revoked and REST-only keys", async () => {
+  it("rejects missing, malformed, unknown, revoked and insufficiently scoped keys", async () => {
     revoked.add(b);
     for (const auth of ["", "Basic abc", "Bearer hc_bad", `Bearer hc_${"e".repeat(48)}`, `Bearer ${b}`, `Bearer hc_${"c".repeat(48)}`]) {
       expect((await request(auth)).status).toBe(401);
