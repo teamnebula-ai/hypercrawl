@@ -97,7 +97,11 @@ export function registerBrowserTools(
         }
         assertNoLinkedInStorageState(storageState);
         id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
-        if (url) await navigateWithTunnelRetry(url, () => store.get(id, owner)!.driver.navigate({ url, waitUntil: "domcontentloaded" }));
+        if (url) {
+          const target = url;
+          const openedId = id;
+          await navigateWithTunnelRetry(target, () => store.get(openedId, owner)!.driver.navigate({ url: target, waitUntil: "domcontentloaded" }));
+        }
         return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
       } catch (err) {
         if (id) await store.close(id, owner);
@@ -136,7 +140,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, url, waitUntil }) =>
-      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.navigate({ url, waitUntil })))),
+      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await navigateWithTunnelRetry(url, () => d.navigate({ url, waitUntil }))))),
   );
 
   server.registerTool(
