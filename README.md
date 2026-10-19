@@ -3446,7 +3446,7 @@ The OpenAPI bridge's `HYPERCRAWL_URL` includes `/v1`; direct scripts that append
 `127.0.0.1:9870` requires a listening service on the **caller** VM.
 
 Inspect the active gateway's `config.yaml`, `.env`, routed profile, and systemd
-`EnvironmentFiles` for conflicting settings. Remove duplicate URL or token entries
+`EnvironmentFile` for conflicting settings. Remove duplicate URL or token entries
 and replace placeholders from a validated protected credential source. Preserve the
 legacy `/crawl` credential when repairing a tenant API key. Reload the affected
 client after changing its MCP configuration. A successful `/health` response or
