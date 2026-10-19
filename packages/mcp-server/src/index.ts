@@ -1,5 +1,14 @@
+import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState } from "@hypercrawl/core";
+import { GuidedLoginStore } from "./guided-login.js";
+import { installRequestDrain } from "./request-drain.js";
+import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
+import { registerRegistryTools } from "./registry-tools.js";
+import { registerTrackTools } from "./track-tools.js";
+import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
+import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
 import { z } from "zod";
 import {
   htmlToMarkdown,
@@ -55,17 +64,24 @@ import {
   runAgent as runAgentReal,
   runSomRungReal,
   createClaudeCliComputerUseTransport,
+  createClaudeCliSomTransport,
+  createShimComputerUseTransport,
+  createShimSomTransport,
+  createFailoverComputerUseTransport,
+  createFailoverSomTransport,
   createHermesComputerUseTransport,
   createHermesSomTransport,
   runVisionLoop as runVisionLoopReal,
   runHermesVisionLoop as runHermesVisionLoopReal,
-  useHermesVision,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
   type ExecuteApplicationConfig,
+  type DryRunOutcome,
   type ExecuteApplicationResult,
   type ExecuteApplicationRuntime,
+  type SubmissionPlan,
+  type SubmittedOutcome,
   type PageDriver,
   type ToolType,
   type VisionLoopConfig,
@@ -73,42 +89,13 @@ import {
 } from "@hypercrawl/agent";
 import type { Page as PlaywrightPage } from "playwright";
 
-/**
- * Vision-model transport selection. `HYPERCRAWL_VISION_PROVIDER=claude-cli`
- * backs the Computer-Use loop with the local Claude Code CLI instead of the
- * raw Messages API — the same auth-shape reasoning as the DOM tier's
- * model-claude-cli.ts: this host's CLAUDE_CODE_OAUTH_TOKEN works only through
- * the CLI, and its ANTHROPIC_API_KEY has been invalid for months. Default is
- * the raw API, unchanged. NOTE: the CLI transport reports zero token usage, so
- * maxUsd never trips under it — maxSteps is the effective guard.
- */
-/**
- * Which backend the two VISION rungs (the computer-use loop and the SoM rung)
- * talk to. Returns `{}` for the Anthropic default, so the call sites spread it
- * and nothing changes when no override is configured.
- *
- * HYPERCRAWL_VISION_PROVIDER pins it explicitly ("claude-cli" | "hermes").
- * When it is UNSET the vision rungs INHERIT the DOM tier's provider — if
- * HYPERCRAWL_LLM_PROVIDER is hermes/auto and HERMES_LLM_URL is set, vision goes
- * to the same shim.
- *
- * That inheritance is the fix, not a convenience. Before it, a deployment could
- * be fully configured for Hermes, run every cheap rung on it, and still fail
- * acquire() at the vision rung with "Could not resolve authentication method"
- * because that one tier read ANTHROPIC_API_KEY directly. A host with a
- * CLAUDE_CODE_OAUTH_TOKEN and no raw API key has no way to satisfy it, so the
- * deepest rung was permanently dead on exactly the hosts the shim exists for.
- * Requiring a second env var to say the same thing twice would have left that
- * trap armed for the next operator.
- *
- * A pinned provider whose backing config is missing (hermes without
- * HERMES_LLM_URL) falls back to `{}` rather than constructing a transport that
- * would fail on every call.
- */
-function resolveVisionProvider(env: NodeJS.ProcessEnv): "anthropic" | "claude-cli" | "hermes" {
+type VisionProvider = "anthropic" | "claude-cli" | "hermes" | "shim";
+
+/** Explicit vision pins win; unset pins inherit DOM Hermes/auto when a URL exists. */
+function resolveVisionProvider(env: NodeJS.ProcessEnv): VisionProvider {
   const pinned = env.HYPERCRAWL_VISION_PROVIDER;
   if (pinned === "claude-cli") return "claude-cli";
-  if (pinned === "hermes") return env.HERMES_LLM_URL ? "hermes" : "anthropic";
+  if (pinned === "hermes" || pinned === "shim") return env.HERMES_LLM_URL ? pinned : "anthropic";
   if (pinned) return "anthropic";
   const dom = env.HYPERCRAWL_LLM_PROVIDER;
   if ((dom === "hermes" || dom === "auto") && env.HERMES_LLM_URL) return "hermes";
@@ -123,40 +110,49 @@ function hermesVisionOpts(env: NodeJS.ProcessEnv) {
   };
 }
 
-function visionTransportFromEnv(): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  const provider = resolveVisionProvider(process.env);
+function visionTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
   if (provider === "claude-cli") {
-    return {
-      transport: createClaudeCliComputerUseTransport({
-        model: process.env.HYPERCRAWL_VISION_CLI_MODEL,
-      }),
-    };
+    return { transport: createClaudeCliComputerUseTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }) };
   }
   if (provider === "hermes") {
-    return { transport: createHermesComputerUseTransport(hermesVisionOpts(process.env)) };
+    return { transport: createHermesComputerUseTransport(hermesVisionOpts(env)) };
+  }
+  if (provider === "shim") {
+    return { transport: createFailoverComputerUseTransport({
+      primary: createShimComputerUseTransport({ ...hermesVisionOpts(env), url: env.HERMES_LLM_URL! }),
+      fallback: createClaudeCliComputerUseTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }),
+    }) };
   }
   return {};
 }
 
-/**
- * The SoM rung's transport. Only Hermes is wired: the local Claude CLI path
- * predates this and speaks the computer-use shape alone, so pinning
- * "claude-cli" leaves SoM on Anthropic exactly as before.
- */
-function somTransportFromEnv(): { transport?: ReturnType<typeof createHermesSomTransport> } {
-  if (resolveVisionProvider(process.env) !== "hermes") return {};
-  return { transport: createHermesSomTransport(hermesVisionOpts(process.env)) };
+function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): { transport?: ReturnType<typeof createHermesSomTransport> } {
+  if (provider === "claude-cli") {
+    return { transport: createClaudeCliSomTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }) };
+  }
+  if (provider === "hermes") {
+    return { transport: createHermesSomTransport(hermesVisionOpts(env)) };
+  }
+  if (provider === "shim") {
+    return { transport: createFailoverSomTransport({
+      primary: createShimSomTransport({ ...hermesVisionOpts(env), url: env.HERMES_LLM_URL! }),
+      fallback: createClaudeCliSomTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }),
+    }) };
+  }
+  return {};
 }
 
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
-import { registerBrowserTools } from "./browser-tools.js";
+import { cookieAccess } from "./cookie-access.js";
+import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
-import { EventRing, registerOpsTools } from "./ops-tools.js";
+import { TenantEventRings, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
@@ -201,6 +197,10 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
+  /** Read-only page access in the tenant's original Chrome profile. */
+  collectorRead?: LinkedInReader;
+  /** Process-built stores, scoped to each verified MCP caller. */
+  runTools?: RunToolsDeps;
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
   /**
    * The server's per-host throttle. `fetchHtml` and `fetchPage` already wait on it for
@@ -212,8 +212,15 @@ export interface ServerDeps {
    * its request-scoped MCP servers can drive the same live pages.
    */
   browserSessions?: BrowserSessionStore;
+  /**
+   * Acquisition records for hypercrawl_metrics/_events/_speed. Omitted, createServer
+   * uses one process-wide store, so records survive the per-request HTTP server.
+   */
+  eventRings?: TenantEventRings;
   /** Load a caller-scoped session before browser_open navigates to its URL. */
   resolveStorageState?: (url: string) => Promise<import("@hypercrawl/core").StorageState | undefined>;
+  /** Stored host lookup for explicit browser authDomain requests. */
+  authLoad?: SessionResolver;
   /**
    * Path-B capture seams: HyperCrawl's own hardened browser through a
    * residential proxy. Built by the dep builders and previously kept local to
@@ -260,7 +267,7 @@ export interface ServerDeps {
    * exactly as it wires getCookies. Unwired, the tools say so.
    */
   authSave?: (domain: string) => Promise<{ domain: string; cookieCount: number }>;
-  authList?: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
+  authList?: () => Promise<Array<{ domain: string; account?: string; cookieCount: number; savedAt: string; failedAt?: string }>>;
   /** Store cookies the Collector extension pushed over REST (already validated). */
   authImport?: (
     domain: string,
@@ -268,18 +275,28 @@ export interface ServerDeps {
   ) => Promise<{ domain: string; cookieCount: number; droppedOversized: string[] }>;
   /** Delete the tenant's session for exactly this domain; rows deleted. */
   authDelete?: (domain: string) => Promise<number>;
+  /** Mark the tenant's login for exactly (domain, account) as living in a server browser profile. */
+  authMarkProfile?: (domain: string, account: string) => Promise<number>;
   /**
    * Enroll a logged-in session into the per-platform AccountPool (`platform_accounts`),
-   * the write path the ban-heavy native providers (IG/X/FB/LinkedIn) select from.
+   * the write path the native providers (IG/X/FB) select from.
    * Injected like the auth pair (the capture lives in @hypercrawl/cli). Unwired -> the
    * account tools say so.
    */
+  /**
+   * Guided login: a visible browser on this host plus a /live/<token> view, so a
+   * person logs in and the session lands in the account pool. Process-level,
+   * like browserSessions, because the live route and the tools share it.
+   */
+  guidedLogin?: GuidedLoginStore;
   accountSave?: (input: {
     platform: string;
     label: string;
     proxyUrl?: string;
     domain?: string;
   }) => Promise<{ platform: string; label: string; cookieCount: number }>;
+  /** Remove the tenant's pooled account for exactly this platform + label; rows removed. */
+  accountRemove?: (input: { platform: string; label: string }) => Promise<number>;
   accountList?: () => Promise<
     Array<{
       platform: string;
@@ -400,6 +417,7 @@ export {
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export { probeAccount } from "./account-probe.js";
+export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
@@ -422,6 +440,8 @@ async function defaultRunAgent(
   config: AgentRunConfig,
   backendOpts: RunAgentBackendOpts = {},
 ): Promise<AgentResult> {
+  if (isLinkedInUrl(config.startUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  assertNoLinkedInStorageState(config.storageState);
   const model = resolveAgentModel(process.env);
   const guard = createGuard(config.guard);
   const backend = backendOpts.backend ?? "playwright";
@@ -442,6 +462,22 @@ async function defaultRunAgent(
   } finally {
     await drivable.close();
   }
+}
+
+/**
+ * The apply result as returned to callers. A dry-run preview carried the same base64
+ * PNG twice (top-level `screenshot` and `plan.screenshot`), doubling a payload that is
+ * mostly image. The dry-run keeps the advertised top-level copy and drops the plan's;
+ * a submitted result is untouched because its plan copy is the only filled-form image.
+ */
+export type ApplyResultPayload =
+  | (Omit<DryRunOutcome, "plan"> & { plan: Omit<SubmissionPlan, "screenshot"> })
+  | SubmittedOutcome;
+
+export function compactApplyResult(result: ExecuteApplicationResult): ApplyResultPayload {
+  if (result.mode !== "dry-run") return result;
+  const { screenshot: _duplicate, ...plan } = result.plan;
+  return { ...result, plan };
 }
 
 /**
@@ -597,9 +633,19 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
     : undefined;
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
-  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   return async (url, opts = {}) => {
+    if (isLinkedInUrl(url)) {
+      const read = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
+      const { html, ...page } = await read(url);
+      const matched = !opts.needle || page.text.toLowerCase().includes(opts.needle.toLowerCase());
+      return { data: page, markdown: htmlToMarkdown(html), tier: 0, costUsd: 0, slotSeconds: 0,
+        blocked: !matched, via: "markdown", attempts: [],
+        ...(!matched ? { reason: "Requested content was not found in the current Chrome page; no browser fallback was attempted." } : {}) };
+    }
     const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
+    const visionEnv = { ...process.env };
+    const visionProvider = resolveVisionProvider(visionEnv);
     const captureOpts: FetchOpts = {
       ...(backend ? { backend } : {}),
       ...(headless !== undefined ? { headless } : {}),
@@ -637,7 +683,12 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           // full per-acquire total — else agent + vision each spend up to maxUsd and
           // overshoot it. Falls back to the standalone default when no budget was set.
           maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
-          timeoutMs: 300000,
+          // Same for wall time: the slot-seconds left bound the run while it runs,
+          // not only the climb after it returns.
+          timeoutMs:
+            remaining?.maxSlotSeconds !== undefined
+              ? Math.min(300000, remaining.maxSlotSeconds * 1000)
+              : 300000,
         },
       };
       const started = Date.now();
@@ -658,8 +709,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
-        apiKey: process.env.ANTHROPIC_API_KEY,
-        ...visionTransportFromEnv(),
+        apiKey: visionEnv.ANTHROPIC_API_KEY,
+        ...visionTransportFromEnv(visionProvider, visionEnv),
       };
       const started = Date.now();
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
@@ -673,8 +724,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         goal: dataGoal,
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
-        ...(process.env.ANTHROPIC_API_KEY ? { apiKey: process.env.ANTHROPIC_API_KEY } : {}),
-        ...somTransportFromEnv(),
+        ...(visionEnv.ANTHROPIC_API_KEY ? { apiKey: visionEnv.ANTHROPIC_API_KEY } : {}),
+        ...somTransportFromEnv(visionProvider, visionEnv),
       });
       return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
@@ -786,6 +837,7 @@ async function openBrowserSession(
  * warning at eleven — an unbounded accumulation on a process-global emitter.
  */
 const shutdownStores = new Set<BrowserSessionStore>();
+const sweepTimers = new WeakMap<BrowserSessionStore, ReturnType<typeof setInterval>>();
 let shutdownHookInstalled = false;
 
 function registerForShutdown(store: BrowserSessionStore): void {
@@ -793,10 +845,9 @@ function registerForShutdown(store: BrowserSessionStore): void {
   if (shutdownHookInstalled) return;
   shutdownHookInstalled = true;
   process.once("beforeExit", () => {
-    for (const s of shutdownStores) void s.closeAll();
-    // Pooled browsers are reused across captures, so unlike the old launch-per-capture
-    // path they outlive the request that opened them. Without this a clean shutdown
-    // leaves idle Chromium processes behind for the next run to compete with.
+    for (const s of shutdownStores) void disposeBrowserSessionStore(s).catch(() => {
+      console.error("HyperCrawl browser shutdown failed");
+    });
     void closeBrowserPools();
   });
 }
@@ -814,11 +865,21 @@ export function createBrowserSessionStore(
     maxSessions: Number(env.HYPERCRAWL_MAX_SESSIONS ?? 4),
   });
   const sweepTimer = setInterval(() => {
-    void store.sweep();
+    void store.sweep().catch(() => console.error("HyperCrawl browser sweep failed"));
   }, 60_000);
   sweepTimer.unref();
+  sweepTimers.set(store, sweepTimer);
   registerForShutdown(store);
   return store;
+}
+
+/** Fence opens, clear the process sweep timer, and drain owned pages. */
+export async function disposeBrowserSessionStore(store: BrowserSessionStore): Promise<void> {
+  const timer = sweepTimers.get(store);
+  if (timer) clearInterval(timer);
+  sweepTimers.delete(store);
+  await store.dispose();
+  shutdownStores.delete(store);
 }
 
 /**
@@ -832,6 +893,13 @@ let processBrowserSessions: BrowserSessionStore | undefined;
 function processBrowserSessionStore(): BrowserSessionStore {
   processBrowserSessions ??= createBrowserSessionStore(process.env);
   return processBrowserSessions;
+}
+
+let processEventRings: TenantEventRings | undefined;
+
+function processEventRingStore(): TenantEventRings {
+  processEventRings ??= new TenantEventRings(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  return processEventRings;
 }
 
 /** Bind the verified HTTP tenant before MCP callbacks cross async boundaries. */
@@ -849,6 +917,8 @@ export function createHttpRequestServerFactory(
 
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
+  installRequestDrain(server, () => deps.tenantId);
+  if (deps.runTools) registerRunTools(server, { ...deps.runTools, tenantId: () => deps.tenantId });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const anonCapture = buildBrowserCapture(process.env);
   const anonCaptureAll = buildBrowserCaptureAll(process.env);
@@ -861,12 +931,33 @@ export function createServer(deps: ServerDeps): McpServer {
     : undefined;
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
-  const browserRenderHtml = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
-  registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId);
+  registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, { resolveSession: deps.authLoad });
+
+  const readLinkedIn = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
+  server.registerTool("hypercrawl_linkedin_read", {
+    description: "Read a LinkedIn page in your current Chrome profile through HyperCrawl Collector. " +
+      "A profile read returns that member's connectionsUrl; reading it (/search/results/people/?connectionOf=[\"<member id>\"], " +
+      "optional network and page 1-100) returns people[] with name, headline, location, degree and profile URL. " +
+      "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
+      "When the Collector is not connected, reads the page in this tenant's LinkedIn profile on the server " +
+      "(source: vm-profile), set up once with hypercrawl_auth_login_start platform linkedin. " +
+      "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
+    inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
+  }, async ({ url }) => {
+    try {
+      const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
+      const result = isLinkedInPeopleSearchUrl(page.url) ? { ...page, people: extractLinkedInPeople(html) }
+        : /\/in\/[\w-]+\/$/.test(page.url) ? { ...page, connectionsUrl: extractLinkedInConnectionsUrl(html) } : page;
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: "text" as const, text: (error as Error).message }] };
+    }
+  });
 
   const AUTH_UNWIRED =
     "auth is not wired on this server. The session store lives in the CLI, so this tool " +
@@ -880,7 +971,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "Capture the current logged-in browser session for a domain and store it encrypted, " +
         "so later headless crawls of that domain run authenticated. Requires the Chrome " +
         "Collector extension to be connected.",
-      inputSchema: { domain: z.string().describe("Bare domain, e.g. linkedin.com") },
+      inputSchema: { domain: z.string().describe("Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read") },
     },
     async ({ domain }) => {
       if (!deps.authSave) {
@@ -904,7 +995,9 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_auth_list",
     {
       description:
-        "List the domains with a stored authenticated session, and when each was saved.",
+        "List the stored authenticated sessions: one entry per saved account (the site's user id, " +
+        "for X, Instagram, Facebook and TikTok), when each was saved, and failedAt when a crawl " +
+        "with it last landed on the login page. Crawls try working logins first.",
       inputSchema: {},
     },
     async () => {
@@ -917,16 +1010,84 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   server.registerTool(
+    "hypercrawl_auth_delete",
+    {
+      description:
+        "Delete the stored authenticated session for exactly one domain, so later crawls of it " +
+        "run logged out. Fails, rather than reporting success, when no session is stored for it.",
+      inputSchema: { domain: z.string().min(1).describe("Bare domain, as hypercrawl_auth_list shows it") },
+    },
+    async ({ domain }) => {
+      if (!deps.authDelete) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const removed = await deps.authDelete(domain);
+        if (removed === 0) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: `No stored session for ${domain}; nothing deleted.` }],
+          };
+        }
+        return { content: [{ type: "text" as const, text: JSON.stringify({ domain, removed }, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_auth_delete failed: ${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_account_remove",
+    {
+      description:
+        "Retire one account from the per-platform account pool (for example a permanently banned " +
+        "one). Its stored session and proxy pin are deleted. Fails, rather than reporting success, " +
+        "when no account has that platform and label.",
+      inputSchema: {
+        platform: z.string().min(1).describe("Platform id, as hypercrawl_account_list shows it"),
+        label: z.string().min(1).describe("Account label, as hypercrawl_account_list shows it"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.accountRemove) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const removed = await deps.accountRemove({ platform, label });
+        if (removed === 0) {
+          return {
+            isError: true,
+            content: [
+              { type: "text" as const, text: `No ${platform} account labelled ${label}; nothing removed.` },
+            ],
+          };
+        }
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ platform, label, removed }, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_account_remove failed: ${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
     "hypercrawl_account_save",
     {
       description:
         "Enroll a logged-in session into the per-platform account pool that the native " +
-        "social providers (instagram, x, facebook, linkedin) draw from — pin it to a sticky " +
+        "social providers (instagram, x, facebook) draw from — pin it to a sticky " +
         "residential proxy so the account always egresses from one IP. Requires the Chrome " +
         "Collector extension connected. Distinct from hypercrawl_auth_save, which stores a " +
         "session per domain for the generic authenticated crawl path.",
       inputSchema: {
-        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok | linkedin"),
+        platform: z.string().describe("Platform id: instagram | x | facebook | tiktok (LinkedIn uses hypercrawl_linkedin_read)"),
         label: z.string().describe("Label distinguishing accounts of the same platform, e.g. burner-1"),
         proxy: z.string().optional().describe("Sticky residential exit URL to pin this account to"),
         domain: z.string().optional().describe("Override the capture domain (defaults to the platform's)"),
@@ -952,6 +1113,57 @@ export function createServer(deps: ServerDeps): McpServer {
           ],
         };
       }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_login_start",
+    {
+      description:
+        "Start a guided login: HyperCrawl opens the platform's login page in a real browser on " +
+        "its own server, behind the sticky residential exit the account will keep, and returns a " +
+        "private liveUrl. Give the person the liveUrl; they log in there (including any code or " +
+        "captcha), and the session is saved to the account pool automatically the moment the " +
+        "platform sets its login cookie. No Chrome extension. The link expires in 10 minutes. " +
+        "Check progress with hypercrawl_auth_login_status, then hypercrawl_account_verify. " +
+        "LinkedIn is different: the login runs in this tenant's own persistent browser profile on the " +
+        "server and its cookies are never exported or pooled; hypercrawl_linkedin_read then reads " +
+        "through that profile when the Collector is not connected.",
+      inputSchema: {
+        platform: z.string().describe("Platform id: x | linkedin | instagram | facebook | tiktok"),
+        label: z.string().describe("Label for this account in the pool, e.g. shawn"),
+      },
+    },
+    async ({ platform, label }) => {
+      if (!deps.guidedLogin) {
+        return { isError: true, content: [{ type: "text" as const, text: AUTH_UNWIRED }] };
+      }
+      try {
+        const started = await deps.guidedLogin.start({ platform, label, tenantId: deps.tenantId ?? "local" });
+        return { content: [{ type: "text" as const, text: JSON.stringify(started, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_auth_login_start failed: ${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_auth_login_status",
+    {
+      description:
+        "Report a guided login's state: waiting (link open, not logged in yet), saved (session " +
+        "is in the account pool), failed (with the reason), or expired.",
+      inputSchema: { loginId: z.string().describe("loginId from hypercrawl_auth_login_start") },
+    },
+    async ({ loginId }) => {
+      const status = deps.guidedLogin?.status(loginId);
+      if (!status) {
+        return { isError: true, content: [{ type: "text" as const, text: "no such login on this server" }] };
+      }
+      return { content: [{ type: "text" as const, text: JSON.stringify(status, null, 2) }] };
     },
   );
 
@@ -1014,8 +1226,10 @@ export function createServer(deps: ServerDeps): McpServer {
 
   // Retain acquisition records so metrics/events/speed can report on them. The
   // ring is fed by tapping the metric emission the acquire runner already does,
-  // so there is exactly one place records are produced.
-  const eventRing = new EventRing(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  // so there is exactly one place records are produced. It is process-owned and
+  // per tenant: a ring built here died with each per-request HTTP server.
+  const eventRings = deps.eventRings ?? processEventRingStore();
+  const eventRing = () => eventRings.for(deps.tenantId);
   const baseEmit =
     deps.emitAcquireMetric ??
     ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
@@ -1026,12 +1240,14 @@ export function createServer(deps: ServerDeps): McpServer {
   // emitAcquireMetric is set as an own property over it.
   const acquireDeps: ServerDeps = Object.create(deps);
   acquireDeps.emitAcquireMetric = (r: AcquireRecord) => {
-    eventRing.push(r);
+    eventRing().push(r);
     baseEmit(r);
   };
   const acquireRunner = buildAcquireRunner(acquireDeps);
   registerOpsTools(server, {
-    ring: eventRing,
+    get ring() {
+      return eventRing();
+    },
     version: deps.version,
     ...(deps.doctor ? { doctor: deps.doctor } : {}),
   });
@@ -1048,6 +1264,18 @@ export function createServer(deps: ServerDeps): McpServer {
           snapshots: {
             load: (t: string, s: string) => snapshotStore.loadSnapshot(t, s),
             save: (t: string, snap: CrawlSnapshotLike) => snapshotStore.saveSnapshot(t, snap),
+          },
+        }
+      : {}),
+  });
+  registerTrackTools(server, {
+    tenantId: () => deps.tenantId,
+    ...(snapshotStore
+      ? {
+          snapshots: {
+            list: (t: string) => snapshotStore.listSnapshots(t),
+            load: (t: string, s: string) => snapshotStore.loadSnapshot(t, s),
+            delete: (t: string, s: string) => snapshotStore.deleteSnapshot(t, s),
           },
         }
       : {}),
@@ -1118,13 +1346,19 @@ export function createServer(deps: ServerDeps): McpServer {
         return { content: [{ type: "text" as const, text: mismatch }] };
       }
 
+      if ((url && isLinkedInUrl(url)) || platform === "linkedin") {
+        return { isError: true, content: [{ type: "text" as const, text:
+          "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." }] };
+      }
       const platformCookies =
         platform === "luma" && capability === "guests" && deps.getCookies
           ? await deps.getCookies("lu.ma")
           : undefined;
+      const unavailable: string[] = [];
       const result = await platformFetch(
         { capability, url, input: { ...input, platform }, limit },
         {
+          onUnavailable: (reason) => unavailable.push(reason),
           cookies: platformCookies,
           cookieHeader: process.env.HYPERCRAWL_LUMA_COOKIE_HEADER,
           ...(browserCapture ? { browserCapture } : {}),
@@ -1137,15 +1371,31 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [
             {
               type: "text" as const,
-              text:
-                `hypercrawl_platform: "${platform}" returned no result for this request ` +
-                `(inapplicable input or unavailable credential).`,
+              // A provider that said why (an HTTP refusal) is reported as such;
+              // only an unexplained null keeps the generic wording.
+              text: unavailable.length > 0
+                ? `hypercrawl_platform: "${platform}" could not fetch this request: ${unavailable.join("; ")}.`
+                : `hypercrawl_platform: "${platform}" returned no result for this request ` +
+                  `(inapplicable input or unavailable credential).`,
             },
           ],
         };
       }
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
+  );
+
+  server.registerTool(
+    "hypercrawl_crawl_public",
+    {
+      description:
+        "Read one anonymous public HTTP(S) page as markdown. Uses bounded HTTP GET only: " +
+        "no browser, saved sessions, scripts, actions, or fallback. Private destinations " +
+        "and cross-host redirects are refused; empty or challenge pages return an error.",
+      inputSchema: publicCrawlInput,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    },
+    async ({ url }) => ({ content: [{ type: "text" as const, text: await readPublicMarkdown(url) }] }),
   );
 
   server.registerTool(
@@ -1204,6 +1454,12 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, needle, learn, backend, headless }) => {
+      if (isLinkedInUrl(url)) {
+        const { html, ...page } = await readLinkedIn(url);
+        return { content: [{ type: "text" as const, text: JSON.stringify({
+          source: "markdown", markdown: htmlToMarkdown(html), page,
+        }) }] };
+      }
       // Per-job capture options threaded into the browser tiers of the waterfall
       // (hydration / markdown). Omitted => unchanged default. The same backend/headless
       // now also steer the learn recording session (Batch 2 backendizes that path), so a
@@ -1252,6 +1508,15 @@ export function createServer(deps: ServerDeps): McpServer {
         },
         ...learnDeps,
       });
+      // The waterfall is the ladder's tier 1, free of model spend. A markdown floor is
+      // recorded as unsuccessful, the same rule acquire() applies to a data intent.
+      acquireDeps.emitAcquireMetric!(
+        toAcquireRecord(url, {
+          tier: 1, via: result.source, costUsd: 0, slotSeconds: 0, attempts: [],
+          blocked: result.source === "markdown",
+          ...(result.source === "markdown" ? { reason: "no structured data (markdown floor)" } : {}),
+        }),
+      );
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -1265,7 +1530,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "first, but — unlike hypercrawl_data — a markdown FLOOR or empty payload does NOT " +
         "count as success for a data intent, so acquire() CLIMBS the ladder — a learned extract " +
         "tool, then a DOM agent, then the vision loop, then the per-domain specialist (e.g. " +
-        "LinkedIn -> Apify) — instead of silently returning boilerplate (finding F5). Bound the " +
+        "LinkedIn -> current Chrome Collector) — instead of silently returning boilerplate (finding F5). Bound the " +
         "escalation with `maxUsd` and/or `maxSlotSeconds` (the Hermes-agent budget axis); a " +
         "matched specialist or learned memory starts higher and skips the cheap rungs. Pass " +
         "`needle` (a substring you expect in the data) to steer success: a rung whose data lacks " +
@@ -1311,6 +1576,8 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   );
 
+  registerRegistryTools(server, { registry: deps.registry, tenantId: () => deps.tenantId });
+
   server.registerTool(
     "hypercrawl_extract",
     {
@@ -1329,6 +1596,21 @@ export function createServer(deps: ServerDeps): McpServer {
       if (!def) {
         return { isError: true, content: [{ type: "text" as const, text: `Tool ${tool} not found for ${domain}.` }] };
       }
+      if (def._ghost_meta.type === "api") {
+        // An API-replay template has no fields; running it here returned `{}`,
+        // which read as a broken tool. Point at the tool that replays it.
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `${tool} is a saved API request for ${domain}${def._ghost_meta.url_pattern}, not a field ` +
+                `extractor. Call hypercrawl_data with a matching URL to replay it.`,
+            },
+          ],
+        };
+      }
       const html = await deps.fetchHtml(url, {
         ...(backend ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
@@ -1343,6 +1625,25 @@ export function createServer(deps: ServerDeps): McpServer {
           .catch((err) => console.error("hypercrawl_extract: promoteHealedSelector failed (non-fatal)", err));
       }
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    "hypercrawl_generate_public",
+    {
+      description:
+        "Generate extract-only tools from one anonymous public HTTP(S) page and save them in the " +
+        "authenticated tenant's registry, replacing tools for the same site and path. Uses bounded " +
+        "HTTP GET and the configured LLM, which may incur model usage. No browser, saved sessions, " +
+        "scripts, actions, private destinations, or recovery providers. Does not execute generated tools.",
+      inputSchema: publicGenerateInput,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async (input) => {
+      const template = await generatePublicTemplate(input, deps);
+      return { content: [{ type: "text" as const,
+        text: `Generated ${template.tools.length} public extract tools for ${template.domain}: ${template.tools.map((tool) => tool.name).join(", ")}.`,
+      }] };
     },
   );
 
@@ -1383,28 +1684,19 @@ export function createServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "hypercrawl_cookie_sync",
     {
-      description: "Pull fresh cookies for a domain from the connected Collector browser (via the WS bridge).",
+      description: "Check cookie access for a domain. Prefer the connected Collector; if unavailable or empty, use the caller's saved session. Returns source and count, never cookie values. Stored sessions are used automatically by authenticated crawls and browser_open.",
       inputSchema: { domain: z.string().min(1) },
     },
     async ({ domain }) => {
-      if (!deps.getCookies) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: "Cookie bridge not configured. Run `hypercrawl serve` and load the Collector extension.",
-            },
-          ],
-        };
-      }
-      const cookies = await deps.getCookies(domain);
-      const names = cookies.map((c) => c.name).join(", ");
+      const access = await cookieAccess(domain, deps);
       return {
         content: [
           {
             type: "text" as const,
-            text: `Synced ${cookies.length} cookies for ${domain}: ${names || "(none)"}.`,
+            text: JSON.stringify({ domain, ...access,
+              usage: access.source === "stored"
+                ? "Use hypercrawl_crawl or hypercrawl_browser_open with authDomain; the saved cookies are applied on the server."
+                : "Live Collector cookies are available. Use hypercrawl_auth_save to persist this login for later crawls." }),
           },
         ],
       };
@@ -1442,6 +1734,7 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
+      if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       let host: string;
       try {
         host = new URL(url).hostname.replace(/^www\./, "");
@@ -1456,6 +1749,8 @@ export function createServer(deps: ServerDeps): McpServer {
       // backend/headless still apply (they open the page); headless defaults to FALSE in
       // the loop itself (headful is the vision norm) when omitted.
       if (driver === "vision") {
+        const visionEnv = { ...process.env };
+        const visionProvider = resolveVisionProvider(visionEnv);
         const visionConfig: VisionLoopConfig = {
           goal,
           url,
@@ -1466,24 +1761,21 @@ export function createServer(deps: ServerDeps): McpServer {
           maxUsd: maxUsd ?? 1.0,
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
-          apiKey: process.env.ANTHROPIC_API_KEY,
-          ...visionTransportFromEnv(),
+          apiKey: visionEnv.ANTHROPIC_API_KEY,
+          ...visionTransportFromEnv(visionProvider, visionEnv),
         };
-        // Injected runVisionLoop (tests) takes only config; the real path opens
-        // its own headful page. Which model drives it depends on the provider:
-        // Computer Use where Anthropic is configured, and the Hermes vision
-        // shim where it is not, since Computer Use is not available to an
-        // install with no Anthropic key.
+        // Native endpoints use the configured image transport. Preserve the older
+        // OpenAI-shaped loop unless the endpoint explicitly selects native HTTP.
         const visionResult = deps.runVisionLoop
           ? await deps.runVisionLoop(visionConfig)
-          : useHermesVision(process.env)
+          : visionProvider === "hermes" && visionEnv.HERMES_LLM_API !== "native"
             ? await runHermesVisionLoopReal({
                 ...visionConfig,
-                hermesUrl: process.env.HERMES_LLM_URL!,
-                ...(process.env.HERMES_LLM_TOKEN
-                  ? { hermesToken: process.env.HERMES_LLM_TOKEN }
+                hermesUrl: visionEnv.HERMES_LLM_URL!,
+                ...(visionEnv.HERMES_LLM_TOKEN
+                  ? { hermesToken: visionEnv.HERMES_LLM_TOKEN }
                   : {}),
-                ...(process.env.HERMES_LLM_MODEL ? { model: process.env.HERMES_LLM_MODEL } : {}),
+                ...(visionEnv.HERMES_LLM_MODEL ? { model: visionEnv.HERMES_LLM_MODEL } : {}),
               })
             : await runVisionLoopReal(visionConfig);
         return { content: [{ type: "text" as const, text: JSON.stringify(visionResult, null, 2) }] };
@@ -1570,6 +1862,8 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, profile, context, confirm, backend, headless, driver, storageState, maxSteps, maxUsd }) => {
+      if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
+      assertNoLinkedInStorageState(storageState);
       // Validate the url up front (parity with hypercrawl_agent) so a bad URL is a clean error
       // rather than a browser-open failure deep in the orchestrator.
       try {
@@ -1601,7 +1895,9 @@ export function createServer(deps: ServerDeps): McpServer {
       const result = deps.executeApplication
         ? await deps.executeApplication(applyConfig)
         : await defaultExecuteApplication(applyConfig);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(compactApplyResult(result), null, 2) }],
+      };
     },
   );
 
@@ -1611,3 +1907,15 @@ export function createServer(deps: ServerDeps): McpServer {
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
+export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";
+export { createSiteProfiles } from "./site-seed.js";
+export { createProfileCleanup } from "./profile-cleanup.js";
+export { siteProfileRoot } from "./site-profiles.js";
+export { createLinkedInVmProfiles } from "./guided-login.js";
+export { linkedInProfileRoot } from "./linkedin-vm-profile.js";
+export { publicGenerateInput } from "./public-generate.js";
+
+export { buildRunStores, buildRunSeams, buildPageDatasets, startRunWorkers } from "./run-wiring.js";
+export type { RunStores, RunWorkers, RunWorkerIntervals } from "./run-wiring.js";
+
+export { buildRunHandlers } from "./run-handlers.js";

@@ -14,11 +14,82 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
 import type { Cookie } from "@hypercrawl/bridge";
-import type { HealthReport } from "@hypercrawl/core";
+import { isLinkedInDomain, type HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
+import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
+import { parseSiteSeedExtras, type SiteSessionSeeder } from "./site-seed.js";
 import { runWithTenant } from "./tenant-context.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { publicCrawlInput } from "./public-crawl.js";
+import { UnsafePublicUrl } from "./public-fetch.js";
+import { SearchFailure } from "./search-measurement.js";
+import { isInstagramAccountsPath, isInstagramProxyPath } from "./instagram-accounts.js";
+
+/** REST search returns a small, predictable page unless the caller opts in to more. */
+export const REST_SEARCH_DEFAULT_MAX_RESULTS = 5;
+export const REST_SEARCH_MAX_RESULTS = 20;
+/** Caller-supplied task context is bounded and request-scoped. */
+export const REST_SEARCH_MAX_CONTEXT = 2_000;
+
+/**
+ * Body of POST /v1/datasets, the Collector's "Scrape this page" upload. Rows are
+ * flat records of short scalar values: the extension sends what the page shows,
+ * never cookies, storage, form values, or raw HTML, and the server refuses
+ * anything shaped otherwise. The whole body is capped at 1 MiB before auth.
+ */
+export const PAGE_DATASET_LIMITS = {
+  rows: 2_000, fields: 64, keyChars: 64, valueChars: 4_000, titleChars: 300, urlChars: 2_048,
+} as const;
+
+const pageScalar = z.union([z.string().max(PAGE_DATASET_LIMITS.valueChars), z.number().finite(), z.boolean(), z.null()]);
+const pageRow = z.record(z.string().min(1).max(PAGE_DATASET_LIMITS.keyChars), pageScalar)
+  .refine((r) => Object.keys(r).length > 0 && Object.keys(r).length <= PAGE_DATASET_LIMITS.fields,
+    `each row needs 1 to ${PAGE_DATASET_LIMITS.fields} fields`);
+const pageUrl = z.string().max(PAGE_DATASET_LIMITS.urlChars).url()
+  .refine((u) => /^https?:$/.test(new URL(u).protocol), "sourceUrl must be http(s)");
+
+export const pageDatasetInput = z.object({
+  sourceUrl: pageUrl,
+  title: z.string().max(PAGE_DATASET_LIMITS.titleChars),
+  kind: z.string().regex(/^[a-z0-9_-]{1,40}$/, "kind must be 1-40 lowercase letters, digits, - or _"),
+  rows: z.array(pageRow).min(1).max(PAGE_DATASET_LIMITS.rows),
+}).strict();
+
+export type PageDatasetInput = z.infer<typeof pageDatasetInput>;
+
+/** GET /v1/datasets/:id/items pages: 100 items unless the caller asks, never more than 1,000. */
+export const REST_DATASET_ITEMS_DEFAULT_LIMIT = 100;
+export const REST_DATASET_ITEMS_MAX_LIMIT = 1_000;
+
+/** A dataset as GET /v1/datasets/:id reports it. expiresAt is null for datasets that never expire. */
+export interface DatasetMeta {
+  datasetId: string; name: string; runId: string; itemCount: number; expiresAt: string | null; createdAt: string;
+}
+
+const DATASET_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const DATASET_PATH = /^\/v1\/datasets\/([^/]+)(\/items)?$/;
+
+/** A non-negative decimal integer query value, or undefined when it is not one. */
+function queryInt(raw: string): number | undefined {
+  if (!/^\d{1,10}$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n <= 2_147_483_647 ? n : undefined;
+}
+
+/** The upload as stored: the dataset name is the page title, or its URL when untitled. */
+export function parsePageDataset(body: unknown):
+  { ok: true; value: PageDatasetInput & { name: string } } | { ok: false; error: string } {
+  const parsed = pageDatasetInput.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { ok: false, error: `invalid dataset: ${issue?.path.join(".") || "body"} ${issue?.message ?? ""}`.trim() };
+  }
+  const name = parsed.data.title.trim() || parsed.data.sourceUrl;
+  return { ok: true, value: { ...parsed.data, name: name.slice(0, PAGE_DATASET_LIMITS.titleChars) } };
+}
 
 export interface RestFacadeDeps {
   /**
@@ -50,10 +121,48 @@ export interface RestFacadeDeps {
     list: () => Promise<Array<{ domain: string; cookieCount: number; savedAt: string }>>;
     /** Rows deleted (0 = not found). */
     remove: (domain: string) => Promise<number>;
+    /** Mark exactly (domain, account) as living in a server browser profile. */
+    markProfile?: (domain: string, account: string) => Promise<number>;
   };
-  crawl: (url: string, opts: { format?: "markdown" | "html" }) => Promise<unknown>;
-  search: (query: string, opts: { provider?: string }) => Promise<unknown>;
-  acquire: (url: string, opts: { intent?: "markdown" | "data" }) => Promise<unknown>;
+  /**
+   * "Save <site> login" for every other site: the login also goes into the
+   * tenant's persistent (domain, account) server profile (site-seed.ts) before
+   * the sessions row is written. Absent (no profile directory) -> sessions only.
+   */
+  siteSession?: SiteSessionSeeder;
+  /**
+   * "Save LinkedIn login": a LinkedIn POST /v1/sessions goes here and only
+   * here, into the tenant's persistent server profile (linkedin-seed.ts).
+   * Absent (HYPERCRAWL_LINKEDIN_PROFILE_DIR unset) -> 503.
+   */
+  linkedInSession?: LinkedInSessionSeeder;
+  /**
+   * Datasets of the ambient (API-key) tenant. `create` saves the Collector's
+   * "Scrape this page" upload, which expires 72 hours later; `get` and `items`
+   * read any of the tenant's datasets and answer null for one that is missing,
+   * another tenant's, or expired. Absent -> 503.
+   */
+  pageDatasets?: {
+    create: (input: PageDatasetInput & { name: string }) =>
+      Promise<{ datasetId: string; itemCount: number; expiresAt: string }>;
+    get: (datasetId: string) => Promise<DatasetMeta | null>;
+    items: (datasetId: string, page: { limit: number; offset: number }) =>
+      Promise<{ itemCount: number; items: Array<{ seq: number; data: unknown }> } | null>;
+  };
+  crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
+  /** Anonymous public GET only; absence fails closed without falling back to crawl. */
+  crawlPublic?: (url: string) => Promise<{ url: string; markdown: string }>;
+  search: (
+    query: string,
+    opts: { provider?: string; maxResults?: number; context?: string; cache?: boolean; signal?: AbortSignal },
+  ) => Promise<unknown>;
+  acquire: (url: string, opts: { intent?: "markdown" | "data"; signal?: AbortSignal }) => Promise<unknown>;
+  /**
+   * A platform reader by capability (the hypercrawl_platform tool over REST):
+   * `{platform:"x", capability:"posts", url}` returns that profile's posts as
+   * records. Unlike /v1/acquire it never guesses what the caller wants from a URL.
+   */
+  platform?: (req: { platform: string; capability: string; url: string; limit?: number }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -65,7 +174,15 @@ export interface RestFacadeDeps {
   instagramDiscover: (
     referenceUrl: string,
     opts: { searchTerms: string[]; limit: number },
-  ) => Promise<{ profile: Record<string, unknown>; candidates: Record<string, unknown>[] }>;
+  ) => Promise<{
+    profile: Record<string, unknown>;
+    /** Deprecated: always empty. HyperCrawl has no Instagram search to fill it. */
+    candidates: Record<string, unknown>[];
+    /** False when the read ran logged out (no healthy pooled account). */
+    authenticated: boolean;
+  }>;
+  /** /v1/instagram/accounts*, the org-dedicated Instagram accounts (instagram-accounts.ts). */
+  instagramAccounts?: (req: RestRequest) => Promise<RestResponse>;
   /**
    * Readiness: per-subsystem status for /v1/health. Optional so an embedder that
    * wires nothing still gets a truthful "unknown" rather than a fabricated green.
@@ -86,8 +203,12 @@ export interface RestRequest {
   path: string;
   headers: Record<string, string | undefined>;
   body: unknown;
+  /** Parsed query string; a repeated key keeps its first value. */
+  query?: Record<string, string | undefined>;
   /** Peer address (req.socket.remoteAddress); gates the authDisabled bypass. */
   remoteAddress?: string;
+  /** Aborts queued and in-flight work when the HTTP client disconnects. */
+  signal?: AbortSignal;
 }
 
 export interface RestResponse {
@@ -101,7 +222,10 @@ const fail = (status: number, message: string): RestResponse => ({ status, json:
 /** Per-route permission scope. An empty/undefined key permission list = full access. */
 const ROUTE_SCOPE: Record<string, string> = {
   "/v1/crawl": "crawl",
+  "/v1/crawl/public": "crawl",
   "/v1/acquire": "acquire",
+  // Same budget class as acquire: a structured read that may drive a pooled login.
+  "/v1/platform": "acquire",
   "/v1/search": "search",
   // Discovery drives a real browser through a residential proxy, so it is
   // scoped separately from the cheap fetch routes: a key allowed to crawl is
@@ -114,6 +238,7 @@ const ROUTE_SCOPE: Record<string, string> = {
   // Writing a session lets later crawls act as that login, so a crawl-only key
   // must not be able to plant or read one.
   "/v1/sessions": "sessions",
+  "/v1/datasets": "datasets",
 };
 
 /** True only for loopback peers. Undefined/unknown is NOT loopback (fail closed). */
@@ -201,7 +326,15 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   }
 
   // Per-route permission scope (the loopback bypass is unrestricted / full).
-  const scope = ROUTE_SCOPE[path];
+  // Acting AS an Instagram account is its own scope, separate from reading it.
+  // Reading an account's exit hands out proxy credentials, so it needs a key that
+  // names instagram_proxy_read: never a full-access key, never the loopback bypass.
+  if (isInstagramProxyPath(path) && !permissions?.includes("instagram_proxy_read")) {
+    return fail(403, "api key not permitted for instagram_proxy_read");
+  }
+  const scope = isInstagramProxyPath(path) ? undefined
+    : isInstagramAccountsPath(path) ? "instagram_actions"
+    : DATASET_PATH.test(path) ? "datasets" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
   }
@@ -209,6 +342,12 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   // Run the matched operation under the resolved tenant.
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
     tenantId ? runWithTenant(tenantId, fn) : fn();
+  const signal = req.signal;
+
+  if (isInstagramAccountsPath(path)) {
+    if (typeof deps.instagramAccounts !== "function") return fail(503, "instagram accounts unavailable");
+    return run(() => deps.instagramAccounts!(req));
+  }
 
   if (method === "GET" && path === "/v1/accounts") {
     // Authed and scoped, deliberately: this enumerates which accounts a tenant
@@ -276,6 +415,25 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok({ deleted: { platform: body.platform, label: body.label } });
   }
 
+  if (method === "POST" && path === "/v1/sessions") {
+    const domain = (req.body as { domain?: unknown } | undefined)?.domain;
+    // LinkedIn never reaches the generic session store, configured or not.
+    if (typeof domain === "string" && isLinkedInDomain(domain)) {
+      if (!deps.linkedInSession) {
+        return fail(503, "Saving a LinkedIn login is not enabled on this server (HYPERCRAWL_LINKEDIN_PROFILE_DIR is unset).");
+      }
+      const parsed = parseLinkedInSeed(req.body);
+      if (!parsed.ok) return fail(400, parsed.error);
+      const seeder = deps.linkedInSession;
+      try {
+        return ok({ saved: await run(() => seeder.seed(parsed.cookies, parsed.userAgent)) });
+      } catch (err) {
+        const status = (err as { status?: unknown }).status;
+        return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "LinkedIn save failed");
+      }
+    }
+  }
+
   if (path === "/v1/sessions" && ["GET", "POST", "DELETE"].includes(method)) {
     if (!deps.sessions) return fail(503, "session store unavailable");
     const sessions = deps.sessions;
@@ -283,8 +441,26 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (method === "POST") {
       const parsed = parseSessionImport(req.body);
       if (!parsed.ok) return fail(400, parsed.error);
+      const extras = parseSiteSeedExtras(parsed.domain, req.body);
+      if (!extras.ok) return fail(400, extras.error);
+      // The profile first: a login the server cannot use is refused before any row changes.
+      let profile: Awaited<ReturnType<SiteSessionSeeder["seed"]>> | undefined;
+      if (deps.siteSession) {
+        const seeder = deps.siteSession;
+        try {
+          profile = await run(() => seeder.seed(parsed.domain, parsed.cookies, extras.value));
+        } catch (err) {
+          const status = (err as { status?: unknown }).status;
+          return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "saving the login failed");
+        }
+      }
       // Report counts only. The cookies are the login; they never leave again.
-      return ok({ saved: await run(() => sessions.save(parsed.domain, parsed.cookies)) });
+      const saved = await run(() => sessions.save(parsed.domain, parsed.cookies));
+      if (profile && sessions.markProfile) {
+        const mark = sessions.markProfile;
+        await run(() => mark(parsed.domain, profile!.account));
+      }
+      return ok({ saved: { ...saved, ...(profile ? { profile } : {}) } });
     }
     const domain = (req.body as { domain?: unknown } | undefined)?.domain;
     if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");
@@ -293,25 +469,116 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     return ok({ deleted: { domain: normalizeHost(domain) } });
   }
 
+  if (method === "POST" && path === "/v1/datasets") {
+    if (!deps.pageDatasets) return fail(503, "dataset store unavailable");
+    const parsed = parsePageDataset(req.body);
+    if (!parsed.ok) return fail(400, parsed.error);
+    const pageDatasets = deps.pageDatasets;
+    const { datasetId, itemCount, expiresAt } = await run(() => pageDatasets.create(parsed.value));
+    return ok({ datasetId, itemCount, expiresAt });
+  }
+
+  const datasetRead = method === "GET" ? DATASET_PATH.exec(path) : null;
+  if (datasetRead) {
+    if (!deps.pageDatasets) return fail(503, "dataset store unavailable");
+    const datasets = deps.pageDatasets;
+    const datasetId = datasetRead[1]!;
+    // A malformed id names no dataset; answer like any other unknown id.
+    if (!DATASET_ID.test(datasetId)) return fail(404, "no such dataset");
+    if (!datasetRead[2]) {
+      const found = await run(() => datasets.get(datasetId));
+      return found ? ok(found) : fail(404, "no such dataset");
+    }
+    const rawLimit = req.query?.limit, rawOffset = req.query?.offset;
+    const limit = rawLimit === undefined ? REST_DATASET_ITEMS_DEFAULT_LIMIT : queryInt(rawLimit);
+    if (limit === undefined || limit < 1 || limit > REST_DATASET_ITEMS_MAX_LIMIT) {
+      return fail(400, `'limit' must be an integer from 1 to ${REST_DATASET_ITEMS_MAX_LIMIT}`);
+    }
+    const offset = rawOffset === undefined ? 0 : queryInt(rawOffset);
+    if (offset === undefined) return fail(400, "'offset' must be a non-negative integer");
+    const page = await run(() => datasets.items(datasetId, { limit, offset }));
+    return page ? ok({ datasetId, itemCount: page.itemCount, items: page.items }) : fail(404, "no such dataset");
+  }
+
+  if (method === "POST" && path === "/v1/crawl/public") {
+    const parsed = publicCrawlInput.safeParse(req.body);
+    if (!parsed.success) return fail(400, "body requires only a valid 'url' string of at most 2048 characters");
+    if (!deps.crawlPublic) return fail(503, "public crawl unavailable");
+    try {
+      return ok(await run(() => deps.crawlPublic!(parsed.data.url)));
+    } catch (error) {
+      return fail(error instanceof UnsafePublicUrl ? 400 : 502,
+        error instanceof Error ? error.message : "public crawl failed");
+    }
+  }
+
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
     const format = (req.body as { format?: "markdown" | "html" }).format;
-    return ok(await run(() => deps.crawl(url, format ? { format } : {})));
+    return ok(await run(() => deps.crawl(url, { ...(format ? { format } : {}), ...(signal ? { signal } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/acquire") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
     const intent = (req.body as { intent?: "markdown" | "data" }).intent;
-    return ok(await run(() => deps.acquire(url, intent ? { intent } : {})));
+    return ok(await run(() => deps.acquire(url, { ...(intent ? { intent } : {}), ...(signal ? { signal } : {}) })));
+  }
+
+  if (method === "POST" && path === "/v1/platform") {
+    if (typeof deps.platform !== "function") return fail(503, "platform readers unavailable");
+    const body = (req.body ?? {}) as { platform?: unknown; capability?: unknown; limit?: unknown };
+    const url = requireUrl(req.body);
+    if (typeof body.platform !== "string" || !body.platform) return fail(400, "body requires a 'platform' string");
+    if (typeof body.capability !== "string" || !body.capability) return fail(400, "body requires a 'capability' string");
+    if (!url) return fail(400, "body requires a 'url' string");
+    if (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 1 || (body.limit as number) > 100)) {
+      return fail(400, "'limit' must be an integer from 1 to 100");
+    }
+    const platform = body.platform, capability = body.capability, limit = body.limit as number | undefined;
+    return ok(await run(() => deps.platform!({ platform, capability, url, ...(limit ? { limit } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/search") {
-    const query = (req.body as { query?: unknown })?.query;
-    if (typeof query !== "string" || query.length === 0) return fail(400, "body requires a 'query' string");
-    const provider = (req.body as { provider?: string }).provider;
-    return ok(await run(() => deps.search(query, provider ? { provider } : {})));
+    const body = (req.body ?? {}) as {
+      query?: unknown;
+      provider?: unknown;
+      maxResults?: unknown;
+      context?: unknown;
+      cache?: unknown;
+    };
+    const query = body.query;
+    if (typeof query !== "string" || query.trim().length === 0) {
+      return fail(400, "body requires a non-empty 'query' string");
+    }
+    if (body.provider !== undefined && typeof body.provider !== "string") {
+      return fail(400, "'provider' must be a string");
+    }
+    if (body.context !== undefined &&
+      (typeof body.context !== "string" || body.context.trim().length > REST_SEARCH_MAX_CONTEXT)) {
+      return fail(400, `'context' must be a string no longer than ${REST_SEARCH_MAX_CONTEXT} characters`);
+    }
+    if (body.cache !== undefined && typeof body.cache !== "boolean") {
+      return fail(400, "'cache' must be a boolean");
+    }
+    const provider = body.provider as string | undefined;
+    const maxResults = body.maxResults === undefined ? REST_SEARCH_DEFAULT_MAX_RESULTS : body.maxResults;
+    if (
+      typeof maxResults !== "number" ||
+      !Number.isInteger(maxResults) ||
+      maxResults < 1 ||
+      maxResults > REST_SEARCH_MAX_RESULTS
+    ) {
+      return fail(400, `'maxResults' must be a positive integer no greater than ${REST_SEARCH_MAX_RESULTS}`);
+    }
+    return ok(await run(() => deps.search(query, {
+      ...(provider ? { provider } : {}),
+      maxResults,
+      ...(typeof body.context === "string" && body.context.trim() ? { context: body.context.trim() } : {}),
+      ...(body.cache !== undefined ? { cache: body.cache as boolean } : {}),
+      ...(signal ? { signal } : {}),
+    })));
   }
 
   if (method === "POST" && path === "/v1/instagram/discover") {
@@ -319,6 +586,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof referenceUrl !== "string" || referenceUrl.length === 0) {
       return fail(400, "body requires a 'referenceUrl' string");
     }
+    if (!isInstagramProfileUrl(referenceUrl)) return fail(400, INSTAGRAM_PROFILE_URL_ERROR);
     const rawTerms = (req.body as { searchTerms?: unknown }).searchTerms;
     // Absent is fine and means "profile only" — the caller's first pass asks
     // for exactly that, before it has any terms to search with.
@@ -333,7 +601,12 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     // Bounded regardless of what the caller asks for: each candidate costs a
     // browser page load through a paid proxy.
     const limit = Math.min(Math.floor(rawLimit ?? 25), 100);
-    return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
+    try {
+      return ok(await run(() => deps.instagramDiscover(referenceUrl, { searchTerms, limit })));
+    } catch (e) {
+      if (!(e instanceof InstagramReadError)) throw e;
+      return { status: 502, json: { error: e.message, code: e.code, retryable: e.retryable } };
+    }
   }
 
   return fail(404, `no route for ${method} ${path}`);
@@ -346,16 +619,30 @@ export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 export function createRestFacade(
   deps: RestFacadeDeps,
   opts: { maxBodyBytes?: number } = {},
-): (req: IncomingMessage, res: ServerResponse) => void {
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  return (req, res) => {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1)
+    throw new RangeError("REST body limit must be a positive safe integer");
+  return (req, res) => new Promise<void>((resolve) => {
+    const requestAbort = new AbortController();
+    const abortRequest = (reason: Error): void => {
+      if (!requestAbort.signal.aborted) requestAbort.abort(reason);
+    };
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false; // guards against acting twice after a 413 / stream error
 
     // A stream error (aborted/reset connection) must not leak the socket.
     req.on("error", () => {
-      done = true;
+      abortRequest(new Error("client request failed"));
+      if (!done) { done = true; resolve(); }
+    });
+    req.on("aborted", () => {
+      abortRequest(new Error("client disconnected"));
+      if (!done) { done = true; resolve(); }
+    });
+    res.once?.("close", () => {
+      if (!res.writableEnded) abortRequest(new Error("client disconnected"));
     });
 
     req.on("data", (c: Buffer) => {
@@ -365,8 +652,10 @@ export function createRestFacade(
         // Reject BEFORE auth — an unauthenticated caller cannot stream unbounded
         // data into the heap. Stop reading and close the connection.
         done = true;
+        abortRequest(new Error("request body too large"));
         writeJson(res, fail(413, "request body too large"));
         req.destroy();
+        resolve();
         return;
       }
       chunks.push(c);
@@ -386,7 +675,12 @@ export function createRestFacade(
             return;
           }
         }
-        const path = (req.url ?? "").split("?")[0] ?? "";
+        const rawUrl = req.url ?? "";
+        const q = rawUrl.indexOf("?");
+        const path = q === -1 ? rawUrl : rawUrl.slice(0, q);
+        const search = q === -1 ? "" : rawUrl.slice(q + 1);
+        const query: Record<string, string> = Object.create(null);
+        for (const [k, v] of new URLSearchParams(search)) if (!Object.hasOwn(query, k)) query[k] = v;
         try {
           const result = await handleRest(
             {
@@ -394,7 +688,9 @@ export function createRestFacade(
               path,
               headers: req.headers as Record<string, string | undefined>,
               body,
+              query,
               ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+              signal: requestAbort.signal,
             },
             deps,
           );
@@ -402,11 +698,17 @@ export function createRestFacade(
         } catch (e) {
           // Never leak internals past the edge — log the real error, return generic.
           console.error("rest-facade: unhandled error", e);
-          writeJson(res, fail(500, "internal error"));
+          if (e instanceof SearchFailure) {
+            writeJson(res, { status: 503, json: { code: "SEARCH_UNAVAILABLE", error: "Search providers could not return verified results. Try again later.", blocked: true, ...e.diagnostics } });
+          } else {
+            writeJson(res, fail(500, "internal error"));
+          }
         }
-      })();
+      })().catch(() => {
+        // The request owner still observes completion after a response disconnect.
+      }).finally(resolve);
     });
-  };
+  });
 }
 
 function writeJson(res: ServerResponse, r: RestResponse): void {

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { DEFAULT_USER_AGENT } from "../browser.js";
+import type { Page } from "puppeteer";
 
 /**
  * PuppeteerBackend.open() mapping tests — all via fakes, NO real browser.
@@ -111,7 +112,7 @@ vi.mock("puppeteer-extra-plugin-stealth", () => ({ default: () => ({ name: "stea
 vi.mock("puppeteer", () => ({ default: h.bareLauncher }));
 
 // Import the backend AFTER the mocks are declared (vi.mock is hoisted, so this is safe).
-import { PuppeteerBackend } from "./puppeteer.js";
+import { newPuppeteerTab, PuppeteerBackend } from "./puppeteer.js";
 
 beforeEach(() => {
   // Reset shared recording state + the page fake between tests.
@@ -121,6 +122,8 @@ beforeEach(() => {
   h.state.lastLauncher = null;
   vi.clearAllMocks();
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("PuppeteerBackend.open — realistic fingerprint", () => {
   it("applies the default UA, viewport, and Accept-Language header", async () => {
@@ -210,6 +213,32 @@ describe("PuppeteerBackend.open — storageState -> setCookie mapping", () => {
 });
 
 describe("PuppeteerBackend.open — storageState origins -> localStorage init script", () => {
+  it("seeds only the initial tab while child and grandchild tabs inherit live context storage", async () => {
+    const backend = new PuppeteerBackend();
+    await backend.open({
+      storageState: {
+        cookies: [{ name: "sid", value: "initial", domain: "app.example.com" }],
+        origins: [{ origin: "https://app.example.com", localStorage: [{ name: "token", value: "initial" }] }],
+      },
+    });
+    const source = h.state.page;
+    const child = h.makeFakePage();
+    const grandchild = h.makeFakePage();
+    const context = { newPage: vi.fn().mockResolvedValueOnce(child).mockResolvedValueOnce(grandchild) };
+    const rawSource = Object.assign(source, { browserContext: () => context }) as unknown as Page;
+    Object.assign(child, { browserContext: () => context });
+
+    await newPuppeteerTab(rawSource);
+    await newPuppeteerTab(child as unknown as Page);
+
+    expect(source.setCookieArgs).toHaveLength(1);
+    expect(source.initScripts.some((script) => script.includes("localStorage.setItem"))).toBe(true);
+    for (const tab of [child, grandchild]) {
+      expect(tab.setCookie).not.toHaveBeenCalled();
+      expect(tab.initScripts).toEqual(["globalThis.__name=globalThis.__name||function(f){return f};"]);
+    }
+  });
+
   it("emits a per-origin init script guarded on location.origin that seeds the entries", async () => {
     const backend = new PuppeteerBackend();
     await backend.open({
@@ -258,6 +287,18 @@ describe("PuppeteerBackend.open — storageState origins -> localStorage init sc
 });
 
 describe("PuppeteerBackend.open — proxy arg construction + authenticate", () => {
+  it("honors the configured proxy bypass list", async () => {
+    vi.stubEnv("HYPERCRAWL_PROXY_BYPASS", ".gov,internal.example.test");
+    await new PuppeteerBackend().open({ proxyUrl: "http://proxy.example.test:8080" });
+    expect(h.state.launchCalls[0]!.args).toContain("--proxy-bypass-list=.gov,internal.example.test");
+  });
+
+  it("does not add bypass hosts when the configured bypass list is empty", async () => {
+    vi.stubEnv("HYPERCRAWL_PROXY_BYPASS", "");
+    await new PuppeteerBackend().open({ proxyUrl: "http://proxy.example.test:8080" });
+    expect(h.state.launchCalls[0]!.args!.some((arg) => arg.startsWith("--proxy-bypass-list="))).toBe(false);
+  });
+
   it("adds --proxy-server=<server> as a launch arg (scheme+host+port only, no creds)", async () => {
     const backend = new PuppeteerBackend();
     await backend.open({ proxyUrl: "http://resi:p%40ss@gw.residential.io:8080" });

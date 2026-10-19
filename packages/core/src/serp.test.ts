@@ -87,7 +87,7 @@ describe("parseSearxngJson", () => {
 
 describe("provider registry", () => {
   it("exposes duckduckgo/bing/brave/searxng", () => {
-    expect(Object.keys(SERP_PROVIDERS).sort()).toEqual(["bing", "brave", "duckduckgo", "searxng"]);
+    expect(Object.keys(SERP_PROVIDERS).sort()).toEqual(["bing", "brave", "duckduckgo", "searxng", "serper"]);
   });
   it("getSerpProvider returns the provider or undefined", () => {
     expect(getSerpProvider("bing")?.id).toBe("bing");

@@ -16,6 +16,10 @@ export * from "./links.js";
 export * from "./traverse.js";
 export * from "./robots.js";
 export * from "./serp.js";
+export * from "./serp-relevance.js";
+// Explicit so callers get one serpResultsOffTopic; serp.ts has its own rule, reachable as serpRowsOffTopic.
+export { serpResultsOffTopic } from "./serp-relevance.js";
+export { serpResultsOffTopic as serpRowsOffTopic } from "./serp.js";
 export * from "./health.js";
 export * from "./content-hash.js";
 export * from "./observability.js";
@@ -37,3 +41,5 @@ export * from "./throttle.js";
 export * from "./robots-delay.js";
 export * from "./ats.js";
 export * from "./ats-sweep.js";
+
+export * from "./linkedin-session.js";

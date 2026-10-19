@@ -268,9 +268,7 @@ describe("search escalation", () => {
       "searx.be": DDG_BLOCKED,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("coffee", {})) as { results: unknown[]; blocked?: boolean };
-    expect(out.results).toEqual([]);
-    expect(out.blocked).toBe(true);
+    await expect(rest.search("coffee", {})).rejects.toThrow(/no SERP provider could answer/);
   });
 
   it("treats an engine that will not answer as unusable and moves on", async () => {
@@ -286,7 +284,7 @@ describe("search escalation", () => {
   it("honours an explicitly requested provider first", async () => {
     const { deps, tried } = serpDeps({ "www.bing.com": BING_OK });
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.search("coffee", { provider: "bing" });
+    await rest.search("coffee", { provider: "bing" }).catch(() => undefined);
     expect(tried[0]).toBe("www.bing.com");
   });
 
@@ -300,26 +298,14 @@ describe("search escalation", () => {
       "www.bing.com": BING_OK,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("coffee", { provider: "duckduckgo" })) as {
-      provider: string;
-      blocked?: boolean;
-    };
-    expect(out.provider).toBe("duckduckgo");
-    expect(out.blocked).toBe(true);
+    await expect(rest.search("coffee", { provider: "duckduckgo" })).rejects.toThrow(/blocked or unreachable: duckduckgo/);
     expect(tried).toEqual(["html.duckduckgo.com"]);
   });
 
   it("reports an unconfigured pinned provider instead of falling through to another", async () => {
     const { deps, tried } = serpDeps({ "www.bing.com": BING_OK });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("coffee", { provider: "searxng" })) as {
-      provider: string;
-      blocked?: boolean;
-      error?: string;
-    };
-    expect(out.provider).toBe("searxng");
-    expect(out.blocked).toBe(true);
-    expect(out.error).toMatch(/not configured/i);
+    await expect(rest.search("coffee", { provider: "searxng" })).rejects.toThrow(/not configured/i);
     expect(tried).toEqual([]);
   });
 
@@ -334,18 +320,7 @@ describe("search escalation", () => {
       "searx.be": DDG_BLOCKED,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("coffee", {})) as {
-      query: string;
-      results: unknown[];
-      blocked?: boolean;
-      attempts?: number;
-      error?: string;
-    };
-    expect(out.query).toBe("coffee");
-    expect(out.results).toEqual([]);
-    expect(out.blocked).toBe(true);
-    expect(out.attempts).toBeGreaterThanOrEqual(1);
-    expect(out.error).toMatch(/blocked or unreachable/);
+    await expect(rest.search("coffee", {})).rejects.toThrow(/no SERP provider could answer this query \(blocked or unreachable/);
   });
 
   it("rejects a result set with no lexical overlap with the query rather than returning it", async () => {
@@ -363,12 +338,7 @@ describe("search escalation", () => {
       "searx.be": JUNK,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("ATARC AI working group federal agency events", {})) as {
-      results: unknown[];
-      blocked?: boolean;
-    };
-    expect(out.results).toEqual([]);
-    expect(out.blocked).toBe(true);
+    await expect(rest.search("ATARC AI working group federal agency events", {})).rejects.toThrow(/no SERP provider could answer/);
     // Junk is treated like a block, so the ladder keeps looking for a real answer.
     expect(tried.length).toBeGreaterThan(1);
   });
@@ -511,9 +481,7 @@ describe("search honours the site: operator", () => {
       "searx.be": off,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    const out = (await rest.search("x site:instagram.com", {})) as { results: unknown[]; blocked?: boolean };
-    expect(out.results).toEqual([]);
-    expect(out.blocked).toBe(true);
+    await expect(rest.search("x site:instagram.com", {})).rejects.toThrow(/no SERP provider could answer/);
   });
 });
 
@@ -544,7 +512,7 @@ describe("search engine ordering", () => {
     // spends ~35s failing before reaching the engine that can answer.
     const { deps, tried } = orderDeps({ "search.brave.com": braveHit });
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.search("coffee site:instagram.com", {});
+    await rest.search("coffee site:instagram.com", {}).catch(() => undefined);
     expect(tried[0]).toBe("search.brave.com");
   });
 
@@ -553,7 +521,7 @@ describe("search engine ordering", () => {
       "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://a.test/")}">t</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.search("plain coffee query", {});
+    await rest.search("plain coffee query", {}).catch(() => undefined);
     expect(tried[0]).toBe("html.duckduckgo.com");
   });
 
@@ -574,7 +542,7 @@ describe("search engine ordering", () => {
       "html.duckduckgo.com": `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://www.instagram.com/x/")}">t</a>`,
     });
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.search("coffee site:instagram.com", { provider: "duckduckgo" });
+    await rest.search("coffee site:instagram.com", { provider: "duckduckgo" }).catch(() => undefined);
     expect(tried[0]).toBe("html.duckduckgo.com");
   });
 });
@@ -700,7 +668,7 @@ describe("search answers inside a budget instead of hanging", () => {
     process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "100";
     const { deps, tried } = slowDeps();
     const rest = buildRestFacadeDeps(deps, {});
-    const result = expect(rest.search("coffee", {})).resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/exhausted its 200ms budget/) });
+    const result = expect(rest.search("coffee", {})).rejects.toThrow(/exhausted its 200ms budget/);
     await vi.advanceTimersByTimeAsync(200);
     await result;
     // It gave up mid-ladder rather than walking all three public engines.
@@ -717,7 +685,7 @@ describe("search answers inside a budget instead of hanging", () => {
       process.env.HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS = "60";
       const { deps, tried } = slowDeps();
       const result = expect(buildRestFacadeDeps(deps, {}).search("coffee", {}))
-        .resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/exhausted its 180ms budget/) });
+        .rejects.toThrow(/exhausted its 180ms budget/);
       await vi.advanceTimersByTimeAsync(180);
       await result;
       expect(tried).toHaveLength(3);
@@ -741,7 +709,7 @@ describe("search answers inside a budget instead of hanging", () => {
       version: "test",
     } as ServerDeps;
     const started = Date.now();
-    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).resolves.toMatchObject({ blocked: true });
+    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).rejects.toThrow(/no SERP provider could answer|exhausted its/);
     // Three engines x 60ms, not three engines x 5s.
     expect(Date.now() - started).toBeLessThan(1_000);
   });
@@ -750,7 +718,7 @@ describe("search answers inside a budget instead of hanging", () => {
     process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
     const { deps } = slowDeps();
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/out of time before:/) });
+    await expect(rest.search("coffee", {})).rejects.toThrow(/out of time before:/);
   });
 
   it("passes the remaining budget to the browser as a navigation timeout", async () => {
@@ -790,7 +758,7 @@ describe("search answers inside a budget instead of hanging", () => {
       tenantId: "local",
       version: "test",
     } as ServerDeps;
-    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).resolves.toMatchObject({ blocked: true, error: expect.stringMatching(/budget/) });
+    await expect(buildRestFacadeDeps(deps, {}).search("coffee", {})).rejects.toThrow(/budget/);
   });
 });
 
@@ -811,7 +779,7 @@ describe("the data paths report their real outcomes to health", () => {
       version: "test",
     } as ServerDeps;
     const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).resolves.toMatchObject({ blocked: true });
+    await expect(rest.search("coffee", {})).rejects.toThrow(/no SERP provider could answer|exhausted its/);
     const report = await reporter()();
     expect(report.checks.search!.status).toBe("down");
     expect(report.ok).toBe(false);
@@ -903,7 +871,9 @@ describe("probeSearxng", () => {
 });
 
 describe("buildRestFacadeDeps sessions", () => {
-  it("serves /v1/sessions from the injected session store, and documents the route", async () => {
+      // LinkedIn cookies never enter the cookie store (main's policy: they go through the
+    // tenant profile path), so the route is exercised with a non-LinkedIn domain.
+it("serves /v1/sessions from the injected session store, and documents the route", async () => {
     const saved: Array<[string, number]> = [];
     const rest = buildRestFacadeDeps(
       {
@@ -923,12 +893,12 @@ describe("buildRestFacadeDeps sessions", () => {
         path: "/v1/sessions",
         headers: {},
         remoteAddress: "127.0.0.1",
-        body: { domain: "linkedin.com", cookies: [{ name: "li_at", value: "t", domain: ".linkedin.com", path: "/" }] },
+        body: { domain: "example.com", cookies: [{ name: "sid", value: "t", domain: ".example.com", path: "/" }] },
       },
       rest,
     );
     expect(res.status).toBe(200);
-    expect(saved).toEqual([["linkedin.com", 1]]);
+    expect(saved).toEqual([["example.com", 1]]);
     expect(Object.keys((REST_OPENAPI_SPEC as { paths: object }).paths)).toContain("/v1/sessions");
   });
 

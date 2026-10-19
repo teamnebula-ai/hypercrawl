@@ -1,3 +1,4 @@
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * rest-wiring — build the REST façade's operations from the server deps, and the
  * OpenAPI document it serves. Keeps createRestFacade decoupled from the engine:
@@ -6,18 +7,30 @@
  * deps.tenantId's getter when run inside the façade's tenant context.
  */
 
+import { assignAccountProxy } from "./account-proxy.js";
+import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
+import { buildSiteSessionSeeder, createSiteProfiles } from "./site-seed.js";
+import type { CleanupStatus } from "./profile-cleanup.js";
+import { recoverSerpTopic } from "./topic-recovery.js";
 import {
+  withDrivablePage,
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
+  rankRelevantSerpResults,
+  rankContextualSerpResults,
+  normalizeSerpContext,
   serpResultsOffTopic,
-  enforceSiteOperator,
-  siteOperatorHost,
-  serpOptsFromEnv,
-  searchBudgetFromEnv,
+  serpRowsOffTopic,
   envProxyPoolUrls,
   unresponsiveEngines,
-  SERP_PROVIDERS,
+  serpResultsDegraded,
+  enforceSiteOperator,
+  serpOptsFromEnv,
+  searchBudgetFromEnv,
+  serpProviderOrder,
+  restSerpOrder,
+  withDeadline,
   dataPathHealth,
   probeProxyEgress,
   recordDataPathResult,
@@ -25,18 +38,70 @@ import {
   summarizeHealth,
   type HealthReport,
   type SubsystemHealth,
+  type SerpResult,
 } from "@hypercrawl/core";
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
-import { AccountStore } from "@hypercrawl/registry";
-import { platformFetch } from "@hypercrawl/platforms";
+import { AccountStore, InstagramReceiptStore, OrgAccountStore } from "@hypercrawl/registry";
+import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
+import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
+import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import type { ReceiptStoreLike } from "./instagram-actions.js";
+import { readViewer } from "./instagram-web.js";
+import type { Browse } from "./instagram-executors.js";
+import { storyActions } from "./instagram-story-actions.js";
+import { friendshipActions } from "./instagram-friendship-actions.js";
+import { dmActions } from "./instagram-dm.js";
+import { createLinkedInVmProfiles, pageCookies } from "./guided-login.js";
+
+/** The receipt store, built on first use so a server without a database still starts. */
+function lazyReceipts(): ReceiptStoreLike {
+  let store: InstagramReceiptStore | undefined;
+  const get = () => (store ??= new InstagramReceiptStore());
+  return {
+    get: (t, k) => get().get(t, k),
+    reserve: (i) => get().reserve(i),
+    finish: (t, k, o) => get().finish(t, k, o),
+    release: (t, k) => get().release(t, k),
+    countSince: (t, a, since) => get().countSince(t, a, since),
+  };
+}
+import { platformFetch, resolveProviderById } from "@hypercrawl/platforms";
 import { buildAcquireRunner, type ServerDeps } from "./index.js";
+import { REST_SEARCH_DEFAULT_MAX_RESULTS } from "./rest-facade.js";
 import type { RestFacadeDeps } from "./rest-facade.js";
+import { currentTenant } from "./tenant-context.js";
+import {
+  PublicSearchCache,
+  SEARCH_CACHE_MAX_AGE_MS,
+  searchStateKey,
+  type PublicSearchAnswer,
+} from "./public-search-cache.js";
+import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
+import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
+import { traceAccountCaptures } from "./account-capture.js";
 import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
+import { readPublicMarkdown } from "./public-crawl.js";
+import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
+
+/** Each concurrent caller receives its own mutable response object. */
+function cloneSearchResult<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 export interface BuildRestFacadeOptions {
+  /** Inject the account pool store (tests); omitted -> a lazily built DB-backed AccountStore. */
+  accountStore?: Pick<AccountStore, "listAllMeta" | "put" | "deleteAccount">;
+  /** Inject the org-dedicated Instagram account store (tests); omitted -> DB-backed. */
+  orgAccountStore?: OrgAccountStoreLike;
+  /** Inject the action receipt store (tests); omitted -> DB-backed. */
+  receiptStore?: ReceiptStoreLike;
+  /** Inject the account-pinned browser seams (tests); omitted -> DB lock + real browser. */
+  accountBrowser?: AccountBrowserDeps;
   /** Resolve a raw API key to its tenant, or null. Omit only when authDisabled. */
   resolveTenant?: (apiKey: string) => Promise<{ tenantId: string; permissions?: string[] } | null>;
   authDisabled?: boolean;
+  /** "Scrape this page" uploads; wired by the server only when run storage is enabled. */
+  pageDatasets?: RestFacadeDeps["pageDatasets"];
   /** Override the readiness reporter (tests, or a deployment with extra probes). */
   health?: () => Promise<HealthReport>;
 }
@@ -98,7 +163,7 @@ export const REST_OPENAPI_SPEC = {
                 type: "object",
                 required: ["platform", "label", "storageState"],
                 properties: {
-                  platform: { type: "string", description: "instagram | x | facebook | tiktok | linkedin" },
+                  platform: { type: "string", description: "instagram | x | facebook | tiktok (LinkedIn uses current Chrome profile)" },
                   label: { type: "string", description: "distinguishes accounts of one platform" },
                   storageState: {
                     type: "object",
@@ -156,13 +221,84 @@ export const REST_OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/datasets": {
+      post: {
+        summary: "Save rows scraped from one page as a dataset (deleted after 72 hours)",
+        description:
+          "What the Collector's \"Scrape this page\" button calls. The rows become a dataset of the " +
+          "key's tenant, readable with GET /v1/datasets/{datasetId} or hypercrawl_dataset_get. It expires 72 hours later: reads treat " +
+          "it as gone at once and an hourly sweep deletes it. Rows are flat records of short " +
+          "scalars; at most 2,000 rows of 64 fields, and the body at most 1 MiB.",
+        requestBody: { required: true, content: { "application/json": { schema: {
+          type: "object", required: ["sourceUrl", "title", "kind", "rows"],
+          properties: { sourceUrl: { type: "string" }, title: { type: "string" }, kind: { type: "string" },
+            rows: { type: "array", items: { type: "object" } } },
+        } } } },
+        responses: {
+          "200": { description: "saved: datasetId, itemCount and expiresAt" },
+          "400": { description: "malformed or oversized rows" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
+    "/v1/datasets/{datasetId}": {
+      get: {
+        summary: "Read one dataset's details",
+        description:
+          "The dataset's name, the run that produced it, how many items it holds, and when it was " +
+          "created and expires (null when it never expires). A dataset of another tenant, an expired " +
+          "page scrape, and an unknown id all answer 404.",
+        parameters: [{ name: "datasetId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": { description: "datasetId, name, runId, itemCount, expiresAt and createdAt" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "404": { description: "no such dataset for this key's tenant" },
+          "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
+    "/v1/datasets/{datasetId}/items": {
+      get: {
+        summary: "Read a page of a dataset's items, in order",
+        description:
+          "Items come back ordered by seq. `limit` defaults to 100 and is at most 1,000; `offset` " +
+          "skips that many items. Page through with offset += limit until fewer than `limit` come back.",
+        parameters: [
+          { name: "datasetId", in: "path", required: true, schema: { type: "string", format: "uuid" } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000, default: 100 } },
+          { name: "offset", in: "query", schema: { type: "integer", minimum: 0, default: 0 } },
+        ],
+        responses: {
+          "200": { description: "datasetId, itemCount and items: [{ seq, data }]" },
+          "400": { description: "limit or offset out of range" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the datasets scope" },
+          "404": { description: "no such dataset for this key's tenant" },
+          "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
     "/v1/sessions": {
       post: {
         summary: "Store a signed-in browser's cookies for a domain",
         description:
-          "What the Collector extension's \"Send this site's login\" button calls. Later crawls " +
+          "What the Collector extension's \"Save <site> login\" button calls. Later crawls " +
           "of the domain and its subdomains load these cookies. Every cookie must belong to " +
-          "the domain; an empty list is refused. Encrypted at rest and never returned.",
+          "the domain; an empty list is refused. For X, Instagram, Facebook and TikTok each " +
+          "account is stored separately (by the site's user id), so one person's save never " +
+          "replaces another's, and cookies without the site's login cookie are refused. " +
+          "Encrypted at rest and never returned. LinkedIn is different: its cookies (li_at " +
+          "required; li_a, JSESSIONID and the rest kept) and the browser's `userAgent` go only " +
+          "into this tenant's persistent LinkedIn server profile behind its sticky residential " +
+          "exit, which then opens the feed to confirm the login (422 and nothing kept when it " +
+          "does not). Chrome and the server then share that LinkedIn session. When the server " +
+          "has a profile directory, every other site's save also goes into this tenant's " +
+          "persistent (domain, account) server profile with `userAgent` and optional " +
+          "`localStorage`, confirmed by opening the site's root through the profile's sticky " +
+          "exit; a sign-in page there is a 422 and nothing is kept.",
         requestBody: {
           required: true,
           content: {
@@ -173,6 +309,8 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   domain: { type: "string", description: "bare host, e.g. linkedin.com" },
                   cookies: { type: "array", description: "chrome.cookies shape: name, value, domain, path, ..." },
+                  userAgent: { type: "string", description: "the saving browser's navigator.userAgent" },
+                  localStorage: { type: "array", description: "not LinkedIn: up to 4 of the site's own https origins as {origin, localStorage: [{name, value}]}" },
                 },
               },
             },
@@ -180,18 +318,20 @@ export const REST_OPENAPI_SPEC = {
         },
         responses: {
           "200": { description: "saved (domain and counts only)" },
-          "400": { description: "empty, malformed, or foreign cookies" },
+          "400": { description: "empty, malformed, foreign, or signed-out cookies" },
           "401": { description: "bad API key" },
           "403": { description: "key lacks the sessions scope" },
-          "503": { description: "no session store is configured" },
+          "409": { description: "this tenant's server profile for the site is busy" },
+          "422": { description: "the server profile was not signed in with these cookies" },
+          "503": { description: "no session store, LinkedIn profile directory or residential exit is configured" },
         },
       },
       get: {
-        summary: "List stored sessions (domain, cookie count, saved time; never the cookies)",
+        summary: "List stored sessions (domain, account, cookie count, saved and failed times; never the cookies)",
         responses: { "200": { description: "the sessions" }, "401": { description: "bad API key" } },
       },
       delete: {
-        summary: "Delete the stored session for one domain",
+        summary: "Delete every stored login for one domain",
         requestBody: {
           required: true,
           content: {
@@ -201,6 +341,28 @@ export const REST_OPENAPI_SPEC = {
           },
         },
         responses: { "200": { description: "deleted" }, "404": { description: "no session for that domain" } },
+      },
+    },
+    "/v1/crawl/public": {
+      post: {
+        operationId: "post_v1_crawl_public",
+        summary: "Read one anonymous public page as markdown",
+        description: "Bounded anonymous HTTP GET only; no browser, saved sessions, scripts, or fallback. Requires the existing crawl permission.",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: {
+            type: "object", required: ["url"], additionalProperties: false,
+            properties: { url: { type: "string", format: "uri", maxLength: 2048 } },
+          } } },
+        },
+        responses: {
+          "200": { description: "the URL and public markdown" },
+          "400": { description: "invalid body or nonpublic destination" },
+          "401": { description: "bad API key" },
+          "403": { description: "key lacks the crawl permission" },
+          "502": { description: "unreadable, blocked, or unavailable upstream content" },
+          "503": { description: "public crawl unavailable" },
+        },
       },
     },
     "/v1/crawl": {
@@ -221,7 +383,7 @@ export const REST_OPENAPI_SPEC = {
             },
           },
         },
-        responses: { "200": { description: "the page content" }, "401": { description: "bad API key" } },
+        responses: { "200": { description: "the page content with fetch and conversion timings" }, "401": { description: "bad API key" } },
       },
     },
     "/v1/acquire": {
@@ -257,33 +419,113 @@ export const REST_OPENAPI_SPEC = {
                 required: ["referenceUrl"],
                 properties: {
                   referenceUrl: { type: "string", format: "uri" },
-                  searchTerms: { type: "array", items: { type: "string" } },
-                  limit: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+                  searchTerms: { type: "array", items: { type: "string" }, deprecated: true },
+                  limit: { type: "integer", minimum: 1, maximum: 100, default: 25, deprecated: true },
                 },
               },
             },
           },
         },
         responses: {
-          "200": { description: "{ profile, candidates }" },
+          "200": {
+            description: "{ profile, candidates, authenticated }",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    profile: { type: "object" },
+                    candidates: {
+                      type: "array",
+                      deprecated: true,
+                      description: "Always empty. HyperCrawl has no Instagram search; do not rely on it.",
+                    },
+                    authenticated: {
+                      type: "boolean",
+                      description: "False when the read ran logged out because no pooled account was healthy.",
+                    },
+                  },
+                },
+              },
+            },
+          },
           "401": { description: "bad API key" },
-          "502": { description: "the profile could not be read" },
+          "502": { description: "the profile could not be read; `{ error, code, retryable }`, codes in docs/error-codes.md" },
         },
       },
+    },
+    "/v1/instagram/accounts": {
+      post: {
+        summary: "Enroll an Instagram account that acts for one HyperScale org",
+        description:
+          "Scope `instagram_actions`. Needs `X-HyperScale-Org`, equal to `externalOrgId`. Creates an " +
+          "unverified account pinned to its own sticky exit; no session yet. Off unless " +
+          "HYPERCRAWL_INSTAGRAM_ACTIONS=1 (503 ACTIONS_DISABLED).",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object",
+          required: ["externalOrgId", "externalRef"],
+          properties: { externalOrgId: { type: "string" }, externalRef: { type: "string" },
+            geo: { type: "object", properties: { country: { type: "string" }, region: { type: "string" }, city: { type: "string" } } } } } } } },
+        responses: { "200": { description: "{ accountId, proxyGeo, health }" }, "503": { description: "ACTIONS_DISABLED or PROXY_ERROR" } },
+      },
+    },
+    "/v1/instagram/accounts/{id}": {
+      get: { summary: "Account health and identity", responses: { "200": { description: "{ accountId, health, igUserId, username, lastOkAt, cooldownUntil }" }, "404": { description: "unknown id, other tenant, or other org" } } },
+      delete: { summary: "Delete the account, its session and its exit", responses: { "200": { description: "{ deleted: true }" }, "404": { description: "unknown id, other tenant, or other org" } } },
+    },
+    "/v1/instagram/accounts/{id}/login": {
+      post: { summary: "Start a guided login behind the account's sticky exit (10 min, 3 per hour); takes no body and never a password",
+        responses: { "200": { description: "{ loginId, loginUrl, expiresAt }" }, "429": { description: "LOGIN_LIMITED" } } },
+    },
+    "/v1/instagram/accounts/{id}/login/{loginId}": {
+      get: { summary: "Guided login state", responses: { "200": { description: "{ state: waiting|saved|failed|expired, detail, expiresAt }" } } },
+    },
+    "/v1/instagram/accounts/{id}/verify": {
+      post: { summary: "Read a canonical profile as this account through its exit and write health back",
+        responses: { "200": { description: "{ ok, health, igUserId, username } or { ok: false, code: LOGIN_REQUIRED|PROXY_ERROR }" } } },
+    },
+    "/v1/instagram/accounts/{id}/followers": {
+      post: { summary: "One page of a source account's followers, read as this account (cursor-paged, pageSize <= 50)",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["source"],
+          properties: { source: { type: "object", properties: { username: { type: "string" }, igUserId: { type: "string" } } },
+            cursor: { type: "string" }, pageSize: { type: "integer", minimum: 1, maximum: 50, default: 25 } } } } } },
+        responses: { "200": { description: "{ ok, source, candidates: [{ igUserId, username, isPrivate, followsViewer, followedByViewer, hasStory }], nextCursor, exhausted, account } or { ok: false, code, retryable }" },
+          "400": { description: "bad source, pageSize or cursor" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
+    "/v1/instagram/accounts/{id}/stories": {
+      post: { summary: "A target's live Stories, read as this account without marking them seen",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["target"],
+          properties: { target: { type: "object", properties: { igUserId: { type: "string" }, username: { type: "string" } } } } } } } },
+        responses: { "200": { description: "{ ok, target, stories: [{ storyId, mediaType, takenAt, seen, caption, accessibilityCaption, stickerText }], account } or { ok: false, code, retryable }" },
+          "400": { description: "bad target" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
+    "/v1/instagram/accounts/{id}/friendships": {
+      post: { summary: "Whether each of up to 25 users follows this account, and whether it follows them",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["igUserIds"],
+          properties: { igUserIds: { type: "array", minItems: 1, maxItems: 25, items: { type: "string" } } } } } } },
+        responses: { "200": { description: "{ ok, statuses: [{ igUserId, followsViewer, followedByViewer }], account } or { ok: false, code, retryable }" },
+          "400": { description: "bad igUserIds" }, "409": { description: "ACCOUNT_BUSY" } } },
+    },
+    "/v1/instagram/accounts/{id}/proxy": {
+      post: { summary: "The account's pinned exit, for HyperScale's Unipile connect only",
+        description: "Scope `instagram_proxy_read`, which a full-access key does not imply. Returns the exit's " +
+          "credentials so Unipile's session uses the same IP. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1.",
+        responses: { "200": { description: "{ protocol: http | https | socks5, host, port, username?, password? }" },
+          "403": { description: "key lacks instagram_proxy_read" }, "404": { description: "unknown account, tenant or org" },
+          "503": { description: "ACTIONS_DISABLED, or PROXY_ERROR when the account has no usable exit" } } },
+    },
+    "/v1/instagram/accounts/{id}/actions": {
+      post: { summary: "Take one Instagram action as this account; needs Idempotency-Key. Off unless HYPERCRAWL_INSTAGRAM_ACTIONS=1",
+        description: "story_view, story_like: storyId. story_reply: storyId, text (one line, <= 200). follow, unfollow: " +
+          "target.username. dm: target.igUserId, text (one line, <= 1000). Confirmed only on Instagram's receipt; ALREADY_DONE sends nothing.",
+        responses: { "200": { description: "{ ok, status, code?, retryable?, receipt? } (codes in docs/error-codes.md)" },
+          "422": { description: "IDEMPOTENCY_MISMATCH" }, "501": { description: "ACTION_NOT_IMPLEMENTED" }, "503": { description: "ACTIONS_DISABLED" } } },
+    },
+    "/v1/instagram/actions/{idempotencyKey}": {
+      get: { summary: "The stored response for an action key", responses: { "200": { description: "the stored envelope, or { status: pending }" } } },
     },
     "/v1/search": {
       post: {
         summary: "Web search via a SERP provider",
-        description:
-          "Returns `{ query, provider, results }`. Omit `provider` to escalate across engines " +
-          "(a configured SearXNG node first, then the public ones); PASS one to PIN that engine — " +
-          "a pinned engine that cannot answer is reported blocked rather than silently answered " +
-          "by another, so the `provider` echoed back always equals the one requested.\n\n" +
-          "A failure is never an empty list. When no engine could answer — blocked by a " +
-          "challenge, unreachable, unconfigured, or serving results with no lexical overlap with " +
-          "the query (a shared exit answering someone else's search) — the response carries " +
-          "`blocked: true` with `attempts` and a human-readable `error`, and `results` is `[]`. " +
-          "An empty `results` WITHOUT `blocked` means the query genuinely had no hits.",
         requestBody: {
           required: true,
           content: {
@@ -293,10 +535,17 @@ export const REST_OPENAPI_SPEC = {
                 required: ["query"],
                 properties: {
                   query: { type: "string" },
-                  provider: {
+                  provider: { type: "string", enum: ["duckduckgo", "bing", "brave", "searxng", "serper"] },
+                  maxResults: { type: "integer", minimum: 1, maximum: 20, default: 5 },
+                  cache: {
+                    type: "boolean",
+                    default: true,
+                    description: "Reuse successful nonempty SearXNG answers for at most 30 seconds; false bypasses and invalidates this entry",
+                  },
+                  context: {
                     type: "string",
-                    enum: ["duckduckgo", "bing", "brave", "searxng"],
-                    description: "Pin the engine. Omit to escalate across all of them.",
+                    maxLength: 2000,
+                    description: "Brief task context used to rank ambiguous results; never changes site scope",
                   },
                 },
               },
@@ -304,37 +553,10 @@ export const REST_OPENAPI_SPEC = {
           },
         },
         responses: {
-          "200": {
-            description: "organic results, or a blocked/off-topic report",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["query", "provider", "results"],
-                  properties: {
-                    query: { type: "string" },
-                    provider: { type: "string" },
-                    results: {
-                      type: "array",
-                      items: {
-                        type: "object",
-                        required: ["url", "title"],
-                        properties: {
-                          url: { type: "string" },
-                          title: { type: "string" },
-                          snippet: { type: "string" },
-                        },
-                      },
-                    },
-                    blocked: { type: "boolean", description: "present and true only on failure" },
-                    attempts: { type: "integer", description: "engine fetches made before giving up" },
-                    error: { type: "string", description: "why no engine could answer" },
-                  },
-                },
-              },
-            },
-          },
+          "200": { description: "organic results, ranked and capped after relevance filtering" },
+          "400": { description: "malformed query, provider, or maxResults" },
           "401": { description: "bad API key" },
+          "500": { description: "no provider answered; includes safe timings and provider attempt outcomes" },
         },
       },
     },
@@ -390,35 +612,10 @@ function proxyHost(url: string | undefined): string | null {
 const CRITICAL_SUBSYSTEMS = ["egress", "search", "crawl", "acquire"] as const;
 
 /**
- * Stop waiting on `p` after `ms`, whatever `p` decides to keep doing.
- *
- * BOTH GUARDS ARE NEEDED, and the reason is not obvious from the call site.
- * `deps.fetchHtml` is not one page load: on the server path it is
- * `fetchWithEscalation`, which climbs direct -> captcha -> residential proxy ->
- * managed unblocker, each its own browser navigation. Passing `timeoutMs` bounds
- * a NAVIGATION, so a single engine could still spend four of them and blow the
- * per-engine cap several times over. This bounds the ENGINE. The navigation
- * timeout stays because it actually cancels the page; this only stops the search
- * ladder waiting on it.
- */
-function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const bell = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} exceeded its ${ms}ms slice`)), ms);
-  });
-  return Promise.race([p, bell]).finally(() => {
-    if (timer) clearTimeout(timer);
-  }) as Promise<T>;
-}
-
-/**
- * Ask a configured SearXNG node whether it can still answer.
- *
- * Free (it is our own loopback node) and fast, so it can run on every readiness
- * poll. Reports `degraded` rather than `down` when the node answers but its
- * upstream engines are all blocked: HyperCrawl can still fall back to the public
- * engines, but somebody should know the metasearch tier has stopped earning its
- * place at the front of the ladder.
+ * Ask a configured SearXNG node for configuration, without running a search.
+ * This is NODE liveness only. A real search can be billed by the configured
+ * upstream, so polling health must never synthesize one. Search readiness comes
+ * separately from bounded observations of actual traffic to this same node.
  */
 export async function probeSearxng(
   baseUrl: string | undefined,
@@ -426,30 +623,34 @@ export async function probeSearxng(
 ): Promise<SubsystemHealth> {
   const now = opts.now ?? Date.now;
   if (!baseUrl) return { status: "unconfigured", detail: "no HYPERCRAWL_SEARXNG_URL configured" };
+  const node = searxngNodeUrl(baseUrl);
+  if (!node) return { status: "down", detail: "invalid configured SearXNG node URL" };
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const started = now();
-  const url = `${baseUrl.replace(/\/$/, "")}/search?q=hypercrawl+health&format=json`;
+  const url = `${node}/config`;
   try {
-    const res = await (opts.fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await (opts.fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
     const body = await res.text();
     const latencyMs = now() - started;
     if (!res.ok) {
       return { status: "down", detail: `searxng answered HTTP ${res.status}`, latencyMs, checkedAt: now() };
     }
+    // Degraded, not down: the node answers, but its upstream engines are blocked.
     const unresponsive = unresponsiveEngines(body);
     if (unresponsive.length > 0) {
-      return {
-        status: "degraded",
-        detail: `searxng upstream engines unresponsive: ${unresponsive.join(", ")}`,
-        latencyMs,
-        checkedAt: now(),
-      };
+      return { status: "degraded", detail: `searxng upstream engines unresponsive: ${unresponsive.join(", ")}`, latencyMs: now() - started, checkedAt: now() };
     }
-    return { status: "ok", latencyMs, checkedAt: now() };
-  } catch (err) {
+    const config: unknown = body.length <= 262_144 ? JSON.parse(body) : undefined;
+    if (!config || typeof config !== "object" || !Array.isArray((config as { engines?: unknown }).engines) ||
+      !(config as { engines: unknown[] }).engines.every(engine => engine !== null && typeof engine === "object" &&
+        typeof (engine as { name?: unknown }).name === "string" && (engine as { name: string }).name.length > 0)) {
+      return { status: "down", detail: "SearXNG node returned invalid configuration", latencyMs, checkedAt: now() };
+    }
+    return { status: "ok", detail: "SearXNG node configuration reachable; search readiness is passive", latencyMs, checkedAt: now() };
+  } catch {
     return {
       status: "down",
-      detail: `searxng unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      detail: "SearXNG node configuration unavailable",
       latencyMs: now() - started,
       checkedAt: now(),
     };
@@ -464,6 +665,19 @@ export async function probeSearxng(
  * few seconds — a monitor polling once a second must not turn into a CONNECT
  * storm against a metered proxy.
  */
+/** Profile storage as a /health check: degraded when cleanup failed or could not get under budget. */
+export function profileStorageHealth(last: CleanupStatus | undefined): { check: SubsystemHealth; report: Record<string, unknown> } {
+  if (!last) return { check: { status: "unknown", detail: "profile storage cleanup has not run yet" }, report: { lastCleanup: null } };
+  const checkedAt = Date.parse(last.at);
+  if (!last.ok) return { check: { status: "degraded", detail: `profile storage cleanup failed: ${last.error}`, checkedAt }, report: { lastCleanup: last } };
+  const detail = `${last.profileCount} profiles, ${last.totalBytes} of ${last.budgetBytes} bytes; last cleanup trimmed ${last.cacheTrimmedBytes} cache bytes, evicted ${last.evicted.length}` +
+    (last.overBudget ? "; still over budget (every remaining profile is in use or recently saved)" : "");
+  return {
+    check: { status: last.overBudget ? "degraded" : "ok", detail, checkedAt },
+    report: { profileCount: last.profileCount, totalBytes: last.totalBytes, budgetBytes: last.budgetBytes, lastCleanup: last },
+  };
+}
+
 export function buildHealthReporter(
   opts: {
     version?: string;
@@ -472,43 +686,65 @@ export function buildHealthReporter(
     budgetMs?: number;
     now?: () => number;
     probes?: Record<string, () => Promise<SubsystemHealth>>;
+    /** The profile storage cleanup's last result (profile-cleanup.ts); absent when profiles are off. */
+    profileStorage?: () => CleanupStatus | undefined;
   } = {},
 ): () => Promise<HealthReport> {
   const now = opts.now ?? Date.now;
   const ttlMs = opts.ttlMs ?? 10_000;
-  let cached: { at: number; report: HealthReport } | undefined;
-  let inFlight: Promise<HealthReport> | undefined;
+  let cached: { at: number; node: string | undefined; checks: Record<string, SubsystemHealth> } | undefined;
+  let inFlight: { node: string | undefined; pending: Promise<Record<string, SubsystemHealth>> } | undefined;
 
-  const build = async (): Promise<HealthReport> => {
+  const build = async (): Promise<Record<string, SubsystemHealth>> => {
     const env = opts.env ?? process.env;
     const active = opts.probes ?? {
       egress: () => probeProxyEgress(undefined, { env }),
-      searxng: () => probeSearxng(serpOptsFromEnv(env).searxngBaseUrl),
+      searxng_node: () => probeSearxng(serpOptsFromEnv(env).searxngBaseUrl),
     };
+    return runHealthChecks(active, { budgetMs: opts.budgetMs ?? 6_000 });
+  };
+  const report = (active: Record<string, SubsystemHealth>): HealthReport => {
+    const env = opts.env ?? process.env;
     const checks: Record<string, SubsystemHealth> = {
-      ...(await runHealthChecks(active, { budgetMs: opts.budgetMs ?? 6_000 })),
+      ...active,
       // Passive: what the real traffic did. See health.ts for why these are not
       // synthesized.
-      search: dataPathHealth("search"),
-      crawl: dataPathHealth("crawl"),
-      acquire: dataPathHealth("acquire"),
+      searxng: searxngUpstreamHealth(serpOptsFromEnv(env).searxngBaseUrl, now()),
+      search: dataPathHealth("search", { now: now() }),
+      crawl: dataPathHealth("crawl", { now: now() }),
+      acquire: dataPathHealth("acquire", { now: now() }),
     };
+    const storage = opts.profileStorage ? profileStorageHealth(opts.profileStorage()) : undefined;
+    if (storage) checks.profiles = storage.check;
+    const readiness = Object.fromEntries(Object.entries(checks).filter(([name, check]) =>
+      name !== "searxng_node" || check.status !== "ok"));
     return {
-      ...summarizeHealth(checks, CRITICAL_SUBSYSTEMS),
+      ...summarizeHealth(readiness, CRITICAL_SUBSYSTEMS),
       checks,
       ...(opts.version ? { version: opts.version } : {}),
+      ...(storage ? { profileStorage: storage.report } : {}),
     };
   };
 
   return async () => {
-    if (cached && now() - cached.at < ttlMs) return cached.report;
+    const node = searxngNodeUrl(serpOptsFromEnv(opts.env ?? process.env).searxngBaseUrl);
+    // Cache only cheap ACTIVE probes. Passive timestamps must age on every poll,
+    // and a changed configured node must never inherit another node's liveness.
+    if (cached && cached.node === node && now() - cached.at < ttlMs) return report(cached.checks);
     // Collapse concurrent polls onto one pass rather than probing per caller.
-    inFlight ??= build().finally(() => {
-      inFlight = undefined;
-    });
-    const report = await inFlight;
-    cached = { at: now(), report };
-    return report;
+    if (!inFlight || inFlight.node !== node) {
+      const pending = build();
+      inFlight = { node, pending };
+    }
+    const flight = inFlight;
+    try {
+      const checks = await flight.pending;
+      if (searxngNodeUrl(serpOptsFromEnv(opts.env ?? process.env).searxngBaseUrl) !== node) {
+        return report({ ...checks, searxng_node: { status: "unknown", detail: "configured SearXNG node changed during liveness probe" } });
+      }
+      cached = { at: now(), node, checks };
+      return report(checks);
+    } finally { if (inFlight === flight) inFlight = undefined; }
   };
 }
 
@@ -517,33 +753,91 @@ export function buildRestFacadeDeps(
   opts: BuildRestFacadeOptions
 ): RestFacadeDeps {
   const acquireRunner = buildAcquireRunner(deps);
+  const linkedInProfiles = createLinkedInVmProfiles(process.env);
+  const siteProfiles = createSiteProfiles(process.env);
+  const searchCache = new PublicSearchCache();
+  const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
   let store: AccountStore | undefined;
-  const accountStore = {
+  const accountStore = opts.accountStore ?? {
     listAllMeta: (tenantId: string) => (store ??= new AccountStore()).listAllMeta(tenantId),
     put: (input: Parameters<AccountStore["put"]>[0]) => (store ??= new AccountStore()).put(input),
     deleteAccount: (tenantId: string, platform: string, label: string) =>
       (store ??= new AccountStore()).deleteAccount(tenantId, platform, label),
   };
+  let orgStore: OrgAccountStore | undefined;
+  const orgAccountStore: OrgAccountStoreLike = opts.orgAccountStore ?? {
+    enroll: (input) => (orgStore ??= new OrgAccountStore()).enroll(input),
+    get: (tenantId, id) => (orgStore ??= new OrgAccountStore()).get(tenantId, id),
+    remove: (tenantId, id) => (orgStore ??= new OrgAccountStore()).remove(tenantId, id),
+    listPins: (tenantId) => accountStore.listAllMeta(tenantId),
+  };
+  const org = () => (orgStore ??= new OrgAccountStore());
+  const accountBrowser: AccountBrowserDeps = opts.accountBrowser ?? {
+    store: {
+      get: (t, id) => org().get(t, id),
+      getSession: (t, id) => org().getSession(t, id),
+      markVerified: (t, id, v) => org().markVerified(t, id, v),
+      markLoginRequired: (t, id) => org().markLoginRequired(t, id),
+      refreshSession: (t, id, state) => org().refreshSession(t, id, state),
+    },
+    lock: (key, fn) => org().withLock(key, fn),
+    // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
+    open: async ({ proxy, storageState }) => {
+      const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState });
+      return { page, close, cookies: () => pageCookies(page) };
+    },
+  };
+  const browse: Browse = (t, id, op, classify) => withAccountBrowser(accountBrowser, t, id, op, classify);
   return {
+    instagramAccounts: (req) => handleInstagramAccounts(req, {
+      store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
+      ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
+      // The probe proves the session reads; the inbox viewer names the account,
+      // which the guided login cannot (Instagram sets no username cookie).
+      verify: async (tenantId, accountId) => {
+        const out = await withAccountBrowser(accountBrowser, tenantId, accountId, async (page) => ({
+          read: await probeOnPage(page, CANONICAL_URL.instagram!),
+          viewer: await readViewer(page).catch(() => null),
+        }), (v) => (v.read ? "ok" : "soft"), (v) => v.viewer);
+        return out.ok ? { ok: true, value: out.value.read } : out;
+      },
+      browse,
+      // Each action type arrives with its own PR (H8-H11); a type with no
+      // executor answers 501. All behind HYPERCRAWL_INSTAGRAM_ACTIONS.
+      actions: { receipts: opts.receiptStore ?? lazyReceipts(), executors: { ...storyActions(browse), ...friendshipActions(browse), ...dmActions(browse) } },
+    }),
     // Only wired when the caller supplies it (a DB is configured). Absent -> the
     // façade returns an explicit 503 on authed routes ("auth unavailable"),
     // rather than a misleading 401 or an omitted-resolver 500.
     ...(opts.resolveTenant ? { resolveTenant: opts.resolveTenant } : {}),
     ...(opts.authDisabled ? { authDisabled: true } : {}),
+    ...(opts.pageDatasets ? { pageDatasets: opts.pageDatasets } : {}),
     health: opts.health ?? buildHealthReporter({ ...(deps.version ? { version: deps.version } : {}) }),
     openApiSpec: REST_OPENAPI_SPEC,
     // The Collector extension's push target. All three or none: a store that
     // can write but not list or delete would leave a login nobody can revoke.
     ...(deps.authImport && deps.authList && deps.authDelete
-      ? { sessions: { save: deps.authImport, list: deps.authList, remove: deps.authDelete } }
+      ? { sessions: { save: async (domain, cookies) => {
+          if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+          assertNoLinkedInStorageState({ cookies });
+          return deps.authImport!(domain, cookies);
+        }, list: deps.authList, remove: deps.authDelete,
+        ...(deps.authMarkProfile ? { markProfile: deps.authMarkProfile } : {}) } }
       : {}),
+    // "Save <site> login" for every other site also seeds the tenant's
+    // (domain, account) server profile. Off unless a profile directory is set.
+    ...(siteProfiles ? { siteSession: buildSiteSessionSeeder(siteProfiles, () => deps.tenantId) } : {}),
+    // "Save LinkedIn login": into the tenant's persistent server profile only,
+    // never the sessions table above. Off unless HYPERCRAWL_LINKEDIN_PROFILE_DIR is set.
+    ...(linkedInProfiles ? { linkedInSession: buildLinkedInSessionSeeder(linkedInProfiles, () => deps.tenantId) } : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
     // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
+    crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
     crawl: async (url, { format }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
@@ -553,22 +847,52 @@ export function buildRestFacadeDeps(
       // usual 200. The success shape ({url, markdown} / {url, html}) is
       // unchanged. Also runs classifyCrawlBody on a successful fetch so an
       // interstitial served with 200 is not returned as if it were content.
+      const started = performance.now();
       let html: string;
+      let fetchMs = 0;
       try {
+        const fetchStarted = performance.now();
         html = await deps.fetchHtml(url);
+        fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);
         recordDataPathResult("crawl", false, envelope.error);
-        return { url, blocked: true, ...envelope };
+        return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       const bodyProblem = classifyCrawlBody(html);
       if (bodyProblem) {
         recordDataPathResult("crawl", false, bodyProblem.error);
-        return { url, blocked: true, ...bodyProblem };
+        return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
-      return format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      const convertStarted = performance.now();
+      const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
+      return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+    },
+    platform: async ({ platform, capability, url, limit }) => {
+      if (platform.toLowerCase() === "linkedin" || (url && isLinkedInUrl(url))) {
+        return { blocked: true, reason: "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." };
+      }
+      const provider = resolveProviderById(platform);
+      if (!provider) return { blocked: true, reason: `no provider "${platform}"` };
+      if (!(provider.capabilities as readonly string[]).includes(capability)) {
+        return { blocked: true, reason: `"${platform}" does not support "${capability}"; supports ${provider.capabilities.join(", ")}` };
+      }
+      const unavailable: string[] = [];
+      // The same capture seams the hypercrawl_platform tool uses, so a pooled
+      // login (account-aware capture) is picked exactly as it is over MCP.
+      const result = await platformFetch(
+        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}) },
+        {
+          onUnavailable: (reason) => unavailable.push(reason),
+          ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
+          ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
+          ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+        },
+      );
+      // A loud miss, never an empty success: the caller must tell "unreadable" from "no posts".
+      return result ?? { blocked: true, reason: unavailable.join("; ") || "no result (login-walled or no pooled account)" };
     },
     acquire: async (url, { intent }) => {
       const o = await acquireRunner(url, intent === "data" ? { needle: undefined } : {});
@@ -593,34 +917,48 @@ export function buildRestFacadeDeps(
       };
     },
     instagramDiscover: async (referenceUrl, { searchTerms: _searchTerms, limit: _limit }) => {
+      if (!isInstagramProfileUrl(referenceUrl)) throw new Error(INSTAGRAM_PROFILE_URL_ERROR);
       // The provider short-circuits to its own browser + residential proxy on
       // purpose: Instagram authwalls the cheap fetch tiers. deps carries the
       // capture seams already wired for the MCP surface, so the façade reuses
       // them rather than standing up a second browser stack.
-      const result = await platformFetch(
-        { url: referenceUrl, capability: "profile" },
-        {
-          ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
-          ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
-          ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
-        },
-      );
-      const record = result?.records?.[0];
+      //
+      // The capture seams fall back to an anonymous browser when no pooled
+      // account is healthy, and say nothing. The trace reports it, so the
+      // response carries `authenticated` instead of passing a logged-out read
+      // off as a logged-in one.
+      let traced: { value: Awaited<ReturnType<typeof platformFetch>>; authenticated: boolean };
+      try {
+        traced = await traceAccountCaptures(() => platformFetch(
+          { url: referenceUrl, capability: "profile" },
+          {
+            ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
+            ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
+            ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+          },
+        ));
+      } catch (err) {
+        // A failed read used to escape as a 500 "internal error". Classify it,
+        // log the raw error (it can carry a proxy URL with credentials), and
+        // return only the code.
+        console.error("instagram discover: profile read failed", err);
+        const { code, retryable } = classifyCrawlError(err);
+        throw new InstagramReadError(code, retryable, `instagram profile could not be read (${code})`);
+      }
+      const record = traced.value?.records?.[0];
       if (!record) {
         // Distinguish "we could not read it" from "it is empty". The caller
         // treats a non-200 as a discovery failure and says so, rather than
         // analysing a blank profile and producing a confident wrong answer.
-        throw new Error(`instagram profile unavailable for ${referenceUrl}`);
+        throw new InstagramReadError("PROFILE_UNAVAILABLE", true, `instagram profile unavailable for ${referenceUrl}`);
       }
-      // Candidates need a full scored profile each (followers, posts,
-      // biography, recent engagement), which means one browser page load per
-      // candidate through a paid proxy. The provider also exposes no Instagram
-      // SEARCH capability, only profile and posts. Returning [] is honest and
-      // lets the caller proceed: an empty candidate list is handled, a wrong
-      // one is not.
+      // `candidates` is deprecated and always empty: the provider exposes no
+      // Instagram search, and a scored candidate costs a proxied page load
+      // each. Follower harvesting replaces it (design: hyperscale#497, H6).
       return {
         profile: toDiscoveryProfile((record.fields ?? {}) as Record<string, unknown>, record.id),
         candidates: [],
+        authenticated: traced.authenticated,
       };
     },
     // Pool state, so a caller can tell an AUTHENTICATED capture from an
@@ -641,7 +979,10 @@ export function buildRestFacadeDeps(
     // (http://user:pass@host), so only its host is reported, and storageState
     // is never read.
     accounts: async () => {
+      // An org-dedicated account is listed but never counted as available: the
+      // shared pool cannot select it (AccountStore.listMeta leaves it out).
       const metas = await accountStore.listAllMeta(deps.tenantId);
+      const pooled = metas.filter((m) => !m.dedicated);
       const now = Date.now();
       const platforms = [...new Set(metas.map((m) => m.platform))].sort();
       return {
@@ -653,7 +994,7 @@ export function buildRestFacadeDeps(
             platform,
             total: forPlatform.length,
             health: counts,
-            available: selectAccount(forPlatform as readonly PoolAccount[], platform, now) !== null,
+            available: platform !== "linkedin" && selectAccount(forPlatform.filter((m) => !m.dedicated) as readonly PoolAccount[], platform, now) !== null,
             accounts: forPlatform.map((m) => ({
               label: m.label,
               health: m.health,
@@ -666,9 +1007,9 @@ export function buildRestFacadeDeps(
         }),
         // Stated plainly so an empty pool reads as a cause, not an absence.
         authenticatedCaptureAvailable: platforms.some(
-          (p) =>
+          (p) => p !== "linkedin" &&
             selectAccount(
-              metas.filter((m) => m.platform === p) as readonly PoolAccount[],
+              pooled.filter((m) => m.platform === p) as readonly PoolAccount[],
               p,
               now,
             ) !== null,
@@ -677,6 +1018,8 @@ export function buildRestFacadeDeps(
     },
 
     enrollAccount: async (input) => {
+      if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
+      assertNoLinkedInStorageState(input.storageState);
       // storageState is encrypted at rest inside put() (SESSION_ENC_KEY, AES),
       // so it never reaches the database in the clear and is never logged here.
       //
@@ -694,19 +1037,28 @@ export function buildRestFacadeDeps(
       // own ok/cooling/banned transitions demote it from the first real use if
       // that assertion is wrong. A bad session costs one failed capture, not a
       // dead pool entry.
+      // Same identity rules as guided login: "twitter" is stored as "x" (what the
+      // pool selects by), and a session without an explicit proxy gets its own
+      // sticky residential exit instead of the shared crawling one.
+      const platform = input.platform === "twitter" ? "x" : input.platform;
+      const proxyUrl = input.proxyUrl ?? assignAccountProxy({
+        env: process.env, tenantId: deps.tenantId, platform, label: input.label,
+        existing: await accountStore.listAllMeta(deps.tenantId),
+      });
       await accountStore.put({
         tenantId: deps.tenantId,
-        platform: input.platform,
+        platform,
         label: input.label,
         storageState: input.storageState as { cookies: unknown[]; origins: unknown[] },
         health: "healthy",
-        ...(input.proxyUrl ? { proxyUrl: input.proxyUrl } : {}),
+        proxyUrl,
       });
     },
     deleteAccount: (platform, label) =>
       accountStore.deleteAccount(deps.tenantId, platform, label),
 
-    search: async (query, { provider }) => {
+    search: async (query, { provider, maxResults = REST_SEARCH_DEFAULT_MAX_RESULTS, context, cache }) => {
+      const measurement = new SearchMeasurement();
       // ESCALATE ACROSS ENGINES, and never report a block as an empty result.
       //
       // This used to call one provider and return `p.parse(...)` verbatim. When
@@ -716,53 +1068,89 @@ export function buildRestFacadeDeps(
       // from a query that genuinely matched nothing. Observed on hypercrawl-vm:
       // every query, including bare "coffee", came back empty in ~31s.
       //
-      // The outcomes are distinct:
-      //   results found, on topic        -> return them
-      //   zero, engine NOT blocked       -> an honest zero; returned only once every engine agrees
-      //   zero or off-topic, blocked     -> retry from another exit, then the next engine
-      // and a search no engine could answer returns `blocked: true` with the diagnosis.
-      //
-      // Engine order. A `site:` query goes to Brave first, on evidence rather
-      // than preference: measured on hypercrawl-vm 2026-08-27 for
-      // "specialty coffee roaster site:instagram.com", DuckDuckGo returned an
-      // honest zero (it indexes site: on instagram.com poorly) and Bing ignored
-      // the operator outright, answering with ten off-host results. Brave
-      // returned twenty profiles. A configured SearXNG instance is tried FIRST:
-      // it is our own metasearch node, so it does not rate-limit a datacenter IP
-      // the way DuckDuckGo, Bing and Brave do.
-      //
-      // A caller that NAMES a provider gets that provider and only that one. The
-      // old `[provider, ...everyone else]` meant `provider: "duckduckgo"` could
-      // come back as Brave's answer with no way to tell -- a request that is not
-      // honoured is worse than one that fails, because the caller cannot see it.
+      // serp.ts exports serpLooksBlocked for exactly this and nothing was
+      // calling it. The three outcomes are now distinct:
+      //   results found            -> return them
+      //   zero, engine NOT blocked -> genuinely empty, return [] honestly
+      //   zero, engine blocked     -> try the next engine
+      // and if every engine is blocked we THROW, because "" is a lie the caller
+      // cannot detect and would cache as a real answer.
+      // A configured SearXNG node leads unless the caller selects a provider.
+      // Site queries then try Bing RSS and DuckDuckGo Lite before
+      // browser-backed providers. Keep the original query and validate each
+      // returned host: an engine echoing `site:` is not evidence it obeyed it.
       //
       // AND IT ANSWERS INSIDE A BUDGET. Escalation had no clock: four engines,
       // each a real browser navigation with its own 30s timeout, so a blocked
       // engine set cost ~90s and the caller's read timeout always fired first.
-      // Every rung below is bounded, including each retry from a new exit, and
-      // the ladder stops climbing when the budget is gone.
+      // The server had the whole diagnosis -- which engines, blocked how -- and
+      // never got to say it. Every rung below is now bounded, and the ladder
+      // stops climbing when the budget is gone rather than when it runs out of
+      // engines.
       const serpOpts = serpOptsFromEnv(process.env);
+      const contextHint = normalizeSerpContext(context);
+      const configuration = JSON.stringify([
+        serpOpts,
+        process.env.HYPERCRAWL_PROXIES,
+        process.env.HYPERCRAWL_PROXY_TEMPLATE,
+        process.env.HYPERCRAWL_PROXY_POOL_SIZE,
+      ]);
+      const key = searchStateKey(
+        currentTenant() ?? deps.tenantId,
+        query,
+        provider,
+        maxResults,
+        contextHint,
+        configuration,
+      );
+      if (cache === false) {
+        measurement.measureSync("cache", () => searchCache.delete(key));
+      } else {
+        const hit = measurement.measureSync("cache", () => searchCache.get(key));
+        if (hit) {
+          recordDataPathResult("search", true);
+          return {
+            ...hit.answer,
+            cache: { status: "hit", ageMs: hit.ageMs, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS },
+            ...measurement.snapshot(),
+          };
+        }
+      }
+      const finish = (answer: PublicSearchAnswer, cacheable: boolean) => {
+        const stored = cache !== false && cacheable && measurement.measureSync("cache", () => searchCache.put(key, answer));
+        return {
+          ...answer,
+          cache: {
+            status: cache === false ? "bypass" : stored ? "miss" : "uncached",
+            ...(stored ? { ageMs: 0, maxAgeMs: SEARCH_CACHE_MAX_AGE_MS } : {}),
+          },
+          ...measurement.snapshot(),
+        };
+      };
+      const flightKey = `${key}:${cache === false ? "bypass" : "cached"}`;
+      const existing = searchInFlight.get(flightKey);
+      if (existing) return cloneSearchResult(await existing);
+      const pending = (async () => {
+      // The original query remains the relevance and site-scope authority.
+      // Context only helps the provider retrieve and rank the user's task.
+      const providerQuery = contextHint ? `${query} ${contextHint}` : query;
       const budget = searchBudgetFromEnv(process.env);
       const deadline = Date.now() + budget.totalMs;
-      /** Time left for the next fetch: never more than one engine's cap. */
+      /** Time left for the next engine: never more than its own cap. */
       const engineBudget = (): number => Math.min(budget.perEngineMs, deadline - Date.now());
-      const searxngConfigured = Boolean(serpOpts.searxngBaseUrl);
-      const all = Object.keys(SERP_PROVIDERS);
-      const publicOrder = siteOperatorHost(query)
-        ? ["brave", ...all.filter((id) => id !== "brave")]
-        : all;
-      const order = provider
-        ? [provider]
-        : searxngConfigured
-          ? ["searxng", ...publicOrder.filter((id) => id !== "searxng")]
-          : publicOrder.filter((id) => id !== "searxng");
+      const order = restSerpOrder(query, {
+        searxngConfigured: Boolean(serpOpts.searxngBaseUrl),
+        serperConfigured: Boolean(serpOpts.serperApiKey),
+        ...(provider ? { preferred: provider } : {}),
+      });
       const blocked: string[] = [];
-      const unavailable: string[] = [];
       const offTopic: string[] = [];
+      const degraded: string[] = [];
+      const unavailable: string[] = [];
       const honestlyEmpty: string[] = [];
       const untried: string[] = [];
+      const contextualCandidates: Array<{ provider: string; result: SerpResult; index: number }> = [];
       let ranOutOfTime = false;
-      let attempts = 0;
       for (const id of order) {
         const p = getSerpProvider(id);
         if (!p) continue;
@@ -771,120 +1159,216 @@ export function buildRestFacadeDeps(
           // difference between "we tried it and it failed" and "we never asked".
           ranOutOfTime = true;
           untried.push(id);
+          measurement.attempt(id, "untried");
           continue;
         }
+        const attemptStarted = performance.now();
         let url: string;
         try {
           // searchUrl THROWS for a provider that needs configuration it does
-          // not have (searxng wants a base URL). That is "not configured", not
-          // "blocked": an unconfigured engine is an operator choice, a blocked
-          // one is an engine refusing us.
-          url = p.searchUrl(query, serpOpts);
+          // not have (searxng wants a base URL). Skipping it is right, and it
+          // must not be counted as "blocked" -- an unconfigured engine is an
+          // operator choice, a blocked one is an engine refusing us, and
+          // conflating them would send someone hunting the wrong problem.
+          url = p.searchUrl(providerQuery, serpOpts);
         } catch {
           unavailable.push(id);
+          measurement.attempt(id, "unconfigured", attemptStarted);
           continue;
         }
-        // Engines rate-limit by exit IP, so a block is usually a property of the
-        // exit, not the query. deps.fetchHtml draws the next rotation-pool member
-        // on every call, so a retry leaves from a different IP. A JSON provider is
-        // our own node reached directly, where another attempt changes nothing.
         const poolSize = envProxyPoolUrls(process.env).length;
+        // Engines rate-limit by exit IP, so a block is a property of the exit. For an
+        // HTML engine with a rotation pool, the next attempt leaves from another exit.
         const maxAttempts = !p.json && poolSize > 1 ? Math.min(3, poolSize) : 1;
-        let verdict: "blocked" | "empty" | "offTopic" = "blocked";
+        let body = "";
+        let transportFailed = false;
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          const ms = engineBudget();
-          if (ms <= 0) break;
-          attempts += 1;
-          let body: string;
           try {
+            // JSON providers use a plain GET. HTML providers first try their
+            // guarded anonymous endpoint, when available, then the existing
+            // browser path within the same engine budget.
+            //
             // The signal is p.json, NOT the provider id. deps.fetchHtml is right
-            // for public engines, and wrong for a private JSON node: the proxy
-            // cannot route its loopback address, and a browser wraps the JSON in
-            // <pre> so the parse fails. BOTH RUNGS ARE ON A CLOCK: a SearXNG node
-            // that accepts the connection and then hangs must not hang the
-            // request, and the browser gets the remaining budget as its
-            // navigation timeout.
-            body = p.json
-              ? await fetch(url, { signal: AbortSignal.timeout(ms) }).then((r) => r.text())
-              : await withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id);
+            // for public engines, which block datacenter IPs, and wrong for a
+            // private JSON node two ways: the proxy cannot route its loopback
+            // address, and a browser wraps the JSON in <pre> so the parse fails --
+            // which is why the first SearXNG deploy fell through to Brave. Keying
+            // on p.json rather than `id === "searxng"` means a second JSON
+            // provider gets this right for free, and it matches how the MCP search
+            // path (site-tools.ts) already decides.
+            //
+            // BOTH RUNGS ARE ON A CLOCK. The plain fetch had no timeout at all, so
+            // a SearXNG node that accepted the connection and then hung would hang
+            // the whole request forever -- and it is tried FIRST. The browser rung
+            // gets the remaining budget as its navigation timeout, which cancels
+            // the page load rather than merely abandoning the wait.
+            const ms = engineBudget();
+            body = await measurement.measure("provider", () => p.json
+              ? fetch(url, { ...(p.request?.(providerQuery, serpOpts) ?? {}), signal: AbortSignal.timeout(ms),
+                ...(p.id === "searxng" ? { redirect: "error" as const } : {}) }).then((r) => {
+                // A provider error page can contain rows; never treat those rows
+                // as a successful cache candidate. Keep compatibility with the
+                // tiny response doubles used by older callers by rejecting only
+                // an explicitly false `ok` value.
+                if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
+                return r.text();
+              })
+              : withDeadline(deps.fetchHtml(url, { timeoutMs: ms }), ms, id));
           } catch {
+            if (p.id === "searxng") recordSearxngAttempt({
+              configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl,
+            });
             // An engine that will not answer is as unusable as one that blocks.
-            verdict = "blocked";
-            continue;
-          }
-          const parsed = p.parse(body, url);
-          // An engine that returned rows but honoured no `site:` in the query did
-          // not answer it. Treat that like a block.
-          const { results, ignored } = enforceSiteOperator(query, parsed);
-          if (ignored) {
-            verdict = "blocked";
-            continue;
-          }
-          if (results.length > 0) {
-            // Rows sharing NO vocabulary with the query are not an answer to it.
-            // Observed on hypercrawl-vm 2026-09-14: shared residential exits
-            // served results for other queries, well-formed and cleanly parsed.
-            // It is a property of the exit, so retry from the next one.
-            if (serpResultsOffTopic(query, results)) {
-              verdict = "offTopic";
-              continue;
-            }
-            recordDataPathResult("search", true);
-            return { query, provider: p.id, results };
-          }
-          // So an honest zero escalates to the next ENGINE, and is only RETURNED
-          // once every engine has agreed. It does NOT retry this engine from
-          // another exit: the answer is the same from every IP.
-          if (!serpLooksBlocked(body, parsed, { json: p.json })) {
-            verdict = "empty";
+            blocked.push(id);
+            measurement.attempt(id, "transport_error", attemptStarted);
+            transportFailed = true;
             break;
           }
-          verdict = "blocked";
+          const retryFromNextExit = attempt + 1 < maxAttempts &&
+            serpLooksBlocked(body, p.parse(body, url), { json: p.json });
+          if (!retryFromNextExit) break;
         }
-        if (verdict === "empty") {
-          honestlyEmpty.push(id);
+        if (transportFailed) {
+          blocked.push(id);
           continue;
         }
-        if (verdict === "offTopic") offTopic.push(id);
-        else blocked.push(id);
+        if (p.id === "searxng" && !validSearxngResponse(body)) {
+          recordSearxngAttempt({ configuredBaseUrl: serpOpts.searxngBaseUrl,
+            requestedBaseUrl: serpOpts.searxngBaseUrl, body });
+          blocked.push(id);
+          measurement.attempt(id, "blocked", attemptStarted, 0, 0);
+          continue;
+        }
+        const parsed = measurement.measureSync("filter", () => p.parse(body, url));
+        // An engine that returned rows but honoured no `site:` in the query did
+        // not answer it. Treat that like a block and move on, rather than hand
+        // the caller ten off-target rows that will filter down to nothing and
+        // read as "no matches".
+        const scoped = measurement.measureSync("filter", () => enforceSiteOperator(query, parsed));
+        // Apply the same deterministic provider-row guard used by MCP before
+        // returning anything. Ranking also removes weaker/off-topic rows from
+        // mixed responses; the explicit aggregate check keeps a provider that
+        // returned only junk on the fallback ladder instead of treating junk as
+        // a successful answer.
+        const providerOffTopic = measurement.measureSync("filter", () => serpRowsOffTopic(query, scoped.results));
+        const results = scoped.results;
+        const ignored = scoped.ignored;
+        if (p.id === "searxng") recordSearxngAttempt({
+          configuredBaseUrl: serpOpts.searxngBaseUrl, requestedBaseUrl: serpOpts.searxngBaseUrl, body,
+          accepted: !ignored && !providerOffTopic && !(scoped.results.length > 0 && results.length === 0) &&
+            !serpLooksBlocked(body, parsed, { json: true }),
+        });
+        if (ignored) {
+          blocked.push(id);
+          measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
+          continue;
+        }
+        if (providerOffTopic || (scoped.results.length > 0 && results.length === 0)) {
+          contextualCandidates.push(...scoped.results.map((result, index) => ({ provider: p.id, result, index })));
+          blocked.push(id);
+          (serpResultsDegraded(query, scoped.results) ? degraded : offTopic).push(id);
+          measurement.attempt(id, "off_topic", attemptStarted, parsed.length, 0);
+          continue;
+        }
+        if (results.length > 0) {
+          measurement.attempt(id, "results", attemptStarted, parsed.length, results.length);
+          const recovered = contextHint || p.id !== "searxng" ? { results, addedCount: 0 }
+            : await recoverSerpTopic(query, results, engineBudget(), measurement, async (query, signal) => {
+              const response = await fetch(p.searchUrl(query, serpOpts), { signal, redirect: "error" });
+              if (response.ok === false) throw new Error("SearXNG recovery unavailable");
+              return response.text();
+            }, result => recordSearxngAttempt({ configuredBaseUrl: serpOpts.searxngBaseUrl,
+              requestedBaseUrl: serpOpts.searxngBaseUrl, ...result }));
+          recordDataPathResult("search", true);
+          return finish(
+            { query, provider: p.id, results: recovered.results.slice(0, maxResults),
+              ...(recovered.addedCount > 0 ? { topicRecovery: { provider: "searxng" as const, addedCount: recovered.addedCount } } : {}) },
+            p.id === "searxng" && p.json === true,
+          );
+        }
+        // Zero results, engine not blocked. This USED to return [] immediately,
+        // which was wrong: one engine finding nothing is a much weaker claim
+        // than every engine finding nothing, and the engines disagree in
+        // practice. DuckDuckGo indexes `site:instagram.com` poorly and honestly
+        // returns zero in ~2s, while Brave answers the same query with twenty
+        // profiles -- so returning DDG's empty answer meant reporting "no
+        // matches" for a query that plainly had them.
+        //
+        // So an honest zero now escalates too, and is only RETURNED once every
+        // engine has agreed. That costs a few extra fetches on a genuinely
+        // empty query, which is the rarer case and the cheaper mistake.
+        if (!serpLooksBlocked(body, parsed, { json: p.json })) {
+          honestlyEmpty.push(id);
+          measurement.attempt(id, "empty", attemptStarted, parsed.length, 0);
+          continue;
+        }
+        blocked.push(id);
+        measurement.attempt(id, "blocked", attemptStarted, parsed.length, 0);
       }
       // The last engine can consume the remaining budget without another loop
       // iteration to notice it. Preserve that timeout diagnosis too.
       ranOutOfTime ||= Date.now() >= deadline;
-      // Every engine that could answer said "nothing". That is a real empty
-      // result -- but only when the ladder FINISHED. An empty answer produced by
-      // running out of clock is an unfinished search, not agreement.
-      if (honestlyEmpty.length > 0 && !ranOutOfTime) {
+      // Every engine that could answer said "nothing". THAT is a real empty
+      // result, and returning it is honest -- unlike returning the first
+      // engine's silence.
+      //
+      // Only when the ladder actually FINISHED, though. An empty answer produced
+      // by running out of clock is not agreement, it is an unfinished search --
+      // returning [] there would be the same lie in a new costume.
+      //
+      // An engine can have useful context without carrying every query token in
+      // one field. Before reporting a hard failure, rank those rejected rows
+      // across the ladder. The contextual ranker still rejects explicit model
+      // mismatches and generic brand pages, so this is a narrow ambiguity
+      // fallback rather than a relaxation of the normal relevance guard.
+      const contextual = rankContextualSerpResults(
+        query,
+        [...new Map(contextualCandidates.map(candidate => [candidate.result.url, candidate])).values()]
+          .map(candidate => ({ ...candidate.result, provider: candidate.provider, candidateIndex: candidate.index })),
+        contextHint,
+      );
+      if (contextual.length > 0) {
         recordDataPathResult("search", true);
-        return { query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] };
+        const first = contextual[0]!;
+        return finish(
+          {
+            query,
+            provider: first.provider,
+            results: contextual
+              .map(({ provider: _provider, candidateIndex: _candidateIndex, ...result }) => result)
+              .slice(0, maxResults),
+          },
+          false,
+        );
+      }
+      if (honestlyEmpty.length > 0 && blocked.length === 0 && !ranOutOfTime) {
+        recordDataPathResult("search", true);
+        return finish({ query, provider: honestlyEmpty[honestlyEmpty.length - 1]!, results: [] }, false);
       }
       const detail = [
         blocked.length ? `blocked or unreachable: ${blocked.join(", ")}` : "",
-        offTopic.length ? `answered off-topic (exit served results for another query): ${offTopic.join(", ")}` : "",
+        offTopic.length ? `off-topic results: ${offTopic.join(", ")}` : "",
+        degraded.length ? `first-word-only results, likely throttling this exit: ${degraded.join(", ")}` : "",
         honestlyEmpty.length ? `no hits: ${honestlyEmpty.join(", ")}` : "",
         unavailable.length ? `not configured: ${unavailable.join(", ")}` : "",
         untried.length ? `out of time before: ${untried.join(", ")}` : "",
       ]
         .filter(Boolean)
         .join("; ");
+      const message = ranOutOfTime
+        ? `search exhausted its ${budget.totalMs}ms budget before the engines agreed (${detail})`
+        : `no SERP provider could answer this query (${detail})`;
       // The health surface learns from real traffic, so a run of failures like
       // this shows up on /v1/health instead of only in the caller's timeout.
       recordDataPathResult("search", false, detail);
-      // The documented failure shape, matching hypercrawl_search on the MCP side
-      // so one contract describes both surfaces. This used to throw, which the
-      // facade rendered as a 500 carrying a prose string. `results: []` is present
-      // and empty so a consumer reading `.results` still works; `blocked: true`
-      // is how it learns that empty means failure, not absence.
-      return {
-        query,
-        provider: provider ?? blocked[blocked.length - 1] ?? offTopic[offTopic.length - 1] ?? order[0]!,
-        results: [],
-        blocked: true,
-        attempts,
-        error: ranOutOfTime
-          ? `search exhausted its ${budget.totalMs}ms budget before the engines agreed (${detail})`
-          : `no SERP provider could answer this query (${detail})`,
-      };
+      throw new SearchFailure(message, measurement.snapshot());
+      })();
+      searchInFlight.set(flightKey, pending);
+      try {
+        return cloneSearchResult(await pending);
+      } finally {
+        if (searchInFlight.get(flightKey) === pending) searchInFlight.delete(flightKey);
+      }
     },
   };
 }

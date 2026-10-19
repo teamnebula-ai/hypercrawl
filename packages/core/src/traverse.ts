@@ -14,7 +14,7 @@ export interface TraverseDeps {
 }
 
 export interface TraverseOpts {
-  /** Max pages to FETCH before stopping. Default 50. */
+  /** Max pages to FETCH before stopping, and the cap on the returned `urls`. Default 50. */
   maxPages?: number;
   /** Max link depth from the seed (0 = seed only). Default 3. */
   maxDepth?: number;
@@ -119,5 +119,9 @@ export async function traverse(seed: string, deps: TraverseDeps, opts: TraverseO
 
   // Frontier drained cleanly, but we dropped links at the depth boundary → report it.
   if (stoppedReason === "complete" && depthCapped) stoppedReason = "max_depth";
-  return { urls: admitted, visited, stoppedReason };
+  // The inventory is bounded by maxPages too: the admitted frontier (on-page links +
+  // sitemap seeds) can be far larger than what was fetched. BFS order keeps the
+  // fetched pages first. A truncation not already explained by time is max_pages.
+  if (admitted.length > maxPages && stoppedReason !== "time") stoppedReason = "max_pages";
+  return { urls: admitted.slice(0, maxPages), visited, stoppedReason };
 }

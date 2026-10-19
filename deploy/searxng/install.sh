@@ -123,6 +123,11 @@ print(f"searxng outgoing proxies: {len(members)} exit(s)" if members else
 PYEOF
 chown searxng:searxng "$BASE/settings.yml"
 chmod 600 "$BASE/settings.yml"
+# Keep proxy credentials in the existing HyperCrawl env file. The WSGI entrypoint
+# applies them in memory before SearXNG initializes its engine/network clients.
+install -o root -g root -m 644 "$(dirname "$0")/hypercrawl_searxng.py" "$BASE/hypercrawl_searxng.py"
+HYPERCRAWL_SERVICE_HOME=$(getent passwd hypercrawl | cut -d: -f6 || true)
+HYPERCRAWL_SERVICE_HOME=${HYPERCRAWL_SERVICE_HOME:-/home/hypercrawl}
 
 cat > /etc/systemd/system/searxng.service <<UNIT
 [Unit]
@@ -135,8 +140,11 @@ Type=simple
 User=searxng
 Group=searxng
 Environment=SEARXNG_SETTINGS_PATH=$BASE/settings.yml
+Environment=PYTHONPATH=$BASE
+EnvironmentFile=-/etc/hypercrawl/hypercrawl.env
+EnvironmentFile=-$HYPERCRAWL_SERVICE_HOME/hypercrawl-residential.env
 WorkingDirectory=$SRC
-ExecStart=$VENV/bin/granian --interface wsgi --host 127.0.0.1 --port 8888 --workers 1 searx.webapp:application
+ExecStart=$VENV/bin/granian --interface wsgi --host 127.0.0.1 --port 8888 --workers 1 hypercrawl_searxng:application
 Restart=on-failure
 RestartSec=5
 MemoryMax=600M
@@ -154,6 +162,7 @@ systemctl daemon-reload
 systemctl enable --now searxng
 # Always restart, not just enable: on a re-run the unit is already active and
 # `enable --now` is a no-op, so a regenerated settings.yml would not be loaded.
+systemctl enable searxng
 systemctl restart searxng
 sleep 6
 systemctl is-active searxng

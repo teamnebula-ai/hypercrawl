@@ -10,11 +10,10 @@ StartLimitBurst=10
 Type=simple
 WorkingDirectory=%h/hypercrawl
 EnvironmentFile=%h/.config/hypercrawl/env
-ExecStart=/usr/bin/env npx tsx packages/cli/src/index.ts serve --transport http
-# `always`, not `on-failure`: the observed outage ended with the process GONE — Chromium
-# exhausted the box, the OOM killer took the node process, and `on-failure` does not
-# cover every way that ends (a SIGKILL'd or cleanly-exiting process stays down). The
-# service must come back whatever killed it.
+ExecStart=/usr/bin/env node --import tsx packages/cli/src/index.ts serve --transport http
+KillMode=mixed
+TimeoutStopSec=30
+# `always`, not `on-failure`: a clean or SIGKILL'd exit stays down otherwise (2026-09-14 OOM outage).
 Restart=always
 RestartSec=5
 
