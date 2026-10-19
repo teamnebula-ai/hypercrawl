@@ -1330,6 +1330,12 @@ service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listen
 
 ## Browser sessions
 
+On the GCP VM, install the memory safety drop-in as `zz-memory-safety.conf` so
+it takes precedence over the legacy `hardening.conf`. Confirm the effective
+1800 MiB high watermark and 2300 MiB ceiling with `systemctl show`, as described
+in [the operator runbook](deploy/gcp/README.md). Checking the file contents alone
+can miss a later drop-in that restores the old 3 GiB ceiling.
+
 The GCP SSH stdio bridge admits two client engines at a time and one browser
 session per client. Its file leases survive the Node exec and release on exit.
 An idle client exits after five minutes; EOF gives browser cleanup five seconds.
