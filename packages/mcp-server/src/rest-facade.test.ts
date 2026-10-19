@@ -9,6 +9,8 @@ import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
 import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
+import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
+import { InstagramReadError } from "./instagram-discovery.js";
 
 function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
   return {
@@ -20,6 +22,7 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
     instagramDiscover: async (referenceUrl, opts) => ({
       profile: { username: "someone", tenantSeen: currentTenant(), ...opts },
       candidates: [],
+      authenticated: true,
     }),
     openApiSpec: { openapi: "3.1.0", info: { title: "HyperCrawl", version: "1" }, paths: {} },
     ...overrides,
@@ -29,6 +32,17 @@ function deps(overrides: Partial<RestFacadeDeps> = {}): RestFacadeDeps {
 const auth = (key?: string) => (key ? { authorization: `Bearer ${key}` } : {});
 
 describe("handleRest", () => {
+  it("forwards the request abort signal into expensive work", async () => {
+    const controller = new AbortController();
+    let received: AbortSignal | undefined;
+    const res = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com" }, signal: controller.signal },
+      deps({ crawl: async (_url, opts) => { received = opts.signal; return { ok: true }; } }),
+    );
+    expect(res.status).toBe(200);
+    expect(received).toBe(controller.signal);
+  });
+
   it("serves health without auth", async () => {
     const res = await handleRest(
       { method: "GET", path: "/v1/health", headers: {}, body: undefined },
@@ -174,6 +188,47 @@ describe("handleRest", () => {
     expect(search.status).toBe(200);
   });
 
+  it("validates and forwards the bounded REST search result count", async () => {
+    let seen: { provider?: string; maxResults?: number; context?: string } | undefined;
+    const search: RestFacadeDeps["search"] = async (_query, opts) => {
+      seen = opts;
+      return { results: [] };
+    };
+    const scoped = deps({ search });
+    const explicit = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", provider: "bing", maxResults: 3, context: "a bounded task hint" } },
+      scoped,
+    );
+    expect(explicit.status).toBe(200);
+    expect(seen).toMatchObject({ provider: "bing", maxResults: 3, context: "a bounded task hint" });
+
+    const defaulted = await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee" } },
+      scoped,
+    );
+    expect(defaulted.status).toBe(200);
+    expect(seen?.maxResults).toBe(5);
+
+    for (const maxResults of [0, -1, 1.5, 21, "5", null]) {
+      const bad = await handleRest(
+        { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", maxResults } },
+        scoped,
+      );
+      expect(bad.status, `maxResults=${String(maxResults)}`).toBe(400);
+    }
+    for (const context of [123, "x".repeat(2001)]) {
+      const bad = await handleRest(
+        { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "coffee", context } },
+        scoped,
+      );
+      expect(bad.status, `context=${String(context).slice(0, 12)}`).toBe(400);
+    }
+    expect((await handleRest(
+      { method: "POST", path: "/v1/search", headers: auth("hc_good"), body: { query: "   " } },
+      scoped,
+    )).status).toBe(400);
+  });
+
   it("does not resolve a tenant for the unauth routes", async () => {
     let called = false;
     const d = deps({ resolveTenant: async () => { called = true; return null; } });
@@ -221,6 +276,32 @@ describe("createRestFacade (node adapter)", () => {
     req.emit("end");
     await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
     expect(res.statusCode).toBe(200);
+  });
+
+  it("returns a typed unavailable response for exhausted search without exposing provider internals", async () => {
+    const receipt = new SearchMeasurement();
+    receipt.attempt("bing", "off_topic", undefined, 10, 0);
+    const handler = createRestFacade(deps({ search: async () => {
+      throw new SearchFailure("private-query https://secret.test upstream failure", receipt.snapshot());
+    } }));
+    const req = fakeReq("127.0.0.1");
+    req.url = "/v1/search";
+    req.headers = auth("hc_good");
+    const res = fakeRes();
+    const end = vi.spyOn(res, "end");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const done = handler(req as never, res as never);
+      req.emit("data", Buffer.from(JSON.stringify({ query: "private-query" })));
+      req.emit("end");
+      await done;
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({
+        code: "SEARCH_UNAVAILABLE", blocked: true,
+        providerAttempts: [{ provider: "bing", outcome: "off_topic", acceptedCount: 0 }],
+      });
+      expect(end.mock.calls[0]![0]).not.toMatch(/private-query|secret\.test/);
+    } finally { log.mockRestore(); }
   });
 });
 
@@ -278,6 +359,23 @@ describe("POST /v1/instagram/discover", () => {
   it("requires a key, like every other authed route", async () => {
     const res = await handleRest({ method: "POST", path, headers: {}, body: { referenceUrl: "https://www.instagram.com/a/" } }, deps());
     expect(res.status).toBe(401);
+  });
+
+  it("answers 502 with a code when the profile cannot be read, not a 500", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps({ instagramDiscover: async () => { throw new InstagramReadError("TIMEOUT", true, "instagram profile could not be read (TIMEOUT)"); } }),
+    );
+    expect(res.status).toBe(502);
+    expect(res.json).toEqual({ error: "instagram profile could not be read (TIMEOUT)", code: "TIMEOUT", retryable: true });
+  });
+
+  it("passes the authenticated flag through, so a logged-out read is visible", async () => {
+    const res = await handleRest(
+      { method: "POST", path, headers: auth("hc_good"), body: { referenceUrl: "https://www.instagram.com/a/" } },
+      deps({ instagramDiscover: async () => ({ profile: { username: "a" }, candidates: [], authenticated: false }) }),
+    );
+    expect(res.json).toMatchObject({ authenticated: false });
   });
 
   it("is scoped separately from crawl, because it spends proxy budget", async () => {
@@ -512,5 +610,106 @@ describe("API key header precedence", () => {
       deps,
     );
     expect(res.status).toBe(401);
+  });
+});
+
+describe("/v1/sessions (the Collector extension's push target)", () => {
+  const cookie = { name: "li_at", value: "secret-token", domain: ".linkedin.com", path: "/" };
+  const sessionsDep = () => {
+    const seen: Array<{ tenant: string | undefined; domain: string; count: number }> = [];
+    return {
+      seen,
+      sessions: {
+        save: async (domain: string, cookies: unknown[]) => {
+          seen.push({ tenant: currentTenant(), domain, count: cookies.length });
+          return { domain, cookieCount: cookies.length, droppedOversized: [] };
+        },
+        list: async () => [{ domain: "linkedin.com", cookieCount: 1, savedAt: "2026-09-26T00:00:00.000Z" }],
+        remove: async (domain: string) => (domain === "linkedin.com" ? 1 : 0),
+      },
+    };
+  };
+  const post = (body: unknown, key = "hc_good") => ({
+    method: "POST",
+    path: "/v1/sessions",
+    headers: auth(key),
+    body,
+  });
+
+  it("stores the pushed cookies under the API key's tenant and never echoes them", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "www.example.com", cookies: [{ ...cookie, domain: ".example.com" }] }), deps({ sessions: d.sessions }));
+    expect(res.status).toBe(200);
+    expect(d.seen).toEqual([{ tenant: "acme", domain: "www.example.com", count: 1 }]);
+    expect(JSON.stringify(res.json)).not.toContain("secret-token");
+  });
+
+  it("answers 400 with the reason for a push it will not store", async () => {
+    const d = sessionsDep();
+    const res = await handleRest(post({ domain: "example.com", cookies: [] }), deps({ sessions: d.sessions }));
+    expect(res.status).toBe(400);
+    expect((res.json as { error: string }).error).toContain("sign in");
+    expect(d.seen).toEqual([]);
+  });
+
+  it("fails closed without a key, and for a key scoped away from sessions", async () => {
+    const d = sessionsDep();
+    const noKey = await handleRest(
+      { method: "POST", path: "/v1/sessions", headers: {}, body: { domain: "linkedin.com", cookies: [cookie] } },
+      deps({ sessions: d.sessions }),
+    );
+    expect(noKey.status).toBe(401);
+    const scoped = await handleRest(
+      post({ domain: "linkedin.com", cookies: [cookie] }, "hc_crawl_only"),
+      deps({
+        sessions: d.sessions,
+        resolveTenant: async () => ({ tenantId: "acme", permissions: ["crawl"] }),
+      }),
+    );
+    expect(scoped.status).toBe(403);
+    expect(d.seen).toEqual([]);
+  });
+
+  it("lists and deletes by domain, 404 when there is nothing to delete", async () => {
+    const d = sessionsDep();
+    const list = await handleRest(
+      { method: "GET", path: "/v1/sessions", headers: auth("hc_good"), body: undefined },
+      deps({ sessions: d.sessions }),
+    );
+    expect(list.status).toBe(200);
+    expect(list.json).toEqual({ sessions: [expect.objectContaining({ domain: "linkedin.com" })] });
+    const del = (domain: string) =>
+      handleRest({ method: "DELETE", path: "/v1/sessions", headers: auth("hc_good"), body: { domain } }, deps({ sessions: d.sessions }));
+    expect((await del("linkedin.com")).status).toBe(200);
+    expect((await del("x.com")).status).toBe(404);
+  });
+
+  it("answers 503 when no session store is wired", async () => {
+    const res = await handleRest(post({ domain: "linkedin.com", cookies: [cookie] }), deps());
+    expect(res.status).toBe(503);
+  });
+});
+
+describe("POST /v1/platform", () => {
+  const call = (body: unknown, d = deps({ platform: async (req) => ({ kind: "posts", records: [], req, tenantSeen: currentTenant() }) })) =>
+    handleRest({ method: "POST", path: "/v1/platform", headers: auth("hc_good"), body }, d);
+
+  it("runs the platform reader under the key's tenant", async () => {
+    const res = await call({ platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 });
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ req: { platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 }, tenantSeen: "acme" });
+  });
+
+  it("rejects bad input and unauthenticated calls", async () => {
+    expect((await call({ capability: "posts", url: "https://x.com/a" })).status).toBe(400);
+    expect((await call({ platform: "x", url: "https://x.com/a" })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts" })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", limit: 500 })).status).toBe(400);
+    const anon = await handleRest({ method: "POST", path: "/v1/platform", headers: {}, body: { platform: "x", capability: "posts", url: "https://x.com/a" } }, deps({ platform: async () => ({}) }));
+    expect(anon.status).toBe(401);
+  });
+
+  it("says so when platform readers are not wired", async () => {
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a" }, deps())).status).toBe(503);
   });
 });

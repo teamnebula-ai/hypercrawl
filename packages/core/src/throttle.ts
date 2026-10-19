@@ -16,6 +16,11 @@ export interface HostThrottleOptions {
   minIntervalMs: number;
   /** Extra random spacing in [0, jitterMs) added after each request. Default 0. */
   jitterMs?: number;
+  /**
+   * The delay the site itself asks for, in ms (robots.txt `Crawl-delay`). A host is
+   * spaced by the longer of this and `minIntervalMs`. Omit to use `minIntervalMs` alone.
+   */
+  siteDelayMs?: (url: string) => Promise<number>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   rng?: () => number;
@@ -38,8 +43,11 @@ export class HostThrottle {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly rng: () => number;
+  private readonly siteDelayMs: ((url: string) => Promise<number>) | undefined;
   /** Earliest time the NEXT request to a host may run. */
   private readonly nextAt = new Map<string, number>();
+  /** Sweep bookkeeping — see `sweep()`. */
+  private sweepAt = 0;
 
   constructor(opts: HostThrottleOptions) {
     this.minIntervalMs = Math.max(0, opts.minIntervalMs);
@@ -47,18 +55,48 @@ export class HostThrottle {
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? defaultSleep;
     this.rng = opts.rng ?? Math.random;
+    this.siteDelayMs = opts.siteDelayMs;
+  }
+
+  /**
+   * Drop hosts whose next slot is already in the past.
+   *
+   * An entry only carries meaning until its slot passes; after that a fresh
+   * `wait()` for that host computes the same answer from `now()`. Without this
+   * the map holds every distinct host for the life of the process, and this runs
+   * in a long-lived server, so a broad crawl leaks one entry per host forever.
+   *
+   * Swept at most once per interval rather than on every call, so the common
+   * path stays O(1).
+   */
+  private sweep(t: number): void {
+    if (t < this.sweepAt) return;
+    this.sweepAt = t + Math.max(this.minIntervalMs, 60_000);
+    for (const [host, at] of this.nextAt) {
+      if (at <= t) this.nextAt.delete(host);
+    }
+  }
+
+  /** How many hosts are currently tracked. Exposed for tests and diagnostics. */
+  get trackedHosts(): number {
+    return this.nextAt.size;
   }
 
   /** Resolve once it is polite to request `url`'s host. */
   async wait(url: string): Promise<void> {
+    // Look up the site's own delay first. The slot below is still read and reserved
+    // with no await in between, so concurrent callers for one host take separate slots.
+    const siteDelay = this.siteDelayMs ? Math.max(0, await this.siteDelayMs(url)) : 0;
+    const interval = Math.max(this.minIntervalMs, siteDelay);
     const host = hostKey(url);
     const t = this.now();
+    this.sweep(t);
     const earliest = this.nextAt.get(host) ?? t;
     const slot = Math.max(t, earliest);
     // Reserve the following slot BEFORE awaiting, so a concurrent caller for the
     // same host takes the next one rather than colliding on this instant.
     const jitter = this.jitterMs > 0 ? Math.floor(this.rng() * this.jitterMs) : 0;
-    this.nextAt.set(host, slot + this.minIntervalMs + jitter);
+    this.nextAt.set(host, slot + interval + jitter);
     const delay = slot - t;
     if (delay > 0) await this.sleep(delay);
   }
@@ -67,25 +105,65 @@ export class HostThrottle {
 type Env = Record<string, string | undefined>;
 
 /**
- * Build a per-host crawl throttle from env, or undefined when politeness is not
- * configured. Politeness is OPT-IN: the crawl library never injects per-request
- * latency by default (that would surprise every caller, including the async
- * executor) — the deployment sets `HYPERCRAWL_CRAWL_DELAY_MS` to a polite value.
- * `HYPERCRAWL_CRAWL_JITTER_MS` defaults to the delay, so spacing lands in
- * [delay, 2*delay). A zero, missing, or non-numeric delay disables throttling.
- * `clock` overrides now/sleep/rng for deterministic tests.
+ * Default spacing for a deployment that has not said otherwise.
+ *
+ * The library still injects no latency unless a caller asks for it — importing
+ * `HostThrottle` and never constructing one gets you the old behaviour, and the
+ * async executor is unaffected. But a long-lived server crawling other people's
+ * sites should not need a deployment to remember an env var before it stops
+ * hammering one host. `HYPERCRAWL_CRAWL_DELAY_MS=0` turns it off explicitly.
+ */
+export const DEFAULT_CRAWL_DELAY_MS = 250;
+
+/**
+ * Jitter as a share of the delay, when the deployment does not set it.
+ *
+ * A jitter equal to the delay makes spacing land in [delay, 2*delay), so
+ * setting 2000 gets you an average of 3000 and the knob does not mean what it
+ * says. A quarter keeps the de-synchronisation that jitter is for while leaving
+ * the configured number recognisable: 2000 averages 2250.
+ */
+export const DEFAULT_JITTER_FRACTION = 0.25;
+
+/**
+ * Build a per-host crawl throttle from env.
+ *
+ * `defaultDelayMs` is what an unset `HYPERCRAWL_CRAWL_DELAY_MS` means. It is 0
+ * here — a library caller constructing this by hand gets no surprise latency —
+ * and the server passes `DEFAULT_CRAWL_DELAY_MS` so a deployment is polite
+ * without having to be configured. `HYPERCRAWL_CRAWL_DELAY_MS=0` turns off
+ * HyperCrawl's own delay.
+ *
+ * `siteDelayMs` supplies the delay a site asks for (robots.txt `Crawl-delay`).
+ * When it is given, the throttle exists even with HyperCrawl's delay at 0, so a
+ * site's own request is still honored. Returns undefined only when both are absent.
+ *
+ * `HYPERCRAWL_CRAWL_JITTER_MS` defaults to `DEFAULT_JITTER_FRACTION` of the
+ * delay. `clock` overrides now/sleep/rng for deterministic tests.
  */
 export function crawlThrottleFromEnv(
   env: Env = process.env,
   clock?: { now?: () => number; sleep?: (ms: number) => Promise<void>; rng?: () => number },
+  defaultDelayMs = 0,
+  siteDelayMs?: (url: string) => Promise<number>,
 ): HostThrottle | undefined {
-  const delay = Number(env.HYPERCRAWL_CRAWL_DELAY_MS);
-  if (!Number.isFinite(delay) || delay <= 0) return undefined;
+  const raw = env.HYPERCRAWL_CRAWL_DELAY_MS;
+  const parsed = Number(raw);
+  // Unset or unparseable falls back to the caller's default; an explicit number
+  // wins, including 0, which turns HyperCrawl's own delay off.
+  const resolved =
+    raw === undefined || raw === "" || !Number.isFinite(parsed) ? defaultDelayMs : parsed;
+  const delay = Number.isFinite(resolved) && resolved > 0 ? resolved : 0;
+  if (delay === 0 && !siteDelayMs) return undefined;
   const rawJitter = Number(env.HYPERCRAWL_CRAWL_JITTER_MS);
-  const jitterMs = Number.isFinite(rawJitter) && rawJitter >= 0 ? rawJitter : delay;
+  const jitterMs =
+    Number.isFinite(rawJitter) && rawJitter >= 0
+      ? rawJitter
+      : Math.round(delay * DEFAULT_JITTER_FRACTION);
   return new HostThrottle({
     minIntervalMs: delay,
     jitterMs,
+    ...(siteDelayMs ? { siteDelayMs } : {}),
     ...(clock?.now ? { now: clock.now } : {}),
     ...(clock?.sleep ? { sleep: clock.sleep } : {}),
     ...(clock?.rng ? { rng: clock.rng } : {}),

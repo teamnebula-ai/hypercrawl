@@ -5,7 +5,7 @@
  * decrypt (GCM auth-tag mismatch); tenant A's session is invisible to tenant B.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { SessionStore, type StorageState } from "./sessions.js";
 import {
@@ -185,5 +185,122 @@ describe.skipIf(!RUN)("SessionStore domain fallback", () => {
     await store.putSession("local", "tenant-walk.com", state("mine"));
     // The parent row exists — but for the other tenant, so the walk must still miss.
     expect(await store.getSession("other", "www.tenant-walk.com")).toBeNull();
+  });
+});
+
+describe.skipIf(!RUN)("SessionStore.deleteSession", () => {
+  it("deletes only the named domain for the named tenant", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "delete-me.com", state("mine"));
+    await store.putSession("other", "delete-me.com", state("theirs"));
+
+    // Tenant B cannot remove tenant A's session, even for the same domain.
+    expect(await store.deleteSession("other", "delete-me.com")).toBe(1);
+    expect(await store.getSession("local", "delete-me.com")).not.toBeNull();
+
+    // The domain is normalized the same way putSession normalizes it.
+    expect(await store.deleteSession("local", "DELETE-ME.com:443")).toBe(1);
+    expect(await store.getSession("local", "delete-me.com")).toBeNull();
+    expect(await store.deleteSession("local", "delete-me.com")).toBe(0);
+  });
+});
+
+function xLogin(id: string, token: string): StorageState {
+  return {
+    cookies: [
+      { name: "auth_token", value: token, domain: ".x.com", path: "/" },
+      { name: "twid", value: `u%3D${id}`, domain: ".x.com", path: "/" },
+    ],
+    origins: [],
+  };
+}
+const tokenOf = (s: StorageState | null) => (s?.cookies[0] as { value?: string } | undefined)?.value;
+
+describe.skipIf(!RUN)("SessionStore: several accounts per domain", () => {
+  it("keeps each account's login side by side; a resave only replaces that account", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "acct.x.com", xLogin("1", "shawn-1"), undefined, "1");
+    await store.putSession("local", "acct.x.com", xLogin("2", "yuni-1"), undefined, "2");
+    await store.putSession("local", "acct.x.com", xLogin("1", "shawn-2"), undefined, "1");
+    const all = await store.getSessions("local", "acct.x.com");
+    expect(all.map((s) => [s.account, tokenOf(s.state)])).toEqual([["1", "shawn-2"], ["2", "yuni-1"]]);
+  });
+
+  it("orders resaves by the database clock, so saves in the same millisecond keep their order", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    // Freeze JavaScript's clock: every save below happens "in the same millisecond".
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-14T12:00:00.000Z") });
+    try {
+      await store.putSession("local", "tie.x.com", xLogin("1", "a1"), undefined, "1");
+      await store.putSession("local", "tie.x.com", xLogin("2", "b1"), undefined, "2");
+      await store.putSession("local", "tie.x.com", xLogin("1", "a2"), undefined, "1");
+      expect((await store.getSessions("local", "tie.x.com")).map((s) => s.account)).toEqual(["1", "2"]);
+      await store.putSession("local", "tie.x.com", xLogin("2", "b2"), undefined, "2");
+      expect((await store.getSessions("local", "tie.x.com")).map((s) => s.account)).toEqual(["2", "1"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("tries a login that hit the login wall last, keeps it, and a fresh save clears the mark", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "wall.x.com", xLogin("1", "a"), undefined, "1");
+    await store.putSession("local", "wall.x.com", xLogin("2", "b"), undefined, "2");
+    expect(await store.markSessionFailed("local", "wall.x.com", "2")).toBe(1);
+    expect(tokenOf(await store.getSession("local", "wall.x.com"))).toBe("a");
+    expect(await store.markSessionFailed("local", "wall.x.com", "1")).toBe(1);
+    const failed = await store.getSessions("local", "wall.x.com");
+    expect(failed).toHaveLength(2);
+    expect(failed.every((s) => s.failedAt instanceof Date)).toBe(true);
+    await store.putSession("local", "wall.x.com", xLogin("2", "b2"), undefined, "2");
+    const after = await store.getSessions("local", "wall.x.com");
+    expect(after[0]).toMatchObject({ account: "2", failedAt: null });
+    expect(tokenOf(after[0]!.state)).toBe("b2");
+  });
+
+  it("drops the pre-account copy of the same login once it is saved under its id, never another account's", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "legacy.x.com", xLogin("1", "old"));
+    await store.putSession("local", "legacy.x.com", xLogin("2", "yuni"), undefined, "2");
+    expect((await store.getSessions("local", "legacy.x.com")).map((s) => s.account).sort()).toEqual(["", "2"]);
+    await store.putSession("local", "legacy.x.com", xLogin("1", "new"), undefined, "1");
+    expect((await store.getSessions("local", "legacy.x.com")).map((s) => s.account).sort()).toEqual(["1", "2"]);
+  });
+
+  it("deletes one account's login, or every account's for the domain", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "del.x.com", xLogin("1", "a"), undefined, "1");
+    await store.putSession("local", "del.x.com", xLogin("2", "b"), undefined, "2");
+    expect(await store.deleteSession("local", "del.x.com", "1")).toBe(1);
+    expect((await store.getSessions("local", "del.x.com")).map((s) => s.account)).toEqual(["2"]);
+    await store.putSession("local", "del.x.com", xLogin("1", "a"), undefined, "1");
+    expect(await store.deleteSession("local", "del.x.com")).toBe(2);
+  });
+
+  it("keeps another tenant's accounts out of the list", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("other", "iso.x.com", xLogin("9", "theirs"), undefined, "9");
+    expect(await store.getSessions("local", "iso.x.com")).toEqual([]);
+    expect(await store.markSessionFailed("local", "iso.x.com", "9")).toBe(0);
+  });
+});
+
+describe.skipIf(!RUN)("SessionStore: logins that also live in a server browser profile", () => {
+  it("marks exactly one account's row as profile-seeded, and a resave keeps the mark", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "prof.x.com", xLogin("1", "a"), undefined, "1");
+    await store.putSession("local", "prof.x.com", xLogin("2", "b"), undefined, "2");
+    expect(await store.markProfileSeeded("local", "prof.x.com", "1")).toBe(1);
+    const rows = await store.getSessions("local", "prof.x.com");
+    expect(rows.find((s) => s.account === "1")!.profileSeededAt).toBeInstanceOf(Date);
+    expect(rows.find((s) => s.account === "2")!.profileSeededAt).toBeNull();
+    await store.putSession("local", "prof.x.com", xLogin("1", "a2"), undefined, "1");
+    const listed = await store.listSessions("local");
+    expect(listed.find((s) => s.domain === "prof.x.com" && s.account === "1")!.profileSeededAt).toBeInstanceOf(Date);
+  });
+
+  it("never marks another tenant's row", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("other", "prof-iso.x.com", xLogin("9", "theirs"), undefined, "9");
+    expect(await store.markProfileSeeded("local", "prof-iso.x.com", "9")).toBe(0);
+    expect((await store.listSessions("other")).find((s) => s.domain === "prof-iso.x.com")!.profileSeededAt).toBeNull();
   });
 });

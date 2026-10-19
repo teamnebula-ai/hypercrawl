@@ -1,5 +1,6 @@
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { loadConfig } from "@hypercrawl/shared";
-import { getSession, putSession, listSessions, type StorageState } from "@hypercrawl/registry";
+import { deleteSession, getSession, getSessions, markProfileSeeded, putSession, listSessions, signedOutError, sessionAccount, type StorageState } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
@@ -85,6 +86,8 @@ export interface AuthSaveOpts {
 
 export interface AuthSaveResult {
   domain: string;
+  /** The site's user id the login was saved under ("" for sites without an account rule). */
+  account?: string;
   cookieCount: number;
   /** Names of cookies left out for exceeding the 4096-byte browser limit. */
   droppedOversized: string[];
@@ -93,6 +96,7 @@ export interface AuthSaveResult {
 /** Capture cookies for a domain from the Collector extension via the WS bridge.
  *  Exported so account enrollment reuses the exact same capture path as auth_save. */
 export async function pullCookiesViaBridge(env: Env, domain: string): Promise<Cookie[]> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   return pullViaBridge(env, domain);
 }
 
@@ -112,7 +116,14 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
         await new Promise((r) => setTimeout(r, 500));
       }
     }
-    throw lastErr ?? new Error("timed out waiting for the Collector extension to connect");
+    // The bridge listens on this machine only. When HyperCrawl runs on a server,
+    // no browser can reach it, so say what does work instead of just "timed out".
+    const reason = lastErr instanceof Error ? lastErr.message : "timed out waiting for the Collector extension to connect";
+    throw new Error(
+      `${reason}. The Collector bridge only reaches a browser on the same machine as HyperCrawl. ` +
+        `For a hosted server, sign in to ${domain} in Chrome and use the Collector's ` +
+        `"Save <site> login" button, which pushes the cookies to POST /v1/sessions.`,
+    );
   } finally {
     await bridge.stop();
   }
@@ -125,18 +136,94 @@ async function pullViaBridge(env: Env, domain: string): Promise<Cookie[]> {
  * from a plaintext <dataDir>/sessions/<domain>.json file to the encrypted DB.
  */
 export async function authSave(env: Env, domain: string, opts: AuthSaveOpts = {}): Promise<AuthSaveResult> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const pull = opts.pullCookies ?? ((d: string) => pullViaBridge(env, d));
-  const cookies = await pull(domain);
+  return storeSessionCookies(env, domain, await pull(domain));
+}
+
+/**
+ * Persist cookies captured for `domain`, encrypted, for the current tenant.
+ * Shared by the bridge pull above and by `POST /v1/sessions`, where the
+ * Collector extension pushes a signed-in browser's cookies to a hosted server
+ * that its localhost bridge can never reach. The REST route validates the
+ * cookies before they get here.
+ */
+export async function storeSessionCookies(env: Env, domain: string, cookies: Cookie[]): Promise<AuthSaveResult> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  assertNoLinkedInStorageState({ cookies });
+  // A signed-out browser must never replace a working login, so refuse it here,
+  // before anything is written. Each signed-in account gets its own row.
+  const who = sessionAccount(domain, cookies);
+  if (who.known && !who.signedIn) throw new Error(signedOutError(domain, who.missing));
+  const account = who.known ? who.account : "";
   const { dropped } = splitOversizedCookies(cookies);
   const state = cookiesToStorageState(cookies);
-  await putSession(tenantOf(env), domain, state);
-  return { domain, cookieCount: state.cookies.length, droppedOversized: dropped };
+  await putSession(tenantOf(env), domain, state, undefined, account);
+  return { domain, account, cookieCount: state.cookies.length, droppedOversized: dropped };
+}
+
+/**
+ * Send cookies captured on THIS machine to a HyperCrawl server's
+ * POST /v1/sessions, so its crawls of `domain` run signed in. This is the
+ * command-line twin of the Collector's "Save <site> login" button: the
+ * server stores them encrypted under the API key's tenant. Refuses an empty
+ * capture before sending, because an empty session reads as saved but logs
+ * nothing in.
+ */
+export async function pushSessionRemote(
+  baseUrl: string,
+  apiKey: string | undefined,
+  domain: string,
+  cookies: Cookie[],
+  post: typeof fetch = fetch,
+): Promise<AuthSaveResult> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  assertNoLinkedInStorageState({ cookies });
+  if (!apiKey) throw new Error("auth save --remote needs HYPERCRAWL_API_KEY (an hc_ key for the server's tenant)");
+  const url = new URL("/v1/sessions", baseUrl);
+  if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
+    throw new Error("auth save --remote requires an https URL");
+  }
+  if (cookies.length === 0) throw new Error(`no cookies for ${domain}: log in to ${domain} in that browser profile first`);
+  const res = await post(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ domain, cookies }),
+  });
+  if (!res.ok) throw new Error(`server refused the session: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+  const body = (await res.json()) as { saved: AuthSaveResult };
+  return body.saved;
+}
+
+/**
+ * Delete the current tenant's saved logins for exactly `domain`: one account's
+ * when `account` is given, otherwise every account's. Returns rows deleted.
+ */
+export function authDelete(env: Env, domain: string, account?: string): Promise<number> {
+  return deleteSession(tenantOf(env), domain, account);
 }
 
 export interface AuthListEntry {
   domain: string;
+  /** The site's user id for this login ("" for sites without an account rule). */
+  account: string;
   cookieCount: number;
   savedAt: string;
+  /** When a crawl with this login last landed on the login page. */
+  failedAt?: string;
+  /** When this login was seeded into a persistent server browser profile. */
+  profileSeededAt?: string;
+}
+
+/** Mark the tenant's login for exactly (domain, account) as living in a server browser profile. */
+export function markSessionProfile(env: Env, domain: string, account: string): Promise<number> {
+  return markProfileSeeded(tenantOf(env), domain, account);
+}
+
+/** Load a stored host session under the caller's tenant; absence returns null. */
+export async function authLoad(env: Env, domain: string): Promise<StorageState | null> {
+  if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  return getSession(tenantOf(env), domain);
 }
 
 /**
@@ -147,12 +234,17 @@ export async function authList(env: Env): Promise<AuthListEntry[]> {
   const tenantId = tenantOf(env);
   const rows = await listSessions(tenantId);
   const entries: AuthListEntry[] = [];
+  const decrypted = new Map<string, Awaited<ReturnType<typeof getSessions>>>();
   for (const row of rows) {
-    const state = await getSession(tenantId, row.domain);
+    if (!decrypted.has(row.domain)) decrypted.set(row.domain, await getSessions(tenantId, row.domain));
+    const saved = decrypted.get(row.domain)!.find((s) => s.domain === row.domain && s.account === row.account);
     entries.push({
       domain: row.domain,
-      cookieCount: state && Array.isArray(state.cookies) ? state.cookies.length : 0,
+      account: row.account,
+      cookieCount: saved && Array.isArray(saved.state.cookies) ? saved.state.cookies.length : 0,
       savedAt: row.updatedAt.toISOString(),
+      ...(row.failedAt ? { failedAt: row.failedAt.toISOString() } : {}),
+      ...(row.profileSeededAt ? { profileSeededAt: row.profileSeededAt.toISOString() } : {}),
     });
   }
   return entries;

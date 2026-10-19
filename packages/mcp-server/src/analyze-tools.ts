@@ -25,12 +25,16 @@ interface StoredSelectorSet {
  */
 export interface StoredTool {
   name: string;
-  _ghost_meta?: { selectors?: Record<string, StoredSelectorSet> };
+  _ghost_meta?: { type?: string; url_pattern?: string; selectors?: Record<string, StoredSelectorSet> };
   _meta?: { selectors?: Record<string, StoredSelectorSet> };
 }
 
 export interface ToolQuality {
   tool: string;
+  /** "api-replay" tools replay a captured request and have no fields to score. */
+  kind: "selectors" | "api-replay";
+  urlPattern?: string;
+  note?: string;
   fields: Array<{
     field: string;
     resolved: boolean;
@@ -59,6 +63,22 @@ function matchCount($: CheerioAPI, selector: string): number {
  * starts returning empty data in production.
  */
 export function scoreTool(tool: StoredTool, html: string): ToolQuality {
+  if (tool._ghost_meta?.type === "api") {
+    // A captured API request has no selectors. Scoring it as 0 healthy / 0 broken
+    // made working replay templates look empty, so say what it is instead.
+    const urlPattern = tool._ghost_meta.url_pattern;
+    return {
+      tool: tool.name,
+      kind: "api-replay",
+      ...(urlPattern ? { urlPattern } : {}),
+      note:
+        "Saved API request, replayed by hypercrawl_data; field scoring does not apply. " +
+        "Run hypercrawl_data on a matching URL to check it still answers.",
+      fields: [],
+      healthy: 0,
+      broken: 0,
+    };
+  }
   const $ = cheerio.load(html);
   const selectors = tool._ghost_meta?.selectors ?? tool._meta?.selectors ?? {};
   const fields: ToolQuality["fields"] = [];
@@ -78,6 +98,7 @@ export function scoreTool(tool: StoredTool, html: string): ToolQuality {
 
   return {
     tool: tool.name,
+    kind: "selectors",
     fields,
     healthy: fields.filter((f) => f.resolved).length,
     broken: fields.filter((f) => !f.resolved).length,
@@ -129,7 +150,8 @@ export function registerAnalyzeTools(server: McpServer, deps: AnalyzeDeps): void
         "Score a domain's generated tools against the live page: how many fields still " +
         "resolve, and whether via the primary selector or a lower-confidence fallback. " +
         "A tool surviving only on fallbacks is one redesign from breaking — check this " +
-        "before trusting a template that has not run recently.",
+        "before trusting a template that has not run recently. Saved API-request tools " +
+        "are listed with kind \"api-replay\" and no fields; check those with hypercrawl_data.",
       inputSchema: { url: z.string().url(), domain: z.string() },
     },
     async ({ url, domain }) => {

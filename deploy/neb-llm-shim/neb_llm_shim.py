@@ -42,7 +42,9 @@ SCOPE -- read this before pointing bulk work at it
     tier (a few calls per page, seconds of latency, bounded by maxSlotSeconds).
     It is NOT appropriate for bulk classification of tens of thousands of rows:
     spawn overhead dominates and a single OAuth session serialises hard. Use a
-    batch API for that workload.
+    batch API for that workload. Cursor mode (`NEB_LLM_BACKEND=cursor`) is the
+    same shape: one `agent -p --mode ask` process per request, `via=cursor`,
+    and a failure stays a 502. It does not join the Claude ladder.
 """
 from __future__ import annotations
 
@@ -56,6 +58,9 @@ import shutil
 import subprocess
 import tempfile
 import threading
+
+from codex_backend import generate as call_codex, validate as validate_codex
+from cursor_backend import generate as call_cursor, validate as validate_cursor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = logging.getLogger("neb-llm-shim")
@@ -63,6 +68,7 @@ LOG = logging.getLogger("neb-llm-shim")
 HOST = os.environ.get("NEB_LLM_SHIM_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NEB_LLM_SHIM_PORT", "8646"))
 TOKEN = os.environ.get("NEB_LLM_SHIM_TOKEN", "")
+BACKEND = os.environ.get("NEB_LLM_BACKEND", "claude")
 
 HERMES_PY = os.environ.get("NEB_LLM_HERMES_PY", "")
 HERMES_MODEL = os.environ.get("NEB_LLM_HERMES_MODEL", "")
@@ -229,6 +235,10 @@ def _health_payload() -> dict:
     is no longer called, and keying `primary` off it reported "unconfigured"
     while claude-admin was serving.
     """
+    if BACKEND == "codex":
+        return {"status": "ok", "primary": "codex", "fallback": "absent", "next": "none"}
+    if BACKEND == "cursor":
+        return {"status": "ok", "primary": "cursor", "fallback": "absent", "next": "none"}
     return {
         "status": "ok",
         "primary": "claude-admin" if CLAUDE_BIN and CLAUDE_TOKEN_PRIMARY else "unconfigured",
@@ -319,6 +329,22 @@ class Handler(BaseHTTPRequestHandler):
                 image_path = os.path.join(image_dir, "screenshot.png")
                 with open(image_path, "wb") as f:
                     f.write(image_bytes)
+            if BACKEND == "codex":
+                try:
+                    text = call_codex(system, prompt, image_path, TIMEOUT_S)
+                    self._json(200, {"text": text, "via": "codex"})
+                except Exception:
+                    LOG.warning("native Codex request failed")
+                    self._json(502, {"error": "Codex generation failed"})
+                return
+            if BACKEND == "cursor":
+                try:
+                    text = call_cursor(system, prompt, image_path, TIMEOUT_S)
+                    self._json(200, {"text": text, "via": "cursor"})
+                except Exception:
+                    LOG.warning("Cursor request failed")
+                    self._json(502, {"error": "Cursor generation failed"})
+                return
             try:
                 text = call_claude(system, prompt, image_path,
                                    token=CLAUDE_TOKEN_PRIMARY)
@@ -366,6 +392,16 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if BACKEND not in {"claude", "codex", "cursor"}:
+        raise RuntimeError("NEB_LLM_BACKEND must be claude, codex, or cursor")
+    if BACKEND == "codex":
+        if not TOKEN:
+            raise RuntimeError("Codex endpoint requires NEB_LLM_SHIM_TOKEN")
+        validate_codex()
+    if BACKEND == "cursor":
+        if not TOKEN:
+            raise RuntimeError("Cursor endpoint requires NEB_LLM_SHIM_TOKEN")
+        validate_cursor()
     if not TOKEN:
         LOG.warning("NEB_LLM_SHIM_TOKEN unset — auth disabled (loopback only)")
     health = _health_payload()

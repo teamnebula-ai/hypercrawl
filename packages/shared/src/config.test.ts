@@ -86,4 +86,8 @@ describe("loadConfig", () => {
     expect(empty.hermesLlmToken).toBeUndefined();
     expect(empty.hermesLlmModel).toBeUndefined();
   });
+  it("loads the WebSocket bind host", () => {
+    expect(loadConfig({ HYPERCRAWL_WS_HOST: "127.0.0.1" }).wsHost).toBe("127.0.0.1");
+  });
+
 });

@@ -6,6 +6,15 @@ const stops: Array<() => Promise<void>> = [];
 afterEach(async () => { while (stops.length) { const s = stops.pop()!; await s(); } });
 
 describe("bridge", () => {
+  it("binds to and reports an explicit host", async () => {
+    const srv = await startBridgeServer({ port: 0, host: "127.0.0.1", handlers: {} });
+    stops.push(srv.stop);
+    expect(srv.host).toBe("127.0.0.1");
+    const c = await connectBridgeClient(`ws://127.0.0.1:${srv.port}`);
+    stops.push(() => c.close());
+    await expect(c.request({ type: "ping" })).resolves.toEqual({ pong: true });
+  });
+
   it("client->server ping round-trips", async () => {
     const srv = await startBridgeServer({ port: 0, handlers: {} });
     stops.push(srv.stop);

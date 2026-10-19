@@ -275,3 +275,171 @@ describe("fetchWithEscalation — captcha rung", () => {
     expect(r.via).toBe("residential");
   });
 });
+/**
+ * The ladder only runs because a host just told us it is unhappy, so its rungs
+ * are the requests that most need pacing. Before this, the throttle was awaited
+ * once before the direct fetch and the up-to-four escalation requests went out
+ * back to back as fast as the network allowed.
+ */
+describe("every request the ladder sends is paced", () => {
+  const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+  const OK = "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";
+
+  it("waits before the direct fetch", async () => {
+    const events: string[] = [];
+    const throttle = { wait: async (u: string) => void events.push(`wait:${u}`) };
+
+    const r = await fetchWithEscalation("https://slow.test/p", {
+      throttle,
+      fetchHtml: async (u) => {
+        events.push(`fetch:${u}`);
+        return OK;
+      },
+      env: {},
+    });
+
+    expect(r.via).toBe("direct");
+    expect(events).toEqual(["wait:https://slow.test/p", "fetch:https://slow.test/p"]);
+  });
+
+  it("waits before every rung it actually runs", async () => {
+    const waits: string[] = [];
+    const throttle = { wait: async (u: string) => void waits.push(u) };
+
+    const r = await fetchWithEscalation("https://slow.test/p", {
+      throttle,
+      fetchHtml: async (_u, proxy) => (proxy ? OK : BLOCKED),
+      residentialProxy: "http://proxy.test:8080",
+      env: {},
+    });
+
+    expect(r.via).toBe("residential");
+    // direct, then residential
+    expect(waits).toEqual(["https://slow.test/p", "https://slow.test/p"]);
+  });
+
+  it("paces the unblocker rung too", async () => {
+    let waited = 0;
+    const throttle = { wait: async () => void waited++ };
+
+    await fetchWithEscalation("https://slow.test/p", {
+      throttle,
+      fetchHtml: async () => BLOCKED,
+      unblockerFetch: async () => OK,
+      env: {},
+    });
+
+    expect(waited).toBe(2); // direct, then unblocker
+  });
+});
+
+/**
+ * A failing rung used to be indistinguishable from an absent one: a wrong solver
+ * key made every blocked page try, fail and fall through in silence.
+ */
+describe("a rung that throws is reported, not swallowed", () => {
+  const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+
+  it("calls onRungError and still falls through", async () => {
+    const seen: Array<[string, string]> = [];
+
+    const r = await fetchWithEscalation("https://x.test/p", {
+      fetchHtml: async () => BLOCKED,
+      unblockerFetch: async () => {
+        throw new Error("bad api key");
+      },
+      onRungError: (rung, err) => seen.push([rung, (err as Error).message]),
+      env: {},
+    });
+
+    expect(seen).toEqual([["unblocker", "bad api key"]]);
+    expect(r.blocked).toBe(true);
+  });
+
+  it("reports a throwing residential proxy and still reaches the unblocker", async () => {
+    const seen: Array<[string, string]> = [];
+    const OK = "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";
+
+    const r = await fetchWithEscalation("https://x.test/p", {
+      fetchHtml: async (_u, proxy) => {
+        if (proxy) throw new Error("proxy auth failed");
+        return BLOCKED;
+      },
+      residentialProxy: "http://proxy.test:8080",
+      unblockerFetch: async () => OK,
+      onRungError: (rung, err) => seen.push([rung, (err as Error).message]),
+      env: {},
+    });
+
+    expect(seen).toEqual([["residential", "proxy auth failed"]]);
+    expect(r).toMatchObject({ html: OK, blocked: false, via: "unblocker" });
+  });
+
+  it("paces and reports a throwing residential proxy that is the last rung", async () => {
+    const events: string[] = [];
+
+    const r = await fetchWithEscalation("https://x.test/p", {
+      throttle: { wait: async () => void events.push("wait") },
+      fetchHtml: async (_u, proxy) => {
+        if (!proxy) return BLOCKED;
+        events.push("residential");
+        throw new Error("proxy timeout");
+      },
+      residentialProxy: "http://proxy.test:8080",
+      onRungError: (rung, err) => events.push(`${rung}: ${(err as Error).message}`),
+      env: {},
+    });
+
+    // direct wait, residential wait, the failed residential request, its report
+    expect(events).toEqual(["wait", "wait", "residential", "residential: proxy timeout"]);
+    expect(r).toEqual({ html: BLOCKED, blocked: true, escalated: true, via: "direct" });
+  });
+
+  it("rethrows the residential error when no tier returns HTML", async () => {
+    const proxyError = new Error("proxy refused");
+
+    await expect(
+      fetchWithEscalation("https://x.test/p", {
+        fetchHtml: async (_u, proxy) => {
+          throw proxy ? proxyError : new Error("direct timeout");
+        },
+        residentialProxy: "http://proxy.test:8080",
+        onRungError: () => {},
+        env: {},
+      }),
+    ).rejects.toBe(proxyError);
+  });
+});
+
+describe("escalation skips the residential rung for bypassed hosts", () => {
+  const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+
+  it("never retries a .gov host through the proxy the vendor refuses", async () => {
+    // The vendor answers CONNECT for .gov with 403, so this rung cannot succeed; trying
+    // costs ~20-30s and reports a failure that walks the breaker through the whole pool.
+    // Typed params so the mock's call tuple has an index 1 to assert on.
+    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => BLOCKED);
+    const r = await fetchWithEscalation("https://www.sbir.gov/awards", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    // Only the direct attempt ran — no call carried a proxy argument.
+    expect(fetchHtml.mock.calls.every((c) => c[1] === undefined)).toBe(true);
+    expect(r.via).not.toBe("residential");
+  });
+
+  it("still uses the residential rung for an ordinary host", async () => {
+    const fetchHtml = vi.fn(async (_u: string, proxy?: string) =>
+      proxy ? "<html><body><h1>through the proxy</h1></body></html>" : BLOCKED,
+    );
+    const r = await fetchWithEscalation("https://example.com/x", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
+});
