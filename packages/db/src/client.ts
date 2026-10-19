@@ -54,17 +54,24 @@ let _db: Db | null = null;
  */
 let _pool: Pool | null = null;
 
-function serviceConnectionConfig(connectionString: string): { connectionString: string; options: string } {
+export function serviceConnectionConfig(connectionString: string): { connectionString: string; options: string } {
   const requiredRole = "-c role=hypercrawl_service";
-  if (!connectionString.includes("?")) return { connectionString, options: requiredRole };
   let uri: URL;
   try {
     uri = new URL(connectionString);
   } catch {
+    if (!connectionString.includes("?")) return { connectionString, options: requiredRole };
     throw new Error("DATABASE_URL contains unsupported startup options");
   }
+  // Neon pooler endpoints reject all startup `options`, including the role
+  // setting that keeps the service client inside its BYPASSRLS role. Use the
+  // matching direct endpoint for this one service pool; request-scoped access
+  // continues to use the pooled app client and SET LOCAL ROLE boundary.
+  if (uri.hostname.endsWith(".neon.tech") && uri.hostname.includes("-pooler.")) {
+    uri.hostname = uri.hostname.replace("-pooler.", ".");
+  }
   const values = uri.searchParams.getAll("options");
-  if (values.length === 0) return { connectionString, options: requiredRole };
+  if (values.length === 0) return { connectionString: uri.toString(), options: requiredRole };
   const existing = values[0]!;
   const trailingEscapes = existing.match(/\\+$/)?.[0].length ?? 0;
   if (values.length !== 1 || existing.includes("\0") || trailingEscapes % 2 !== 0) {

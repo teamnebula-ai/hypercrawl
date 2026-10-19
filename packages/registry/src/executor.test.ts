@@ -139,13 +139,23 @@ describe.skipIf(!hasContainerRuntime())("RunExecutor restricted runtime", () => 
       entered = true; await new Promise<void>((resolve) => { release = resolve; });
       return { items: [{ finished: true }] };
     } } });
+    let releaseFixture: (() => void) | undefined;
     if (launch === "scheduled") {
       const poll = vi.spyOn(exec, "runOnce");
       exec.start(5); await waitFor(() => poll.mock.results.some((result) => result.type === "return"));
       await waitFor(async () => await poll.mock.results[0]!.value === "idle");
+      // Keep the scheduled callback real, but hold its claim until queue setup
+      // finishes. SKIP LOCKED may otherwise select the second row while the
+      // fixture's timestamp UPDATE holds the first row.
+      const ready = new Promise<void>((resolve) => { releaseFixture = resolve; });
+      const claimNext = store.claimNext.bind(store);
+      vi.spyOn(store, "claimNext").mockImplementation(async (...args) => {
+        await ready; return claimNext(...args);
+      });
     }
     const first = await store.enqueue("A", "crawl"), second = await store.enqueue("B", "crawl");
     await env.admin.query("UPDATE hypercrawl.runs SET created_at='2020-01-01' WHERE id=$1", [first.id]);
+    releaseFixture?.();
     const blocker = new Client({ connectionString: env.uri });
     await blocker.connect();
     let locked = false;

@@ -1,3 +1,4 @@
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 /**
  * Account-pool enrollment — the write path to `platform_accounts` the AccountPool
  * reads from. `auth save` captures a logged-in session into the per-DOMAIN
@@ -111,8 +112,10 @@ export async function accountSave(env: Env, opts: AccountSaveOpts): Promise<Acco
   // "twitter" would otherwise orphan the account — never selected, never verified.
   const platform = opts.platform === "twitter" ? "x" : opts.platform;
   const domain = opts.domain ?? PLATFORM_DOMAINS[platform] ?? platform;
+  if (platform.toLowerCase() === "linkedin" || isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const pull = opts.pullCookies ?? ((d: string) => pullCookiesViaBridge(env, d));
   const cookies = await pull(domain);
+  assertNoLinkedInStorageState({ cookies });
   const state = cookiesToStorageState(cookies);
   const store = opts.store ?? new AccountStore();
   await store.put({
@@ -176,6 +179,7 @@ const VERIFY_COOLDOWN_MS = 30 * 60_000;
  */
 export async function verifyAccount(env: Env, opts: AccountVerifyOpts): Promise<AccountVerifyResult> {
   if (!opts.platform || !opts.label) throw new Error("account verify: --platform and --label are required");
+  if (opts.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
   const store = opts.store ?? new AccountStore();
   const tenantId = tenantOf(env);
   const meta = (await store.listAllMeta(tenantId)).find(
@@ -212,4 +216,55 @@ export async function accountRemove(env: Env, opts: AccountRemoveOpts): Promise<
   if (!opts.platform || !opts.label) throw new Error("account remove: --platform and --label are required");
   const store = opts.store ?? new AccountStore();
   return store.deleteAccount(tenantOf(env), opts.platform, opts.label);
+}
+
+/** The cookie each platform sets only once someone is logged in. */
+const LOGIN_COOKIES: Record<string, string> = {
+  x: "auth_token", instagram: "sessionid", facebook: "c_user", tiktok: "sessionid", linkedin: "li_at",
+};
+
+/**
+ * An account store that enrolls on a remote HyperCrawl server through
+ * POST /v1/accounts, so a session read from THIS machine's browser profile
+ * (`--from-browser comet`) lands in the server's pool. The server pins it to its
+ * own residential exit. Refuses a session that is not logged in, because an
+ * enrolled logged-out session reads as "healthy" until its first failed capture.
+ */
+export function remoteAccountStore(
+  baseUrl: string,
+  apiKey: string | undefined,
+  post: typeof fetch = fetch,
+): AccountStoreLike {
+  if (!apiKey) throw new Error("account add --remote needs HYPERCRAWL_API_KEY (an hc_ key for the server's tenant)");
+  const url = new URL("/v1/accounts", baseUrl);
+  if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
+    throw new Error("account add --remote requires an https URL");
+  }
+  const unsupported = async (): Promise<never> => {
+    throw new Error("only enrollment is supported against a remote server");
+  };
+  return {
+    put: async (input) => {
+      if (input.platform.toLowerCase() === "linkedin") throw new Error(LINKEDIN_PROFILE_REQUIRED);
+      assertNoLinkedInStorageState(input.storageState);
+      const needed = LOGIN_COOKIES[input.platform];
+      const cookies = input.storageState.cookies as Array<{ name?: string; value?: string }>;
+      if (needed && !cookies.some((c) => c.name === needed && c.value)) {
+        throw new Error(`no ${needed} cookie for ${input.platform}: log in to ${input.platform} in that browser profile first`);
+      }
+      const res = await post(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          platform: input.platform, label: input.label, storageState: input.storageState,
+          ...(input.proxyUrl ? { proxy: input.proxyUrl } : {}),
+        }),
+      });
+      if (!res.ok) throw new Error(`server refused the account: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    },
+    listAllMeta: unsupported,
+    deleteAccount: unsupported,
+    getState: unsupported,
+    markHealth: unsupported,
+  };
 }

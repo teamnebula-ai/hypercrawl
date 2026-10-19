@@ -2,7 +2,7 @@
 
 ## Prerequisites
 - Ubuntu 22.04+ (neb-server is fine), user `ubuntu` with `systemctl --user` available
-- Node 20+, git, build tools for `better-sqlite3` (`build-essential` + `python3`)
+- Node 22+, git, build tools for `better-sqlite3` (`build-essential` + `python3`)
 - Allow lingering services so the `--user` unit runs without an active SSH session:
       sudo loginctl enable-linger $USER
 
@@ -19,7 +19,7 @@
          -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -c 500
 
 ## Wiring openclaw / agents
-Expose HyperCrawl to openclaw by pointing an MCP client at `http://<tailscale-ip>:9967/mcp`. The 6 tools (`hypercrawl_status / crawl / tools / extract / generate / cookie_sync`) become callable. Loopback-only by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` (in the env file) to listen on the Tailscale interface.
+Expose HyperCrawl to openclaw by pointing an MCP client at `http://<tailscale-ip>:9967/mcp`. The MCP tools listed in [`docs/USAGE.md`](../docs/USAGE.md) become callable. Loopback-only by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` (in the env file) to listen on the Tailscale interface.
 
 ## Cookies on neb-server
 For server-side authenticated scraping, install Chrome + the Collector extension on the server, log in to target accounts (LinkedIn first), and keep that browser running. Same load-unpacked steps as the local dev flow — see `../packages/extension/README.md`. The bridge port `9867` is loopback by default; agent cookie-pull calls come in via `hypercrawl_cookie_sync` over HTTP MCP and are forwarded to the local bridge.
@@ -29,9 +29,9 @@ Most jobs run headless and need nothing extra. A job that requests a real (non-h
 
        sudo apt-get install -y xvfb xauth
        # run the service under a virtual display so headful Chromium has somewhere to draw:
-       #   ExecStart=/usr/bin/xvfb-run -a <existing serve command>
+       #   ExecStart=/usr/bin/python3 <repo>/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
 
-Wrap the unit's `ExecStart` in `xvfb-run -a` (allocates display `:99`), or export `DISPLAY` from a long-lived `Xvfb :99 -screen 0 1366x900x24` before launch. The GCP deploy path already does this — its system unit runs `xvfb-run -a ... serve` (see `deploy/gcp/vm-startup.sh`), so headful + `backend: "puppeteer"` work there out of the box. When running rootless/containerized, also set `HYPERCRAWL_BROWSER_NOSANDBOX=1` so Chromium launches with `--no-sandbox --disable-dev-shm-usage`.
+Use `deploy/serve-xvfb.py` with `KillMode=mixed` so stop signals reach the serving Node process while Xvfb remains available during drain. The GCP startup unit uses this launcher; a plain `xvfb-run` wrapper becomes systemd's main process and does not forward its stop signal to Node. When running rootless/containerized, also set `HYPERCRAWL_BROWSER_NOSANDBOX=1` so Chromium launches with `--no-sandbox --disable-dev-shm-usage`.
 
 ## Update
        cd ~/hypercrawl && git pull && systemctl --user restart hypercrawl.service

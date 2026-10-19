@@ -1,0 +1,28 @@
+[Unit]
+Description=HyperCrawl health probe — restart the service when it stops answering
+After=hypercrawl.service
+
+[Service]
+Type=oneshot
+# Same env file as hypercrawl.service, so a non-default HYPERCRAWL_HTTP_PORT reaches the
+# probe. Without it the probe only ever sees the 9967 fallback, fails every run against a
+# server listening elsewhere, and restart-loops a healthy service.
+EnvironmentFile=%h/.config/hypercrawl/env
+# `Restart=always` only covers a process that EXITS. The failure this probe exists for
+# is the other one: on 2026-09-14 the server stayed running and stopped answering —
+# browsers had eaten the box, requests timed out, then "Connection closed", and systemd
+# saw a perfectly healthy main PID throughout. Liveness has to be tested from outside
+# the process, over the interface callers actually use.
+#
+# Two consecutive failures, not one, so a single slow moment under load is not treated
+# as death. The probe is deliberately dumb: no jq, no parsing, just "does /healthz answer
+# 200 within 10s". /healthz is liveness; /health is readiness and answers 503 when egress
+# or SearXNG is down, which a restart cannot fix. `$$` hands the port expansion to the shell, which reads the variable
+# from the EnvironmentFile above, instead of relying on systemd's own `${}` substitution.
+ExecStart=/bin/sh -c '\
+  for i in 1 2; do \
+    if curl -fsS -m 10 -o /dev/null "http://127.0.0.1:$${HYPERCRAWL_HTTP_PORT:-9967}/healthz"; then exit 0; fi; \
+    sleep 5; \
+  done; \
+  echo "hypercrawl /healthz failed twice — restarting"; \
+  systemctl --user restart hypercrawl.service'
