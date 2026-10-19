@@ -564,7 +564,7 @@ export interface SearchBudget {
 export function searchBudgetFromEnv(env: Record<string, string | undefined>): SearchBudget {
   const num = (raw: string | undefined, fallback: number): number => {
     const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
   };
   return {
     totalMs: num(env.HYPERCRAWL_SEARCH_BUDGET_MS, 45_000),
@@ -638,7 +638,8 @@ export const SERP_PROVIDERS = { duckduckgo, bing, brave, searxng, serper } satis
 
 /** Look up a provider by id (undefined when unknown). */
 export function getSerpProvider(id: string): SerpProvider | undefined {
-  return (SERP_PROVIDERS as Record<string, SerpProvider>)[id];
+  return Object.hasOwn(SERP_PROVIDERS, id)
+    ? (SERP_PROVIDERS as Record<string, SerpProvider>)[id] : undefined;
 }
 
 /**

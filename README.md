@@ -22,6 +22,10 @@ The [source guide](.nebbywiki/README.md) describes reviewed source revision `2d3
 
 The GCE deployment configuration includes guest-network recovery and a 2300 MiB crawler memory ceiling. Consult the deployment files and running host to assess its current configuration and health.
 
+## Search provider lookup
+
+Provider names are looked up as own properties only, so inherited object names such as `constructor` never resolve to a provider. Search budget values are whole milliseconds: a fractional or sub-millisecond setting falls back to the default instead of disabling the budget.
+
 ## Anonymous public page reads
 
 `hypercrawl_crawl_public({url})` returns markdown through an anonymous HTTP GET,
