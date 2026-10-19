@@ -2020,3 +2020,29 @@ Runtime seeding captures the validated tenant and optional Firebase UID before i
 waits for a pool connection. Caller mutation during that wait cannot change the
 privileged seed target. The regression holds the only connection in a real
 PostgreSQL pool, mutates the caller input, and checks the persisted tenant and user.
+
+## Opt-in database provisioning
+
+`deploy/gcp/provision-db.sh` runs only with `HYPERCRAWL_PROVISION_DATABASE=1`.
+External mode keeps `DATABASE_URL` or `HYPERCRAWL_DATABASE_URL` unchanged, including
+provider TLS options. Conflicting URLs or missing configuration fail before local
+provisioning. Supply an absolute `DATABASE_URL_OUTPUT_FILE` in a trusted private
+directory; the script writes it with mode 0600 and excludes the URL from logs.
+
+Local PostgreSQL requires `HYPERCRAWL_DATABASE_MODE=local`, root, and an existing
+OS account selected with `HYPERCRAWL_USER`, with a UID greater than zero. The script refuses a configured runtime
+URL in local mode. Its peer-authenticated login uses that OS username, has
+`NOINHERIT`, and receives only `hypercrawl_service` and `hypercrawl_app` membership.
+Unexpected existing login privileges or database ownership stop provisioning.
+The canonical owner, service and app roles must have the expected privilege flags
+and no parent memberships. Existing runtime memberships must allow explicit role
+selection without ADMIN OPTION or automatic inherited access, including the
+per-membership inheritance option in PostgreSQL 16.
+This helper creates no cloud resource and does not run migrations or change the
+service environment. The tests execute the local role SQL in disposable PostgreSQL.
+
+The deployment template at `deploy/.env.example` lists the opt-in flag, external
+mode, runtime URL aliases, private output path, and local service user. Keep the
+flag at `0` until the provisioning step is approved. The template uses a
+configurable data path so copying it does not bind another host to an operator's
+home directory.
