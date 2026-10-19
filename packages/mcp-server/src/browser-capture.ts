@@ -42,15 +42,38 @@ export function resolveNativeProxy(env: Env, explicit?: string): string | undefi
   return base ? withSession(base) : undefined;
 }
 
-function requireNativeProxy(env: Env): string {
-  const proxy = resolveNativeProxy(env);
+/**
+ * Per-site native proxy: `HYPERCRAWL_NATIVE_PROXY_<HOST>` sends one site's captures through
+ * its own exit (host with dots as underscores, `www.` dropped: `x.com` ->
+ * `HYPERCRAWL_NATIVE_PROXY_X_COM`). Other sites keep `HYPERCRAWL_NATIVE_PROXY`. A set but
+ * malformed value throws, so a bad deploy value fails loudly instead of falling back.
+ */
+export function siteNativeProxy(env: Env, navigateUrl: string): string | undefined {
+  let host: string;
+  try {
+    host = new URL(navigateUrl).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return undefined;
+  }
+  const key = `HYPERCRAWL_NATIVE_PROXY_${host.replace(/[^a-z0-9]/g, "_").toUpperCase()}`;
+  const value = env[key]?.trim();
+  if (!value) return undefined;
+  if (!/^https?:\/\/\S+$/i.test(value)) throw new Error(`${key} must be an http(s) proxy URL`);
+  return value;
+}
+
+function requireNativeProxy(env: Env, navigateUrl: string): string {
+  const proxy = resolveNativeProxy(env, siteNativeProxy(env, navigateUrl));
   if (!proxy) throw new Error("Native capture proxy is no longer configured");
   return proxy;
 }
 
 /** Check configuration without consuming the pool cursor or its health state. */
 function hasNativeProxy(env: Env): boolean {
-  return Boolean(env.HYPERCRAWL_NATIVE_PROXY?.trim() || env.HYPERCRAWL_PROXY?.trim() || envProxyPoolUrls(env).length);
+  const siteOverride = Object.keys(env).some((k) => k.startsWith("HYPERCRAWL_NATIVE_PROXY_") && env[k]?.trim());
+  return Boolean(
+    siteOverride || env.HYPERCRAWL_NATIVE_PROXY?.trim() || env.HYPERCRAWL_PROXY?.trim() || envProxyPoolUrls(env).length,
+  );
 }
 
 export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
@@ -59,7 +82,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring) => {
     if (isLinkedInUrl(navigateUrl)) return null;
-    const proxy = requireNativeProxy(env);
+    const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureJsonAfterNavigate(
@@ -99,7 +122,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
     if (isLinkedInUrl(navigateUrl)) return [];
-    const proxy = requireNativeProxy(env);
+    const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       return await captureAllJsonAfterNavigate(
@@ -137,7 +160,7 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl) => {
     if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
-    const proxy = requireNativeProxy(env);
+    const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     try {
       const p = page as unknown as {

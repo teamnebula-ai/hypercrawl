@@ -376,14 +376,17 @@ describe("PuppeteerBackend.open — launcher selection + lifecycle", () => {
     expect(h.state.closeCalls).toBe(1);
   });
 
-  it("executablePath() returns the resolved chrome path (string), null when unresolved", () => {
+  it("executablePath() reports PUPPETEER_EXECUTABLE_PATH, null when unset", () => {
     const backend = new PuppeteerBackend();
-    expect(backend.executablePath()).toBe("/fake/cache/chrome");
-
-    // When the launcher can't resolve a path, executablePath() returns null (never throws).
-    h.extraLauncher.executablePath.mockImplementationOnce(() => {
-      throw new Error("not installed");
-    });
-    expect(backend.executablePath()).toBeNull();
+    const prior = process.env.PUPPETEER_EXECUTABLE_PATH;
+    try {
+      process.env.PUPPETEER_EXECUTABLE_PATH = "/usr/bin/chromium";
+      expect(backend.executablePath()).toBe("/usr/bin/chromium");
+      delete process.env.PUPPETEER_EXECUTABLE_PATH;
+      expect(backend.executablePath()).toBeNull();
+    } finally {
+      if (prior === undefined) delete process.env.PUPPETEER_EXECUTABLE_PATH;
+      else process.env.PUPPETEER_EXECUTABLE_PATH = prior;
+    }
   });
 });

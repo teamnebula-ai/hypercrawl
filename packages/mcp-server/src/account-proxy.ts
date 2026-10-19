@@ -19,6 +19,7 @@
 
 import { createHash } from "node:crypto";
 import { envProxyPoolUrls } from "@hypercrawl/core";
+import { siteNativeProxy } from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -52,6 +53,11 @@ export function assignAccountProxy(input: {
   const { env, tenantId, platform, label, existing } = input;
   const mine = existing.find((a) => a.platform === platform && a.label === label && a.proxyUrl);
   if (mine?.proxyUrl) return mine.proxyUrl;
+
+  // A per-site exit (HYPERCRAWL_NATIVE_PROXY_<HOST>) wins for that site's profile, as it does
+  // for native captures. It is used as written, since it carries its own sticky session.
+  const siteExit = siteNativeProxy(env, `https://${platform}/`);
+  if (siteExit) return siteExit;
 
   const id = stableId(tenantId, platform, label);
   const shared = [env.HYPERCRAWL_NATIVE_PROXY, env.HYPERCRAWL_PROXY].map((s) => s?.trim()).filter(Boolean) as string[];

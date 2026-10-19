@@ -1377,6 +1377,7 @@ service, so it checks whatever `HYPERCRAWL_HTTP_PORT` the server actually listen
 
 ## Browser sessions
 
+The Puppeteer capture backend adapts the shared crawl actions to Puppeteer 25 (it reports the Chromium at `PUPPETEER_EXECUTABLE_PATH`, which the VM and the Dockerfile set):
 **Generic crawls run on Playwright only.** The `backend` option on the `search` and
 `crawl_site` tools accepts only `"playwright"`, so a request for `"puppeteer"` is rejected.
 Setting `HYPERCRAWL_BACKEND=puppeteer` now fails the job with an error instead of
@@ -1464,7 +1465,10 @@ npx tsx packages/cli/src/index.ts browser serve
 
 Keep the proxy value in a mode-600 service environment file. The named proxy session
 pins password entry, verification, and later requests to one exit. HyperCrawl rejects a
-proxy without that stable session. It also rejects an external CDP URL in the browser
+proxy without that stable session. The session can sit in the proxy username
+(`user,session-<id>`) or in the password suffix that IPRoyal uses
+(`password_country-us_state-california_session-<id>_lifetime-7d`, where `<id>` is 8
+letters or digits). A password-suffix session is used exactly as written. It also rejects an external CDP URL in the browser
 daemon's environment, so owned-profile and operator-owned attach modes cannot overlap.
 The daemon keeps one blank page open, closes only on `SIGTERM` or `SIGINT`, and flushes
 the persistent profile before exit. Check the loopback endpoint with
@@ -2630,8 +2634,17 @@ preserves the cookie value and Chromium domain-hash handling. Run
 `npm test -- packages/cli/src/browser-cookies.test.ts` for synthetic encrypted,
 plaintext, empty and byte-view controls, including an in-memory SQLite query.
 
+**Per-site exits.** `HYPERCRAWL_NATIVE_PROXY_<HOST>` sends one site's captures through
+its own exit. The host has dots turned into underscores and `www.` dropped, so
+`HYPERCRAWL_NATIVE_PROXY_X_COM` covers `x.com` and `www.x.com`. Every other site keeps
+`HYPERCRAWL_NATIVE_PROXY`. A malformed value fails the capture with an error. X needs a
+residential exit. Saved-login site profiles use the same per-site exit, since they pick their exit from the shared pool otherwise: X refused the shared exit in testing, and LinkedIn's connection failed
+through the residential exit. Set the per-site variable for X and leave the shared exit for
+the other platforms.
+
 Native capture resolves proxy configuration from the supplied server environment
-in this order: a pinned account exit, `HYPERCRAWL_NATIVE_PROXY`,
+in this order: a pinned account exit, a per-site `HYPERCRAWL_NATIVE_PROXY_<HOST>`,
+`HYPERCRAWL_NATIVE_PROXY`,
 `HYPERCRAWL_PROXY`, then the shared `HYPERCRAWL_PROXIES` list or
 `HYPERCRAWL_PROXY_TEMPLATE` pool. Anonymous JSON, multi-page JSON and HTML capture
 all accept pool-only configuration and select an exit for each capture. Account
