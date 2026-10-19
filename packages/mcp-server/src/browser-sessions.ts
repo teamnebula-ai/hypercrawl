@@ -26,6 +26,8 @@ export interface BrowserSessionStoreOptions {
   maxSessions?: number;
   /** Idle time before a session is swept. Default 5 minutes. */
   ttlMs?: number;
+  /** Absolute lifetime cap: a session is closed this long after it opened, even while in use. */
+  maxAgeMs?: number;
   /** Injected clock for tests. */
   now?: () => number;
 }
@@ -49,12 +51,14 @@ export class BrowserSessionStore {
   private readonly opener: BrowserSessionStoreOptions["open"];
   private readonly maxSessions: number;
   private readonly ttlMs: number;
+  private readonly maxAgeMs: number;
   private readonly now: () => number;
 
   constructor(opts: BrowserSessionStoreOptions) {
     this.opener = opts.open;
     this.maxSessions = opts.maxSessions ?? 4;
     this.ttlMs = opts.ttlMs ?? 5 * 60_000;
+    this.maxAgeMs = opts.maxAgeMs ?? 20 * 60_000;
     if (!Number.isSafeInteger(this.maxSessions) || this.maxSessions < 1)
       throw new Error("Browser capacity must be a positive safe integer");
     if (!Number.isSafeInteger(this.ttlMs) || this.ttlMs < 1)
@@ -131,11 +135,11 @@ export class BrowserSessionStore {
     }));
   }
 
-  /** Close every session idle beyond the TTL. Returns how many were swept. */
+  /** Close every session idle beyond the TTL or older than the absolute cap. Returns how many were swept. */
   async sweep(): Promise<number> {
     const t = this.now();
     const stale = [...this.sessions.entries()]
-      .filter(([, s]) => t - s.lastUsedAt > this.ttlMs);
+      .filter(([, s]) => t - s.lastUsedAt > this.ttlMs || t - s.openedAt > this.maxAgeMs);
     return this.track((async () => {
       for (const [id, s] of stale) await this.close(id, s.tenantId);
       return stale.length;
