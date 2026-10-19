@@ -2626,8 +2626,9 @@ plaintext, empty and byte-view controls, including an in-memory SQLite query.
 its own exit. The host has dots turned into underscores and `www.` dropped, so
 `HYPERCRAWL_NATIVE_PROXY_X_COM` covers `x.com` and `www.x.com`. Every other site keeps
 `HYPERCRAWL_NATIVE_PROXY`. A malformed value fails the capture with an error. X needs a
-residential exit (the ISP exit is blocked), while LinkedIn needs the ISP exit, so both can
-be set at once.
+residential exit: X refused the shared exit in testing, and LinkedIn's connection failed
+through the residential exit. Set the per-site variable for X and leave the shared exit for
+the other platforms.
 
 Native capture resolves proxy configuration from the supplied server environment
 in this order: a pinned account exit, a per-site `HYPERCRAWL_NATIVE_PROXY_<HOST>`,
