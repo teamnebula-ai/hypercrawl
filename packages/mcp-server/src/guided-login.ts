@@ -94,6 +94,7 @@ interface Login {
 
 export interface LoginStatus {
   loginId: string;
+  accountId?: string;
   platform: string;
   label: string;
   state: State;
@@ -250,6 +251,7 @@ export class GuidedLoginStore {
   private view(login: Login): LoginStatus {
     return {
       loginId: login.token,
+      ...(login.accountId ? { accountId: login.accountId } : {}),
       platform: login.platform,
       label: login.label,
       state: login.state,

@@ -211,7 +211,7 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
   }
   if (rest[0] === "login" && rest.length === 2 && req.method === "GET") {
     const status = deps.login?.statusFor(rest[1]!, tenantId);
-    if (!status || status.label !== account.label) return fail(404, "no such login");
+    if (!status || status.accountId !== account.id || status.label !== account.label) return fail(404, "no such login");
     return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
   }
   if (rest[0] === "proxy" && rest.length === 1 && req.method === "POST") {

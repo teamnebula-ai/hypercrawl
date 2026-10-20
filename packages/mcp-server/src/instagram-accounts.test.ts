@@ -35,7 +35,7 @@ const login = {
   start: vi.fn(async (_i: { platform: string; label: string; tenantId: string; accountId: string }) =>
     ({ loginId: "tok", liveUrl: "https://hc.test/live/tok", expiresAt: "2026-10-12T10:10:00.000Z" })),
   statusFor: vi.fn((loginId: string, tenantId: string) =>
-    (loginId === "tok" && tenantId === "A" ? { loginId, platform: "instagram", label: "hs:org-a:dm-1", state: "saved" as const, expiresAt: "x" } : undefined)),
+    (loginId === "tok" && tenantId === "A" ? { loginId, accountId: "00000000-0000-4000-8000-000000000001", platform: "instagram", label: "hs:org-a:dm-1", state: "saved" as const, expiresAt: "x" } : undefined)),
 };
 const verify = vi.fn(async (): Promise<AccountBrowserResult<boolean>> => ({ ok: true, value: true }));
 
@@ -172,6 +172,12 @@ describe("/v1/instagram/accounts/:id login and verify", () => {
     const { d, accountId } = await enrolled();
     expect(await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/tok`)).toMatchObject({ status: 200, json: { state: "saved" } });
     expect((await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/other`)).status).toBe(404);
+  });
+
+  it("rejects a same-label token bound to another account", async () => {
+    const { d, accountId } = await enrolled();
+    login.statusFor.mockReturnValueOnce({ loginId: "tok", accountId: "different", platform: "instagram", label: "hs:org-a:dm-1", state: "saved", expiresAt: "x" });
+    expect((await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/tok`)).status).toBe(404);
   });
 
   it("passes a coded refusal through, such as LOGIN_REQUIRED", async () => {
