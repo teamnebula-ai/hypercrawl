@@ -41,9 +41,13 @@ into a hosted browser or change the browser's network configuration.
    The SSH adapter supports its established `local` tenant only and still
    passes the Collector credential through stdin, never command arguments.
    If the broker restarts or expires the HTTP session, the stdio adapter opens
-   a fresh authenticated session. Discovery resumes automatically. A rejected
-   tool call is not replayed: retry a standalone read after the recovery notice,
-   and create a new browser session before using an earlier session handle.
+   a fresh authenticated session. Discovery resumes automatically. Status, account
+   list and platform reads check harmless metadata first, so their first call
+   recovers without replaying a tool. Stateful tools retain a recovery notice;
+   create a new browser session before using an earlier session handle. No tool
+   is automatically replayed after dispatch. At startup, a refused loopback
+   connection gets up to 20 seconds for the login-started broker to become ready;
+   authentication and configuration errors still fail immediately.
 6. Call `hypercrawl_linkedin_read` with `https://www.linkedin.com/feed/`. Confirm
    `authenticated: true`, `source: chrome-profile`, and the requested final URL.
    Make a second bounded read and confirm the normal Chrome tab remains signed in.

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { startCollectorBroker } from "./collector.js";
 import { createCollectorMcpGateway } from "./mcp-gateway.js";
@@ -65,6 +66,63 @@ it("recovers after a broker restart without replaying a rejected tool", async ()
   expect(execute).toHaveBeenCalledTimes(1);
   expect(await client.callTool({ name: "hypercrawl_browser_open" })).toMatchObject({ content: [{ text: "opened once" }] });
   expect(execute).toHaveBeenCalledTimes(2);
+});
+
+it("recovers the first standalone read after a broker restart and executes it once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "collector read restart ")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const execute = vi.fn(async () => ({ content: [{ type: "text", text: "healthy" }] }));
+  const createRemote = async () => ({ transport: {}, close: async () => {}, ping: async () => ({}), callTool: execute }) as unknown as RemoteClient;
+  const readCatalog: ToolCatalog = { ...catalog, tools: [{ name: "hypercrawl_account_list", inputSchema: { type: "object" } }] };
+  const start = (port: number) => startCollectorBroker(config, { port, mcp: read => createCollectorMcpGateway(readCatalog, read, createRemote) });
+  let broker = await start(0); const port = broker.port; cleanup.push(() => broker.stop());
+  const path = join(dir, "collector.json"); await writeFile(path, JSON.stringify({ ...config, port }), { mode: 0o600 });
+  const client = new Client({ name: "read-restart-test", version: "1" }); cleanup.push(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", source("local-stdio.ts")], env: { ...getDefaultEnvironment(), HYPERCRAWL_COLLECTOR_CONFIG: path }, stderr: "ignore" }));
+  await broker.stop(); broker = await start(port);
+  expect(await client.callTool({ name: "hypercrawl_account_list" })).toMatchObject({ content: [{ text: "healthy" }] });
+  expect(execute).toHaveBeenCalledTimes(1);
+  await broker.stop();
+  const recovering = client.callTool({ name: "hypercrawl_account_list" });
+  await delay(750);
+  broker = await start(port);
+  expect(await recovering).toMatchObject({ content: [{ text: "healthy" }] });
+  expect(execute).toHaveBeenCalledTimes(2);
+  // No replay even if the tool itself fails after dispatch.
+  execute.mockRejectedValueOnce(new Error("ambiguous operation failure"));
+  await client.callTool({ name: "hypercrawl_account_list" }).catch(() => {});
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
+it("waits for a late-starting broker and supports a newly launched peer", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "collector cold start ")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const createRemote = async () => { throw new Error("metadata must not start a remote engine"); };
+  let broker = await startCollectorBroker(config, { port: 0 });
+  const port = broker.port; await broker.stop(); cleanup.push(() => broker.stop());
+  const path = join(dir, "collector.json"); await writeFile(path, JSON.stringify({ ...config, port }), { mode: 0o600 });
+  const makeClient = () => new Client({ name: "cold-start-test", version: "1" });
+  const transport = () => new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", source("local-stdio.ts")], env: { ...getDefaultEnvironment(), HYPERCRAWL_COLLECTOR_CONFIG: path }, stderr: "ignore" as const });
+  const client = makeClient(); cleanup.push(() => client.close());
+  let settled = false;
+  const initializing = client.connect(transport()).finally(() => { settled = true; });
+  await delay(1_500);
+  expect(settled).toBe(false);
+  broker = await startCollectorBroker(config, { port, mcp: read => createCollectorMcpGateway(catalog, read, createRemote) });
+  await initializing;
+  expect((await client.listTools()).tools).toHaveLength(2);
+  await client.close();
+  const restarted = makeClient(); cleanup.push(() => restarted.close());
+  await restarted.connect(transport());
+  expect((await restarted.listTools()).tools).toHaveLength(2);
+});
+
+it("fails invalid authentication promptly instead of retrying it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "collector bad auth ")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const broker = await startCollectorBroker(config, { port: 0 }); cleanup.push(() => broker.stop());
+  const path = join(dir, "collector.json"); await writeFile(path, JSON.stringify({ ...config, token: "w".repeat(48), port: broker.port }), { mode: 0o600 });
+  const client = new Client({ name: "bad-auth-test", version: "1" }); cleanup.push(() => client.close());
+  const began = Date.now();
+  await expect(client.connect(new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", source("local-stdio.ts")], env: { ...getDefaultEnvironment(), HYPERCRAWL_COLLECTOR_CONFIG: path }, stderr: "ignore" }))).rejects.toThrow();
+  expect(Date.now() - began).toBeLessThan(5_000);
 });
 
 it("installs a quoted local wrapper and rejects unrelated launchers before mutation", async () => {

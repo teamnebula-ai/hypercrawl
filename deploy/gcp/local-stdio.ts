@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { readCollectorConfig, type CollectorConfig } from "../../packages/bridge/src/collector.js";
 
 const explicit = process.env.HYPERCRAWL_COLLECTOR_CONFIG;
@@ -32,31 +33,50 @@ let connection: Promise<Connection> | undefined;
 let stopping = false;
 let serverName: string | undefined;
 
+function connectionRefused(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const cause = error as { code?: string; cause?: unknown; errors?: unknown[] };
+  return cause.code === "ECONNREFUSED" || connectionRefused(cause.cause)
+    || (Array.isArray(cause.errors) && cause.errors.length > 0 && cause.errors.every(connectionRefused));
+}
+
 function connect(): Promise<Connection> {
   if (stopping) return Promise.reject(new Error("HyperCrawl connection is closing"));
   if (connection) return connection;
   const pending = (async () => {
-    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${config.port}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${config.token}` }, redirect: "error" },
-    });
-    const client = new Client({ name: "hypercrawl-local-peer", version: "1.0.0" });
-    let closing: Promise<void> | undefined;
-    const close = () => closing ??= (async () => {
-      try { await transport.terminateSession(); }
-      finally { await client.close(); }
-    })();
-    client.onclose = () => { if (connection === pending) connection = undefined; };
-    client.setNotificationHandler(LoggingMessageNotificationSchema, notification => server?.notification(notification));
-    try {
-      await client.connect(transport);
-      const info = client.getServerVersion();
-      if (!info || (serverName && info.name !== serverName)) throw new Error("Unexpected HyperCrawl server identity");
-      serverName = info.name;
+    // launchd may still be starting the broker when Codex opens. Only retry a
+    // refused loopback connection; auth/configuration errors must fail promptly.
+    const deadline = Date.now() + 20_000;
+    for (;;) {
       if (stopping) throw new Error("HyperCrawl connection is closing");
-      return { client, transport, close };
-    } catch (error) {
-      await close().catch(() => {});
-      throw error;
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${config.port}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${config.token}` }, redirect: "error" },
+      });
+      const client = new Client({ name: "hypercrawl-local-peer", version: "1.0.0" });
+      let connected = false;
+      let closing: Promise<void> | undefined;
+      const close = () => closing ??= (async () => {
+        try { await transport.terminateSession(); }
+        finally { await client.close(); }
+      })();
+      client.onclose = () => { if (connected && connection === pending) connection = undefined; };
+      client.setNotificationHandler(LoggingMessageNotificationSchema, notification => server?.notification(notification));
+      try {
+        await client.connect(transport);
+        const info = client.getServerVersion();
+        if (!info || (serverName && info.name !== serverName)) throw new Error("Unexpected HyperCrawl server identity");
+        serverName = info.name;
+        if (stopping) throw new Error("HyperCrawl connection is closing");
+        connected = true;
+        return { client, transport, close };
+      } catch (error) {
+        await close().catch(() => {});
+        if (!stopping && connectionRefused(error) && Date.now() < deadline) {
+          await delay(250);
+          continue;
+        }
+        throw error;
+      }
     }
   })();
   connection = pending;
@@ -70,10 +90,11 @@ async function forward<T>(run: (client: Client) => Promise<T>, replay: boolean):
   const current = await pending;
   try { return await run(current.client); }
   catch (error) {
-    // Only this explicit pre-dispatch rejection is a known lost session. Never
-    // replay a timed-out request or a tool that might already have had effects.
-    if (!(error instanceof Error) || (error as { code?: number }).code !== 404
-      || !error.message.includes("mcp_session_not_found")) throw error;
+    // Restore explicit expired sessions, or retry metadata while loopback is
+    // down. Never replay a timed-out request or a dispatched tool.
+    const expired = error instanceof Error && (error as { code?: number }).code === 404
+      && error.message.includes("mcp_session_not_found");
+    if (!expired && !(replay && connectionRefused(error))) throw error;
     if (connection === pending) connection = undefined;
     await current.close().catch(() => {});
     const restored = await connect();
@@ -99,15 +120,21 @@ try {
   server = new Server(info, { capabilities: { tools: {}, logging: {} }, instructions: upstream.getInstructions() });
   server.setRequestHandler(ListToolsRequestSchema, request => forward(client => client.listTools(request.params), true));
   server.setRequestHandler(SetLevelRequestSchema, request => forward(client => client.setLoggingLevel(request.params.level), true));
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => CallToolResultSchema.parse(
-    await forward(client => client.callTool(request.params, undefined, {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    // These reads own no browser handles. Detect an expired session with harmless
+    // metadata before dispatch, so an ordinary read recovers without tool replay.
+    // Stateful browser calls retain the explicit recovery notice below.
+    if (["hypercrawl_status", "hypercrawl_account_list", "hypercrawl_platform"].includes(request.params.name)) {
+      await forward(client => client.listTools(), true);
+    }
+    return CallToolResultSchema.parse(await forward(client => client.callTool(request.params, undefined, {
       signal: extra.signal, timeout: 2_147_483_647,
       onprogress: progress => {
         const progressToken = request.params._meta?.progressToken;
         if (progressToken !== undefined) void extra.sendNotification({ method: "notifications/progress", params: { ...progress, progressToken } }).catch(() => {});
       },
-    }), false),
-  ));
+    }), false));
+  });
   await server.connect(new StdioServerTransport());
 } catch {
   console.error("HyperCrawl local MCP gateway is unavailable (credentials omitted)");
