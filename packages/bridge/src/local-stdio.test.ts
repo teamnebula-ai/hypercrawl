@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm, realpath } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, stat, rm, realpath, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -132,15 +132,42 @@ it("installs a quoted local wrapper and rejects unrelated launchers before mutat
   await writeFile(manifest, JSON.stringify(data), { mode: 0o640 });
   execFileSync("bash", [source("install-collector-stdio.sh"), dir]);
   const installed = JSON.parse(await readFile(manifest, "utf8"));
-  const resolvedWrapper = await realpath(join(dir, "scripts/run-hypercrawl-local.sh"));
-  expect(installed.mcpServers.hypercrawl).toEqual({ ...data.mcpServers.hypercrawl, args: [resolvedWrapper] });
+  const resolvedWrapper = await realpath(join(dir, "scripts/run-hypercrawl.sh"));
+  expect(installed.mcpServers.hypercrawl).toEqual({ ...data.mcpServers.hypercrawl, args: ["${PLUGIN_ROOT}/scripts/run-hypercrawl.sh"], cwd: "${PLUGIN_ROOT}" });
   expect((await stat(manifest)).mode & 0o777).toBe(0o640);
-  const wrapper = join(dir, "scripts/run-hypercrawl-local.sh"); expect((await stat(wrapper)).mode & 0o777).toBe(0o755);
+  const wrapper = resolvedWrapper; expect((await stat(wrapper)).mode & 0o777).toBe(0o755);
   execFileSync("/bin/zsh", ["-n", wrapper]); const previous = await readFile(wrapper, "utf8");
   delete installed.mcpServers.hypercrawl.cwd; await writeFile(manifest, JSON.stringify(installed));
   execFileSync("bash", [source("install-collector-stdio.sh"), dir]);
-  expect(JSON.parse(await readFile(manifest, "utf8")).mcpServers.hypercrawl.args).toEqual([resolvedWrapper]);
+  expect(JSON.parse(await readFile(manifest, "utf8")).mcpServers.hypercrawl.args).toEqual(["${PLUGIN_ROOT}/scripts/run-hypercrawl.sh"]);
   installed.mcpServers.hypercrawl.command = "other-command"; await writeFile(manifest, JSON.stringify(installed));
   expect(() => execFileSync("bash", [source("install-collector-stdio.sh"), dir], { stdio: "ignore" })).toThrow();
   expect(await readFile(wrapper, "utf8")).toBe(previous); expect(JSON.parse(await readFile(manifest, "utf8"))).toEqual(installed);
+});
+
+it("keeps the local adapter working after replacement by an untouched plugin-cache copy", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "collector plugin update ")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const plugin = join(dir, "marketplace source"); await mkdir(join(plugin, "scripts"), { recursive: true });
+  await writeFile(join(plugin, ".mcp.json"), JSON.stringify({ mcpServers: { hypercrawl: { command: "/bin/zsh", args: ["old.sh"] } } }));
+  execFileSync("bash", [source("install-collector-stdio.sh"), plugin]);
+  const wrapper = await readFile(join(plugin, "scripts/run-hypercrawl.sh"), "utf8");
+  expect(wrapper).not.toContain("--import tsx");
+  expect(wrapper).not.toContain(fileURLToPath(new URL("../../..", import.meta.url)));
+  expect((await stat(join(plugin, "scripts/local-stdio.mjs"))).size).toBeGreaterThan(1000);
+  const execute = vi.fn(async () => ({ content: [{ type: "text", text: "healthy" }] }));
+  const createRemote = async () => ({ transport: {}, close: async () => {}, ping: async () => ({}), callTool: execute }) as unknown as RemoteClient;
+  const tools: ToolCatalog = { ...catalog, tools: [{ name: "hypercrawl_account_list", inputSchema: { type: "object" } }] };
+  const broker = await startCollectorBroker(config, { port: 0, mcp: read => createCollectorMcpGateway(tools, read, createRemote) }); cleanup.push(() => broker.stop());
+  const path = join(dir, "collector.json"); const bytes = JSON.stringify({ ...config, port: broker.port });
+  await writeFile(path, bytes, { mode: 0o600 });
+  for (const version of ["v1", "v2"]) {
+    const cached = join(dir, "cache", version); await cp(plugin, cached, { recursive: true });
+    const client = new Client({ name: "packaged-update-test", version: "1" }); cleanup.push(() => client.close());
+    await client.connect(new StdioClientTransport({ command: "/bin/zsh", args: [join(cached, "scripts/run-hypercrawl.sh")], cwd: dir,
+      env: { ...getDefaultEnvironment(), HYPERCRAWL_COLLECTOR_CONFIG: path, HYPERCRAWL_NODE: process.execPath }, stderr: "ignore" }));
+    expect(await client.callTool({ name: "hypercrawl_account_list" })).toMatchObject({ content: [{ text: "healthy" }] });
+    await client.close();
+    expect(await readFile(path, "utf8")).toBe(bytes);
+  }
+  expect(execute).toHaveBeenCalledTimes(2);
 });

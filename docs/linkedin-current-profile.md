@@ -25,12 +25,18 @@ into a hosted browser or change the browser's network configuration.
    onboarding document, ticket, or chat. The broker accepts only the configured
    extension's WebSocket origin and authenticated HTTP requests on loopback.
 5. Use `deploy/gcp/local-stdio.ts` as the MCP launcher through the installed
-   plugin wrapper. It runs against the checkout and its Node dependencies. To update the installed HyperCrawl plugin:
+   plugin wrapper. Package its recovery logic and SDK into the marketplace source:
 
    ```sh
-   bash deploy/gcp/install-collector-stdio.sh /absolute/path/to/installed/hypercrawl/plugin
+   bash deploy/gcp/install-collector-stdio.sh /absolute/path/to/hypercrawl/plugin-source
    ```
 
+   Bump the source plugin version and install/update it with
+   `codex plugin add hypercrawl@<marketplace>`. The resulting cache contains a
+   standalone `scripts/local-stdio.mjs`; it needs Node.js 22+ but no checkout or
+   node_modules. The wrapper discovers Node through PATH or common macOS install
+   paths; `HYPERCRAWL_NODE` can select another executable. Replacing the plugin
+   cache therefore retains session recovery. Never patch only a versioned cache.
    Set `HYPERCRAWL_COLLECTOR_CONFIG` to the configuration file, or use the default
    `~/.config/hypercrawl/collector.json`. Each chat connects to the authenticated
    loopback `/mcp` endpoint on the existing broker. Initialization, discovery and

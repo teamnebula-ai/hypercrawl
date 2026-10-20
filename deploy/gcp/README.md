@@ -178,8 +178,9 @@ The local broker and SSH transport carry only the requested rendered page.
    Keep this broker running through the machine's service manager. It binds only
    `127.0.0.1:9867`, accepts the configured extension origin, and sends 20-second
    heartbeats so Chrome's extension worker remains available.
-4. Use this release's `deploy/gcp/local-stdio.ts` through its installed local wrapper. See `docs/linkedin-current-profile.md` for
-   the installed-plugin update helper. Chat initialization and LinkedIn reads
+4. Package this release's `deploy/gcp/local-stdio.ts` into the plugin marketplace
+   source, then install/update through the host's normal plugin command. See
+   `docs/linkedin-current-profile.md` for the bundling helper. Chat initialization and LinkedIn reads
    use the broker's authenticated loopback MCP endpoint, without starting a VM
    engine per chat. Other tools acquire their own lazy SSH client only when used.
    That client's adapter allocates a private reverse port, verifies its listener
