@@ -54,6 +54,16 @@ jobs:
 
       - run: npm ci
 
+      # The local collector launcher is a zsh script. Its integration test
+      # syntax-checks the installed wrapper with the actual interpreter.
+      - name: Install collector shell
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /bin/zsh ]; then
+            sudo apt-get update
+            sudo apt-get install -y zsh
+          fi
+
       # packages/core and packages/agent drive a real browser
       # (browser.test.ts, driver.test.ts), so the runner needs the Chromium
       # Playwright expects. Without it the suite fails on a missing executable,
