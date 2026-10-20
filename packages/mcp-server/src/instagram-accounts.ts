@@ -135,6 +135,16 @@ function view(a: OrgAccount): Record<string, unknown> {
 export async function handleInstagramAccounts(req: RestRequest, deps: InstagramAccountDeps): Promise<RestResponse> {
   const org = req.headers["x-hyperscale-org"];
   if (typeof org !== "string" || !ID.test(org)) return fail(400, "X-HyperScale-Org header is required");
+  // Optional deployment scope, checked before any account or receipt access. An
+  // explicit but empty/malformed value must not silently enable every caller.
+  const configured = deps.env.HYPERCRAWL_INSTAGRAM_ORG_IDS;
+  if (configured !== undefined) {
+    const allowed = configured.split(",").map((id) => id.trim());
+    if (allowed.length === 0 || allowed.some((id) => !ID.test(id))) {
+      return fail(503, "Instagram organization allowlist is invalid", "ORG_ALLOWLIST_INVALID");
+    }
+    if (!allowed.includes(org)) return fail(403, "Instagram is not enabled for this organization", "ORG_NOT_ENABLED");
+  }
   if (req.method === "POST" && deps.env.HYPERCRAWL_INSTAGRAM_ACTIONS !== "1") {
     return fail(503, "Instagram actions are turned off on this server", "ACTIONS_DISABLED");
   }
@@ -201,7 +211,7 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
   }
   if (rest[0] === "login" && rest.length === 2 && req.method === "GET") {
     const status = deps.login?.statusFor(rest[1]!, tenantId);
-    if (!status || status.label !== account.label) return fail(404, "no such login");
+    if (!status || status.accountId !== account.id || status.label !== account.label) return fail(404, "no such login");
     return { status: 200, json: { state: status.state, detail: status.detail ?? null, expiresAt: status.expiresAt } };
   }
   if (rest[0] === "proxy" && rest.length === 1 && req.method === "POST") {

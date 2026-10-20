@@ -211,9 +211,8 @@ SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
 -- api_keys.key_hash (sha256 of the raw key — service role only)
 SELECT fn_grant_select_except('api_keys', 'key_hash');
 
--- platform_accounts.storage_state_encrypted and proxy_url_encrypted
--- (AES ciphertext — service role only)
-SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted', 'proxy_url_encrypted');
+-- Session/proxy ciphertext and any legacy plaintext exit are service-only.
+SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted', 'proxy_url_encrypted', 'proxy_url');
 
 -- webhooks.secret (delivery signing key — service role only)
 SELECT fn_grant_select_except('webhooks', 'secret');

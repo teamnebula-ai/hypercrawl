@@ -1789,6 +1789,17 @@ the account appears to log in from. A wrong tenant, a wrong org header and an un
 Every `POST` is off unless `HYPERCRAWL_INSTAGRAM_ACTIONS=1` and answers `503 ACTIONS_DISABLED`
 otherwise. `/v1/accounts` lists these rows but never counts them as `available`.
 
+For a scoped rollout, set `HYPERCRAWL_INSTAGRAM_ORG_IDS` to a comma-separated list of
+exact `X-HyperScale-Org` IDs. This narrows every Instagram account endpoint, including
+reads, deletes and receipts, before any account lookup; other organizations receive
+`403 ORG_NOT_ENABLED`. An unset variable preserves existing key-scoped behavior.
+An explicitly empty, malformed or wildcard value returns `503 ORG_ALLOWLIST_INVALID`.
+The list does not replace API-key permissions, tenant/account ownership checks or the
+global action switch. Keep the upstream and HyperScale deployment lists aligned.
+`HYPERCRAWL_INSTAGRAM_PROXY` optionally supplies a proxy just for Instagram accounts;
+its `{session}` placeholder is filled with the stable account identity. It leaves
+generic crawl/search egress unchanged and never replaces an existing account's pin.
+
 Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
 
 Logging the account in happens in Instagram's own page, never through HyperCrawl's API:

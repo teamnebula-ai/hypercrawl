@@ -35,7 +35,7 @@ const login = {
   start: vi.fn(async (_i: { platform: string; label: string; tenantId: string; accountId: string }) =>
     ({ loginId: "tok", liveUrl: "https://hc.test/live/tok", expiresAt: "2026-10-12T10:10:00.000Z" })),
   statusFor: vi.fn((loginId: string, tenantId: string) =>
-    (loginId === "tok" && tenantId === "A" ? { loginId, platform: "instagram", label: "hs:org-a:dm-1", state: "saved" as const, expiresAt: "x" } : undefined)),
+    (loginId === "tok" && tenantId === "A" ? { loginId, accountId: "00000000-0000-4000-8000-000000000001", platform: "instagram", label: "hs:org-a:dm-1", state: "saved" as const, expiresAt: "x" } : undefined)),
 };
 const verify = vi.fn(async (): Promise<AccountBrowserResult<boolean>> => ({ ok: true, value: true }));
 
@@ -57,6 +57,46 @@ const call = (d: RestFacadeDeps, method: string, path: string, key = "hc_A", org
 const enrollBody = { externalOrgId: "org-a", externalRef: "dm-1", geo: { country: "US", city: "Austin" } };
 
 describe("/v1/instagram/accounts", () => {
+  it.each(["", " ", "*", "org-a,", "org-a, bad/id"])("fails closed for explicit invalid organization scope %j", async (scope) => {
+    const res = await call(deps({ ...ON, HYPERCRAWL_INSTAGRAM_ORG_IDS: scope }), "POST", "/v1/instagram/accounts", "hc_A", "org-a", enrollBody);
+    expect(res).toMatchObject({ status: 503, json: { code: "ORG_ALLOWLIST_INVALID" } });
+  });
+
+  it.each([
+    ["POST", "/v1/instagram/accounts"], ["GET", "/v1/instagram/accounts/account"],
+    ["DELETE", "/v1/instagram/accounts/account"], ["POST", "/v1/instagram/accounts/account/login"],
+    ["GET", "/v1/instagram/accounts/account/login/token"], ["POST", "/v1/instagram/accounts/account/verify"],
+    ["POST", "/v1/instagram/accounts/account/followers"], ["POST", "/v1/instagram/accounts/account/stories"],
+    ["POST", "/v1/instagram/accounts/account/friendships"], ["POST", "/v1/instagram/accounts/account/proxy"],
+    ["POST", "/v1/instagram/accounts/account/actions"], ["GET", "/v1/instagram/actions/receipt"],
+  ])("blocks out-of-scope %s %s before account access", async (method, path) => {
+    const store = fakeStore();
+    const get = vi.spyOn(store, "get");
+    const enroll = vi.spyOn(store, "enroll");
+    const pins = vi.spyOn(store, "listPins");
+    const res = await call(deps({ ...ON, HYPERCRAWL_INSTAGRAM_ORG_IDS: "org-b" }, store), method, path,
+      path.endsWith("/proxy") ? "hc_exit" : "hc_A", "org-a", enrollBody);
+    expect(res).toMatchObject({ status: 403, json: { code: "ORG_NOT_ENABLED" } });
+    expect(get).not.toHaveBeenCalled(); expect(enroll).not.toHaveBeenCalled(); expect(pins).not.toHaveBeenCalled();
+  });
+
+  it("allows exact trimmed IDs without weakening the global switch or tenant/account binding", async () => {
+    const env = { ...ON, HYPERCRAWL_INSTAGRAM_ORG_IDS: " org-a , org-b " };
+    const store = fakeStore();
+    const d = deps(env, store);
+    const created = await call(d, "POST", "/v1/instagram/accounts", "hc_A", "org-a", enrollBody);
+    expect(created.status).toBe(200);
+    const path = `/v1/instagram/accounts/${(created.json as { accountId: string }).accountId}`;
+    expect((await call(d, "GET", path)).status).toBe(200);
+    expect((await call(d, "GET", path, "hc_B", "org-a")).status).toBe(404);
+    for (const method of ["GET", "DELETE", "POST"]) {
+      expect((await call(d, method, method === "POST" ? `${path}/login` : path, "hc_A", "org-b", {})).status).toBe(404);
+    }
+    expect((await call(d, "POST", "/v1/instagram/accounts", "hc_A", "org-b", enrollBody)).status).toBe(400);
+    expect(await call(deps({ ...env, HYPERCRAWL_INSTAGRAM_ACTIONS: "0" }, store), "POST", `${path}/verify`))
+      .toMatchObject({ status: 503, json: { code: "ACTIONS_DISABLED" } });
+  });
+
   it("enrolls an unverified account pinned to a geo-matched sticky exit", async () => {
     const res = await call(deps(), "POST", "/v1/instagram/accounts", "hc_A", "org-a", enrollBody);
     expect(res.status).toBe(200);
@@ -132,6 +172,12 @@ describe("/v1/instagram/accounts/:id login and verify", () => {
     const { d, accountId } = await enrolled();
     expect(await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/tok`)).toMatchObject({ status: 200, json: { state: "saved" } });
     expect((await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/other`)).status).toBe(404);
+  });
+
+  it("rejects a same-label token bound to another account", async () => {
+    const { d, accountId } = await enrolled();
+    login.statusFor.mockReturnValueOnce({ loginId: "tok", accountId: "different", platform: "instagram", label: "hs:org-a:dm-1", state: "saved", expiresAt: "x" });
+    expect((await call(d, "GET", `/v1/instagram/accounts/${accountId}/login/tok`)).status).toBe(404);
   });
 
   it("passes a coded refusal through, such as LOGIN_REQUIRED", async () => {
