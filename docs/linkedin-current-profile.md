@@ -40,6 +40,10 @@ into a hosted browser or change the browser's network configuration.
    standard SDK. Closing the stdio peer terminates its own HTTP and SSH sessions.
    The SSH adapter supports its established `local` tenant only and still
    passes the Collector credential through stdin, never command arguments.
+   If the broker restarts or expires the HTTP session, the stdio adapter opens
+   a fresh authenticated session. Discovery resumes automatically. A rejected
+   tool call is not replayed: retry a standalone read after the recovery notice,
+   and create a new browser session before using an earlier session handle.
 6. Call `hypercrawl_linkedin_read` with `https://www.linkedin.com/feed/`. Confirm
    `authenticated: true`, `source: chrome-profile`, and the requested final URL.
    Make a second bounded read and confirm the normal Chrome tab remains signed in.

@@ -40,6 +40,33 @@ it("uses real stdio peers for local reads and releases only the closing peer's r
   await peers[1]!.ping(); expect((await peers[1]!.callTool({ name: "hypercrawl_linkedin_read" })).isError).not.toBe(true);
 });
 
+it("recovers after a broker restart without replaying a rejected tool", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "collector restart ")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const execute = vi.fn(async () => ({ content: [{ type: "text", text: "opened once" }] }));
+  const createRemote = async () => ({ transport: {}, close: async () => {}, ping: async () => ({}), callTool: execute }) as unknown as RemoteClient;
+  const start = (port: number) => startCollectorBroker(config, {
+    port, mcp: read => createCollectorMcpGateway(catalog, read, createRemote),
+  });
+  let broker = await start(0); const port = broker.port; cleanup.push(() => broker.stop());
+  const path = join(dir, "collector.json"); await writeFile(path, JSON.stringify({ ...config, port }), { mode: 0o600 });
+  const client = new Client({ name: "restart-test", version: "1" }); cleanup.push(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", source("local-stdio.ts")], env: { ...getDefaultEnvironment(), HYPERCRAWL_COLLECTOR_CONFIG: path }, stderr: "ignore" }));
+  expect((await client.listTools()).tools).toHaveLength(2);
+
+  await broker.stop(); broker = await start(port);
+  await expect(client.callTool({ name: "hypercrawl_browser_open" })).rejects.toThrow("session restored after expiry");
+  expect(execute).not.toHaveBeenCalled();
+  expect(await client.callTool({ name: "hypercrawl_browser_open" })).toMatchObject({ content: [{ text: "opened once" }] });
+  expect(execute).toHaveBeenCalledTimes(1);
+
+  await broker.stop(); broker = await start(port);
+  const lists = await Promise.all([client.listTools(), client.listTools()]);
+  expect(lists.map(result => result.tools.length)).toEqual([2, 2]);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(await client.callTool({ name: "hypercrawl_browser_open" })).toMatchObject({ content: [{ text: "opened once" }] });
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
 it("installs a quoted local wrapper and rejects unrelated launchers before mutation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "collector plugin ")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "scripts")); const manifest = join(dir, ".mcp.json");
