@@ -447,6 +447,8 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
       if (!extras.ok) return fail(400, extras.error);
       // Refused before anything is saved when the server cannot enroll the account.
       const enrollRequested = (req.body as { enrollPool?: unknown } | undefined)?.enrollPool === true;
+      // Diagnostic: domain and flags only, never cookies or keys.
+      console.error(`hypercrawl: session save for ${parsed.domain}: enrollPool=${enrollRequested} hook=${Boolean(deps.enrollPool)}`);
       if (enrollRequested && !deps.enrollPool) return fail(503, "account pool enrollment is not enabled on this server");
       // The profile first: a login the server cannot use is refused before any row changes.
       let profile: Awaited<ReturnType<SiteSessionSeeder["seed"]>> | undefined;
