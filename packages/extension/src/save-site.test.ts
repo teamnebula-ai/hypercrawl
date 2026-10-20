@@ -157,3 +157,35 @@ describe("collectSiteStorage", () => {
     expect(await collectSiteStorage({ scripting: { executeScript: fails }, tabId: 1, domain: "x.com" })).toEqual([]);
   });
 });
+
+describe("Save with the account pool option", () => {
+  const serverChrome = () => fakeChrome([cookie()], { serverUrl: "https://hc.example.com", apiKey: "hc_key" });
+  const okFetch = (pool?: unknown) => vi.fn(async (_url: string, _init: RequestInit) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ saved: { domain: "x.com", cookieCount: 1, droppedOversized: [] }, ...(pool ? { pool } : {}) }),
+    text: async () => "",
+  }));
+
+  it("tells the server to enroll the login only when the option is checked", async () => {
+    const chrome = serverChrome();
+    const fetchFn = okFetch({ platform: "x", label: "acct-1" });
+    await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn: fetchFn as never, now: 1 });
+    const sent = JSON.parse(String(fetchFn.mock.calls[0]![1].body));
+    expect(sent.enrollPool).toBeUndefined();
+
+    const chrome2 = serverChrome();
+    const fetchFn2 = okFetch({ platform: "x", label: "acct-1" });
+    const r = await saveSite({ cookiesApi: chrome2.cookies, storage: chrome2.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn: fetchFn2 as never, now: 1, enrollPool: true });
+    const sent2 = JSON.parse(String(fetchFn2.mock.calls[0]![1].body));
+    expect(sent2.enrollPool).toBe(true);
+    expect(r.message).toMatch(/account pool as acct-1/);
+  });
+
+  it("offers the pool option only on sites that have an account pool", () => {
+    expect(siteView("x.com", { hasServer: true })).toMatchObject({ poolOption: true });
+    expect(siteView("instagram.com", { hasServer: true })).toMatchObject({ poolOption: true });
+    expect(siteView("example.com", { hasServer: true })).toMatchObject({ poolOption: false });
+    expect(siteView("linkedin.com", { hasServer: true })).toMatchObject({ poolOption: false });
+  });
+});

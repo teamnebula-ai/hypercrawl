@@ -13,7 +13,7 @@ import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, cookiesToStorageState, markSessionProfile, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
-import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore, enrollSavedLogin } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
 import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
@@ -520,6 +520,7 @@ async function main(): Promise<void> {
         authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
         authMarkProfile: (domain: string, account: string) => markSessionProfile(requestTenantEnv(process.env), domain, account),
         accountSave: (input) => accountSave(requestTenantEnv(process.env), input),
+        enrollPoolAccount: (input) => enrollSavedLogin(requestTenantEnv(process.env), input),
         accountRemove: (input) => accountRemove(requestTenantEnv(process.env), input),
         accountList: () => accountList(requestTenantEnv(process.env)),
         accountVerify: (input) =>

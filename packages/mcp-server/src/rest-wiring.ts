@@ -831,6 +831,8 @@ export function buildRestFacadeDeps(
     // "Save <site> login" for every other site also seeds the tenant's
     // (domain, account) server profile. Off unless a profile directory is set.
     ...(siteProfiles ? { siteSession: buildSiteSessionSeeder(siteProfiles, () => deps.tenantId) } : {}),
+    // "Also use this login in the account pool" (opt-in per save).
+    ...(deps.enrollPoolAccount ? { enrollPool: deps.enrollPoolAccount } : {}),
     // "Save LinkedIn login": into the tenant's persistent server profile only,
     // never the sessions table above. Off unless HYPERCRAWL_LINKEDIN_PROFILE_DIR is set.
     ...(linkedInProfiles ? { linkedInSession: buildLinkedInSessionSeeder(linkedInProfiles, () => deps.tenantId) } : {}),

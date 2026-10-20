@@ -18,6 +18,7 @@ import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIR
 import { AccountStore, type AccountMeta, type StorageState } from "@hypercrawl/registry";
 import type { Cookie } from "@hypercrawl/bridge";
 import { cookiesToStorageState, pullCookiesViaBridge } from "./session.js";
+import { siteNativeProxy } from "@hypercrawl/mcp-server";
 
 type Env = Record<string, string | undefined>;
 
@@ -127,6 +128,46 @@ export async function accountSave(env: Env, opts: AccountSaveOpts): Promise<Acco
     health: "healthy",
   });
   return { platform, label: opts.label, cookieCount: state.cookies.length };
+}
+
+/** Pool platform for a saved login's domain. Only these sites have an account pool. */
+const POOL_PLATFORM_BY_DOMAIN: Record<string, string> = {
+  "x.com": "x",
+  "twitter.com": "x",
+  "instagram.com": "instagram",
+  "facebook.com": "facebook",
+  "tiktok.com": "tiktok",
+};
+
+/**
+ * Enroll a login the Collector just saved as a pool account, pinned to the site's
+ * configured residential exit. The exit comes from this server's environment, so the
+ * proxy password never travels to the extension. Refuses, rather than pinning a
+ * datacenter or ISP exit that the site blocks.
+ */
+export async function enrollSavedLogin(
+  env: Env,
+  input: { domain: string; account: string; cookies: unknown[] },
+  opts: { store?: AccountStoreLike } = {},
+): Promise<{ platform: string; label: string }> {
+  const domain = input.domain.toLowerCase().replace(/^www\./, "");
+  const platform = POOL_PLATFORM_BY_DOMAIN[domain];
+  if (!platform) throw Object.assign(new Error(`${domain} has no account pool`), { status: 400 });
+  const exit = siteNativeProxy(env, `https://${domain}/`);
+  if (!exit) {
+    const key = `HYPERCRAWL_NATIVE_PROXY_${domain.replace(/[^a-z0-9]/g, "_").toUpperCase()}`;
+    throw Object.assign(new Error(`no residential exit is configured for ${domain} (set ${key})`), { status: 409 });
+  }
+  const label = input.account ? `acct-${input.account}` : "saved";
+  await accountSave(env, {
+    platform,
+    label,
+    domain,
+    proxyUrl: exit,
+    pullCookies: async () => input.cookies as Cookie[],
+    ...(opts.store ? { store: opts.store } : {}),
+  });
+  return { platform, label };
 }
 
 export interface AccountListOpts {

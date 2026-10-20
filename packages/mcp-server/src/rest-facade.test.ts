@@ -652,6 +652,50 @@ describe("/v1/sessions (the Collector extension's push target)", () => {
     expect(d.seen).toEqual([]);
   });
 
+  it("enrolls the saved login in the account pool only when the push opts in", async () => {
+    const d = sessionsDep();
+    const enrolled: Array<{ domain: string; account: string; count: number }> = [];
+    const enrollPool = async (input: { domain: string; account: string; cookies: unknown[] }) => {
+      enrolled.push({ domain: input.domain, account: input.account, count: input.cookies.length });
+      return { platform: "x", label: "saved" };
+    };
+    const xCookie = { name: "auth_token", value: "x-secret", domain: ".x.com", path: "/" };
+    const optIn = await handleRest(
+      post({ domain: "x.com", cookies: [xCookie], enrollPool: true }),
+      deps({ sessions: d.sessions, enrollPool }),
+    );
+    expect(optIn.status).toBe(200);
+    expect(enrolled).toEqual([{ domain: "x.com", account: "", count: 1 }]);
+    expect(optIn.json).toMatchObject({ saved: { domain: "x.com" }, pool: { platform: "x", label: "saved" } });
+    expect(JSON.stringify(optIn.json)).not.toContain("x-secret");
+
+    const optOut = await handleRest(post({ domain: "x.com", cookies: [xCookie] }), deps({ sessions: d.sessions, enrollPool }));
+    expect(optOut.status).toBe(200);
+    expect(enrolled).toHaveLength(1);
+    expect(optOut.json).not.toHaveProperty("pool");
+  });
+
+  it("refuses an enrollment the server cannot make, and reports the reason", async () => {
+    const d = sessionsDep();
+    const xCookie = { name: "auth_token", value: "x-secret", domain: ".x.com", path: "/" };
+    const noHook = await handleRest(
+      post({ domain: "x.com", cookies: [xCookie], enrollPool: true }),
+      deps({ sessions: d.sessions }),
+    );
+    expect(noHook.status).toBe(503);
+    const noExit = await handleRest(
+      post({ domain: "x.com", cookies: [xCookie], enrollPool: true }),
+      deps({
+        sessions: d.sessions,
+        enrollPool: async () => {
+          throw Object.assign(new Error("no residential exit is configured for x.com (HYPERCRAWL_NATIVE_PROXY_X_COM)"), { status: 409 });
+        },
+      }),
+    );
+    expect(noExit.status).toBe(409);
+    expect(noExit.json).toMatchObject({ error: expect.stringMatching(/HYPERCRAWL_NATIVE_PROXY_X_COM/) });
+  });
+
   it("fails closed without a key, and for a key scoped away from sessions", async () => {
     const d = sessionsDep();
     const noKey = await handleRest(

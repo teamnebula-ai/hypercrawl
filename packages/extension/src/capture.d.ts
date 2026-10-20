@@ -28,5 +28,6 @@ export function pushSession(opts: {
   cookies: CollectorCookie[];
   userAgent?: string;
   localStorage?: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }>;
+  enrollPool?: boolean;
   fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
-}): Promise<{ domain: string; cookieCount: number; droppedOversized: string[]; profile?: { account: string; storedIn: string } }>;
+}): Promise<{ domain: string; cookieCount: number; droppedOversized: string[]; profile?: { account: string; storedIn: string }; pool?: { platform: string; label: string } }>;

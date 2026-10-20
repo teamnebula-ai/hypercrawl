@@ -296,6 +296,8 @@ export interface ServerDeps {
    * like browserSessions, because the live route and the tools share it.
    */
   guidedLogin?: GuidedLoginStore;
+  /** Opt-in: enroll a saved login as a pool account, using the site's configured residential exit. */
+  enrollPoolAccount?: (input: { domain: string; account: string; cookies: unknown[] }) => Promise<{ platform: string; label: string }>;
   accountSave?: (input: {
     platform: string;
     label: string;
@@ -418,6 +420,7 @@ export {
   buildBrowserCapture,
   buildBrowserCaptureAll,
   buildBrowserRenderHtml,
+  siteNativeProxy,
   withSession,
   type BrowserCapture,
   type BrowserCaptureAll,

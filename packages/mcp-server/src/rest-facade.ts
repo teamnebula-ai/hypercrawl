@@ -130,6 +130,8 @@ export interface RestFacadeDeps {
    * the sessions row is written. Absent (no profile directory) -> sessions only.
    */
   siteSession?: SiteSessionSeeder;
+  /** Opt-in "also use this login in the account pool": enrolls the saved login as a pool account. */
+  enrollPool?: (input: { domain: string; account: string; cookies: unknown[] }) => Promise<{ platform: string; label: string }>;
   /**
    * "Save LinkedIn login": a LinkedIn POST /v1/sessions goes here and only
    * here, into the tenant's persistent server profile (linkedin-seed.ts).
@@ -443,6 +445,9 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
       if (!parsed.ok) return fail(400, parsed.error);
       const extras = parseSiteSeedExtras(parsed.domain, req.body);
       if (!extras.ok) return fail(400, extras.error);
+      // Refused before anything is saved when the server cannot enroll the account.
+      const enrollRequested = (req.body as { enrollPool?: unknown } | undefined)?.enrollPool === true;
+      if (enrollRequested && !deps.enrollPool) return fail(503, "account pool enrollment is not enabled on this server");
       // The profile first: a login the server cannot use is refused before any row changes.
       let profile: Awaited<ReturnType<SiteSessionSeeder["seed"]>> | undefined;
       if (deps.siteSession) {
@@ -460,7 +465,18 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
         const mark = sessions.markProfile;
         await run(() => mark(parsed.domain, profile!.account));
       }
-      return ok({ saved: { ...saved, ...(profile ? { profile } : {}) } });
+      // The login is saved above; a refused enrollment reports why and leaves it saved.
+      let pool: { platform: string; label: string } | undefined;
+      if (enrollRequested && deps.enrollPool) {
+        const enroll = deps.enrollPool;
+        try {
+          pool = await run(() => enroll({ domain: parsed.domain, account: profile?.account ?? "", cookies: parsed.cookies }));
+        } catch (err) {
+          const status = (err as { status?: unknown }).status;
+          return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "account pool enrollment failed");
+        }
+      }
+      return ok({ saved: { ...saved, ...(profile ? { profile } : {}) }, ...(pool ? { pool } : {}) });
     }
     const domain = (req.body as { domain?: unknown } | undefined)?.domain;
     if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");
