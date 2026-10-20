@@ -135,6 +135,16 @@ function view(a: OrgAccount): Record<string, unknown> {
 export async function handleInstagramAccounts(req: RestRequest, deps: InstagramAccountDeps): Promise<RestResponse> {
   const org = req.headers["x-hyperscale-org"];
   if (typeof org !== "string" || !ID.test(org)) return fail(400, "X-HyperScale-Org header is required");
+  // Optional deployment scope, checked before any account or receipt access. An
+  // explicit but empty/malformed value must not silently enable every caller.
+  const configured = deps.env.HYPERCRAWL_INSTAGRAM_ORG_IDS;
+  if (configured !== undefined) {
+    const allowed = configured.split(",").map((id) => id.trim());
+    if (allowed.length === 0 || allowed.some((id) => !ID.test(id))) {
+      return fail(503, "Instagram organization allowlist is invalid", "ORG_ALLOWLIST_INVALID");
+    }
+    if (!allowed.includes(org)) return fail(403, "Instagram is not enabled for this organization", "ORG_NOT_ENABLED");
+  }
   if (req.method === "POST" && deps.env.HYPERCRAWL_INSTAGRAM_ACTIONS !== "1") {
     return fail(503, "Instagram actions are turned off on this server", "ACTIONS_DISABLED");
   }

@@ -222,6 +222,13 @@ sudo systemctl restart hypercrawl.service
 
 ## Update the deployed code
 
+The reviewed Instagram rollout in `instagram-org-rollout.conf` allows only Shawn
+Builds. Install it as `hypercrawl.service.d/instagram-org-rollout.conf` under the
+system unit directory, then reload systemd and restart after the matching HyperScale
+guard release is ready. Verify the effective organization list and action flag.
+Roll back the action switch to `0` in the drop-in and restart if account verification
+fails. The config enables no accounts and does not bypass owner login or API scopes.
+
 Use a trusted, clean checkout of the reviewed release. Update both the startup
 script metadata and commit pin, then invoke the startup runner:
 
