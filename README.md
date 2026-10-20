@@ -2642,6 +2642,11 @@ residential exit. Saved-login site profiles use the same per-site exit, since th
 through the residential exit. Set the per-site variable for X and leave the shared exit for
 the other platforms.
 
+**Signed-in reads.** A read through a saved-login profile waits for the page's full load,
+not just `DOMContentLoaded`. X draws its signed-in timeline after `DOMContentLoaded`, so earlier
+reads returned X's "Something went wrong" error page as content. If that page comes back, the
+read now fails with an error that names the site, and the profile is not marked failed.
+
 Native capture resolves proxy configuration from the supplied server environment
 in this order: a pinned account exit, a per-site `HYPERCRAWL_NATIVE_PROXY_<HOST>`,
 `HYPERCRAWL_NATIVE_PROXY`,
