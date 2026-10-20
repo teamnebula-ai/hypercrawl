@@ -1796,6 +1796,9 @@ reads, deletes and receipts, before any account lookup; other organizations rece
 An explicitly empty, malformed or wildcard value returns `503 ORG_ALLOWLIST_INVALID`.
 The list does not replace API-key permissions, tenant/account ownership checks or the
 global action switch. Keep the upstream and HyperScale deployment lists aligned.
+`HYPERCRAWL_INSTAGRAM_PROXY` optionally supplies a proxy just for Instagram accounts;
+its `{session}` placeholder is filled with the stable account identity. It leaves
+generic crawl/search egress unchanged and never replaces an existing account's pin.
 
 Tests: `npm test -- packages/mcp-server/src/instagram-accounts.test.ts`.
 

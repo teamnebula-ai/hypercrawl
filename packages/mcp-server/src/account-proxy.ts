@@ -54,6 +54,14 @@ export function assignAccountProxy(input: {
   const mine = existing.find((a) => a.platform === platform && a.label === label && a.proxyUrl);
   if (mine?.proxyUrl) return mine.proxyUrl;
 
+  // Cloud Run may enable Instagram without changing generic crawl egress.
+  const instagramExit = platform === "instagram" ? env.HYPERCRAWL_INSTAGRAM_PROXY?.trim() : undefined;
+  if (instagramExit) {
+    const pinned = instagramExit.split("{session}").join(stableId(tenantId, platform, label));
+    if (!exitCredentials(pinned)) throw new Error("HYPERCRAWL_INSTAGRAM_PROXY must be a supported proxy URL");
+    return pinned;
+  }
+
   // A per-site exit (HYPERCRAWL_NATIVE_PROXY_<HOST>) wins for that site's profile, as it does
   // for native captures. It is used as written, since it carries its own sticky session.
   const siteExit = siteNativeProxy(env, `https://${platform}/`);

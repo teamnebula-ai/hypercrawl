@@ -9,6 +9,24 @@ const pick = (label: string, existing = [] as Array<{ platform: string; label: s
   assignAccountProxy({ env, tenantId: "local", platform: "x", label, existing });
 
 describe("assignAccountProxy", () => {
+  it("pins an Instagram-only template without changing other platforms", () => {
+    const scoped = { ...env, HYPERCRAWL_INSTAGRAM_PROXY: "http://ig:session-{session}@ig.example:12321" };
+    const input = { env: scoped, tenantId: "t", platform: "instagram", label: "one", existing: [] };
+    const first = assignAccountProxy(input);
+    expect(first).toContain("@ig.example:12321");
+    expect(first).not.toContain("{session}");
+    expect(assignAccountProxy(input)).toBe(first);
+    expect(assignAccountProxy({ ...input, label: "two" })).not.toBe(first);
+    expect(assignAccountProxy({ ...input, tenantId: "other" })).not.toBe(first);
+    expect(assignAccountProxy({ ...input, platform: "x" })).not.toContain("ig.example");
+  });
+
+  it("keeps an existing Instagram pin and rejects an invalid new override without exposing it", () => {
+    const input = { env: { HYPERCRAWL_INSTAGRAM_PROXY: "ftp://private:credential@example:21" }, tenantId: "t", platform: "instagram", label: "one", existing: [] };
+    expect(() => assignAccountProxy(input)).toThrow("HYPERCRAWL_INSTAGRAM_PROXY must be a supported proxy URL");
+    expect(assignAccountProxy({ ...input, existing: [{ platform: "instagram", label: "one", proxyUrl: C }] })).toBe(C);
+  });
+
   it("keeps social accounts off the shared crawling exit", () => {
     for (const label of ["shawn", "reader-1", "reader-2", "reader-3"]) expect(pick(label)).not.toBe(A);
   });

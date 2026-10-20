@@ -222,12 +222,15 @@ sudo systemctl restart hypercrawl.service
 
 ## Update the deployed code
 
-The reviewed Instagram rollout in `instagram-org-rollout.conf` allows only Shawn
-Builds. Install it as `hypercrawl.service.d/instagram-org-rollout.conf` under the
-system unit directory, then reload systemd and restart after the matching HyperScale
-guard release is ready. Verify the effective organization list and action flag.
-Roll back the action switch to `0` in the drop-in and restart if account verification
-fails. The config enables no accounts and does not bypass owner login or API scopes.
+The reviewed Instagram rollout in `instagram-org-rollout.json` allows only Shawn
+Builds. HyperScale's production URL targets the IAM-protected Cloud Run service in
+`teamnebula-ai`; updating the separate VM does not update that service. Build and
+deploy the reviewed source to that exact service, preserve its existing configuration
+and session key, and merge the JSON values into its environment. Mount the existing
+proxy secret as `HYPERCRAWL_INSTAGRAM_PROXY` to keep ordinary crawl egress unchanged.
+Verify the serving image digest, both flags, database migrations and authenticated
+account path before owner login. Set the action switch to `0` to stop new actions.
+The config creates no accounts and does not bypass owner login or API scopes.
 
 Use a trusted, clean checkout of the reviewed release. Update both the startup
 script metadata and commit pin, then invoke the startup runner:
