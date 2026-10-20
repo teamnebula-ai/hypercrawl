@@ -38,6 +38,8 @@ async function refresh() {
   siteEl.textContent = domain || "not a website";
   primary.textContent = view.button;
   primary.disabled = !view.enabled;
+  $("poolRow").hidden = !view.poolOption;
+  if (!view.poolOption) $("poolOption").checked = false;
   secondary.hidden = !view.secondary;
   secondary.textContent = view.secondary || "";
   secondary.disabled = false;
@@ -78,7 +80,8 @@ primary.addEventListener("click", async () => {
     } else if (view.mode === "site") {
       show("Saving…", "");
       const localStorage = await canScript ? await collectSiteStorage({ scripting: chrome.scripting, tabId, domain }) : [];
-      const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain, userAgent: navigator.userAgent, localStorage });
+      const enrollPool = $("poolOption").checked === true;
+      const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain, userAgent: navigator.userAgent, localStorage, enrollPool });
       show(message, "ok");
     }
   } catch (err) {

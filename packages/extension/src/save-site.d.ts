@@ -7,7 +7,13 @@ export interface SiteView {
   button: string;
   enabled: boolean;
   hint: string;
+  /** Show the "also use this login in the account pool" checkbox (site mode, server set, pool site). */
+  poolOption: boolean;
 }
+
+/** Sites with an account pool on the server. */
+export const POOL_DOMAINS: string[];
+export function poolEnrollable(domain: string | null | undefined): boolean;
 
 export function siteView(
   domain: string | null,
@@ -25,6 +31,8 @@ export function saveSite(opts: {
   fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
   userAgent?: string;
   localStorage?: StoredOrigin[];
+  /** Also enroll this login in the server's account pool. Sent only when true. */
+  enrollPool?: boolean;
   now?: number;
 }): Promise<{ message: string }>;
 export interface StoredOrigin { origin: string; localStorage: Array<{ name: string; value: string }> }

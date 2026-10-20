@@ -95,7 +95,7 @@ export async function collectSiteCookies(cookiesApi, pageUrl, domain) {
 }
 
 /** POST the cookies to the server's /v1/sessions. Returns the saved counts. */
-export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgent, localStorage, fetchFn = fetch }) {
+export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgent, localStorage, enrollPool = false, fetchFn = fetch }) {
   refuseLinkedInCookies(domain, cookies);
   const base = checkServerUrl(serverUrl);
   if (!apiKey) throw new Error("Set your HyperCrawl API key first.");
@@ -103,7 +103,11 @@ export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgen
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
     // userAgent and localStorage let the server seed its browser profile as this browser.
-    body: JSON.stringify({ domain, cookies, ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}) }),
+    body: JSON.stringify({
+      domain, cookies, ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}),
+      // Opt-in: the server also enrolls this login in its account pool (never sent unless checked).
+      ...(enrollPool ? { enrollPool: true } : {}),
+    }),
   });
   let body = null;
   try {
@@ -114,5 +118,6 @@ export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgen
   if (!res.ok) {
     throw new Error(`HyperCrawl answered ${res.status}: ${(body && body.error) || res.statusText || "no reason given"}`);
   }
-  return body.saved;
+  // The server's pool entry (platform and label) comes back only when it was enrolled.
+  return { ...body.saved, ...(body.pool ? { pool: body.pool } : {}) };
 }

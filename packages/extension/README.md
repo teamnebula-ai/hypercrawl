@@ -213,3 +213,7 @@ cookie refusal, redirects, tab ownership, deadlines, and disconnects with mocked
 Chrome APIs. `node packages/extension/scripts/check-snapshot.mjs` checks the DOM
 sanitizer in a fresh offline test browser, including hidden content, forms,
 dialog overlays, script data, and links containing tokens.
+
+## Also use this login in the account pool
+
+On a site with an account pool (X, Instagram, Facebook, TikTok), the popup shows **Also use this login in the account pool** under Save. When it is ticked, Save also sends `enrollPool: true` to the server, which enrolls the login as a pool account pinned to that site's residential exit (`HYPERCRAWL_NATIVE_PROXY_<HOST>` on the server). The option is off by default, and the exit, with its password, stays on the server. If the server has no exit for the site, Save still stores the login for crawls and reports why the enrollment was refused.

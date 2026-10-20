@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { accountSave, accountList, accountRemove, verifyAccount, type AccountStoreLike } from "./account.js";
+import { accountSave, accountList, accountRemove, verifyAccount, enrollSavedLogin, type AccountStoreLike } from "./account.js";
 import type { AccountMeta } from "@hypercrawl/registry";
 import type { Cookie } from "@hypercrawl/bridge";
 
@@ -136,5 +136,33 @@ describe("accountList", () => {
     const out = await accountList({ HYPERCRAWL_TENANT_ID: "t1" }, { store });
     expect(out.map((m) => `${m.platform}/${m.label}`)).toEqual(["instagram/a", "instagram/z", "x/b"]);
     expect(store.listAllMeta).toHaveBeenCalledWith("t1");
+  });
+});
+
+describe("enrollSavedLogin", () => {
+  const env = { HYPERCRAWL_TENANT_ID: "t1", HYPERCRAWL_NATIVE_PROXY_X_COM: "http://u:pw@exit.example:12321" };
+
+  it("enrolls a saved X login under its per-site exit, labeled by the account", async () => {
+    const store = fakeStore();
+    const r = await enrollSavedLogin(env, { domain: "www.x.com", account: "866790666", cookies: COOKIES }, { store });
+    expect(r).toEqual({ platform: "x", label: "acct-866790666" });
+    const arg = (store.put as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0] as { platform: string; proxyUrl?: string; tenantId: string };
+    expect(arg.platform).toBe("x");
+    expect(arg.proxyUrl).toBe("http://u:pw@exit.example:12321");
+    expect(arg.tenantId).toBe("t1");
+  });
+
+  it("refuses with 409 and names the setting when the site has no residential exit", async () => {
+    const store = fakeStore();
+    await expect(enrollSavedLogin({ HYPERCRAWL_TENANT_ID: "t1" }, { domain: "x.com", account: "1", cookies: COOKIES }, { store }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/HYPERCRAWL_NATIVE_PROXY_X_COM/) });
+    expect(store.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses a domain that has no account pool", async () => {
+    const store = fakeStore();
+    await expect(enrollSavedLogin(env, { domain: "example.com", account: "", cookies: COOKIES }, { store }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(store.put).not.toHaveBeenCalled();
   });
 });

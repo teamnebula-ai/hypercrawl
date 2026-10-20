@@ -2653,6 +2653,8 @@ residential exit. Saved-login site profiles use the same per-site exit, since th
 through the residential exit. Set the per-site variable for X and leave the shared exit for
 the other platforms.
 
+**Saving a login into the account pool.** The Collector's Save stores the login for crawls. Tick "Also use this login in the account pool" before Save to also enroll it as a pool account (X, Instagram, Facebook or TikTok). The server pins the account to the site's own residential exit, `HYPERCRAWL_NATIVE_PROXY_<HOST>`, and refuses the enrollment with a 409 if that exit is not set. The login is still saved for crawls when the enrollment is refused, and the proxy password never leaves the server.
+
 **Signed-in reads.** A read through a saved-login profile waits for the page's full load,
 not just `DOMContentLoaded`. X draws its signed-in timeline after `DOMContentLoaded`, so earlier
 reads returned X's "Something went wrong" error page as content. If that page comes back, the

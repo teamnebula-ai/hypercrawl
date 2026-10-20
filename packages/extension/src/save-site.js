@@ -11,10 +11,17 @@ function ago(ms) {
   return `${Math.round(h / 24)} days ago`;
 }
 
+/** Sites with an account pool on the server (the pool option is offered only for these). */
+export const POOL_DOMAINS = ["x.com", "twitter.com", "instagram.com", "facebook.com", "tiktok.com"];
+
+export function poolEnrollable(domain) {
+  return typeof domain === "string" && POOL_DOMAINS.some(d => domain === d || domain.endsWith(`.${d}`));
+}
+
 /** What the popup shows for the open tab's domain. */
 export function siteView(domain, { linkedinConnected = false, hasServer = false, savedAt = {}, now = Date.now() } = {}) {
   if (!domain) {
-    return { mode: "none", button: "Open a website to save its login", enabled: false, hint: "" };
+    return { mode: "none", button: "Open a website to save its login", enabled: false, hint: "", poolOption: false };
   }
   if (isLinkedInDomain(domain)) {
     // Save goes to the hosted server's LinkedIn profile; Connect LinkedIn is the
@@ -24,6 +31,7 @@ export function siteView(domain, { linkedinConnected = false, hasServer = false,
       mode: "linkedin",
       button: "Save LinkedIn login",
       enabled: hasServer,
+      poolOption: false,
       secondary: linkedinConnected ? "Disconnect LinkedIn" : "Connect LinkedIn",
       hint: hasServer
         ? `Chrome and the server share this LinkedIn session.${last}`
@@ -31,7 +39,7 @@ export function siteView(domain, { linkedinConnected = false, hasServer = false,
     };
   }
   const last = savedAt && typeof savedAt[domain] === "number" ? `Last saved ${ago(now - savedAt[domain])}.` : "Sign in here first, then save.";
-  return { mode: "site", button: `Save ${domain} login`, enabled: true, hint: last };
+  return { mode: "site", button: `Save ${domain} login`, enabled: true, hint: last, poolOption: hasServer && poolEnrollable(domain) };
 }
 
 /** The allowlist with domain added once. LinkedIn is never allowed. */
@@ -100,7 +108,11 @@ export async function collectSiteStorage({ scripting, tabId, domain }) {
  * bridge, and also sends it to the hosted server when one is configured.
  * Nothing is recorded unless every step succeeds.
  */
-export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, userAgent, localStorage, now = Date.now() }) {
+/**
+ * @param {{ cookiesApi: object, storage: object, tabUrl: string, domain: string, fetchFn?: Function, userAgent?: string, localStorage?: unknown[], enrollPool?: boolean, now?: number }} opts
+ *   enrollPool: also enroll this login in the server's account pool (sent only when true).
+ */
+export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, userAgent, localStorage, enrollPool = false, now = Date.now() }) {
   const cookies = await collectSiteCookies(cookiesApi, tabUrl, domain);
   if (cookies.length === 0) throw new Error(`No cookies for ${domain}. Sign in to ${domain} first.`);
 
@@ -110,11 +122,13 @@ export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, u
     const saved = await pushSession({
       serverUrl: s.serverUrl, apiKey: s.apiKey, domain, cookies,
       ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}), ...(fetchFn ? { fetchFn } : {}),
+      ...(enrollPool ? { enrollPool: true } : {}),
     });
     const noun = saved.cookieCount === 1 ? "cookie" : "cookies";
     const dropped = saved.droppedOversized.length ? `\nLeft out (over 4 KB): ${saved.droppedOversized.join(", ")}` : "";
     const profile = saved.profile ? " The server signed in its own browser profile with it, and crawls reuse that." : "";
-    message = `Saved ${saved.cookieCount} ${noun} for ${saved.domain}.${profile}${dropped}`;
+    const pool = saved.pool ? ` Also enrolled in the account pool as ${saved.pool.label}.` : "";
+    message = `Saved ${saved.cookieCount} ${noun} for ${saved.domain}.${profile}${pool}${dropped}`;
   } else {
     message = `Saved ${domain} for local HyperCrawl (${cookies.length} ${cookies.length === 1 ? "cookie" : "cookies"}). Add a server under Settings to send it to a hosted server.`;
   }

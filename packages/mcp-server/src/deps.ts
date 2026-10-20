@@ -66,6 +66,7 @@ export interface BuildServerDepsOptions {
   authDelete?: ServerDeps["authDelete"];
   authMarkProfile?: ServerDeps["authMarkProfile"];
   accountSave?: ServerDeps["accountSave"];
+  enrollPoolAccount?: ServerDeps["enrollPoolAccount"];
   accountRemove?: ServerDeps["accountRemove"];
   accountList?: ServerDeps["accountList"];
   accountVerify?: ServerDeps["accountVerify"];
@@ -261,6 +262,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.authDelete ? { authDelete: opts.authDelete } : {}),
     ...(opts.authMarkProfile ? { authMarkProfile: opts.authMarkProfile } : {}),
     ...(opts.accountSave ? { accountSave: opts.accountSave } : {}),
+    ...(opts.enrollPoolAccount ? { enrollPoolAccount: opts.enrollPoolAccount } : {}),
     ...(opts.accountRemove ? { accountRemove: opts.accountRemove } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
     ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
