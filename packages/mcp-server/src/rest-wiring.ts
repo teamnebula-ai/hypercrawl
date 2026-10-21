@@ -796,7 +796,7 @@ export function buildRestFacadeDeps(
       store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
       ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
       // A public profile scrape is not an authentication test. Read the actual
-      // inbox viewer once through the account's pinned browser and match its jar.
+      // current viewer and protected self settings through its pinned browser, matching its jar.
       verify: async (tenantId, accountId) => {
         try {
           const out = await withAccountBrowser(accountBrowser, tenantId, accountId,

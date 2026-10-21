@@ -24,13 +24,15 @@ describe("igRequest", () => {
 });
 
 describe("readViewer", () => {
-  it("reads the logged-in account's id and username from the inbox viewer", async () => {
-    const ig = fakeInstagramPage({ "GET /api/v1/direct_v2/inbox/?limit=1": () => ({ status: 200, body: { viewer: { pk: 77, username: "acme" }, status: "ok" } }) });
+  it("reads the logged-in viewer id and protected self username", async () => {
+    const ig = fakeInstagramPage({ "GET /api/v1/accounts/edit/web_form_data/": () => ({ status: 200, body: { form_data: { username: "acme" }, status: "ok" } }) });
+    ig.hooks.html = '<script type="application/json">{"define":[["PolarisViewer",[],{"id":"77","data":null},0]]}</script>';
     expect(await readViewer(ig.page)).toEqual({ igUserId: "77", username: "acme" });
   });
 
   it("answers null when Instagram does not say who is logged in", async () => {
-    const ig = fakeInstagramPage({ "GET /api/v1/direct_v2/inbox/?limit=1": () => ({ status: 401, body: { require_login: true } }) });
+    const ig = fakeInstagramPage({ "GET /api/v1/accounts/edit/web_form_data/": () => ({ status: 401, body: { require_login: true } }) });
+    ig.hooks.html = '<script type="application/json">{"define":[["PolarisViewer",[],{"id":"77","data":null},0]]}</script>';
     expect(await readViewer(ig.page)).toBeNull();
   });
 });
