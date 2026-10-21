@@ -10,12 +10,12 @@ import { withAccountBrowser } from "./account-browser.js";
 import { currentTenant } from "./tenant-context.js";
 import { FAKE_ACCOUNT_ID, fakeAccount, fakeInstagramPage, type FakeCall, type FakeRoute } from "./instagram-web.fixtures.js";
 
-const REELS = "GET /api/v1/feed/reels_media/?reel_ids=42";
-const reel: FakeRoute = () => ({ status: 200, body: { status: "ok", reels: { 42: { id: "42", seen: 1_700_000_100, user: { pk: "42", username: "ann" }, items: [
-  { pk: "9001", id: "9001_42", taken_at: 1_700_000_000, media_type: 1, caption: { text: "Sunday market" }, accessibility_caption: "Photo of a fruit stall",
+const REELS = "GET /graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D";
+const reel: FakeRoute = () => ({ status: 200, body: { status: "ok", data: { reels_media: [{ id: "42", seen: 1_700_000_100, owner: { id: "42", username: "ann" }, items: [
+  { id: "9001", taken_at_timestamp: 1_700_000_000, is_video: false, caption: { text: "Sunday market" }, accessibility_caption: "Photo of a fruit stall",
     story_polls: [{ poll_sticker: { question: "Peaches or plums?" } }] },
-  { pk: "9002", id: "9002_42", taken_at: 1_700_000_200, media_type: 2, caption: null },
-] } } } });
+  { id: "9002", taken_at_timestamp: 1_700_000_200, is_video: true, caption: null },
+] }] } } });
 const ROUTES: Record<string, FakeRoute> = { [REELS]: reel };
 
 function setup(routes: Record<string, FakeRoute> = ROUTES) {
@@ -57,22 +57,43 @@ describe("Stories read", () => {
 
   it("resolves a username first, still read-only", async () => {
     const profile: FakeRoute = () => ({ status: 200, body: { status: "ok", data: { user: { id: "42", username: "ann", is_private: false } } } });
-    const { deps, ig } = setup({ ...ROUTES, "GET /api/v1/users/web_profile_info/?username=ann": profile });
+    const { deps, ig } = setup({ ...ROUTES, "GET /api/v1/users/web_profile_info/?username=ann": profile }); // review-gate:allow -- Instagram API URL fixture, not an operator filesystem path.
     expect(await stories(deps, { target: { username: "ann" } })).toMatchObject({ status: 200, json: { ok: true, target: { igUserId: "42" } } });
-    expect(ig.calls.map((c) => c.path)).toEqual(["/api/v1/users/web_profile_info/?username=ann", "/api/v1/feed/reels_media/?reel_ids=42"]);
+    expect(ig.calls.map((c) => c.path)).toEqual(["/api/v1/users/web_profile_info/?username=ann", "/graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D"]); // review-gate:allow -- Instagram API URL fixture, not an operator filesystem path.
     expect(readOnly(ig.calls)).toBe(true);
   });
 
   it("answers an empty list only when Instagram says there is no reel", async () => {
-    const none: FakeRoute = () => ({ status: 200, body: { status: "ok", reels: {} } });
+    const none: FakeRoute = () => ({ status: 200, body: { status: "ok", data: { reels_media: [] } } });
     const { deps } = setup({ [REELS]: none });
     expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: true, stories: [] });
   });
 
   it("calls a reel it cannot trust UNREADABLE instead of dropping items", async () => {
-    const odd: FakeRoute = () => ({ status: 200, body: { status: "ok", reels: { 42: { user: { pk: "42" }, items: [{ pk: "9001" }] } } } });
+    const odd: FakeRoute = () => ({ status: 200, body: { status: "ok", data: { reels_media: [{ owner: { id: "42" }, items: [{ id: "9001" }] }] } } });
     const { deps } = setup({ [REELS]: odd });
     expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: false, code: "UNREADABLE" });
+  });
+
+  it("keeps nullable seen and missing like evidence unknown", async () => {
+    const { deps } = setup({ [REELS]: () => ({ status: 200, body: { status: "ok", data: { reels_media: [{
+      owner: { id: "42", username: "ann" }, seen: null,
+      items: [{ id: "9001", taken_at_timestamp: 1_700_000_000, is_video: false }],
+    }] } } }) });
+    expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: true, stories: [{ seen: null, mediaType: "image" }] });
+  });
+
+  it("refuses malformed owners, partial errors and missing result lists without a legacy fallback", async () => {
+    for (const body of [
+      { status: "ok", data: {} },
+      { status: "ok", data: { reels_media: [{ owner: { id: "43" }, items: [] }] } },
+      { status: "ok", data: { reels_media: [] }, errors: [{ message: "incomplete data", path: ["reels_media"] }] },
+    ]) {
+      const { deps, ig } = setup({ [REELS]: () => ({ status: 200, body }) });
+      expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: false, code: "UNREADABLE" });
+      expect(ig.calls).toHaveLength(1);
+      expect(readOnly(ig.calls)).toBe(true);
+    }
   });
 
   it("marks the account logged out when Instagram asks for a login", async () => {
@@ -80,6 +101,28 @@ describe("Stories read", () => {
     const { deps, acct } = setup({ [REELS]: out });
     expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: false, code: "LOGIN_REQUIRED" });
     expect(acct.row().health).toBe("unverified");
+  });
+
+  it("retains a GraphQL authentication or rate refusal even with partial Story data", async () => {
+    for (const [message, code] of [["login_required", "LOGIN_REQUIRED"], ["Please wait a few minutes before you try again.", "RATE_LIMITED"]]) {
+      const { deps, ig } = setup({ [REELS]: () => ({ status: 200, body: { status: "ok", data: { reels_media: [] }, errors: [{ message }] } }) });
+      expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: false, code });
+      expect(ig.calls).toHaveLength(1);
+    }
+  });
+
+  it("accepts only exact failures of the two unused legacy fields, with valid Story identity", async () => {
+    const body = { status: "ok", data: { reels_media: [{ owner: { id: "42", username: "ann" }, seen: null,
+      items: [{ id: "9001", taken_at_timestamp: 1_700_000_000, is_video: false }] }] } };
+    const errors = ["story_cta_url", "story_view_count"].map(field => ({ severity: "ERROR", path: ["reels_media", 0, "items", 0, field] }));
+    const { deps } = setup({ [REELS]: () => ({ status: 200, body: { ...body, errors } }) });
+    expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: true, stories: [{ storyId: "9001", seen: null }] });
+    const coded = setup({ [REELS]: () => ({ status: 200, body: { ...body, errors: [{ ...errors[0], code: "new_provider_error" }] } }) });
+    expect((await stories(coded.deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: false, code: "UNREADABLE" });
+    for (const path of [["reels_media", 0, "items", 0, "id"], ["reels_media", 0, "items", 0, "owner"], ["reels_media", 0, "items", 4, "story_cta_url"], ["reels_media", 0, "items", 0, "story_cta_url", "extra"]]) {
+      const { deps } = setup({ [REELS]: () => ({ status: 200, body: { ...body, errors: [{ path }] } }) });
+      expect((await stories(deps, { target: { igUserId: "42" } })).json).toMatchObject({ ok: false, code: "UNREADABLE" });
+    }
   });
 
   it("validates the target", async () => {

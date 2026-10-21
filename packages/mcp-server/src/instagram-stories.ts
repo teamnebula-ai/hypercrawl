@@ -2,11 +2,11 @@
  * A target's live Stories, read as an org's own account WITHOUT marking them
  * seen (design: hyperscale#497, H7). Instagram's web app marks a Story seen
  * only when its viewer opens it; this module never opens the viewer. It makes
- * GET reads only (`feed/reels_media`), through `readOnly`, which refuses any
+ * GET reads only (the read-only reels GraphQL query), through `readOnly`, which refuses any
  * other method, so no code path here can send a Seen mutation.
  *
- * `fetchReel` keeps the raw fields (owner, taken_at, has_liked) the Story
- * actions need to check state before they write.
+ * `fetchReel` normalizes the owner, timestamp and optional seen/like evidence
+ * the Story actions check before they write.
  */
 
 import { IG_HANDLE, IG_ID, igProblem, igRequest, lookupUser, type IgCode, type IgResponse } from "./instagram-web.js";
@@ -67,25 +67,57 @@ export async function fetchReel(page: unknown, target: StoryTarget): Promise<Ree
     if (!user.ok) return user;
     id = user.id;
   }
-  const res = await readOnly(page, `/api/v1/feed/reels_media/?reel_ids=${id}`);
+  // The authenticated web REST reels_media route now returns HTTP500. This
+  // fixed read-only query returns the web Story shape without opening its viewer.
+  const variables = encodeURIComponent(JSON.stringify({ reel_ids: [id], precomposed_overlay: false }));
+  const res = await readOnly(page, `/graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=${variables}`);
   const problem = igProblem(res);
   if (problem) return { ok: false, code: problem };
-  const reels = (res.json as { reels?: Record<string, Record<string, unknown>> }).reels;
-  if (!reels || typeof reels !== "object") return { ok: false, code: "UNREADABLE" };
-  const reel = reels[id];
-  if (!reel) return { ok: true, target: { igUserId: id, username: target.username ?? null }, items: [] };
-  const owner = (reel.user ?? {}) as { pk?: unknown; username?: unknown };
-  if (owner.pk !== undefined && String(owner.pk) !== id) return { ok: false, code: "UNREADABLE" };
+  const body = res.json as { data?: { reels_media?: unknown }; errors?: unknown };
+  if (body.errors && (!Array.isArray(body.errors) || body.errors.length > 0)) {
+    if (Array.isArray(body.errors)) for (const error of body.errors) {
+      const code = igProblem({ status: 200, json: error });
+      if (code && ["RATE_LIMITED", "LOGIN_REQUIRED", "CHALLENGE", "CHECKPOINT"].includes(code)) return { ok: false, code };
+    }
+    // The current query reports errors on these two obsolete optional fields.
+    // Neither is read or returned. Errors on identity, items, or any other field
+    // still invalidate the result; so do errors without an exact indexed path.
+    const data = body.data?.reels_media;
+    const optional = (error: { path?: unknown }) => {
+      const p = error?.path;
+      if (!error || Object.keys(error).some(key => !["message", "path", "severity"].includes(key))) return false;
+      if (!Array.isArray(data) || !Array.isArray(p) || p.length !== 5 || p[0] !== "reels_media" ||
+          !Number.isInteger(p[1]) || p[1] < 0 || p[2] !== "items" || !Number.isInteger(p[3]) || p[3] < 0 ||
+          !["story_cta_url", "story_view_count"].includes(p[4])) return false;
+      const reel = data[p[1]];
+      return !!reel && Array.isArray(reel.items) && !!reel.items[p[3]];
+    };
+    if (!Array.isArray(body.errors) || !body.errors.every(optional)) return { ok: false, code: "UNREADABLE" };
+  }
+  const reels = body.data?.reels_media;
+  if (!Array.isArray(reels) || reels.length > 1) return { ok: false, code: "UNREADABLE" };
+  if (reels.length === 0) return { ok: true, target: { igUserId: id, username: target.username ?? null }, items: [] };
+  const reel = reels[0] as Record<string, unknown> | null;
+  if (!reel || typeof reel !== "object") return { ok: false, code: "UNREADABLE" };
+  const owner = (reel.owner ?? {}) as { id?: unknown; username?: unknown };
+  if (typeof owner.id !== "string" || owner.id !== id || (owner.username !== undefined && (typeof owner.username !== "string" || !IG_HANDLE.test(owner.username)))) return { ok: false, code: "UNREADABLE" };
   if (!Array.isArray(reel.items)) return { ok: false, code: "UNREADABLE" };
-  const seenAt = typeof reel.seen === "number" ? reel.seen : null;
+  const seenAt = typeof reel.seen === "number" && Number.isFinite(reel.seen) ? reel.seen : null;
   const items: RawStory[] = [];
   for (const node of reel.items as Array<Record<string, unknown>>) {
-    const storyId = String(node?.pk ?? "");
-    if (!IG_ID.test(storyId) || typeof node.taken_at !== "number") return { ok: false, code: "UNREADABLE" };
+    const storyId = node?.id;
+    const takenAt = node?.taken_at_timestamp;
+    if (typeof storyId !== "string" || !IG_ID.test(storyId) || typeof takenAt !== "number" || !Number.isFinite(takenAt) || !Number.isFinite(new Date(takenAt * 1000).getTime())) return { ok: false, code: "UNREADABLE" };
+    const mediaOwner = node.owner as { id?: unknown } | undefined;
+    if (mediaOwner?.id !== undefined && String(mediaOwner.id) !== id) return { ok: false, code: "UNREADABLE" };
     items.push({
-      storyId, takenAt: node.taken_at, node,
-      seen: seenAt === null ? null : node.taken_at <= seenAt,
-      liked: typeof node.has_liked === "boolean" ? node.has_liked : null,
+      storyId, takenAt,
+      node: { media_type: typeof node.is_video === "boolean" ? (node.is_video ? 2 : 1) : 0,
+        caption: node.caption, accessibility_caption: node.accessibility_caption,
+        story_polls: node.story_polls, story_questions: node.story_questions, story_quizs: node.story_quizs,
+        story_sliders: node.story_sliders, story_hashtags: node.story_hashtags },
+      seen: seenAt === null ? null : takenAt <= seenAt,
+      liked: typeof node.viewer_has_liked === "boolean" ? node.viewer_has_liked : null,
     });
   }
   return { ok: true, target: { igUserId: id, username: typeof owner.username === "string" ? owner.username : target.username ?? null }, items };

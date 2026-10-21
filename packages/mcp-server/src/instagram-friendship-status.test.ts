@@ -10,14 +10,13 @@ import { withAccountBrowser } from "./account-browser.js";
 import { currentTenant } from "./tenant-context.js";
 import { FAKE_ACCOUNT_ID, fakeAccount, fakeInstagramPage, type FakeRoute } from "./instagram-web.fixtures.js";
 
-const SHOW_MANY = "POST /api/v1/friendships/show_many/";
-const ok: FakeRoute = () => ({ status: 200, body: { status: "ok", friendship_statuses: {
-  11: { following: false, followed_by: true, is_private: false },
-  22: { following: true, followed_by: false, outgoing_request: false },
-} } });
+const show = (id: string) => `GET /api/v1/friendships/show/${id}/`;
+const ok: FakeRoute = (call) => ({ status: 200, body: { status: "ok",
+  following: call.path.includes("/22/"), followed_by: call.path.includes("/11/"),
+} });
 
 function setup(route: FakeRoute = ok, env: Record<string, string> = { HYPERCRAWL_INSTAGRAM_ACTIONS: "1" }) {
-  const ig = fakeInstagramPage({ [SHOW_MANY]: route });
+  const ig = fakeInstagramPage({ [show("11")]: route, [show("22")]: route });
   const acct = fakeAccount(ig.page);
   const deps: RestFacadeDeps = {
     resolveTenant: async (key) => (key === "hc_A" ? { tenantId: "A" } : key === "hc_B" ? { tenantId: "B" } : null),
@@ -49,8 +48,10 @@ describe("friendship status", () => {
       ],
       account: { health: "healthy", cooldownUntil: null },
     });
-    expect(ig.calls).toHaveLength(1);
-    expect(ig.calls[0]!.body).toBe("user_ids=11%2C22");
+    expect(ig.calls.map(c => [c.method,c.path,c.body])).toEqual([
+      ["GET","/api/v1/friendships/show/11/",null],
+      ["GET","/api/v1/friendships/show/22/",null],
+    ]);
   });
 
   it("validates the ids: 1 to 25 numeric Instagram ids", async () => {
@@ -63,13 +64,27 @@ describe("friendship status", () => {
   });
 
   it("answers UNREADABLE, never false, when a status is missing or not a boolean", async () => {
-    const missing: FakeRoute = () => ({ status: 200, body: { status: "ok", friendship_statuses: { 11: { following: false, followed_by: true } } } });
-    const notBool: FakeRoute = () => ({ status: 200, body: { status: "ok", friendship_statuses: {
-      11: { following: false, followed_by: "yes" }, 22: { following: true, followed_by: false } } } });
+    const missing: FakeRoute = () => ({ status: 200, body: { status: "ok", following: false } });
+    const notBool: FakeRoute = () => ({ status: 200, body: { status: "ok", following: false, followed_by: "yes" } });
     const noMap: FakeRoute = () => ({ status: 200, body: { status: "ok" } });
     for (const route of [missing, notBool, noMap]) {
       const { deps } = setup(route);
       expect((await read(deps, { igUserIds: ["11", "22"] })).json).toMatchObject({ ok: false, code: "UNREADABLE", retryable: true });
+    }
+  });
+
+  it("stops at the first refusal without returning a partial relationship result", async () => {
+    for (const refusal of [
+      { status: 200, text: "<html>Instagram</html>" },
+      { status: 403, body: { status: "fail", message: "login_required" } },
+      { status: 429, body: { status: "fail" } },
+    ]) {
+      const { deps, ig } = setup(() => refusal);
+      const out = await read(deps, { igUserIds: ["11", "22"] });
+      expect(out.json).toMatchObject({ ok: false });
+      expect(out.json).not.toHaveProperty("statuses");
+      expect(ig.calls).toHaveLength(1);
+      expect(ig.calls[0]!.method).toBe("GET");
     }
   });
 

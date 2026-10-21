@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import { storyActions } from "./instagram-story-actions.js";
 import { actionHarness, type FakeRoute } from "./instagram-web.fixtures.js";
 
-const ROUTES: Record<string, FakeRoute> = { "GET /api/v1/feed/reels_media/?reel_ids=42": () => ({ status: 200, body: { status: "ok", reels: { 42: {
-  id: "42", seen: 0, user: { pk: "42", username: "ann" }, items: [{ pk: "9001", taken_at: 1_700_000_000 }] } } } }) };
+const ROUTES: Record<string, FakeRoute> = { "GET /graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D": () => ({ status: 200, body: { status: "ok", data: { reels_media: [{
+  id: "42", seen: 0, owner: { id: "42", username: "ann" }, items: [{ id: "9001", is_video: false, taken_at_timestamp: 1_700_000_000 }] }] } } }) };
 const SEEN = { data: { xdt_mark_story_reel_seen: { __typename: "XDTMarkSeenResponse" } } };
 const BOX = 'textarea[placeholder^="Reply to ann"]';
 const replied = (over: Record<string, unknown> = {}) => ({ data: { direct_story_share_reply_with_slide_message_response: {
@@ -28,8 +28,6 @@ function setup(receipt: (() => unknown) | null = () => replied()) {
 describe("story_reply", () => {
   it("types the reply into the Story's own box, sends it once, and confirms on the reply receipt", async () => {
     const h = setup();
-    console.log("DBG", JSON.stringify((await setup().act(reply())).json));
-    for (const text of ["x".repeat(201), "  ", "hi\nthere", undefined]) console.log("DBG2", JSON.stringify(text)?.slice(0,20), (await setup().act(reply(text))).status);
     expect((await h.act(reply())).json).toMatchObject({ ok: true, status: "confirmed",
       receipt: { mutation: "IGDirectStoryShareReplyMutation", messageId: "mid.1" } });
     expect(h.sent).toEqual([TEXT]);

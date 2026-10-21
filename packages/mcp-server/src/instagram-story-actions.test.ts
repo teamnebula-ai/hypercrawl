@@ -7,10 +7,10 @@ import { describe, expect, it } from "vitest";
 import { storyActions } from "./instagram-story-actions.js";
 import { actionHarness, type FakeRoute } from "./instagram-web.fixtures.js";
 
-const reel = (item: Record<string, unknown> = {}, seen = 0): FakeRoute => () => ({ status: 200, body: { status: "ok", reels: { 42: {
-  id: "42", seen, user: { pk: "42", username: "ann" }, items: [{ pk: "9001", taken_at: 1_700_000_000, media_type: 1, has_liked: false, ...item }],
-} } } });
-const ROUTES = { "GET /api/v1/feed/reels_media/?reel_ids=42": reel() };
+const reel = (item: Record<string, unknown> = {}, seen = 0): FakeRoute => () => ({ status: 200, body: { status: "ok", data: { reels_media: [{
+  id: "42", seen, owner: { id: "42", username: "ann" }, items: [{ id: "9001", taken_at_timestamp: 1_700_000_000, is_video: false, viewer_has_liked: false, ...item }],
+}] } } });
+const ROUTES = { "GET /graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D": reel() };
 const SEEN = { data: { xdt_mark_story_reel_seen: { __typename: "XDTMarkSeenResponse" } } };
 const LIKED = { data: { xig_send_story_like: { __typename: "XIGSendStoryLikeResponsePayload", media_id: "9001" } } };
 const LIKE_BUTTON = 'svg[aria-label="Like"]';
@@ -37,7 +37,7 @@ describe("story_view", () => {
   });
 
   it("says ALREADY_DONE without opening a Story this account has seen", async () => {
-    const h = setup({ "GET /api/v1/feed/reels_media/?reel_ids=42": reel({}, 1_700_000_000) });
+    const h = setup({ "GET /graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D": reel({}, 1_700_000_000) });
     expect((await h.act(view)).json).toMatchObject({ ok: true, status: "confirmed", code: "ALREADY_DONE" });
     expect(h.ig.navigations.some((u) => u.includes("/stories/"))).toBe(false);
   });
@@ -50,7 +50,7 @@ describe("story_view", () => {
   });
 
   it("skips a Story that is no longer live without opening anything", async () => {
-    const h = setup({ "GET /api/v1/feed/reels_media/?reel_ids=42": reel({ pk: "9002" }) });
+    const h = setup({ "GET /graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D": reel({ id: "9002" }) });
     expect((await h.act(view)).json).toMatchObject({ ok: false, status: "skipped", code: "TARGET_UNAVAILABLE" });
     expect(h.ig.navigations.some((u) => u.includes("/stories/"))).toBe(false);
   });
@@ -67,7 +67,7 @@ describe("story_like", () => {
   });
 
   it("says ALREADY_DONE for a Story already liked", async () => {
-    const h = setup({ "GET /api/v1/feed/reels_media/?reel_ids=42": reel({ has_liked: true }) });
+    const h = setup({ "GET /graphql/query/?query_hash=303a4ae99711322310f25250d988f3b7&variables=%7B%22reel_ids%22%3A%5B%2242%22%5D%2C%22precomposed_overlay%22%3Afalse%7D": reel({ viewer_has_liked: true }) });
     expect((await h.act(like)).json).toMatchObject({ ok: true, code: "ALREADY_DONE" });
     expect(h.ig.navigations.some((u) => u.includes("/stories/"))).toBe(false);
   });
