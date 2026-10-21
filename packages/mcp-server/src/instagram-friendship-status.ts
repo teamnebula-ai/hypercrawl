@@ -1,9 +1,10 @@
 /**
  * Friendship status for up to 25 users, read as an org's own account: does each
  * user follow the account, and does the account follow them. HyperScale uses it
- * for follow-back checks (design: hyperscale#497, section 4). One call,
- * `POST /api/v1/friendships/show_many/`, the same read the follower harvest
- * makes, run inside withAccountBrowser's page.
+ * for follow-back checks (design: hyperscale#497, section 4). Each id uses
+ * `GET /api/v1/friendships/show/{id}/`, run inside withAccountBrowser's page.
+ * The batch POST now answers HTML200 on the authenticated web session. Read
+ * each validated id once and stop on any refusal; never infer a missing flag.
  *
  * A status Instagram does not give as a plain boolean is UNREADABLE for the
  * whole call, never `false`: a wrong "not following back" would unfollow someone.
@@ -27,14 +28,12 @@ export function parseFriendshipBody(body: unknown): string[] | string {
 
 export async function readFriendships(page: unknown, ids: string[]):
   Promise<{ ok: true; statuses: FriendshipStatus[] } | { ok: false; code: IgCode }> {
-  const res = await igRequest(page, { method: "POST", path: "/api/v1/friendships/show_many/", form: { user_ids: ids.join(",") } });
-  const problem = igProblem(res);
-  if (problem) return { ok: false, code: problem };
-  const map = (res.json as { friendship_statuses?: unknown }).friendship_statuses;
-  if (!map || typeof map !== "object") return { ok: false, code: "UNREADABLE" };
   const statuses: FriendshipStatus[] = [];
   for (const id of ids) {
-    const s = (map as Record<string, { following?: unknown; followed_by?: unknown } | undefined>)[id];
+    const res = await igRequest(page, { method: "GET", path: `/api/v1/friendships/show/${id}/` });
+    const problem = igProblem(res);
+    if (problem) return { ok: false, code: problem };
+    const s = res.json as { following?: unknown; followed_by?: unknown } | null;
     if (typeof s?.followed_by !== "boolean" || typeof s.following !== "boolean") return { ok: false, code: "UNREADABLE" };
     statuses.push({ igUserId: id, followsViewer: s.followed_by, followedByViewer: s.following });
   }
