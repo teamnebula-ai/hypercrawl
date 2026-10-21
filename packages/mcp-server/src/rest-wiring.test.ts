@@ -765,10 +765,20 @@ describe("search answers inside a budget instead of hanging", () => {
   });
 
   it("names the engines it never got to, so the error is actionable", async () => {
-    process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
-    const { deps } = slowDeps();
-    const rest = buildRestFacadeDeps(deps, {});
-    await expect(rest.search("coffee", {})).rejects.toThrow(/out of time before:/);
+    // Real timers can wake just before the deadline and start the last engine,
+    // leaving no untried engine to name. Advance the exact budget deliberately.
+    vi.useFakeTimers();
+    try {
+      process.env.HYPERCRAWL_SEARCH_BUDGET_MS = "200";
+      const { deps, tried } = slowDeps();
+      const rest = buildRestFacadeDeps(deps, {});
+      const result = expect(rest.search("coffee", {})).rejects.toThrow(/out of time before:/);
+      await vi.advanceTimersByTimeAsync(200);
+      await result;
+      expect(tried.length).toBeLessThan(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("passes the remaining budget to the browser as a navigation timeout", async () => {

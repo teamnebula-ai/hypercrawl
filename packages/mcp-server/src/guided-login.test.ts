@@ -9,7 +9,7 @@ const TOKEN = "t".repeat(43);
 
 function fakeBrowser(jar: Cookie[]) {
   const page = {
-    goto: vi.fn(async () => {}),
+    goto: vi.fn<OpenedBrowser["page"]["goto"]>(async () => {}),
     screenshot: vi.fn(async () => new Uint8Array([0xff, 0xd8])),
     mouse: { click: vi.fn(async () => {}) },
     keyboard: { type: vi.fn(async () => {}), press: vi.fn(async () => {}) },
@@ -273,5 +273,67 @@ describe("guided login for LinkedIn into the tenant's server profile", () => {
     const { store, profileOpen } = linkedInSetup();
     await expect(store.start({ platform: "linkedin", label: "x", tenantId: "A", accountId: "acc-1" })).rejects.toThrow(/not enabled/);
     expect(profileOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("Instagram verification window", () => {
+  it("keeps the owner login available through SMS delays, then expires at thirty minutes", async () => {
+    const now = { t: 0 };
+    const { store, browser } = setup(now);
+    const started = await store.start({ platform: "instagram", label: "owner", tenantId: "A" });
+    expect(started.expiresAt).toBe(new Date(30 * 60_000).toISOString());
+    now.t = 11 * 60_000;
+    expect(store.live(TOKEN)).toBeDefined();
+    now.t = 30 * 60_000 + 1;
+    expect(store.live(TOKEN)).toBeUndefined();
+    await Promise.resolve();
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(store.status(TOKEN)?.state).toBe("expired");
+  });
+});
+
+describe("guided login navigation errors", () => {
+  it("closes a rate-limited page without returning a live login or retrying", async () => {
+    const { store, page, browser, save } = setup();
+    page.goto.mockResolvedValueOnce({ status: () => 429, headers: () => ({ "retry-after": "120" }) });
+    await expect(store.start({ platform: "instagram", label: "owner", tenantId: "A" }))
+      .rejects.toMatchObject({ name: "LoginPageHttpError", status: 429, retryAfterSec: 120 });
+    expect(page.goto).toHaveBeenCalledTimes(1);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(store.live(TOKEN)).toBeUndefined();
+    expect(store.status(TOKEN)?.state).toBe("failed");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 500, 503])("refuses an HTTP %i error document", async (status) => {
+    const { store, page, browser } = setup();
+    page.goto.mockResolvedValueOnce({ status: () => status });
+    await expect(store.start({ platform: "instagram", label: "owner", tenantId: "A" }))
+      .rejects.toMatchObject({ name: "LoginPageHttpError", status });
+    expect(store.live(TOKEN)).toBeUndefined();
+    expect(browser.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["bad", "-20", "Infinity", "99999999999999999999"])("ignores invalid Retry-After %s", async (value) => {
+    const { store, page } = setup();
+    page.goto.mockResolvedValueOnce({ status: () => 429, headers: () => ({ "retry-after": value }) });
+    await expect(store.start({ platform: "instagram", label: "owner", tenantId: "A" }))
+      .rejects.toMatchObject({ status: 429, retryAfterSec: undefined });
+  });
+
+  it("preserves an HTTP-date Retry-After", async () => {
+    const { store, page } = setup();
+    page.goto.mockResolvedValueOnce({ status: () => 429, headers: () => ({ "retry-after": new Date(120000).toUTCString() }) });
+    await expect(store.start({ platform: "instagram", label: "owner", tenantId: "A" }))
+      .rejects.toMatchObject({ status: 429, retryAfterSec: 120 });
+  });
+
+  it("still serves a successful login form", async () => {
+    const { store, page } = setup();
+    page.goto.mockResolvedValueOnce({ status: () => 200 });
+    await expect(store.start({ platform: "instagram", label: "owner", tenantId: "A" }))
+      .resolves.toMatchObject({ state: "waiting" });
+    expect(page.goto).toHaveBeenCalledTimes(1);
+    await store.closeAll();
   });
 });
