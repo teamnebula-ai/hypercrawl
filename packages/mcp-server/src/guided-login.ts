@@ -31,6 +31,7 @@ export const LOGIN_TARGETS: Record<string, { url: string; cookie: string; domain
 };
 
 const TTL_MS = 10 * 60_000;
+const INSTAGRAM_TTL_MS = 30 * 60_000;
 const MAX_ACTIVE = 2;
 export const VIEWPORT = { width: 1280, height: 800 };
 
@@ -170,7 +171,7 @@ export class GuidedLoginStore {
     if (!proxyUrl) throw new Error("no residential proxy is configured; refusing a social login from the server's own IP");
     const token = this.deps.token?.() ?? randomBytes(32).toString("base64url");
     const login: Login = {
-      token, tenantId: input.tenantId, platform, label: input.label, state: "waiting", expiresAt: this.now() + TTL_MS,
+      token, tenantId: input.tenantId, platform, label: input.label, state: "waiting", expiresAt: this.now() + (platform === "instagram" ? INSTAGRAM_TTL_MS : TTL_MS),
       ...(input.accountId ? { accountId: input.accountId } : {}),
     };
     this.logins.set(token, login);
@@ -378,10 +379,13 @@ button{padding:9px 14px;font-size:14px;border-radius:6px;border:1px solid #555;b
 <img id="v" width="${VIEWPORT.width}" height="${VIEWPORT.height}" alt="remote browser">
 <script>
 const base=location.pathname, v=document.getElementById('v'), s=document.getElementById('s'), t=document.getElementById('t');
-let q=Promise.resolve();
-const post=b=>{q=q.then(()=>fetch(base+'/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)})).then(r=>{if(!r.ok)s.textContent='input failed, try again';frame(true)}).catch(()=>{s.textContent='connection lost, retrying…'});return q};
-let busy=false;function frame(now){if(busy&&!now)return;busy=true;const i=new Image();i.onload=()=>{v.src=i.src;busy=false};i.onerror=()=>busy=false;i.src=base+'/frame?'+Date.now()}
-setInterval(frame,300);frame();
+let q=Promise.resolve(), ended=false, frameTimer, stateTimer;
+const unavailable='This login is unavailable or has expired. Return to Social Accounts to start a new login.';
+const finish=message=>{if(ended)return;ended=true;clearInterval(frameTimer);clearInterval(stateTimer);s.textContent=message;t.value='';v.remove();document.getElementById('bar')?.remove()};
+const terminal=r=>{if([401,403,404,410].includes(r.status)){finish(unavailable);return true}return false};
+const post=b=>{q=q.then(async()=>{if(ended)return;const r=await fetch(base+'/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});if(terminal(r))return;if(!r.ok){s.textContent='Input was not confirmed. Check the page before sending again.';return}frame(true)}).catch(()=>{if(!ended)s.textContent='Connection lost. Check the page before sending again.'});return q};
+let busy=false;function frame(now){if(ended||(busy&&!now))return;busy=true;const i=new Image();i.onload=()=>{v.src=i.src;busy=false};i.onerror=()=>busy=false;i.src=base+'/frame?'+Date.now()}
+frameTimer=setInterval(frame,300);frame();
 v.addEventListener('click',e=>{const r=v.getBoundingClientRect();post({type:'click',x:Math.round((e.clientX-r.left)*${VIEWPORT.width}/r.width),y:Math.round((e.clientY-r.top)*${VIEWPORT.height}/r.height)});t.focus()});
 v.addEventListener('wheel',e=>{e.preventDefault();post({type:'scroll',dy:Math.round(e.deltaY)})},{passive:false});
 const send=()=>{const text=t.value;if(!text)return;t.value='';for(let i=0;i<text.length;i+=400)post({type:'type',text:text.slice(i,i+400)})};
@@ -389,7 +393,7 @@ document.getElementById('send').onclick=send;
 t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send()}});
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{send();post({type:'key',key:b.dataset.k})});
 document.getElementById('hide').onchange=e=>{t.type=e.target.checked?'password':'text';t.focus()};
-setInterval(async()=>{const r=await fetch(base+'/state').then(r=>r.json()).catch(()=>({}));if(r.state&&r.state!=='waiting'){s.textContent=r.state==='saved'?'Logged in and saved. You can close this tab.':(r.detail||r.state);v.remove();document.getElementById('bar').remove()}},2000);
+stateTimer=setInterval(async()=>{if(ended)return;try{const response=await fetch(base+'/state');if(terminal(response))return;if(!response.ok)return;const r=await response.json();if(r.state&&r.state!=='waiting')finish(r.state==='saved'?'Logged in and saved. You can close this tab.':(['expired','gone'].includes(r.state)?unavailable:(r.detail||'This login could not finish. Return to Social Accounts.')))}catch{}},2000);
 </script></body></html>`;
 }
 

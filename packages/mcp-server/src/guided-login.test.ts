@@ -276,6 +276,22 @@ describe("guided login for LinkedIn into the tenant's server profile", () => {
   });
 });
 
+describe("Instagram verification window", () => {
+  it("keeps the owner login available through SMS delays, then expires at thirty minutes", async () => {
+    const now = { t: 0 };
+    const { store, browser } = setup(now);
+    const started = await store.start({ platform: "instagram", label: "owner", tenantId: "A" });
+    expect(started.expiresAt).toBe(new Date(30 * 60_000).toISOString());
+    now.t = 11 * 60_000;
+    expect(store.live(TOKEN)).toBeDefined();
+    now.t = 30 * 60_000 + 1;
+    expect(store.live(TOKEN)).toBeUndefined();
+    await Promise.resolve();
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(store.status(TOKEN)?.state).toBe("expired");
+  });
+});
+
 describe("guided login navigation errors", () => {
   it("closes a rate-limited page without returning a live login or retrying", async () => {
     const { store, page, browser, save } = setup();
