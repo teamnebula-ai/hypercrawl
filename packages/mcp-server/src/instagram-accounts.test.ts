@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { LoginLimitError } from "./account-proxy.js";
+import { LoginPageHttpError } from "./guided-login.js";
 import type { AccountBrowserResult } from "./account-browser.js";
 import type { OrgAccount } from "@hypercrawl/registry";
 import { handleRest, type RestFacadeDeps } from "./rest-facade.js";
@@ -166,6 +167,25 @@ describe("/v1/instagram/accounts/:id login and verify", () => {
     login.start.mockRejectedValueOnce(new LoginLimitError("3 login attempts for this account in the last hour; wait 40 min"));
     const res = await call(d, "POST", `/v1/instagram/accounts/${accountId}/login`, "hc_A", "org-a", {});
     expect(res).toMatchObject({ status: 429, json: { code: "LOGIN_LIMITED" } });
+  });
+
+  it("returns upstream throttling without a live URL or an automatic retry", async () => {
+    const { d, accountId } = await enrolled();
+    login.start.mockClear();
+    login.start.mockRejectedValueOnce(new LoginPageHttpError(429, 120));
+    const res = await call(d, "POST", `/v1/instagram/accounts/${accountId}/login`, "hc_A", "org-a", {});
+    expect(res).toMatchObject({ status: 429, json: { ok: false, code: "RATE_LIMITED", retryable: false, retryAfterSec: 120 } });
+    expect(res.json).not.toHaveProperty("loginUrl");
+    expect(login.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not invent a cooldown or expose a failed document", async () => {
+    const { d, accountId } = await enrolled();
+    login.start.mockRejectedValueOnce(new LoginPageHttpError(503));
+    const res = await call(d, "POST", `/v1/instagram/accounts/${accountId}/login`, "hc_A", "org-a", {});
+    expect(res).toMatchObject({ status: 502, json: { code: "UNREADABLE", retryable: false } });
+    expect(res.json).not.toHaveProperty("retryAfterSec");
+    expect(res.json).not.toHaveProperty("loginUrl");
   });
 
   it("reports login status only to the tenant that started it", async () => {

@@ -34,6 +34,35 @@ const TTL_MS = 10 * 60_000;
 const MAX_ACTIVE = 2;
 export const VIEWPORT = { width: 1280, height: 800 };
 
+/** Safe metadata from the initial document; never read its body or credentials. */
+interface LoginPageResponse {
+  status(): number;
+  headers?(): Record<string, string>;
+}
+
+export class LoginPageHttpError extends Error {
+  constructor(readonly status: number, readonly retryAfterSec?: number) {
+    super(`Login page returned HTTP ${status}`);
+    this.name = "LoginPageHttpError";
+  }
+}
+
+function checkLoginResponse(response: unknown, now: number): void {
+  if (!response || typeof response !== "object" || !("status" in response) || typeof response.status !== "function") return;
+  const document = response as LoginPageResponse;
+  const status = document.status();
+  if (status < 400) return;
+  const headers = document.headers?.() ?? {};
+  const raw = headers["retry-after"] ?? headers["Retry-After"];
+  let retryAfterSec: number | undefined;
+  if (raw !== undefined) {
+    const value = raw.trim();
+    const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - now) / 1000);
+    if (Number.isSafeInteger(seconds) && seconds >= 0) retryAfterSec = seconds;
+  }
+  throw new LoginPageHttpError(status, retryAfterSec);
+}
+
 /** The few page operations the live view needs; Playwright and Puppeteer both fit. */
 export interface LoginPage {
   goto(url: string): Promise<unknown>;
@@ -147,7 +176,7 @@ export class GuidedLoginStore {
     this.logins.set(token, login);
     try {
       login.browser = await this.deps.open(proxyUrl);
-      await login.browser.page.goto(target.url);
+      checkLoginResponse(await login.browser.page.goto(target.url), this.now());
     } catch (err) {
       await this.finish(login, "failed", `could not open the login page: ${(err as Error).message}`);
       throw err;
@@ -171,7 +200,7 @@ export class GuidedLoginStore {
     };
     this.logins.set(token, login);
     try {
-      await profile.browser.page.goto(LOGIN_TARGETS.linkedin!.url);
+      checkLoginResponse(await profile.browser.page.goto(LOGIN_TARGETS.linkedin!.url), this.now());
     } catch (err) {
       await this.finish(login, "failed", `could not open the login page: ${(err as Error).message}`);
       throw err;

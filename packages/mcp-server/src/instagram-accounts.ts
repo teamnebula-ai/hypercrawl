@@ -11,7 +11,7 @@
 
 import type { OrgAccount } from "@hypercrawl/registry";
 import { assignAccountProxy, exitCredentials, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
-import type { LoginStatus } from "./guided-login.js";
+import { LoginPageHttpError, type LoginStatus } from "./guided-login.js";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
 import { healthAfter, igFailure } from "./instagram-web.js";
 import { harvestFollowersPage, parseFollowersBody } from "./instagram-followers.js";
@@ -204,6 +204,13 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
       const started = await deps.login.start({ platform: "instagram", label: account.label, tenantId, accountId: account.id });
       return { status: 200, json: { loginId: started.loginId, loginUrl: started.liveUrl, expiresAt: started.expiresAt } };
     } catch (err) {
+      if (err instanceof LoginPageHttpError) {
+        return { status: err.status === 429 ? 429 : 502, json: {
+          ok: false, code: err.status === 429 ? "RATE_LIMITED" : "UNREADABLE", retryable: false,
+          error: err.status === 429 ? "Instagram temporarily limited the login page; wait before starting another login" : "The Instagram login page is unavailable",
+          ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}),
+        } };
+      }
       if (err instanceof LoginLimitError) return fail(429, err.message, "LOGIN_LIMITED");
       console.error("instagram login: start failed", err);
       return fail(503, "the login page could not be opened", "LOGIN_UNAVAILABLE");
