@@ -379,11 +379,11 @@ button{padding:9px 14px;font-size:14px;border-radius:6px;border:1px solid #555;b
 <img id="v" width="${VIEWPORT.width}" height="${VIEWPORT.height}" alt="remote browser">
 <script>
 const base=location.pathname, v=document.getElementById('v'), s=document.getElementById('s'), t=document.getElementById('t');
-let q=Promise.resolve(), ended=false, frameTimer, stateTimer;
-const unavailable='This login is unavailable or has expired. Return to Social Accounts to start a new login.';
+let q=Promise.resolve(), ended=false, inputEpoch=0, frameTimer, stateTimer;
+const unavailable='This login is unavailable or has expired. Start a new login from your account controls.';
 const finish=message=>{if(ended)return;ended=true;clearInterval(frameTimer);clearInterval(stateTimer);s.textContent=message;t.value='';v.remove();document.getElementById('bar')?.remove()};
 const terminal=r=>{if([401,403,404,410].includes(r.status)){finish(unavailable);return true}return false};
-const post=b=>{q=q.then(async()=>{if(ended)return;const r=await fetch(base+'/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});if(terminal(r))return;if(!r.ok){s.textContent='Input was not confirmed. Check the page before sending again.';return}frame(true)}).catch(()=>{if(!ended)s.textContent='Connection lost. Check the page before sending again.'});return q};
+const post=b=>{const epoch=inputEpoch;q=q.then(async()=>{if(ended||epoch!==inputEpoch)return;const r=await fetch(base+'/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});if(terminal(r))return;if(!r.ok){inputEpoch++;s.textContent='Input was not confirmed. Check the page before sending again.';return}frame(true)}).catch(()=>{inputEpoch++;if(!ended)s.textContent='Connection lost. Check the page before sending again.'});return q};
 let busy=false;function frame(now){if(ended||(busy&&!now))return;busy=true;const i=new Image();i.onload=()=>{v.src=i.src;busy=false};i.onerror=()=>busy=false;i.src=base+'/frame?'+Date.now()}
 frameTimer=setInterval(frame,300);frame();
 v.addEventListener('click',e=>{const r=v.getBoundingClientRect();post({type:'click',x:Math.round((e.clientX-r.left)*${VIEWPORT.width}/r.width),y:Math.round((e.clientY-r.top)*${VIEWPORT.height}/r.height)});t.focus()});
@@ -393,7 +393,7 @@ document.getElementById('send').onclick=send;
 t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send()}});
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{send();post({type:'key',key:b.dataset.k})});
 document.getElementById('hide').onchange=e=>{t.type=e.target.checked?'password':'text';t.focus()};
-stateTimer=setInterval(async()=>{if(ended)return;try{const response=await fetch(base+'/state');if(terminal(response))return;if(!response.ok)return;const r=await response.json();if(r.state&&r.state!=='waiting')finish(r.state==='saved'?'Logged in and saved. You can close this tab.':(['expired','gone'].includes(r.state)?unavailable:(r.detail||'This login could not finish. Return to Social Accounts.')))}catch{}},2000);
+stateTimer=setInterval(async()=>{if(ended)return;try{const response=await fetch(base+'/state');if(terminal(response))return;if(!response.ok)return;const r=await response.json();if(r.state&&r.state!=='waiting')finish(r.state==='saved'?'Logged in and saved. You can close this tab.':(['expired','gone'].includes(r.state)?unavailable:(r.detail||'This login could not finish. Start a new login.')))}catch{}},2000);
 </script></body></html>`;
 }
 

@@ -80,7 +80,8 @@ it("reports uncertain input once without claiming that it will retry", async () 
   const f = await fixture(200, 502);
   try {
     await f.page.locator("#t").fill("synthetic input");
-    await f.page.locator("#send").click();
+    // One gesture queues typing and Enter; a failed type must stop that Enter.
+    await f.page.locator('[data-k="Enter"]').click();
     await f.page.waitForFunction("document.getElementById('s')?.textContent?.includes('not confirmed')");
     expect(await f.page.locator("#t").inputValue()).toBe("");
     await delay(800);
