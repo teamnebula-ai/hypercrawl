@@ -53,11 +53,26 @@ export async function igRequest(page: unknown, call: IgCall): Promise<IgResponse
  * not say, which the caller treats as "unknown", never as a name.
  */
 export async function readViewer(page: unknown): Promise<{ igUserId: string; username: string } | null> {
+  const result = await readViewerResult(page);
+  return result.ok ? { igUserId: result.igUserId, username: result.username } : null;
+}
+
+export type ViewerResult = { ok: true; igUserId: string; username: string } | { ok: false; code: IgCode };
+
+/** Verification must retain the actual login/challenge/rate-limit outcome. */
+export async function readViewerResult(page: unknown): Promise<ViewerResult> {
   const res = await igRequest(page, { method: "GET", path: "/api/v1/direct_v2/inbox/?limit=1" });
+  const problem = igProblem(res);
+  if (problem) {
+    // This is the viewer's own inbox, not an unavailable prospect's profile.
+    const code = problem === "TARGET_UNAVAILABLE" ? "UNREADABLE" : problem;
+    console.warn("[instagram-verify] identity unavailable", { status: res.status, code });
+    return { ok: false, code };
+  }
   const viewer = (res.json as { viewer?: { pk?: unknown; username?: unknown } } | null)?.viewer;
-  if (res.status !== 200 || !viewer || typeof viewer.username !== "string" || !viewer.username) return null;
-  if (typeof viewer.pk !== "string" && typeof viewer.pk !== "number") return null;
-  return { igUserId: String(viewer.pk), username: viewer.username };
+  if (!viewer || typeof viewer.username !== "string" || !IG_HANDLE.test(viewer.username)) return { ok: false, code: "UNREADABLE" };
+  if ((typeof viewer.pk !== "string" && typeof viewer.pk !== "number") || !IG_ID.test(String(viewer.pk))) return { ok: false, code: "UNREADABLE" };
+  return { ok: true, igUserId: String(viewer.pk), username: viewer.username };
 }
 
 /** Instagram outcomes, as section 4.1 of the design names them. */
@@ -109,7 +124,7 @@ export const IG_HANDLE = /^[A-Za-z0-9._]{1,30}$/;
 export async function lookupUser(page: unknown, username: string): Promise<
   { ok: true; id: string; username: string; isPrivate: boolean; followedByViewer: boolean } | { ok: false; code: IgCode }
 > {
-  const res = await igRequest(page, { method: "GET", path: `/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}` });
+  const res = await igRequest(page, { method: "GET", path: `/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}` }); // review-gate:allow -- Instagram API URL, not an operator file path.
   const problem = igProblem(res);
   if (problem) return { ok: false, code: problem };
   const user = (res.json as { data?: { user?: Record<string, unknown> | null } }).data?.user;

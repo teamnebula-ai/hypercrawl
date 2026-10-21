@@ -96,10 +96,20 @@ describe("withAccountBrowser", () => {
     expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.objectContaining({ platformUsername: "acme", platformUserId: "77" }));
   });
 
-  it("ignores a username read for some other user id", async () => {
+  it("refuses to verify an identity different from the saved session's user id", async () => {
     const { deps } = setup();
-    await withAccountBrowser(deps, "A", "acc-1", async () => ({ igUserId: "88", username: "other" }), () => "ok", (v) => v);
-    expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.not.objectContaining({ platformUsername: "other" }));
+    const out = await withAccountBrowser(deps, "A", "acc-1", async () => ({ igUserId: "88", username: "other" }), () => "ok", (v) => v);
+    expect(out).toEqual({ ok: false, code: "LOGIN_REQUIRED" });
+    expect(deps.store.markLoginRequired).toHaveBeenCalledWith("A", "acc-1");
+    expect(deps.store.markVerified).not.toHaveBeenCalled();
+    expect(deps.store.refreshSession).not.toHaveBeenCalled();
+  });
+
+  it("does not verify an identity when its saved jar has no user id", async () => {
+    const { deps } = setup({ session: { cookies: [{ name: "sessionid", value: "s" }], origins: [] } });
+    expect(await withAccountBrowser(deps, "A", "acc-1", async () => ({ igUserId: "77", username: "acme" }), () => "ok", (v) => v))
+      .toEqual({ ok: false, code: "LOGIN_REQUIRED" });
+    expect(deps.store.markVerified).not.toHaveBeenCalled();
   });
 
   it("cools the account for a day when the op reports an Instagram rate limit", async () => {

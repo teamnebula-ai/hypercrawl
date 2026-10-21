@@ -43,10 +43,9 @@ import {
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore, InstagramReceiptStore, OrgAccountStore } from "@hypercrawl/registry";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
-import { CANONICAL_URL, probeOnPage } from "./account-probe.js";
 import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
 import type { ReceiptStoreLike } from "./instagram-actions.js";
-import { readViewer } from "./instagram-web.js";
+import { readViewerResult, healthAfter } from "./instagram-web.js";
 import type { Browse } from "./instagram-executors.js";
 import { storyActions } from "./instagram-story-actions.js";
 import { friendshipActions } from "./instagram-friendship-actions.js";
@@ -796,14 +795,18 @@ export function buildRestFacadeDeps(
     instagramAccounts: (req) => handleInstagramAccounts(req, {
       store: orgAccountStore, env: process.env, tenantId: () => deps.tenantId,
       ...(deps.guidedLogin ? { login: deps.guidedLogin } : {}),
-      // The probe proves the session reads; the inbox viewer names the account,
-      // which the guided login cannot (Instagram sets no username cookie).
+      // A public profile scrape is not an authentication test. Read the actual
+      // inbox viewer once through the account's pinned browser and match its jar.
       verify: async (tenantId, accountId) => {
-        const out = await withAccountBrowser(accountBrowser, tenantId, accountId, async (page) => ({
-          read: await probeOnPage(page, CANONICAL_URL.instagram!),
-          viewer: await readViewer(page).catch(() => null),
-        }), (v) => (v.read ? "ok" : "soft"), (v) => v.viewer);
-        return out.ok ? { ok: true, value: out.value.read } : out;
+        try {
+          const out = await withAccountBrowser(accountBrowser, tenantId, accountId,
+            readViewerResult, (v) => healthAfter(v.ok ? undefined : v.code), (v) => v.ok ? v : null);
+          if (!out.ok) return out;
+          return out.value.ok ? { ok: true, value: true } : { ok: false, code: out.value.code };
+        } catch {
+          console.warn("[instagram-verify] account browser unavailable");
+          return { ok: false, code: "PROXY_ERROR" };
+        }
       },
       browse,
       // Each action type arrives with its own PR (H8-H11); a type with no
