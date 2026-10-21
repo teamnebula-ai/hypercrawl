@@ -13,7 +13,7 @@ import type { OrgAccount } from "@hypercrawl/registry";
 import { assignAccountProxy, exitCredentials, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
 import { LoginPageHttpError, type LoginStatus } from "./guided-login.js";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
-import { healthAfter, igFailure } from "./instagram-web.js";
+import { healthAfter, igFailure, type IgCode } from "./instagram-web.js";
 import { harvestFollowersPage, parseFollowersBody } from "./instagram-followers.js";
 import { parseTarget, readStories } from "./instagram-stories.js";
 import { parseFriendshipBody, readFriendships } from "./instagram-friendship-status.js";
@@ -21,6 +21,7 @@ import { handleAction, type ActionDeps } from "./instagram-actions.js";
 import type { RestRequest, RestResponse } from "./rest-facade.js";
 
 type Env = Record<string, string | undefined>;
+export type InstagramVerificationResult = AccountBrowserResult<boolean> | { ok: false; code: IgCode; retryAfterSec?: number };
 
 export interface OrgAccountStoreLike {
   enroll(input: {
@@ -47,10 +48,10 @@ export interface InstagramAccountDeps {
   /** Guided login on this server; absent (stdio, tests) -> 503. */
   login?: AccountLogin;
   /**
-   * Prove the account reads: a canonical profile, AS this account, through its
+   * Prove the authenticated account identity through its
    * own exit, under its lock (withAccountBrowser). Writes health back itself.
    */
-  verify?: (tenantId: string, accountId: string) => Promise<AccountBrowserResult<boolean>>;
+  verify?: (tenantId: string, accountId: string) => Promise<InstagramVerificationResult>;
   /** Idempotent actions (instagram-actions.ts); absent -> 503. */
   actions?: ActionDeps;
   /** Run one op as the account (withAccountBrowser over its seams); absent -> 503. */
@@ -254,7 +255,12 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
     if (!out.ok && out.code === "ACCOUNT_BUSY") return fail(409, "another call is using this account", "ACCOUNT_BUSY");
     const after = await deps.store.get(tenantId, account.id);
     const health = after?.health ?? account.health;
-    if (!out.ok) return { status: 200, json: { ok: false, code: out.code, ...(out.retryAfterSec ? { retryAfterSec: out.retryAfterSec } : {}), health } };
+    if (!out.ok) {
+      const retryAfterSec = out.retryAfterSec ?? (out.code === "RATE_LIMITED" && after?.cooldownUntil
+        ? Math.max(1, Math.ceil((after.cooldownUntil - Date.now()) / 1000)) : undefined);
+      return { status: 200, json: { ok: false, code: out.code, ...(retryAfterSec ? { retryAfterSec } : {}), health } };
+    }
+    if (!out.value) return { status: 200, json: { ok: false, code: "UNREADABLE", health } };
     return { status: 200, json: { ok: out.value, health, igUserId: after?.platformUserId ?? null, username: after?.platformUsername ?? null } };
   }
   return fail(404, `no route for ${req.method} ${req.path}`);

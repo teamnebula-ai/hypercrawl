@@ -132,6 +132,11 @@ export async function withAccountBrowser<T>(
       }
       const userId = cookie(state, "ds_user_id");
       const seen = identity?.(value);
+      // A verification must never certify an identity different from its jar.
+      if (identity && verdict === "ok" && (!userId || !seen || seen.igUserId !== userId)) {
+        await deps.store.markLoginRequired(tenantId, accountId);
+        return { ok: false, code: "LOGIN_REQUIRED" };
+      }
       const name = seen && userId && seen.igUserId === userId ? seen.username : undefined;
       await deps.store.markVerified(tenantId, accountId, {
         ok: verdict === "ok", now: now(), cooldownMs: verdict === "rate_limited" ? RATE_LIMIT_COOLDOWN_MS : ACCOUNT_COOLDOWN_MS,
