@@ -5,6 +5,8 @@
  * withAccountBrowser, so the request leaves through the account's own exit.
  */
 
+import { load } from "cheerio";
+
 export const IG_ORIGIN = "https://www.instagram.com";
 /** The id Instagram's web app sends on every API call. */
 const WEB_APP_ID = "936619743392459";
@@ -14,6 +16,7 @@ export interface IgResponse { status: number; json: unknown }
 
 interface IgPage {
   url(): string;
+  content(): Promise<string>;
   goto(url: string, opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
   evaluate<A, R>(fn: (arg: A) => Promise<R>, arg: A): Promise<R>;
 }
@@ -48,9 +51,8 @@ export async function igRequest(page: unknown, call: IgCall): Promise<IgResponse
 }
 
 /**
- * Who this session is logged in as. The DM inbox names its viewer (EngageMate
- * used the same read as its pre-send identity check). Null when Instagram does
- * not say, which the caller treats as "unknown", never as a name.
+ * Who this session is logged in as. Null when the protected self read does not
+ * identify the session; public profile data is never a substitute.
  */
 export async function readViewer(page: unknown): Promise<{ igUserId: string; username: string } | null> {
   const result = await readViewerResult(page);
@@ -59,20 +61,63 @@ export async function readViewer(page: unknown): Promise<{ igUserId: string; use
 
 export type ViewerResult = { ok: true; igUserId: string; username: string } | { ok: false; code: IgCode };
 
-/** Verification must retain the actual login/challenge/rate-limit outcome. */
+/** The current web client's viewer module names the session, not a viewed profile. */
+function bootstrapViewerId(html: string): { id: string } | { code: IgCode } {
+  if (html.length > 10_000_000) return { code: "UNREADABLE" };
+  const ids = new Set<string>();
+  let nodes = 0, invalid = false, loggedOut = false;
+  const visit = (value: unknown, depth = 0): void => {
+    if (++nodes > 80_000 || depth > 32) { invalid = true; return; }
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value) && value[0] === "PolarisViewer" && Array.isArray(value[1])) {
+      const data = value[2] as { id?: unknown } | null;
+      const id = data?.id;
+      if (id === null || id === "0" || id === 0) loggedOut = true;
+      else if ((typeof id === "string" || (typeof id === "number" && Number.isSafeInteger(id))) && IG_ID.test(String(id))) ids.add(String(id));
+      else invalid = true;
+      return;
+    }
+    for (const child of Object.values(value)) visit(child, depth + 1);
+  };
+  const $ = load(html);
+  for (const script of $('script[type="application/json"]').toArray()) {
+    const text = $(script).text();
+    if (text.length > 5_000_000) { invalid = true; break; }
+    try { visit(JSON.parse(text)); } catch { /* Non-JSON scripts cannot establish identity. */ }
+    if (nodes > 80_000) break;
+  }
+  if (invalid || ids.size > 1 || (loggedOut && ids.size > 0)) return { code: "UNREADABLE" };
+  if (loggedOut) return { code: "LOGIN_REQUIRED" };
+  return ids.size === 1 ? { id: [...ids][0]! } : { code: "UNREADABLE" };
+}
+
+/** Verification retains refusals and never calls the retired web REST inbox. */
 export async function readViewerResult(page: unknown): Promise<ViewerResult> {
-  const res = await igRequest(page, { method: "GET", path: "/api/v1/direct_v2/inbox/?limit=1" });
+  const p = page as IgPage;
+  const navigation = await p.goto(`${IG_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: 60_000 }) as { status?(): number } | null;
+  const status = navigation?.status?.();
+  if (status !== 200) return { ok: false, code: status === 429 ? "RATE_LIMITED" : status === 401 ? "LOGIN_REQUIRED" : "UNREADABLE" };
+  const url = new URL(p.url());
+  if (url.origin !== IG_ORIGIN) return { ok: false, code: "UNREADABLE" };
+  if (/^\/accounts\/(?:login|two_factor_authentication)(?:\/|$)/.test(url.pathname)) return { ok: false, code: "LOGIN_REQUIRED" };
+  if (/^\/challenge(?:\/|$)/.test(url.pathname)) return { ok: false, code: "CHALLENGE" };
+  if (/^\/checkpoint(?:\/|$)/.test(url.pathname)) return { ok: false, code: "CHECKPOINT" };
+  if (url.pathname !== "/") return { ok: false, code: "UNREADABLE" };
+  const viewer = bootstrapViewerId(await p.content());
+  if ("code" in viewer) return { ok: false, code: viewer.code };
+  // This protected endpoint supplies only the username we return. Never log or
+  // retain its other account settings. A signed-out HTML200 is not success.
+  const res = await igRequest(page, { method: "GET", path: "/api/v1/accounts/edit/web_form_data/" });
   const problem = igProblem(res);
   if (problem) {
-    // This is the viewer's own inbox, not an unavailable prospect's profile.
+    // This is the protected self endpoint, not an unavailable prospect's profile.
     const code = problem === "TARGET_UNAVAILABLE" ? "UNREADABLE" : problem;
     console.warn("[instagram-verify] identity unavailable", { status: res.status, code });
     return { ok: false, code };
   }
-  const viewer = (res.json as { viewer?: { pk?: unknown; username?: unknown } } | null)?.viewer;
-  if (!viewer || typeof viewer.username !== "string" || !IG_HANDLE.test(viewer.username)) return { ok: false, code: "UNREADABLE" };
-  if ((typeof viewer.pk !== "string" && typeof viewer.pk !== "number") || !IG_ID.test(String(viewer.pk))) return { ok: false, code: "UNREADABLE" };
-  return { ok: true, igUserId: String(viewer.pk), username: viewer.username };
+  const username = (res.json as { form_data?: { username?: unknown } } | null)?.form_data?.username;
+  if (typeof username !== "string" || !IG_HANDLE.test(username)) return { ok: false, code: "UNREADABLE" };
+  return { ok: true, igUserId: viewer.id, username };
 }
 
 /** Instagram outcomes, as section 4.1 of the design names them. */

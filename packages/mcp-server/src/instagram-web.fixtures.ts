@@ -38,7 +38,7 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
       request: () => ({ method: () => "POST" }), text: async () => JSON.stringify(json) };
     for (const fn of listeners) fn(res);
   };
-  const hooks: { onGoto?: (url: string) => void } = {};
+  const hooks: { onGoto?: (url: string) => void; html?: string; navigationStatus?: number } = {};
   /** Text typed with page.type, in order. */
   const typed: string[] = [];
   const document = {
@@ -50,8 +50,8 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
   };
   const page = {
     url: () => current,
-    content: async () => "<main>feed</main>",
-    goto: async (url: string, _opts?: unknown) => { navigations.push(url); current = url; hooks.onGoto?.(url); },
+    content: async () => hooks.html ?? "<main>feed</main>",
+    goto: async (url: string, _opts?: unknown) => { navigations.push(url); current = url; hooks.onGoto?.(url); return { status: () => hooks.navigationStatus ?? 200 }; },
     type: async (selector: string, text: string) => {
       if ((elements[selector] ?? []).length !== 1) throw new Error(`no single element for ${selector}`);
       typed.push(text);
