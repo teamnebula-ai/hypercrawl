@@ -24,11 +24,17 @@ interface IgPage {
   mainFrame(): unknown;
   on(event: "request", handler: (request: ApiPageRequest) => void): unknown;
   off(event: "request", handler: (request: ApiPageRequest) => void): unknown;
+  on(event: "response", handler: (response: ApiPageResponse) => void): unknown;
+  off(event: "response", handler: (response: ApiPageResponse) => void): unknown;
 }
 interface ApiPageRequest {
   url(): string; method(): string; isNavigationRequest(): boolean; frame(): unknown;
   isInterceptResolutionHandled?(): boolean;
   continue(): Promise<void>; abort(): Promise<void>;
+}
+interface ApiPageResponse {
+  url(): string; status(): number; headers(): Record<string, string>;
+  request(): Pick<ApiPageRequest, "isNavigationRequest" | "frame">;
 }
 
 /** Our conservative spacing policy, not a claimed Instagram quota. */
@@ -129,12 +135,25 @@ async function prepareApiPage(page: IgPage, forceHome = false): Promise<IgRespon
   if (!forceHome && page.url().startsWith(`${IG_ORIGIN}/`)) return null;
   await pace(page);
   let navigation: { status?(): number; headers?(): Record<string, string> } | null;
+  const onResponse = (response: ApiPageResponse): void => {
+    const request = response.request();
+    if (!request.isNavigationRequest() || request.frame() !== page.mainFrame() || !response.url().startsWith(`${IG_ORIGIN}/`)) return;
+    const status = response.status();
+    if (status !== 429 && status !== 401) return;
+    const retryAfterSec = retryAfter(response.headers()["retry-after"], state.clock.now());
+    observed(page, { method: "GET", path: "/" }, { status, json: null, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) });
+  };
+  // Navigation may receive refusal headers and then time out waiting for HTML.
+  // Retain those headers without reading a body or admitting subresource errors.
+  page.on("response", onResponse);
   try {
     navigation = await page.goto(`${IG_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: remainingBudget(page) }) as typeof navigation;
   } catch (err) {
+    if (state.refusal) return state.refusal;
     if (err instanceof Error && err.name === "TimeoutError") throw new InstagramRequestDeferredError();
     throw err;
-  }
+  } finally { page.off("response", onResponse); }
+  if (state.refusal) return state.refusal;
   const status = navigation?.status?.() ?? 0;
   const headers = navigation?.headers?.();
   const retryAfterSec = retryAfter(headers?.["retry-after"] ?? headers?.["Retry-After"], state.clock.now());
