@@ -74,7 +74,7 @@ async function asAccount(
   let result: { ok: true } | { ok: false; code: string; retryAfterSec?: number };
   try {
     const r = await deps.browse(tenantId, account.id, op, (v) => healthAfter(v.ok ? undefined : v.code));
-    if (!r.ok && r.code === "ACCOUNT_BUSY") return fail(409, "another call is using this account", "ACCOUNT_BUSY");
+    if (!r.ok && r.code === "ACCOUNT_BUSY") return { status: 409, json: { error: "this account is busy or awaiting its next request slot", code: "ACCOUNT_BUSY", ...(r.retryAfterSec ? { retryAfterSec: r.retryAfterSec } : {}) } };
     if (!r.ok && r.code === "ACCOUNT_NOT_FOUND") return fail(404, "no such account");
     result = r.ok ? r.value : { ok: false, code: r.code, ...(r.retryAfterSec ? { retryAfterSec: r.retryAfterSec } : {}) };
   } catch (err) {
@@ -252,7 +252,7 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
   if (rest[0] === "verify" && rest.length === 1 && req.method === "POST") {
     if (!deps.verify) return fail(503, "account verify is unavailable on this server");
     const out = await deps.verify(tenantId, account.id);
-    if (!out.ok && out.code === "ACCOUNT_BUSY") return fail(409, "another call is using this account", "ACCOUNT_BUSY");
+    if (!out.ok && out.code === "ACCOUNT_BUSY") return { status: 409, json: { error: "this account is busy or awaiting its next request slot", code: "ACCOUNT_BUSY", ...(out.retryAfterSec ? { retryAfterSec: out.retryAfterSec } : {}) } };
     const after = await deps.store.get(tenantId, account.id);
     const health = after?.health ?? account.health;
     if (!out.ok) {

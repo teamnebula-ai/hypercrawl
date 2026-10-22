@@ -1,5 +1,5 @@
 /**
- * Friendship status for up to 25 users, read as an org's own account: does each
+ * Friendship status for up to two users, read as an org's own account: does each
  * user follow the account, and does the account follow them. HyperScale uses it
  * for follow-back checks (design: hyperscale#497, section 4). Each id uses
  * `GET /api/v1/friendships/show/{id}/`, run inside withAccountBrowser's page.
@@ -12,17 +12,19 @@
 
 import { IG_ID, igProblem, igRequest, type IgCode } from "./instagram-web.js";
 
-export const MAX_FRIENDSHIP_IDS = 25;
+// Each id is a separately paced upstream request. Keep a batch inside the
+// caller's 45-second deadline instead of waiting minutes behind a large batch.
+export const MAX_FRIENDSHIP_IDS = 2;
 
 export interface FriendshipStatus { igUserId: string; followsViewer: boolean; followedByViewer: boolean }
 
-/** Validate `{ igUserIds: string[] }` (1-25, deduped); a string is the 400 message. */
+/** Validate `{ igUserIds: string[] }` (1-2, deduped); a string is the 400 message. */
 export function parseFriendshipBody(body: unknown): string[] | string {
   const ids = ((body ?? {}) as { igUserIds?: unknown }).igUserIds;
-  if (!Array.isArray(ids) || ids.length === 0) return "igUserIds needs 1-25 Instagram ids";
+  if (!Array.isArray(ids) || ids.length === 0) return "igUserIds needs 1-2 Instagram ids";
   if (!ids.every((id) => typeof id === "string" && IG_ID.test(id))) return "igUserIds must be numeric Instagram ids";
   const unique = [...new Set(ids as string[])];
-  if (unique.length > MAX_FRIENDSHIP_IDS) return "igUserIds takes at most 25 ids";
+  if (unique.length > MAX_FRIENDSHIP_IDS) return "igUserIds takes at most 2 ids";
   return unique;
 }
 

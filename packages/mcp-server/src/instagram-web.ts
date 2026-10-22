@@ -12,42 +12,210 @@ export const IG_ORIGIN = "https://www.instagram.com";
 const WEB_APP_ID = "936619743392459";
 
 export interface IgCall { method: "GET" | "POST"; path: string; form?: Record<string, string> }
-export interface IgResponse { status: number; json: unknown }
+export interface IgResponse { status: number; json: unknown; retryAfterSec?: number }
 
 interface IgPage {
   url(): string;
   content(): Promise<string>;
   goto(url: string, opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
   evaluate<A, R>(fn: (arg: A) => Promise<R>, arg: A): Promise<R>;
+  setJavaScriptEnabled(enabled: boolean): Promise<void>;
+  setRequestInterception(enabled: boolean): Promise<void>;
+  mainFrame(): unknown;
+  on(event: "request", handler: (request: ApiPageRequest) => void): unknown;
+  off(event: "request", handler: (request: ApiPageRequest) => void): unknown;
+}
+interface ApiPageRequest {
+  url(): string; method(): string; isNavigationRequest(): boolean; frame(): unknown;
+  isInterceptResolutionHandled?(): boolean;
+  continue(): Promise<void>; abort(): Promise<void>;
+}
+
+/** Our conservative spacing policy, not a claimed Instagram quota. */
+export const IG_REQUEST_GAP_MS = 5_000;
+export const IG_OPERATION_GAP_MS = 10_000;
+interface RequestClock { now(): number; sleep(ms: number): Promise<void> }
+interface RequestControl {
+  clock: RequestClock; nextAt: number; deadline: number; refusal?: IgResponse; retryAfterMs: number;
+  handler?: (request: ApiPageRequest) => void;
+  allowed?: { method: string; url: string };
+}
+export const IG_READ_BUDGET_MS = 30_000;
+export class InstagramRequestDeferredError extends Error {
+  readonly retryAfterSec = 10;
+  constructor() { super("Instagram operation exhausted its local request budget"); }
+}
+const controls = new WeakMap<object, RequestControl>();
+const realClock: RequestClock = { now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
+
+/** Bind a clock to one page; used by offline transport tests without sleeping. */
+export function configureInstagramRequestClock(page: object, clock: RequestClock): void {
+  controls.set(page, { clock, nextAt: 0, deadline: clock.now() + IG_READ_BUDGET_MS, retryAfterMs: 0 });
+}
+function control(page: object): RequestControl {
+  let state = controls.get(page);
+  if (!state) { state = { clock: realClock, nextAt: 0, deadline: realClock.now() + IG_READ_BUDGET_MS, retryAfterMs: 0 }; controls.set(page, state); }
+  return state;
+}
+async function pace(page: object): Promise<void> {
+  const state = control(page);
+  if (Math.max(state.nextAt, state.clock.now()) >= state.deadline) throw new InstagramRequestDeferredError();
+  const wait = Math.max(0, state.nextAt - state.clock.now());
+  // Reserve before awaiting so parallel callers cannot claim the same slot.
+  state.nextAt = Math.max(state.nextAt, state.clock.now()) + IG_REQUEST_GAP_MS;
+  if (wait) await state.clock.sleep(wait);
+  if (state.clock.now() >= state.deadline) throw new InstagramRequestDeferredError();
+}
+export function instagramRetryAfterMs(page: object): number { return control(page).retryAfterMs; }
+export function limitInstagramRequestBudget(page: object, remainingMs: number): void {
+  const state = control(page);
+  state.deadline = Math.min(state.deadline, state.clock.now() + remainingMs);
+  if (remainingMs <= 0) throw new InstagramRequestDeferredError();
+}
+function remainingBudget(page: object): number {
+  const state = control(page);
+  const remaining = Math.floor(state.deadline - state.clock.now());
+  if (remaining <= 0) throw new InstagramRequestDeferredError();
+  return remaining;
+}
+
+function retryAfter(raw: string | null | undefined, now: number): number | undefined {
+  if (raw == null) return undefined;
+  const value = raw.trim();
+  const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - now) / 1000);
+  return Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : undefined;
+}
+function endpointFamily(path: string): string {
+  if (path === "/") return "bootstrap";
+  if (path.startsWith("/api/v1/users/web_profile_info/")) return "profile_lookup";
+  if (path.startsWith("/api/v1/friendships/show/")) return "friendship_status";
+  if (path.startsWith("/api/v1/friendships/")) return "friendships";
+  if (path.startsWith("/graphql/query/")) return "story_read";
+  if (path.startsWith("/api/v1/accounts/")) return "viewer";
+  if (path.startsWith("/api/v1/direct_v2/")) return "direct";
+  return "other";
+}
+function observed(page: object, call: IgCall, response: IgResponse): IgResponse {
+  const state = control(page);
+  const code = igProblem(response);
+  if (code && ["RATE_LIMITED", "LOGIN_REQUIRED", "CHALLENGE", "CHECKPOINT"].includes(code)) state.refusal = response;
+  if (code === "RATE_LIMITED" && response.retryAfterSec !== undefined) state.retryAfterMs = Math.max(state.retryAfterMs, response.retryAfterSec * 1000);
+  // Never include URLs, query strings, target ids, response bodies or credentials.
+  console.info("[instagram-request]", { family: endpointFamily(call.path), method: call.method, status: response.status, code });
+  return response;
+}
+
+/** No feed scripts or their autonomous GraphQL/polling requests on API reads. */
+async function prepareApiPage(page: IgPage, forceHome = false): Promise<IgResponse | null> {
+  const state = control(page);
+  if (state.refusal) return state.refusal;
+  await page.setJavaScriptEnabled(false);
+  if (!state.handler) {
+    const handler = (request: ApiPageRequest): void => {
+      if (request.isInterceptResolutionHandled?.()) return;
+      let allowed = false;
+      try {
+        const url = new URL(request.url());
+        const document = request.isNavigationRequest() && request.frame() === page.mainFrame() && url.origin === IG_ORIGIN;
+        const explicit = state.allowed?.method === request.method() && state.allowed.url === request.url();
+        allowed = document || explicit;
+      } catch { /* Unknown traffic is blocked. */ }
+      void (allowed ? request.continue() : request.abort()).catch(() => {});
+    };
+    page.on("request", handler);
+    try { await page.setRequestInterception(true); state.handler = handler; }
+    catch (err) { page.off("request", handler); throw err; }
+  }
+  if (!forceHome && page.url().startsWith(`${IG_ORIGIN}/`)) return null;
+  await pace(page);
+  let navigation: { status?(): number; headers?(): Record<string, string> } | null;
+  try {
+    navigation = await page.goto(`${IG_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: remainingBudget(page) }) as typeof navigation;
+  } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") throw new InstagramRequestDeferredError();
+    throw err;
+  }
+  const status = navigation?.status?.() ?? 0;
+  const headers = navigation?.headers?.();
+  const retryAfterSec = retryAfter(headers?.["retry-after"] ?? headers?.["Retry-After"], state.clock.now());
+  if (status !== 200) return observed(page, { method: "GET", path: "/" }, { status, json: null, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) });
+  const url = new URL(page.url());
+  let message: string | undefined;
+  if (url.origin !== IG_ORIGIN) message = "unexpected navigation";
+  else if (/^\/accounts\/(?:login|two_factor_authentication)(?:\/|$)/.test(url.pathname)) message = "login_required";
+  else if (/^\/challenge(?:\/|$)/.test(url.pathname)) message = "challenge_required";
+  else if (/^\/checkpoint(?:\/|$)/.test(url.pathname)) message = "checkpoint_required";
+  else if (url.pathname !== "/") message = "unexpected navigation";
+  else if (/href="(?:https:\/\/www\.instagram\.com)?\/accounts\/login\//.test(await page.content())) message = "login_required";
+  if (message) return observed(page, { method: "GET", path: "/" }, { status: 200, json: { status: "fail", message } });
+  observed(page, { method: "GET", path: "/" }, { status, json: { status: "ok" } });
+  return null;
+}
+
+/** Restore scripts only for the explicit interactive action, never after a read. */
+export async function prepareInstagramInteraction(page: unknown): Promise<void> {
+  const p = page as IgPage;
+  if (control(p).refusal) throw new Error("Instagram refused the preceding request");
+  await pace(p);
+  const state = control(p);
+  if (state.handler) {
+    await p.setRequestInterception(false);
+    p.off("request", state.handler);
+    state.handler = undefined;
+  }
+  await p.setJavaScriptEnabled(true);
 }
 
 /** Runs in the browser. Kept free of outside references so it serializes. */
-async function inPage(r: IgCall & { url: string; appId: string }): Promise<{ status: number; text: string }> {
+async function inPage(r: IgCall & { url: string; appId: string; timeoutMs: number }): Promise<{ status: number; text: string; retryAfter: string | null } | { deferred: true }> {
   const doc = (globalThis as unknown as { document: { cookie: string } }).document;
   const csrf = /(?:^|;\s*)csrftoken=([^;]+)/.exec(doc.cookie)?.[1] ?? "";
   const headers: Record<string, string> = { "X-IG-App-ID": r.appId, "X-CSRFToken": csrf, "X-Requested-With": "XMLHttpRequest" };
   if (r.form) headers["Content-Type"] = "application/x-www-form-urlencoded";
-  const res = await fetch(r.url, {
-    method: r.method, credentials: "include", headers,
-    ...(r.form ? { body: new URLSearchParams(r.form).toString() } : {}),
-  });
-  return { status: res.status, text: await res.text() };
+  const signal = AbortSignal.timeout(r.timeoutMs);
+  try {
+    const res = await fetch(r.url, {
+      method: r.method, credentials: "include", headers, signal,
+      ...(r.form ? { body: new URLSearchParams(r.form).toString() } : {}),
+    });
+    // These headers already establish a hard refusal. A slow/unreadable body
+    // cannot downgrade a known 429/401 into a retryable local timeout.
+    if (res.status === 429 || res.status === 401) {
+      void res.body?.cancel().catch(() => {});
+      return { status: res.status, text: "", retryAfter: res.headers?.get("retry-after") ?? null };
+    }
+    return { status: res.status, text: await res.text(), retryAfter: res.headers?.get("retry-after") ?? null };
+  } catch (err) {
+    if (signal.aborted) return { deferred: true };
+    throw err;
+  }
 }
 
 /** One authenticated call from the page; `json` is null when the body is not JSON. */
-export async function igRequest(page: unknown, call: IgCall): Promise<IgResponse> {
+export async function igRequest(page: unknown, call: IgCall, beforeRequest?: () => void): Promise<IgResponse> {
   const p = page as IgPage;
-  if (!p.url().startsWith(`${IG_ORIGIN}/`)) {
-    await p.goto(`${IG_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  }
-  const raw = await p.evaluate(inPage, { ...call, url: IG_ORIGIN + call.path, appId: WEB_APP_ID });
+  const refused = await prepareApiPage(p);
+  if (refused) return refused;
+  await pace(p);
+  if (control(p).refusal) return control(p).refusal!;
+  const request = { ...call, url: IG_ORIGIN + call.path, appId: WEB_APP_ID, timeoutMs: remainingBudget(p) };
+  const state = control(p);
+  state.allowed = { method: call.method, url: request.url };
+  let raw: Awaited<ReturnType<typeof inPage>>;
+  try {
+    // A write is attempted only after local pacing and deadline checks pass.
+    beforeRequest?.();
+    raw = await p.evaluate(inPage, request);
+  } finally { state.allowed = undefined; }
+  if ("deferred" in raw) throw new InstagramRequestDeferredError();
   let json: unknown = null;
   try {
     json = raw.text ? JSON.parse(raw.text) : null;
   } catch {
     json = null;
   }
-  return { status: raw.status, json };
+  const retryAfterSec = retryAfter(raw.retryAfter, control(p).clock.now());
+  return observed(p, call, { status: raw.status, json, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) });
 }
 
 /**
@@ -94,15 +262,8 @@ function bootstrapViewerId(html: string): { id: string } | { code: IgCode } {
 /** Verification retains refusals and never calls the retired web REST inbox. */
 export async function readViewerResult(page: unknown): Promise<ViewerResult> {
   const p = page as IgPage;
-  const navigation = await p.goto(`${IG_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: 60_000 }) as { status?(): number } | null;
-  const status = navigation?.status?.();
-  if (status !== 200) return { ok: false, code: status === 429 ? "RATE_LIMITED" : status === 401 ? "LOGIN_REQUIRED" : "UNREADABLE" };
-  const url = new URL(p.url());
-  if (url.origin !== IG_ORIGIN) return { ok: false, code: "UNREADABLE" };
-  if (/^\/accounts\/(?:login|two_factor_authentication)(?:\/|$)/.test(url.pathname)) return { ok: false, code: "LOGIN_REQUIRED" };
-  if (/^\/challenge(?:\/|$)/.test(url.pathname)) return { ok: false, code: "CHALLENGE" };
-  if (/^\/checkpoint(?:\/|$)/.test(url.pathname)) return { ok: false, code: "CHECKPOINT" };
-  if (url.pathname !== "/") return { ok: false, code: "UNREADABLE" };
+  const refused = await prepareApiPage(p, true);
+  if (refused) return { ok: false, code: igProblem(refused) ?? "UNREADABLE" };
   const viewer = bootstrapViewerId(await p.content());
   if ("code" in viewer) return { ok: false, code: viewer.code };
   // This protected endpoint supplies only the username we return. Never log or

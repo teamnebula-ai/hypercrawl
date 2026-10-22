@@ -1,5 +1,5 @@
 /**
- * POST /v1/instagram/accounts/:id/friendships: whether up to 25 users follow
+ * POST /v1/instagram/accounts/:id/friendships: whether up to two users follow
  * the org's account and whether it follows them. Instagram is a fake network;
  * the real route, parser and withAccountBrowser run.
  */
@@ -54,12 +54,12 @@ describe("friendship status", () => {
     ]);
   });
 
-  it("validates the ids: 1 to 25 numeric Instagram ids", async () => {
+  it("rejects a batch larger than two before opening a browser", async () => {
     const { deps, ig } = setup();
     expect((await read(deps, {})).status).toBe(400);
     expect((await read(deps, { igUserIds: [] })).status).toBe(400);
     expect((await read(deps, { igUserIds: ["abc"] })).status).toBe(400);
-    expect((await read(deps, { igUserIds: Array.from({ length: 26 }, (_, i) => String(i + 1)) })).status).toBe(400);
+    expect((await read(deps, { igUserIds: ["11", "22", "33"] })).status).toBe(400);
     expect(ig.calls).toEqual([]);
   });
 
@@ -95,6 +95,13 @@ describe("friendship status", () => {
     expect(out).toMatchObject({ ok: false, code: "RATE_LIMITED", retryable: false, account: { health: "cooling" } });
     expect(out.retryAfterSec).toBeGreaterThan(86_000);
     expect(acct.row().cooldownUntil! - Date.now()).toBeGreaterThan(86_000_000);
+  });
+
+  it("keeps a provider Retry-After longer than the default day", async () => {
+    const { deps, acct } = setup(() => ({ status: 429, body: { status: "fail" }, retryAfter: "172800" }));
+    const out = (await read(deps, { igUserIds: ["11"] })).json as { retryAfterSec: number };
+    expect(out.retryAfterSec).toBeGreaterThan(172_000);
+    expect(acct.row().cooldownUntil! - Date.now()).toBeGreaterThan(172_000_000);
   });
 
   it("does not let tenant B or org B read with org A's account", async () => {

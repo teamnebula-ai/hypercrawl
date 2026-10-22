@@ -12,21 +12,38 @@ import type { ActionDeps, ReceiptStoreLike } from "./instagram-actions.js";
 import type { Browse } from "./instagram-executors.js";
 import { handleRest, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
+import { configureInstagramRequestClock } from "./instagram-web.js";
 
 export interface FakeCall { method: string; url: string; path: string; body: string | null; headers: Record<string, string> }
-export type FakeRoute = (call: FakeCall) => { status: number; body?: unknown; text?: string };
+export type FakeRoute = (call: FakeCall) => { status: number; body?: unknown; text?: string; retryAfter?: string };
 
 export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = "https://www.instagram.com/") {
   const calls: FakeCall[] = [];
+  const bodyReads: string[] = [];
+  const blocked: string[] = [];
+  let intercepting = false;
+  const mainFrame = {};
+  const requestListeners = new Set<(request: unknown) => void>();
+  const requestAllowed = async (url: string, method: string, navigation = false, main = false): Promise<boolean> => {
+    if (!intercepting) return true;
+    let allowed = false;
+    const request = { url: () => url, method: () => method, isNavigationRequest: () => navigation,
+      frame: () => main ? mainFrame : {}, isInterceptResolutionHandled: () => false,
+      continue: async () => { allowed = true; }, abort: async () => { blocked.push(url); },
+    };
+    for (const handler of requestListeners) handler(request);
+    return allowed;
+  };
   let current = startUrl;
   const fakeFetch = async (url: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => {
+    if (!(await requestAllowed(url, init.method ?? "GET"))) throw new Error("fake page blocked an unapproved request");
     const u = new URL(url);
     const call: FakeCall = { method: init.method ?? "GET", url, path: u.pathname + u.search, body: init.body ?? null, headers: init.headers ?? {} };
     calls.push(call);
     const route = routes[`${call.method} ${call.path}`];
     const out = route ? route(call) : { status: 404, body: { status: "fail", message: "no fake route" } };
     const text = out.text ?? JSON.stringify(out.body ?? null);
-    return { status: out.status, text: async () => text };
+    return { status: out.status, text: async () => { bodyReads.push(call.path); return text; }, headers: { get: () => out.retryAfter ?? null } };
   };
   const navigations: string[] = [];
   const listeners = new Set<(r: unknown) => void>();
@@ -38,7 +55,10 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
       request: () => ({ method: () => "POST" }), text: async () => JSON.stringify(json) };
     for (const fn of listeners) fn(res);
   };
-  const hooks: { onGoto?: (url: string) => void; html?: string; navigationStatus?: number } = {};
+  const hooks: { onGoto?: (url: string) => void; html?: string; navigationStatus?: number; navigationRetryAfter?: string; subresources?: string[] } = {};
+  let now = 1_000;
+  const sleeps: number[] = [];
+  const scripts: boolean[] = [];
   /** Text typed with page.type, in order. */
   const typed: string[] = [];
   const document = {
@@ -51,13 +71,21 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
   const page = {
     url: () => current,
     content: async () => hooks.html ?? "<main>feed</main>",
-    goto: async (url: string, _opts?: unknown) => { navigations.push(url); current = url; hooks.onGoto?.(url); return { status: () => hooks.navigationStatus ?? 200 }; },
+    goto: async (url: string, _opts?: unknown) => {
+      if (!(await requestAllowed(url, "GET", true, true))) throw new Error("fake page blocked navigation");
+      navigations.push(url); current = url; hooks.onGoto?.(url);
+      for (const resource of hooks.subresources ?? []) await requestAllowed(new URL(resource, url).href, "GET", resource.includes("iframe"), false);
+      return { status: () => hooks.navigationStatus ?? 200, headers: () => ({ "retry-after": hooks.navigationRetryAfter ?? "" }) };
+    },
+    setJavaScriptEnabled: async (enabled: boolean) => { scripts.push(enabled); },
+    setRequestInterception: async (enabled: boolean) => { intercepting = enabled; },
+    mainFrame: () => mainFrame,
     type: async (selector: string, text: string) => {
       if ((elements[selector] ?? []).length !== 1) throw new Error(`no single element for ${selector}`);
       typed.push(text);
     },
-    on: (_event: "response", fn: (r: unknown) => void) => { listeners.add(fn); },
-    off: (_event: "response", fn: (r: unknown) => void) => { listeners.delete(fn); },
+    on: (event: "response" | "request", fn: (r: unknown) => void) => { (event === "request" ? requestListeners : listeners).add(fn); },
+    off: (event: "response" | "request", fn: (r: unknown) => void) => { (event === "request" ? requestListeners : listeners).delete(fn); },
     evaluate: async <A, R>(fn: (arg: A) => Promise<R>, arg: A): Promise<R> => {
       const g = globalThis as Record<string, unknown>;
       const saved = { fetch: g.fetch, document: g.document };
@@ -71,7 +99,8 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
       }
     },
   };
-  return { page, calls, navigations, emit, elements, hooks, typed };
+  configureInstagramRequestClock(page, { now: () => now, sleep: async (ms) => { sleeps.push(ms); now += ms; } });
+  return { page, calls, navigations, emit, elements, hooks, typed, sleeps, scripts, blocked, bodyReads };
 }
 
 /**
