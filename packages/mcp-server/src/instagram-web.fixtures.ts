@@ -52,7 +52,7 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
   /** Push an Instagram GraphQL response to the page's `response` listeners. */
   const emit = (json: unknown, status = 200) => {
     const res = { url: () => "https://www.instagram.com/graphql/query", status: () => status,
-      request: () => ({ method: () => "POST" }), text: async () => JSON.stringify(json) };
+      request: () => ({ method: () => "POST", isNavigationRequest: () => false, frame: () => mainFrame }), text: async () => JSON.stringify(json) };
     for (const fn of listeners) fn(res);
   };
   const hooks: { onGoto?: (url: string) => void; html?: string; navigationStatus?: number; navigationRetryAfter?: string; subresources?: string[] } = {};
@@ -73,9 +73,15 @@ export function fakeInstagramPage(routes: Record<string, FakeRoute>, startUrl = 
     content: async () => hooks.html ?? "<main>feed</main>",
     goto: async (url: string, _opts?: unknown) => {
       if (!(await requestAllowed(url, "GET", true, true))) throw new Error("fake page blocked navigation");
-      navigations.push(url); current = url; hooks.onGoto?.(url);
+      navigations.push(url); current = url;
+      const response = { url: () => url, status: () => hooks.navigationStatus ?? 200,
+        headers: () => ({ "retry-after": hooks.navigationRetryAfter ?? "" }),
+        request: () => ({ method: () => "GET", isNavigationRequest: () => true, frame: () => mainFrame }),
+      };
+      for (const fn of listeners) fn(response);
+      hooks.onGoto?.(url);
       for (const resource of hooks.subresources ?? []) await requestAllowed(new URL(resource, url).href, "GET", resource.includes("iframe"), false);
-      return { status: () => hooks.navigationStatus ?? 200, headers: () => ({ "retry-after": hooks.navigationRetryAfter ?? "" }) };
+      return response;
     },
     setJavaScriptEnabled: async (enabled: boolean) => { scripts.push(enabled); },
     setRequestInterception: async (enabled: boolean) => { intercepting = enabled; },

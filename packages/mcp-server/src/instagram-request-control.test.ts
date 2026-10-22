@@ -94,6 +94,27 @@ describe("Instagram request control", () => {
     expect(instagramRetryAfterMs(ig.page)).toBe(0);
   });
 
+  it.each([429, 401])("preserves bootstrap refusal %s when its body stalls", async (status) => {
+    const ig = fakeInstagramPage({}, "about:blank");
+    ig.hooks.navigationStatus = status;
+    ig.hooks.navigationRetryAfter = "172800";
+    ig.hooks.onGoto = () => { throw Object.assign(new Error("body stalled"), { name: "TimeoutError" }); };
+    const result = await igRequest(ig.page, { method: "GET", path: "/api/v1/test/" });
+    expect(igProblem(result)).toBe(status === 429 ? "RATE_LIMITED" : "LOGIN_REQUIRED");
+    expect(instagramRetryAfterMs(ig.page)).toBe(status === 429 ? 172_800_000 : 0);
+    expect(ig.calls).toHaveLength(0);
+  });
+
+  it("does not confuse a subresource refusal with a stalled bootstrap", async () => {
+    const ig = fakeInstagramPage({}, "about:blank");
+    ig.hooks.onGoto = () => {
+      ig.emit({}, 429);
+      throw Object.assign(new Error("body stalled"), { name: "TimeoutError" });
+    };
+    await expect(igRequest(ig.page, { method: "GET", path: "/api/v1/test/" })).rejects.toBeInstanceOf(InstagramRequestDeferredError);
+    expect(instagramRetryAfterMs(ig.page)).toBe(0);
+  });
+
   it("keeps provider diagnostics free of target identifiers and query/body data", async () => {
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
