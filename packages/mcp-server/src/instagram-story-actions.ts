@@ -15,7 +15,7 @@
 import type { ActionOutcome, ActionType } from "./instagram-actions.js";
 import { executor, type Browse, type Write } from "./instagram-executors.js";
 import { fetchReel } from "./instagram-stories.js";
-import { IG_HANDLE, IG_ORIGIN, igProblem } from "./instagram-web.js";
+import { IG_HANDLE, IG_ORIGIN, igProblem, prepareInstagramInteraction } from "./instagram-web.js";
 
 /** Instagram's own receipts (EngageMate `_RECEIPT_SCHEMAS`, measured 2026-09-13). */
 export const RECEIPTS = {
@@ -134,6 +134,7 @@ function storyWrite(kind: "view" | "like" | "reply", opts: Required<StoryActionO
     const p = page as ViewerPage;
     const net = watch(p);
     try {
+      await prepareInstagramInteraction(p);
       fired(); // Opening the viewer is the view.
       await p.goto(`${IG_ORIGIN}/stories/${handle}/${storyId}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       const isSeen = (j: unknown) => receiptMatches(j, "seen", storyId);

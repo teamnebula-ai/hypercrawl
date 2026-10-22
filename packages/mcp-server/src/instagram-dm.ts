@@ -47,10 +47,9 @@ const dmWrite: Write = async (page, action, fired, account) => {
   if (account.platformUserId && account.platformUserId !== sender) return failed("LOGIN_REQUIRED", { notAttempted: true });
 
   const context = randomUUID();
-  fired();
   const res = await igRequest(page, { method: "POST", path: "/api/v1/direct_v2/threads/broadcast/text/", form: {
     recipient_users: JSON.stringify([[recipient]]), text, action: "send_item", client_context: context, mutation_token: context,
-  } });
+  } }, fired);
   const problem = igProblem(res);
   if (problem && problem !== "UNREADABLE") return failed(problem);
   const payload = (res.json as { payload?: { item_id?: unknown; thread_id?: unknown } } | null)?.payload;

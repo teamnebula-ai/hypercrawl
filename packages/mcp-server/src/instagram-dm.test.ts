@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { dmActions } from "./instagram-dm.js";
 import { actionHarness, type FakeCall, type FakeRoute } from "./instagram-web.fixtures.js";
+import { configureInstagramRequestClock } from "./instagram-web.js";
 
 const INBOX = "GET /api/v1/direct_v2/inbox/?limit=1";
 const SEND = "POST /api/v1/direct_v2/threads/broadcast/text/";
@@ -38,6 +39,26 @@ describe("dm", () => {
     expect((await h.act(dm())).json).toMatchObject({ ok: false, code: "LOGIN_REQUIRED" });
     expect(sends(h.ig.calls)).toEqual([]);
     expect(h.receipts.rows.size).toBe(0);
+  });
+
+  it("releases the key when pacing defers before the POST has been attempted", async () => {
+    let now = 1_000;
+    const h = setup({ ...ROUTES, [INBOX]: (call) => { now = 31_000; return inbox()(call); } });
+    configureInstagramRequestClock(h.ig.page, { now: () => now, sleep: async (ms) => { now += ms; } });
+    expect((await h.act(dm())).json).toMatchObject({ ok: false, code: "ACCOUNT_BUSY", retryable: true });
+    expect(sends(h.ig.calls)).toHaveLength(0);
+    expect(h.receipts.rows.size).toBe(0);
+    expect(h.acct.row().health).toBe("healthy");
+  });
+
+  it("keeps the key uncertain when the budget expires after the POST", async () => {
+    let now = 1_000;
+    const h = setup({ ...ROUTES, [SEND]: (call) => { now = 31_000; return sent(call); } });
+    configureInstagramRequestClock(h.ig.page, { now: () => now, sleep: async (ms) => { now += ms; } });
+    expect((await h.act(dm())).json).toEqual({ ok: false, status: "uncertain", code: "UNCERTAIN", retryable: false });
+    await h.act(dm());
+    expect(sends(h.ig.calls)).toHaveLength(1);
+    expect(h.receipts.rows.size).toBe(1);
   });
 
   it("is UNCERTAIN when the readback does not show that exact message, and never resends", async () => {

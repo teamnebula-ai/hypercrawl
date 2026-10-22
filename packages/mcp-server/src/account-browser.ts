@@ -17,7 +17,7 @@
  */
 
 import type { OrgAccount, StorageState } from "@hypercrawl/registry";
-import { RATE_LIMIT_COOLDOWN_MS } from "./instagram-web.js";
+import { IG_OPERATION_GAP_MS, IG_READ_BUDGET_MS, InstagramRequestDeferredError, instagramRetryAfterMs, limitInstagramRequestBudget, RATE_LIMIT_COOLDOWN_MS } from "./instagram-web.js";
 
 /**
  * What an op's result says about the account: healthy, a soft failure (short
@@ -111,21 +111,32 @@ export async function withAccountBrowser<T>(
     const state = await deps.store.getSession(tenantId, accountId);
     if (!state || !cookie(state, "sessionid")) return { ok: false, code: "LOGIN_REQUIRED" };
 
+    // lastOkAt is durable and read under the shared Postgres lock, so a fresh
+    // process/browser cannot erase the gap after the previous successful op.
+    const wait = Math.max(0, (account.lastOkAt ?? 0) + IG_OPERATION_GAP_MS - now());
+    if (account.lastOkAt !== undefined && wait) return { ok: false, code: "ACCOUNT_BUSY", retryAfterSec: Math.ceil(wait / 1000) };
+
+    const started = now();
     const { page, close, cookies } = await deps.open({ proxy: account.proxyUrl, storageState: state });
     try {
       let value: T;
       try {
+        limitInstagramRequestBudget(page as object, IG_READ_BUDGET_MS - (now() - started));
         value = await op(page);
       } catch (err) {
+        if (err instanceof InstagramRequestDeferredError) {
+          await saveJar(deps, tenantId, accountId, state, cookies);
+          return { ok: false, code: "ACCOUNT_BUSY", retryAfterSec: err.retryAfterSec };
+        }
         await deps.store.markVerified(tenantId, accountId, { ok: false, now: now(), cooldownMs: ACCOUNT_COOLDOWN_MS });
         throw err;
       }
       const p = page as AccountPage;
-      if (looksLoggedOut(p.url(), await p.content().catch(() => ""))) {
+      const verdict = classify(value);
+      if (verdict !== "rate_limited" && looksLoggedOut(p.url(), await p.content().catch(() => ""))) {
         await deps.store.markLoginRequired(tenantId, accountId);
         return { ok: false, code: "LOGIN_REQUIRED" };
       }
-      const verdict = classify(value);
       if (verdict === "login") {
         await deps.store.markLoginRequired(tenantId, accountId);
         return { ok: true, value };
@@ -139,7 +150,7 @@ export async function withAccountBrowser<T>(
       }
       const name = seen && userId && seen.igUserId === userId ? seen.username : undefined;
       await deps.store.markVerified(tenantId, accountId, {
-        ok: verdict === "ok", now: now(), cooldownMs: verdict === "rate_limited" ? RATE_LIMIT_COOLDOWN_MS : ACCOUNT_COOLDOWN_MS,
+        ok: verdict === "ok", now: now(), cooldownMs: verdict === "rate_limited" ? Math.max(RATE_LIMIT_COOLDOWN_MS, instagramRetryAfterMs(page as object)) : ACCOUNT_COOLDOWN_MS,
         ...(userId ? { platformUserId: userId } : {}), ...(name ? { platformUsername: name } : {}),
       });
       await saveJar(deps, tenantId, accountId, state, cookies);

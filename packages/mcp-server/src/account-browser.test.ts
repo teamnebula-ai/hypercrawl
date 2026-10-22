@@ -1,6 +1,7 @@
 /** withAccountBrowser: one account, one browser at a time, its own exit, never logged out. */
 import { describe, it, expect, vi } from "vitest";
 import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import { InstagramRequestDeferredError } from "./instagram-web.js";
 
 const ACCOUNT = { id: "acc-1", platform: "instagram", label: "hs:org-a:dm-1", externalOrgId: "org-a", health: "healthy" as const, proxyUrl: "http://u-s1:pw@proxy:1" };
 const SESSION = { cookies: [{ name: "sessionid", value: "s" }, { name: "ds_user_id", value: "77" }], origins: [] };
@@ -46,6 +47,30 @@ describe("withAccountBrowser", () => {
       return "first";
     }, () => "ok");
     expect(inner).toEqual({ ok: false, code: "ACCOUNT_BUSY" });
+  });
+
+  it("uses the durable last success to defer even a fresh process before opening a browser", async () => {
+    const recent = { ...ACCOUNT, lastOkAt: 1_000 };
+    for (let i = 0; i < 8; i++) {
+      const { deps } = setup({ account: recent });
+      expect(await withAccountBrowser(deps, "A", "acc-1", async () => "read", () => "ok"))
+        .toEqual({ ok: false, code: "ACCOUNT_BUSY", retryAfterSec: 10 });
+      expect(deps.open).not.toHaveBeenCalled();
+      expect(deps.store.markVerified).not.toHaveBeenCalled();
+    }
+    const { deps } = setup({ account: recent });
+    deps.now = () => 11_000;
+    expect(await withAccountBrowser(deps, "A", "acc-1", async () => "read", () => "ok")).toEqual({ ok: true, value: "read" });
+  });
+
+  it("preserves refreshed session cookies without changing health on local read deferral", async () => {
+    const { deps, close } = setup();
+    expect(await withAccountBrowser(deps, "A", "acc-1", async () => { throw new InstagramRequestDeferredError(); }, () => "ok"))
+      .toEqual({ ok: false, code: "ACCOUNT_BUSY", retryAfterSec: 10 });
+    expect(deps.store.refreshSession).toHaveBeenCalledWith("A", "acc-1", { cookies: [{ name: "sessionid", value: "rotated" }], origins: [] });
+    expect(deps.store.markVerified).not.toHaveBeenCalled();
+    expect(deps.store.markLoginRequired).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalled();
   });
 
   it("returns LOGIN_REQUIRED without opening a browser when there is no session", async () => {
@@ -116,6 +141,13 @@ describe("withAccountBrowser", () => {
     const { deps } = setup();
     await withAccountBrowser(deps, "A", "acc-1", async () => "limited", () => "rate_limited");
     expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.objectContaining({ ok: false, cooldownMs: 86_400_000 }));
+  });
+
+  it("does not let generic login links erase an explicit upstream rate limit", async () => {
+    const { deps } = setup({ html: '<a href="/accounts/login/">Log in</a>' });
+    await withAccountBrowser(deps, "A", "acc-1", async () => "limited", () => "rate_limited");
+    expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.objectContaining({ ok: false, cooldownMs: 86_400_000 }));
+    expect(deps.store.markLoginRequired).not.toHaveBeenCalled();
   });
 
   it("marks the account logged out when the op reports a challenge or lost login", async () => {

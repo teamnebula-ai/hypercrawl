@@ -17,7 +17,7 @@
 import type { OrgAccount } from "@hypercrawl/registry";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
 import type { ActionExecutor, ActionOutcome, ActionRequest } from "./instagram-actions.js";
-import { healthAfter } from "./instagram-web.js";
+import { healthAfter, InstagramRequestDeferredError } from "./instagram-web.js";
 
 export type Browse = <T>(
   tenantId: string, accountId: string, op: (page: unknown) => Promise<T>, classify: (value: T) => AccountVerdict,
@@ -45,6 +45,9 @@ export function executor(browse: Browse, write: Write): ActionExecutor {
         try {
           done = await write(page, action, () => { fired = true; }, account);
         } catch (err) {
+          // The browser wrapper returns local pacing as ACCOUNT_BUSY without
+          // touching health. After a write fired it must remain UNCERTAIN.
+          if (!fired && err instanceof InstagramRequestDeferredError) throw err;
           done = failed(err);
         }
         return done;

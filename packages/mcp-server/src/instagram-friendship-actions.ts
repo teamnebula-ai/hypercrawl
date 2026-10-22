@@ -13,7 +13,7 @@
 import type { ActionOutcome, ActionType } from "./instagram-actions.js";
 import { executor, type Browse, type Write } from "./instagram-executors.js";
 import { clickOne, receipt, watch, type ViewerPage } from "./instagram-story-actions.js";
-import { IG_ORIGIN, lookupUser } from "./instagram-web.js";
+import { IG_ORIGIN, lookupUser, prepareInstagramInteraction } from "./instagram-web.js";
 
 const FRIENDSHIP = {
   follow: { root: "xdt_create_friendship", mutation: "usePolarisFollowMutation", control: "Follow" },
@@ -64,6 +64,7 @@ function friendshipWrite(kind: "follow" | "unfollow", ms: number): Write {
     const p = page as ViewerPage;
     const net = watch(p);
     try {
+      await prepareInstagramInteraction(p);
       await p.goto(`${IG_ORIGIN}/${handle}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       if (!(await control(p, HEADER, FRIENDSHIP[kind].control, ms))) return failed("UNREADABLE", { notAttempted: true });
       let target = HEADER;

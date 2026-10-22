@@ -10,6 +10,7 @@ import { withAccountBrowser } from "./account-browser.js";
 import { executor, type Browse } from "./instagram-executors.js";
 import { fakeAccount, fakeInstagramPage } from "./instagram-web.fixtures.js";
 import type { ActionOutcome, ActionRequest } from "./instagram-actions.js";
+import { InstagramRequestDeferredError } from "./instagram-web.js";
 
 const LIKE: ActionRequest = { type: "story_like", target: { igUserId: "42" }, storyId: "9001" };
 const CONFIRMED: ActionOutcome = { ok: true, status: "confirmed", receipt: { mutation: "m", at: "t" } };
@@ -26,6 +27,20 @@ describe("executor", () => {
     const s = setup();
     s.acct.browser.lock = async () => ({ busy: true });
     expect(await s.run(async () => CONFIRMED)).toEqual({ ok: false, status: "failed", code: "ACCOUNT_BUSY", retryable: true, notAttempted: true });
+  });
+
+  it("keeps a local budget deferral before sending retryable without changing account health", async () => {
+    const s = setup();
+    expect(await s.run(async () => { throw new InstagramRequestDeferredError(); }))
+      .toEqual({ ok: false, status: "failed", code: "ACCOUNT_BUSY", retryAfterSec: 10, retryable: true, notAttempted: true });
+    expect(s.acct.row().health).toBe("healthy");
+    expect(s.acct.row().cooldownUntil).toBeUndefined();
+  });
+
+  it("never makes a deferral retryable after an external write has fired", async () => {
+    const s = setup();
+    expect(await s.run(async (_p, _a, fired) => { fired(); throw new InstagramRequestDeferredError(); }))
+      .toEqual({ ok: false, status: "uncertain", code: "UNCERTAIN", retryable: false });
   });
 
   it("marks a cooling account as not attempted, with the wait", async () => {

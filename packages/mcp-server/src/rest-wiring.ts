@@ -499,9 +499,9 @@ export const REST_OPENAPI_SPEC = {
           "400": { description: "bad target" }, "409": { description: "ACCOUNT_BUSY" } } },
     },
     "/v1/instagram/accounts/{id}/friendships": {
-      post: { summary: "Whether each of up to 25 users follows this account, and whether it follows them",
+      post: { summary: "Whether each of up to 2 users follows this account, and whether it follows them; reads are paced",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["igUserIds"],
-          properties: { igUserIds: { type: "array", minItems: 1, maxItems: 25, items: { type: "string" } } } } } } },
+          properties: { igUserIds: { type: "array", minItems: 1, maxItems: 2, items: { type: "string" } } } } } } },
         responses: { "200": { description: "{ ok, statuses: [{ igUserId, followsViewer, followedByViewer }], account } or { ok: false, code, retryable }" },
           "400": { description: "bad igUserIds" }, "409": { description: "ACCOUNT_BUSY" } } },
     },
