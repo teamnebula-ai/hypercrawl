@@ -1909,6 +1909,21 @@ account for a day like the other reads. It is a `POST`, so the kill switch cover
 
 Tests: `npm test -- packages/mcp-server/src/instagram-friendship-status.test.ts`.
 
+Before a campaign follow-up, HyperScale asks which of up to 20 people have written back:
+
+```
+POST /v1/instagram/accounts/:id/replies   { igUserIds: ["123", ...] }   (1-20 numeric ids, duplicates dropped)
+  -> { ok: true, replies: [{ igUserId, lastInboundAt }], account: { health, cooldownUntil } }
+```
+
+It is one `direct_v2/inbox/?limit=20` read from the logged-in page, the same call the DM
+executor's preflight makes. Only one-to-one threads count, and only messages the other person
+sent. An inbox without the expected shape is `UNREADABLE` for the whole call, never an empty
+list, because a wrong "no reply" would message someone who already answered. Since 2026-10-27
+HyperScale sends its campaign DMs through `actions` here as well, not through Unipile.
+
+Tests: `npm test -- packages/mcp-server/src/instagram-replies.test.ts`.
+
 HyperScale connects the same Instagram account to Unipile for DMs. So Instagram sees one
 account on one IP, HyperScale reads the account's pinned exit and hands it to Unipile:
 
