@@ -186,6 +186,15 @@ has no copy of that bearer sends a Google identity token instead. Set
 `NEB_LLM_GOOGLE_AUDIENCE` to the token audience and `NEB_LLM_GOOGLE_CALLER_SA`
 to that caller service account.
 
+In Cursor mode, Google-authenticated background jobs are capped at one fewer
+than `NEB_LLM_MAX_INFLIGHT`, reserving a worker for static-bearer clients such as
+response previews. Both classes still share the global limit. With a limit of
+1, requests remain serial and no separate worker can be reserved. Authentication
+determines the class; request bodies and headers cannot select a priority.
+On a shared VM previously running two background workers, a limit of 3 retains
+those two workers and adds one interactive worker. Check memory/CPU headroom and
+warm the additional cache slot before enabling traffic.
+
 HyperCrawl keeps `HYPERCRAWL_LLM_PROVIDER=hermes` and points `HERMES_LLM_URL`
 at this shim. The name `hermes` is the JSON shape. Cursor performs the
 generation. Bulk classification of tens of thousands of rows still needs a

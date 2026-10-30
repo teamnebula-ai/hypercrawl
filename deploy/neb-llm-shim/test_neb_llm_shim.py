@@ -40,8 +40,16 @@ def _calls():
 
 class TestClaudeTransport(unittest.TestCase):
     def setUp(self):
+        self.old_claude_bin = neb_llm_shim.CLAUDE_BIN
+        self.old_claude_model = neb_llm_shim.CLAUDE_MODEL
+        neb_llm_shim.CLAUDE_BIN = str(FAKE)
+        neb_llm_shim.CLAUDE_MODEL = 'test-model'
         if RECORD.exists():
             RECORD.unlink()
+
+    def tearDown(self):
+        neb_llm_shim.CLAUDE_BIN = self.old_claude_bin
+        neb_llm_shim.CLAUDE_MODEL = self.old_claude_model
 
     def test_prompt_travels_on_stdin_not_argv(self):
         prompt = "Speaker A: we discussed the roadmap and the budget. " * 6000  # ~300 KB
@@ -74,7 +82,9 @@ class TestHealth(unittest.TestCase):
     def setUp(self):
         self._saved = {k: getattr(neb_llm_shim, k) for k in
                        ("CLAUDE_BIN", "CLAUDE_TOKEN_PRIMARY", "CLAUDE_TOKEN_BACKUP",
-                        "HERMES_PY", "NEXT_URL", "TOKEN")}
+                        "HERMES_PY", "NEXT_URL", "TOKEN", "BACKEND")}
+        neb_llm_shim.CLAUDE_BIN = str(FAKE)
+        neb_llm_shim.BACKEND = "claude"
 
     def tearDown(self):
         for k, v in self._saved.items():
