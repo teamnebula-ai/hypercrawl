@@ -50,9 +50,9 @@ def _stop_group(proc):
         pass
 
 
-def _reap_workers(proc):
+def _reap_workers(proc, cleanup):
     proc.wait()
-    _stop_group(proc)
+    cleanup()
 
 
 @contextmanager
@@ -100,7 +100,7 @@ def generate(system, prompt, image_path, timeout):
             prompt += '\n\nThe screenshot is image.png.'
         _private(home / '.cursor')
         for relative, name in [('.cursor/plugins', 'plugins'), ('.npm', 'npm'),
-                               ('.cache', 'runtime')]:
+                               ('.cache', 'runtime'), ('.cursor/skills-cursor', 'skills')]:
             _private(cache / name)
             os.symlink(cache / name, home / relative)
         config_root = home / '.config'
@@ -110,7 +110,8 @@ def generate(system, prompt, image_path, timeout):
         # The CLI reads this symlink. The login file stays in the real home.
         os.symlink(auth, config / 'auth.json')
         args = [str(binary), '-p', '--output-format', 'text', '--trust',
-                '--sandbox', 'disabled', '--workspace', str(work), '--mode', 'ask']
+                '--sandbox', 'disabled', '--workspace', str(work), '--mode', 'ask',
+                '--allowed-tools', 'read_tool_call']
         model = os.environ.get('NEB_LLM_CURSOR_MODEL', '').strip()
         if model:
             args += ['--model', model]
@@ -123,9 +124,19 @@ def generate(system, prompt, image_path, timeout):
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, cwd=work, env=env,
                                 start_new_session=True)
+        cleanup_lock = threading.Lock()
+        cleaned = False
+
+        def cleanup():
+            nonlocal cleaned
+            with cleanup_lock:
+                if not cleaned:
+                    _stop_group(proc)
+                    cleaned = True
+
         # Watch leader exit independently of pipe EOF: detached workers can
         # retain those pipes. A single communicate also drains large stdin.
-        reaper = threading.Thread(target=_reap_workers, args=(proc,), daemon=True)
+        reaper = threading.Thread(target=_reap_workers, args=(proc, cleanup), daemon=True)
         reaper.start()
         LOG.info('Cursor ask started pid=%s', proc.pid)
         try:
@@ -139,7 +150,7 @@ def generate(system, prompt, image_path, timeout):
         finally:
             # Cursor can exit while its worker/LSP children stay alive. They
             # belong to this request even after their parent has exited.
-            _stop_group(proc)
+            cleanup()
             proc.communicate(timeout=5)
             reaper.join(timeout=5)
         if proc.returncode:

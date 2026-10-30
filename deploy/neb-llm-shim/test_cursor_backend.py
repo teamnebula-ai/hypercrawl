@@ -36,6 +36,26 @@ def cursor_env(binary: Path, **extra):
 
 
 class CursorTests(unittest.TestCase):
+    def test_successful_request_signals_process_group_only_once(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            binary = Path(td) / 'agent'
+            binary.write_text('#!/usr/bin/env python3\nprint("answer")\n')
+            binary.chmod(0o755)
+            env, _auth = cursor_env(binary)
+            killpg = os.killpg
+            calls = []
+
+            def signal_once(pid, sig):
+                calls.append(pid)
+                if len(calls) > 1:
+                    raise PermissionError('process group id was reused')
+                return killpg(pid, sig)
+
+            with patch.dict(os.environ, env), patch('cursor_backend.os.killpg', side_effect=signal_once):
+                self.assertEqual(generate('system', 'prompt', None, 10), 'answer')
+            self.assertEqual(len(calls), 1)
+
     def test_standard_prompt_input_accepts_blank_system(self):
         from cursor_backend import generate
         with tempfile.TemporaryDirectory() as td:
@@ -132,6 +152,7 @@ class CursorTests(unittest.TestCase):
             self.assertNotIn('--api-key', call['args'])
             self.assertNotIn('--system-prompt', call['args'])
             self.assertIn('--trust', call['args'])
+            self.assertEqual(call['args'][call['args'].index('--allowed-tools') + 1], 'read_tool_call')
             self.assertEqual(call['args'][call['args'].index('--mode') + 1], 'ask')
             self.assertEqual(call['args'][call['args'].index('--sandbox') + 1], 'disabled')
             self.assertEqual(call['args'][call['args'].index('--model') + 1], 'composer-2.5')
@@ -155,9 +176,13 @@ class CursorTests(unittest.TestCase):
                 'cache.mkdir(parents=True, exist_ok=True)\n'
                 'marker = cache / "downloaded"\n'
                 'warm = marker.exists()\nmarker.write_text("public package")\n'
+                'skills = home / ".cursor/skills-cursor"\n'
+                'skills.mkdir(parents=True, exist_ok=True)\n'
+                'skills_warm = (skills / "downloaded").exists()\n'
+                '(skills / "downloaded").write_text("managed skill")\n'
                 f'record = pathlib.Path({str(record)!r})\n'
                 'calls = json.loads(record.read_text()) if record.exists() else []\n'
-                'calls.append({"cwd": str(pathlib.Path.cwd()), "home": str(home), "warm": warm})\n'
+                'calls.append({"cwd": str(pathlib.Path.cwd()), "home": str(home), "warm": warm, "skills_warm": skills_warm})\n'
                 'record.write_text(json.dumps(calls))\n'
                 'sys.stdout.write("answer")\n'
             )
@@ -169,6 +194,8 @@ class CursorTests(unittest.TestCase):
             calls = json.loads(record.read_text())
             self.assertFalse(calls[0]['warm'])
             self.assertTrue(calls[1]['warm'])
+            self.assertFalse(calls[0]['skills_warm'])
+            self.assertTrue(calls[1]['skills_warm'])
             self.assertNotEqual(calls[0]['home'], calls[1]['home'])
             self.assertNotEqual(calls[0]['cwd'], calls[1]['cwd'])
             self.assertTrue(all(not Path(c['home']).exists() for c in calls))
