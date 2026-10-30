@@ -1,11 +1,15 @@
 """Cursor ask-mode transport and fail-closed HTTP routing."""
 import importlib.util
+import fcntl
 import json
 import os
+import signal
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -25,6 +29,7 @@ def cursor_env(binary: Path, **extra):
     env = {
         'NEB_LLM_CURSOR_BIN': str(binary),
         'NEB_LLM_CURSOR_AUTH_FILE': str(auth),
+        'NEB_LLM_CURSOR_CACHE_DIR': str(binary.parent / 'cache'),
         'CURSOR_API_KEY': 'test-cursor-key',
     }
     env.update(extra)
@@ -32,6 +37,65 @@ def cursor_env(binary: Path, **extra):
 
 
 class CursorTests(unittest.TestCase):
+    def test_standard_prompt_input_accepts_blank_system(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            binary = Path(td) / 'agent'
+            binary.write_text(
+                '#!/usr/bin/env python3\nimport sys,json\n'
+                'if "--system-prompt" in sys.argv: sys.exit(1)\n'
+                'print(json.loads(sys.stdin.read().split("\\n", 1)[1])["prompt"])\n'
+            )
+            binary.chmod(0o755)
+            env, _auth = cursor_env(binary)
+            with patch.dict(os.environ, env):
+                for system in ['', '   ']:
+                    self.assertEqual(generate(system, 'prompt', None, 10), 'prompt')
+
+    def test_finished_agent_does_not_wait_for_worker_pipe_eof(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            binary = Path(td) / 'agent'
+            binary.write_text(
+                '#!/usr/bin/env python3\nimport sys,subprocess\n'
+                'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+                'sys.stdout.write("answer\\n")\n'
+            )
+            binary.chmod(0o755)
+            env, _auth = cursor_env(binary)
+            with patch.dict(os.environ, env):
+                self.assertEqual(generate('system', 'prompt', None, 1), 'answer')
+
+    def test_success_terminates_background_workers_before_returning(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            record = Path(td) / 'worker.pid'
+            binary = Path(td) / 'agent'
+            binary.write_text(
+                '#!/usr/bin/env python3\nimport sys,subprocess,pathlib\n'
+                'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], '
+                'stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+                f'pathlib.Path({str(record)!r}).write_text(str(child.pid))\n'
+                'sys.stdout.write("answer\\n")\n'
+            )
+            binary.chmod(0o755)
+            env, _auth = cursor_env(binary)
+            worker_pid = None
+            try:
+                with patch.dict(os.environ, env):
+                    self.assertEqual(generate('system', 'prompt', None, 10), 'answer')
+                worker_pid = int(record.read_text())
+                state = subprocess.run(['ps', '-o', 'stat=', '-p', str(worker_pid)],
+                                       capture_output=True, text=True).stdout.strip()
+                self.assertTrue(not state or state.startswith('Z'),
+                                f'Background worker {worker_pid} is still running: {state}')
+            finally:
+                if worker_pid is not None:
+                    try:
+                        os.kill(worker_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
     def test_ask_transport_uses_the_cli_login_and_keeps_the_prompt_off_argv(self):
         from cursor_backend import generate
         with tempfile.TemporaryDirectory() as td:
@@ -42,10 +106,10 @@ class CursorTests(unittest.TestCase):
                 '#!/usr/bin/env python3\nimport sys,os,json,pathlib\n'
                 'cwd = pathlib.Path.cwd()\n'
                 'link = pathlib.Path(os.environ["HOME"]) / ".config" / "cursor" / "auth.json"\n'
+                'data = json.loads(sys.stdin.read().split("\\n", 1)[1])\n'
                 f'pathlib.Path({str(record)!r}).write_text(json.dumps({{'
                 '"args": sys.argv[1:], "env": dict(os.environ), '
-                '"prompt": (cwd / "prompt.txt").read_text(), '
-                '"instructions": (cwd / "instructions.txt").read_text(), '
+                '"prompt": data["prompt"], "instructions": data["instructions"], '
                 '"auth_link": link.is_symlink(), '
                 '"auth_target": os.path.realpath(link)}))\n'
                 'sys.stdout.write("cursor answer\\n")\n'
@@ -67,6 +131,7 @@ class CursorTests(unittest.TestCase):
             self.assertNotIn('--force', call['args'])
             self.assertNotIn('--yolo', call['args'])
             self.assertNotIn('--api-key', call['args'])
+            self.assertNotIn('--system-prompt', call['args'])
             self.assertIn('--trust', call['args'])
             self.assertEqual(call['args'][call['args'].index('--mode') + 1], 'ask')
             self.assertEqual(call['args'][call['args'].index('--sandbox') + 1], 'disabled')
@@ -77,6 +142,70 @@ class CursorTests(unittest.TestCase):
             self.assertNotIn('login-marker', json.dumps(call['env']))
             self.assertNotIn('NEB_LLM_SHIM_TOKEN', call['env'])
             self.assertNotIn('HERMES_LLM_TOKEN', call['env'])
+
+    def test_reuses_downloads_but_not_prompt_workspace(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            record = root / 'calls.json'
+            binary = root / 'agent'
+            binary.write_text(
+                '#!/usr/bin/env python3\nimport sys,os,json,pathlib\n'
+                'home = pathlib.Path(os.environ["HOME"])\n'
+                'cache = home / ".cursor" / "plugins"\n'
+                'cache.mkdir(parents=True, exist_ok=True)\n'
+                'marker = cache / "downloaded"\n'
+                'warm = marker.exists()\nmarker.write_text("public package")\n'
+                f'record = pathlib.Path({str(record)!r})\n'
+                'calls = json.loads(record.read_text()) if record.exists() else []\n'
+                'calls.append({"cwd": str(pathlib.Path.cwd()), "home": str(home), "warm": warm})\n'
+                'record.write_text(json.dumps(calls))\n'
+                'sys.stdout.write("answer")\n'
+            )
+            binary.chmod(0o755)
+            env, auth = cursor_env(binary)
+            with patch.dict(os.environ, env):
+                for _ in range(2):
+                    self.assertEqual(generate('private system', 'private prompt', None, 10), 'answer')
+            calls = json.loads(record.read_text())
+            self.assertFalse(calls[0]['warm'])
+            self.assertTrue(calls[1]['warm'])
+            self.assertNotEqual(calls[0]['home'], calls[1]['home'])
+            self.assertNotEqual(calls[0]['cwd'], calls[1]['cwd'])
+            self.assertTrue(all(not Path(c['home']).exists() for c in calls))
+            self.assertEqual(auth.read_text(), 'login-marker')
+
+    def test_busy_cache_slot_is_not_shared(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            binary = root / 'agent'
+            binary.write_text(
+                '#!/usr/bin/env python3\nimport os,pathlib\n'
+                'print((pathlib.Path(os.environ["HOME"]) / ".cursor/plugins").resolve().parent.name)\n'
+            )
+            binary.chmod(0o755)
+            env, _auth = cursor_env(binary, NEB_LLM_MAX_INFLIGHT='2')
+            (root / 'cache/0').mkdir(parents=True)
+            with (root / 'cache/0/lock').open('a') as lock, patch.dict(os.environ, env):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(generate('system', 'prompt', None, 10), '1')
+
+    def test_cache_wait_respects_generation_deadline(self):
+        from cursor_backend import generate
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            binary = root / 'agent'
+            binary.write_text('#!/bin/sh\nexit 99\n')
+            binary.chmod(0o755)
+            env, _auth = cursor_env(binary, NEB_LLM_MAX_INFLIGHT='1')
+            (root / 'cache/0').mkdir(parents=True)
+            with (root / 'cache/0/lock').open('a') as lock, patch.dict(os.environ, env):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                started = time.monotonic()
+                with self.assertRaisesRegex(RuntimeError, 'timed out waiting for a cache slot'):
+                    generate('system', 'prompt', None, 0.05)
+                self.assertLess(time.monotonic() - started, 1)
 
     def test_image_stays_inside_the_workspace(self):
         from cursor_backend import generate
@@ -90,7 +219,8 @@ class CursorTests(unittest.TestCase):
                 '#!/usr/bin/env python3\nimport sys,json,pathlib\n'
                 'cwd = pathlib.Path.cwd()\n'
                 f'pathlib.Path({str(record)!r}).write_text(json.dumps({{'
-                '"args": sys.argv[1:], "image": (cwd / "image.png").read_bytes().decode()}))\n'
+                '"args": sys.argv[1:], "image": (cwd / "image.png").read_bytes().decode(), '
+                '"prompt": sys.stdin.read()}))\n'
                 'sys.stdout.write("saw image\\n")\n'
             )
             binary.chmod(0o755)
@@ -100,7 +230,7 @@ class CursorTests(unittest.TestCase):
             call = json.loads(record.read_text())
             self.assertEqual(call['image'], 'png')
             self.assertNotIn(str(image), call['args'])
-            self.assertTrue(any('image.png' in arg for arg in call['args']))
+            self.assertIn('image.png', call['prompt'])
 
     def test_failure_drops_partial_stdout(self):
         from cursor_backend import generate
