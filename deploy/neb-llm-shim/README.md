@@ -148,22 +148,38 @@ temporary home and leaves the original in place. The child environment has
 does not select one. Restart the user service after a generate call returns
 `via` of `cursor`.
 
-The handler writes the system text to `instructions.txt` and the user prompt
-to `prompt.txt` inside an empty temporary workspace, then runs:
+The handler passes the instructions and user prompt as a JSON envelope on
+stdin, which is closed after the complete input is written. Cursor does not
+need to read prompt files with a tool. It uses the standard CLI prompt path,
+not the internal-only system-prompt override:
 
 ```
-agent -p --output-format text --trust --sandbox disabled --workspace <dir> --mode ask
+agent -p --output-format text --trust --sandbox disabled --workspace <dir> --mode ask --allowed-tools read_tool_call
 ```
 
 Ask mode is read-only. `--sandbox disabled` is required on neb-ops-gcp because
 AppArmor refuses the sandbox helper there. The flag is per process and does
-not change the user CLI config.
+not change the user CLI config. The per-call allowlist permits file reads for
+the optional screenshot; shell commands, MCP and other agent tools are excluded.
 
-The short instruction is the only argv text. A page-sized prompt stays in the
-file, because Linux caps one argv element at 128 KiB. A screenshot is copied
-in as `image.png`. The shim bearer stays out of the child environment. The
-process group is killed on timeout. A non-zero exit or an empty answer becomes
+Neither prompt is placed on argv, because Linux caps one argv element at
+128 KiB. A screenshot is copied in as `image.png`. The shim bearer stays out
+of the child environment. The process group is killed after every request,
+including successful requests, so Cursor's worker and language-server children
+cannot accumulate. A non-zero exit or an empty answer becomes
 HTTP 502 with `via` omitted. Claude, Codex, and the next shim are not called.
+
+Cursor downloads account plugins and npm packages on a cold start. Repeating
+that work for every request can exceed the caller's preview deadline. Only
+the `.cursor/plugins`, `.cursor/skills-cursor`, `.npm` and `.cache` directories
+are reused; the request's
+home, authentication symlink, images and chat state are temporary. Instructions
+and prompt text are passed in memory, not written to prompt files.
+The private cache directory is `generation-cache` beside the CLI login file. Cache slots are
+locked across processes and follow `NEB_LLM_MAX_INFLIGHT` (default 2), so
+concurrent requests do not write to the same plugin cache. Include cache-slot
+waiting in the request timeout. Warm each slot with a synthetic generation
+before routing production traffic after the first install or a cache reset.
 
 Callers on this machine keep sending the shim bearer. A Cloud Run caller that
 has no copy of that bearer sends a Google identity token instead. Set
