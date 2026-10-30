@@ -59,6 +59,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 
 from codex_backend import generate as call_codex, validate as validate_codex
@@ -96,6 +97,10 @@ MAX_INFLIGHT = int(os.environ.get("NEB_LLM_MAX_INFLIGHT", "2"))
 MAX_PROMPT_CHARS = int(os.environ.get("NEB_LLM_MAX_PROMPT_CHARS", "200000"))
 
 _slots = threading.Semaphore(MAX_INFLIGHT)
+# Google-authenticated background jobs must not occupy every Cursor worker.
+# Static-bearer clients (including response previews) can use the reserved slot.
+# At capacity 1 there is no room to reserve a separate worker.
+_google_slots = threading.Semaphore(max(1, MAX_INFLIGHT - 1))
 
 
 class UpstreamError(RuntimeError):
@@ -306,6 +311,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _authed(self) -> bool:
+        self._google_authenticated = False
         audience, callers = _google_settings()
         if not TOKEN and not callers:
             return True  # unset = open; only ever bound to loopback
@@ -317,7 +323,8 @@ class Handler(BaseHTTPRequestHandler):
         # free oracle for anyone who can reach the port.
         if TOKEN and hmac.compare_digest(bearer, TOKEN):
             return True
-        return _google_caller(bearer, audience, callers)
+        self._google_authenticated = _google_caller(bearer, audience, callers)
+        return self._google_authenticated
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path.rstrip("/") != "/health":
@@ -363,8 +370,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(413, {"error": "image too large"})
                 return
 
-        acquired = _slots.acquire(timeout=TIMEOUT_S)
+        deadline = time.monotonic() + TIMEOUT_S
+        google_slot = BACKEND == "cursor" and self._google_authenticated
+        if google_slot and not _google_slots.acquire(timeout=TIMEOUT_S):
+            self._json(503, {"error": "busy"})
+            return
+        acquired = _slots.acquire(timeout=max(0, deadline - time.monotonic()))
         if not acquired:
+            if google_slot:
+                _google_slots.release()
             self._json(503, {"error": "busy"})
             return
         image_dir: str | None = None
@@ -434,6 +448,8 @@ class Handler(BaseHTTPRequestHandler):
             if image_dir:
                 shutil.rmtree(image_dir, ignore_errors=True)
             _slots.release()
+            if google_slot:
+                _google_slots.release()
 
 
 def main() -> None:
