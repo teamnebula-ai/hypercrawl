@@ -29,7 +29,6 @@ def cursor_env(binary: Path, **extra):
     env = {
         'NEB_LLM_CURSOR_BIN': str(binary),
         'NEB_LLM_CURSOR_AUTH_FILE': str(auth),
-        'NEB_LLM_CURSOR_CACHE_DIR': str(binary.parent / 'cache'),
         'CURSOR_API_KEY': 'test-cursor-key',
     }
     env.update(extra)
@@ -186,8 +185,8 @@ class CursorTests(unittest.TestCase):
             )
             binary.chmod(0o755)
             env, _auth = cursor_env(binary, NEB_LLM_MAX_INFLIGHT='2')
-            (root / 'cache/0').mkdir(parents=True)
-            with (root / 'cache/0/lock').open('a') as lock, patch.dict(os.environ, env):
+            (root / 'generation-cache/0').mkdir(parents=True)
+            with (root / 'generation-cache/0/lock').open('a') as lock, patch.dict(os.environ, env):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 self.assertEqual(generate('system', 'prompt', None, 10), '1')
 
@@ -199,8 +198,8 @@ class CursorTests(unittest.TestCase):
             binary.write_text('#!/bin/sh\nexit 99\n')
             binary.chmod(0o755)
             env, _auth = cursor_env(binary, NEB_LLM_MAX_INFLIGHT='1')
-            (root / 'cache/0').mkdir(parents=True)
-            with (root / 'cache/0/lock').open('a') as lock, patch.dict(os.environ, env):
+            (root / 'generation-cache/0').mkdir(parents=True)
+            with (root / 'generation-cache/0/lock').open('a') as lock, patch.dict(os.environ, env):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 started = time.monotonic()
                 with self.assertRaisesRegex(RuntimeError, 'timed out waiting for a cache slot'):

@@ -60,10 +60,7 @@ def _cache_slot(deadline):
     # Cache downloads only. Keep authentication, prompts and chat state in the
     # request's temporary home. Separate locked slots avoid concurrent git/npm
     # writers sharing a Cursor plugin cache, including across shim processes.
-    root = Path(os.environ.get('NEB_LLM_CURSOR_CACHE_DIR',
-                               str(_auth_file().parent / 'generation-cache')))
-    if not root.is_absolute():
-        raise RuntimeError('NEB_LLM_CURSOR_CACHE_DIR must be an absolute path')
+    root = _auth_file().parent / 'generation-cache'
     _private(root)
     slots = max(1, int(os.environ.get('NEB_LLM_MAX_INFLIGHT', '2')))
     while time.monotonic() < deadline:

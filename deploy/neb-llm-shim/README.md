@@ -173,8 +173,7 @@ that work for every request can exceed the caller's preview deadline. Only
 the `.cursor/plugins`, `.npm` and `.cache` directories are reused; the request's
 home, authentication symlink, images and chat state are temporary. Instructions
 and prompt text are passed in memory, not written to prompt files.
-`NEB_LLM_CURSOR_CACHE_DIR` optionally selects an absolute private cache directory;
-the default is `generation-cache` beside the CLI login file. Cache slots are
+The private cache directory is `generation-cache` beside the CLI login file. Cache slots are
 locked across processes and follow `NEB_LLM_MAX_INFLIGHT` (default 2), so
 concurrent requests do not write to the same plugin cache. Include cache-slot
 waiting in the request timeout. Warm each slot with a synthetic generation
