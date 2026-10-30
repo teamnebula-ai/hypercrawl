@@ -82,7 +82,9 @@ class TestHealth(unittest.TestCase):
     def setUp(self):
         self._saved = {k: getattr(neb_llm_shim, k) for k in
                        ("CLAUDE_BIN", "CLAUDE_TOKEN_PRIMARY", "CLAUDE_TOKEN_BACKUP",
-                        "HERMES_PY", "NEXT_URL", "TOKEN")}
+                        "HERMES_PY", "NEXT_URL", "TOKEN", "BACKEND")}
+        neb_llm_shim.CLAUDE_BIN = str(FAKE)
+        neb_llm_shim.BACKEND = "claude"
 
     def tearDown(self):
         for k, v in self._saved.items():
