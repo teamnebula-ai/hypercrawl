@@ -52,6 +52,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -97,10 +98,10 @@ MAX_INFLIGHT = int(os.environ.get("NEB_LLM_MAX_INFLIGHT", "2"))
 MAX_PROMPT_CHARS = int(os.environ.get("NEB_LLM_MAX_PROMPT_CHARS", "200000"))
 
 _slots = threading.Semaphore(MAX_INFLIGHT)
-# Google-authenticated background jobs must not occupy every Cursor worker.
-# Static-bearer clients (including response previews) can use the reserved slot.
+# Direct remote jobs and Google-authenticated jobs share the background pool.
+# Static-bearer requests through the loopback proxy can use the reserved slot.
 # At capacity 1 there is no room to reserve a separate worker.
-_google_slots = threading.Semaphore(max(1, MAX_INFLIGHT - 1))
+_background_slots = threading.Semaphore(max(1, MAX_INFLIGHT - 1))
 
 
 class UpstreamError(RuntimeError):
@@ -371,14 +372,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         deadline = time.monotonic() + TIMEOUT_S
-        google_slot = BACKEND == "cursor" and self._google_authenticated
-        if google_slot and not _google_slots.acquire(timeout=TIMEOUT_S):
+        # Cloud Run jobs can also hold the shared bearer. The socket peer, not
+        # X-Forwarded-For or another caller-supplied header, identifies that path.
+        background_slot = BACKEND == "cursor" and (
+            self._google_authenticated or
+            not ipaddress.ip_address(self.client_address[0]).is_loopback
+        )
+        if background_slot and not _background_slots.acquire(timeout=TIMEOUT_S):
             self._json(503, {"error": "busy"})
             return
         acquired = _slots.acquire(timeout=max(0, deadline - time.monotonic()))
         if not acquired:
-            if google_slot:
-                _google_slots.release()
+            if background_slot:
+                _background_slots.release()
             self._json(503, {"error": "busy"})
             return
         image_dir: str | None = None
@@ -448,8 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             if image_dir:
                 shutil.rmtree(image_dir, ignore_errors=True)
             _slots.release()
-            if google_slot:
-                _google_slots.release()
+            if background_slot:
+                _background_slots.release()
 
 
 def main() -> None:

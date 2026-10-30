@@ -186,11 +186,13 @@ has no copy of that bearer sends a Google identity token instead. Set
 `NEB_LLM_GOOGLE_AUDIENCE` to the token audience and `NEB_LLM_GOOGLE_CALLER_SA`
 to that caller service account.
 
-In Cursor mode, Google-authenticated background jobs are capped at one fewer
-than `NEB_LLM_MAX_INFLIGHT`, reserving a worker for static-bearer clients such as
-response previews. Both classes still share the global limit. With a limit of
-1, requests remain serial and no separate worker can be reserved. Authentication
-determines the class; request bodies and headers cannot select a priority.
+In Cursor mode, authenticated direct remote jobs and Google-authenticated jobs
+are capped at one fewer than `NEB_LLM_MAX_INFLIGHT`, reserving a worker for
+static-bearer requests through the loopback proxy, such as response previews.
+Cloud Run jobs may use the same bearer, so authentication alone cannot identify
+them. The socket peer selects the direct remote path; forwarded headers are not
+trusted for this decision. Both classes still share the global limit. With a
+limit of 1, requests remain serial and no separate worker can be reserved.
 On a shared VM previously running two background workers, a limit of 3 retains
 those two workers and adds one interactive worker. Check memory/CPU headroom and
 warm the additional cache slot before enabling traffic.
