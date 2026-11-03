@@ -1,0 +1,213 @@
+{
+  "version": 1,
+  "issue": 230,
+  "frozen_at": "2026-11-03",
+  "entries": [
+    {
+      "domain": "pioneerservice.com",
+      "url": "https://www.pioneerservice.com/about-us/",
+      "why_chosen": "was HTTP 500 in #230 (2026-09); as of 2026-11-03 DNS NXDOMAIN / UNREACHABLE",
+      "rendered": "static",
+      "expect_fields": [
+        "about",
+        "machining"
+      ]
+    },
+    {
+      "domain": "lincolnelectric.com",
+      "url": "https://www.lincolnelectric.com/en-us/company",
+      "why_chosen": "was ConnectTimeout in #230 (2026-09); as of 2026-11-03 Akamai Access Denied body (BLOCKED_403)",
+      "rendered": "js",
+      "expect_fields": [
+        "company",
+        "welding"
+      ]
+    },
+    {
+      "domain": "prospeo.io",
+      "url": "https://prospeo.io/pricing",
+      "why_chosen": "was silent-empty JS in #230 (2026-09); as of 2026-11-03 rich markdown with waitUntil=load; networkidle previously exhausted MCP budget",
+      "rendered": "js",
+      "expect_fields": [
+        "pricing"
+      ]
+    },
+    {
+      "domain": "graco.com",
+      "url": "https://www.graco.com/us/en/about-graco.html",
+      "why_chosen": "US mid-market fluid handling OEM; Cloudflare JSD false-positive in looksBlocked (fixed 2026-11-03)",
+      "rendered": "js",
+      "expect_fields": [
+        "graco",
+        "company"
+      ]
+    },
+    {
+      "domain": "nordson.com",
+      "url": "https://www.nordson.com/en/about-us",
+      "why_chosen": "US precision dispensing manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "nordson",
+        "about"
+      ]
+    },
+    {
+      "domain": "donaldson.com",
+      "url": "https://www.donaldson.com/en-us/about-us/",
+      "why_chosen": "US filtration manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "donaldson",
+        "about"
+      ]
+    },
+    {
+      "domain": "regalrexnord.com",
+      "url": "https://www.regalrexnord.com/about",
+      "why_chosen": "US power transmission manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "regal",
+        "about"
+      ]
+    },
+    {
+      "domain": "timken.com",
+      "url": "https://www.timken.com/about/",
+      "why_chosen": "US bearings manufacturer",
+      "rendered": "static",
+      "expect_fields": [
+        "timken",
+        "about"
+      ]
+    },
+    {
+      "domain": "parker.com",
+      "url": "https://www.parker.com/us/en/about-parker.html",
+      "why_chosen": "US motion/control manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "parker",
+        "about"
+      ]
+    },
+    {
+      "domain": "emerson.com",
+      "url": "https://www.emerson.com/en-us/about-us",
+      "why_chosen": "US industrial automation",
+      "rendered": "js",
+      "expect_fields": [
+        "emerson",
+        "about"
+      ]
+    },
+    {
+      "domain": "hubbell.com",
+      "url": "https://www.hubbell.com/hubbell/en/about-us",
+      "why_chosen": "US electrical manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "hubbell",
+        "about"
+      ]
+    },
+    {
+      "domain": "kennametal.com",
+      "url": "https://www.kennametal.com/us/en/about-us.html",
+      "why_chosen": "US tooling manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "kennametal",
+        "about"
+      ]
+    },
+    {
+      "domain": "mscdirect.com",
+      "url": "https://www.mscdirect.com/corporate/about-msc",
+      "why_chosen": "US industrial distributor / logistics-adjacent",
+      "rendered": "js",
+      "expect_fields": [
+        "msc",
+        "about"
+      ]
+    },
+    {
+      "domain": "fastenal.com",
+      "url": "https://www.fastenal.com/about",
+      "why_chosen": "US industrial distribution",
+      "rendered": "js",
+      "expect_fields": [
+        "fastenal",
+        "about"
+      ]
+    },
+    {
+      "domain": "olddominion.com",
+      "url": "https://www.odfl.com/us-en/about-us",
+      "why_chosen": "US LTL logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "old dominion",
+        "about"
+      ]
+    },
+    {
+      "domain": "saia.com",
+      "url": "https://www.saia.com/about-saia",
+      "why_chosen": "US LTL carrier",
+      "rendered": "static",
+      "expect_fields": [
+        "saia",
+        "about"
+      ]
+    },
+    {
+      "domain": "xpo.com",
+      "url": "https://www.xpo.com/about-us/",
+      "why_chosen": "US freight / logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "xpo",
+        "about"
+      ]
+    },
+    {
+      "domain": "chrobinson.com",
+      "url": "https://www.chrobinson.com/en-us/about-us/",
+      "why_chosen": "US 3PL logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "robinson",
+        "about"
+      ]
+    },
+    {
+      "domain": "ryder.com",
+      "url": "https://www.ryder.com/en-us/about-us",
+      "why_chosen": "US fleet / logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "ryder",
+        "about"
+      ]
+    },
+    {
+      "domain": "jbhunt.com",
+      "url": "https://www.jbhunt.com/about-us",
+      "why_chosen": "US trucking / logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "hunt",
+        "about"
+      ]
+    }
+  ],
+  "sample_search_queries": [
+    "US mid-market manufacturing company profile",
+    "precision machining OEM about us",
+    "LTL freight carrier company overview",
+    "industrial bearings manufacturer history",
+    "3PL logistics company about"
+  ]
+}

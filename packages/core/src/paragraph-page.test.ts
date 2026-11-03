@@ -27,7 +27,7 @@ describe("small paragraph-only documents", () => {
     expect(looksBlocked(document, status)).toBe(true);
   });
 
-  it.each(["checking your browser", "access denied", "/cdn-cgi/challenge-platform"])(
+  it.each(["checking your browser", "access denied", "/cdn-cgi/challenge-platform/h/"])(
     "keeps the explicit challenge marker %s blocked", (marker) => {
       expect(looksBlocked(document.replace(notice, `${notice} ${marker}`))).toBe(true);
     },

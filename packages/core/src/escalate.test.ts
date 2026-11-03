@@ -29,6 +29,17 @@ describe("looksBlocked", () => {
   it("passes a normal large page", () => {
     expect(looksBlocked("<html><body><main>" + "x".repeat(5000) + "</main></body></html>", 200)).toBe(false);
   });
+
+  it("does not treat Cloudflare Bot Management JSD beacons as challenges (#230 Graco)", () => {
+    // Real product pages often embed `/cdn-cgi/challenge-platform/scripts/jsd/main.js`.
+    // That is not an interstitial; flagging it burned the 20s challenge wait + MCP budget.
+    const page =
+      "<html><body><h1>About Graco</h1><p>" +
+      "x".repeat(500) +
+      "</p><script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script></body></html>";
+    expect(looksBlocked(page, 200)).toBe(false);
+    expect(looksBlocked("<html><body>/cdn-cgi/challenge-platform/h/flow</body></html>")).toBe(true);
+  });
 });
 
 describe("fetchWithEscalation", () => {
