@@ -46,6 +46,26 @@ describe("buildRestFacadeDeps", () => {
     expect(out.html).toBe("<h1>Raw</h1>");
   });
 
+  it("crawl returns EMPTY for soft-404 boilerplate, not success markdown (#230 lincoln)", async () => {
+    // Soft-404 pages have plenty of prose that crawlHasUsableContent would count as
+    // usable — classifyCrawlBody marks them EMPTY, and video rescue must not override.
+    const soft404 = `<!DOCTYPE html><html><head><title>Document Not Found</title></head>
+<body><h3>Most likely causes:</h3>
+<p>The resource you are looking for (or one of its dependencies) has been removed.</p>
+<p>Requested URL:</p><p>/en-us/company</p></body></html>`;
+    const rest = buildRestFacadeDeps(fakeDeps(soft404), {});
+    const out = (await rest.crawl("https://www.lincolnelectric.com/en-us/company", {})) as {
+      blocked?: boolean;
+      code?: string;
+      error?: string;
+      markdown?: string;
+    };
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe("EMPTY");
+    expect(out.error).toMatch(/soft-404|document-not-found/i);
+    expect(out.markdown).toBeUndefined();
+  });
+
   it("search fetches the provider URL and parses organic results", async () => {
     // A minimal DuckDuckGo results row the parser recognizes.
     const ddg = `<a class="result__a" href="https://ex.com/a">Example A</a>`;
