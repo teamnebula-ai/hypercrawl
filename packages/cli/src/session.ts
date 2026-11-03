@@ -1,22 +1,11 @@
 import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
-import { loadConfig } from "@hypercrawl/shared";
-import { deleteSession, getSession, getSessions, markProfileSeeded, putSession, listSessions, signedOutError, sessionAccount, type StorageState } from "@hypercrawl/registry";
+import { loadConfig, type StorageState, type StorageStateCookie } from "@hypercrawl/shared";
+import { deleteSession, getSession, getSessions, markProfileSeeded, putSession, listSessions, signedOutError, sessionAccount } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
 
-export type { StorageState };
-
-export interface StorageStateCookie {
-  name: string;
-  value: string;
-  domain: string;
-  path: string;
-  expires: number;
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite: "Lax" | "Strict" | "None";
-}
+export type { StorageState, StorageStateCookie };
 
 function mapSameSite(s: Cookie["sameSite"]): "Lax" | "Strict" | "None" {
   if (s === "Strict" || s === "None" || s === "Lax") return s;

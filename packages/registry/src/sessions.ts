@@ -18,18 +18,14 @@
  * enforced in code by filtering tenant_id explicitly.
  */
 
-import { normalizeHost, sessionDomainCandidates } from "./session-domains.js";
+import { canonicalSessionDomain, normalizeHost, sessionDomainCandidates } from "./session-domains.js";
 import { sessionAccount } from "./session-accounts.js";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb, sessions, type Db } from "@hypercrawl/db";
 import { encryptJson, decryptJson } from "./crypto.js";
+import type { StorageState } from "@hypercrawl/shared";
 
-/** Structural Playwright storageState — defined locally so the registry never
- *  depends on cli/core for the session shape. */
-export interface StorageState {
-  cookies: unknown[];
-  origins: unknown[];
-}
+export type { StorageState };
 
 export interface SessionMeta {
   domain: string;
@@ -119,13 +115,14 @@ export class SessionStore {
    * stay; lookups try this login after every working one. Returns rows marked.
    */
   async markSessionFailed(tenantId: string, domain: string, account: string): Promise<number> {
+    const host = canonicalSessionDomain(domain) || normalizeHost(domain);
     const rows = await this.db
       .update(sessions)
       .set({ failedAt: new Date() })
       .where(
         and(
           eq(sessions.tenantId, tenantId),
-          eq(sessions.domain, normalizeHost(domain)),
+          eq(sessions.domain, host),
           eq(sessions.account, account),
         ),
       )
@@ -139,13 +136,14 @@ export class SessionStore {
    * (tenant, domain, account); returns rows marked.
    */
   async markProfileSeeded(tenantId: string, domain: string, account: string): Promise<number> {
+    const host = canonicalSessionDomain(domain) || normalizeHost(domain);
     const rows = await this.db
       .update(sessions)
       .set({ profileSeededAt: sql`clock_timestamp()` })
       .where(
         and(
           eq(sessions.tenantId, tenantId),
-          eq(sessions.domain, normalizeHost(domain)),
+          eq(sessions.domain, host),
           eq(sessions.account, account),
         ),
       )
@@ -159,7 +157,8 @@ export class SessionStore {
    * rows deleted, 0 when there were none.
    */
   async deleteSession(tenantId: string, domain: string, account?: string): Promise<number> {
-    const where = [eq(sessions.tenantId, tenantId), eq(sessions.domain, normalizeHost(domain))];
+    const host = canonicalSessionDomain(domain) || normalizeHost(domain);
+    const where = [eq(sessions.tenantId, tenantId), eq(sessions.domain, host)];
     if (account !== undefined) where.push(eq(sessions.account, account));
     const rows = await this.db
       .delete(sessions)
@@ -181,10 +180,10 @@ export class SessionStore {
     account = "",
   ): Promise<void> {
     const blob = encryptJson(state);
-    const host = normalizeHost(domain);
-    // Store under the normalized host so the lookup candidate walk (which
-    // normalizes first) can always find what was saved — "WWW.X.com" or a
-    // host:port must not create an unreachable row.
+    // Canonical apex write: www.example.com and EXAMPLE.com land on the same
+    // row so save/push/serve agree. Legacy www.* rows remain readable via
+    // sessionDomainCandidates dual-read.
+    const host = canonicalSessionDomain(domain) || normalizeHost(domain);
     await this.db
       .insert(sessions)
       .values({

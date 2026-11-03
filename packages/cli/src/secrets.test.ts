@@ -83,14 +83,33 @@ describe("pushSession", () => {
     expect(calls.some((c) => c.method === "addSecretVersion")).toBe(true);
   });
 
-  it("sanitizes the domain into the secretId", async () => {
+  it("rejects non-hostname domains instead of colliding on underscores", async () => {
+    const { client } = fakeClient({ createBehavior: "ok" });
+    await expect(
+      pushSession(
+        { HYPERCRAWL_GCP_PROJECT: "p" },
+        "sub.example.co.uk/path",
+        { client, loadSession: async () => sampleState },
+      ),
+    ).rejects.toThrow(/invalid session domain/);
+    await expect(
+      pushSession(
+        { HYPERCRAWL_GCP_PROJECT: "p" },
+        "sub_example_com",
+        { client, loadSession: async () => sampleState },
+      ),
+    ).rejects.toThrow(/invalid session domain/);
+  });
+
+  it("canonicalizes www when pushing so SM ids match apex crawls", async () => {
     const { client } = fakeClient({ createBehavior: "ok" });
     const result = await pushSession(
       { HYPERCRAWL_GCP_PROJECT: "p" },
-      "sub.example.co.uk/path",
+      "www.example.com",
       { client, loadSession: async () => sampleState },
     );
-    expect(result.secretId).toBe("session__sub_example_co_uk_path");
+    expect(result.domain).toBe("example.com");
+    expect(result.secretId).toBe("session__example_com");
   });
 
   // `auth save` writes the encrypted store; this reader was left on the old
