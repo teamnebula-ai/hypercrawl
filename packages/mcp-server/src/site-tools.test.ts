@@ -915,6 +915,19 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(classifyCrawlBody("<h1>Cloudflare setup</h1><p>We use a CAPTCHA on our login form.</p>")).toBeUndefined();
     expect(classifyCrawlError(new Error("browser process exited")).code).toBe("UNKNOWN");
   });
+
+  it("classifies Akamai access-denied bodies as BLOCKED_403, not usable markdown (#230)", () => {
+    const akamai = `# Access Denied
+
+You don't have permission to access "http://www.lincolnelectric.com/en-us/company" on this server.
+
+Reference #18.753d117.1793694842.357da2ff
+
+https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
+    const denied = classifyCrawlBody(akamai);
+    expect(denied?.code).toBe("BLOCKED_403");
+    expect(denied?.retryable).toBe(false);
+  });
   async function connectWithFetch(fetchHtml: (url: string) => Promise<string>) {
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, { fetchHtml, registry: { recordRequest: async () => undefined }, tenantId: "t" });

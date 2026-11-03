@@ -6,7 +6,7 @@
     {
       "domain": "pioneerservice.com",
       "url": "https://www.pioneerservice.com/about-us/",
-      "why_chosen": "known HTTP 500 baseline from #230",
+      "why_chosen": "was HTTP 500 in #230 (2026-09); as of 2026-11-03 DNS NXDOMAIN / UNREACHABLE",
       "rendered": "static",
       "expect_fields": [
         "about",
@@ -16,7 +16,7 @@
     {
       "domain": "lincolnelectric.com",
       "url": "https://www.lincolnelectric.com/en-us/company",
-      "why_chosen": "known timeout baseline from #230",
+      "why_chosen": "was ConnectTimeout in #230 (2026-09); as of 2026-11-03 Akamai Access Denied body (BLOCKED_403)",
       "rendered": "js",
       "expect_fields": [
         "company",
@@ -26,7 +26,7 @@
     {
       "domain": "prospeo.io",
       "url": "https://prospeo.io/pricing",
-      "why_chosen": "known silent-empty JS baseline from #230",
+      "why_chosen": "was silent-empty JS in #230 (2026-09); as of 2026-11-03 rich markdown with waitUntil=load; networkidle previously exhausted MCP budget",
       "rendered": "js",
       "expect_fields": [
         "pricing"

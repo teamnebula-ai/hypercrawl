@@ -188,8 +188,24 @@ const CHALLENGE_MARKERS = [
   "prove you're human",
 ];
 
+/**
+ * Hard WAF denial bodies (Akamai / Imperva / etc.). Distinct from CHALLENGE:
+ * these pages already refused the request; retrying the same exit will not help.
+ * Phrases are kept specific so a marketing page that mentions "access denied"
+ * in prose is less likely to false-positive than a bare substring hunt.
+ */
+const HARD_DENIAL_MARKERS = [
+  "you don't have permission to access", // Akamai edgesuite
+  "errors.edgesuite.net",
+  "request unsuccessful. incapsula",
+  "access denied</h1>",
+  "<h1>access denied</h1>",
+  "# access denied",
+];
+
 /** Classify a page whose fetch SUCCEEDED but whose body cannot serve the caller.
  *  A challenge marker in the body ⇒ CHALLENGE (retryable from another exit).
+ *  A hard WAF denial body ⇒ BLOCKED_403 (not usable content — #230 lincoln baseline).
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
 export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
@@ -199,6 +215,13 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
       code: "CHALLENGE",
       retryable: true,
       error: "upstream served an interstitial or challenge page instead of content",
+    };
+  }
+  if (HARD_DENIAL_MARKERS.some((m) => lower.includes(m))) {
+    return {
+      code: "BLOCKED_403",
+      retryable: false,
+      error: "upstream served an access-denied / WAF refusal page instead of content",
     };
   }
   if (!htmlToMarkdown(html).trim()) {

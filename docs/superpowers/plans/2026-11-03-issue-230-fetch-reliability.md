@@ -8,10 +8,26 @@ Track 3 of the multi-fix design. This branch stacks on video crawl enrichment.
 2. MCP `hypercrawl_crawl` uses the same `classifyCrawlBody` contract as REST; video enrichment can rescue EMPTY.
 3. REST acquire returns additive `attempts[]` rung attribution.
 4. Nightly harness stub: `scripts/corpus-nightly.sh` (hypercrawl-vm only).
+5. Live diagnosis (2026-11-03 Asia/Makassar) against production MCP + targeted fixes below.
 
-## Still follow-up after live diagnosis
+## Live diagnosis (2026-11-03)
 
-- Documented layer+cause for pioneerservice / lincolnelectric / prospeo against production.
-- Targeted fetch-layer fixes proven by that diagnosis.
+| Target | Sep 2026 (#230) | Live now | Layer | Cause |
+|---|---|---|---|---|
+| `example.com` | 200 markdown | 200 markdown | — | control OK |
+| `prospeo.io/pricing` | 200, empty markdown | rich markdown with `waitUntil=load`; `networkidle` hit MCP `-32001` timeout; public-http EMPTY (Next shell) | wait strategy / client budget | Idle never settles; full 30s idle + fallback exceeded MCP deadline |
+| `pioneerservice.com/about-us/` | HTTP 500 | `net::ERR_NAME_NOT_RESOLVED` | DNS | Apex/www no longer resolve (NXDOMAIN) |
+| `lincolnelectric.com/.../company` | ConnectTimeout | Akamai `# Access Denied` + `errors.edgesuite.net` returned as **success markdown** | WAF body misclassified | `looksBlocked` knew "access denied"; `classifyCrawlBody` did not |
+| `graco.com/.../about-graco.html` | (corpus) | MCP timeout on `load` | latency / budget | Same family as idle budget pressure |
+
+## Fixes from diagnosis
+
+- **BLOCKED_403 body markers** in `classifyCrawlBody` (Akamai / edgesuite / Incapsula) so WAF refusals are not silently returned as content.
+- **Cap `networkidle` attempt** at `NETWORKIDLE_ATTEMPT_MS` (10s) inside `gotoWithFallback` so the `domcontentloaded` fallback still fits typical MCP budgets.
+- **Corpus `why_chosen` refresh** for the three baselines to match current failure modes (still 20 domains; pioneerservice kept as UNREACHABLE sentinel).
+
+## Still follow-up
+
+- Residential / unblocker path for Akamai-hard sites (lincoln) — escalation already exists; production exits may need tuning.
+- Graco (and similar) hang under `load` — separate latency investigation on hypercrawl-vm nightly.
 - Raise extractable-text bar to ≥200 chars after boilerplate strip once stripping is reliable.
-`}

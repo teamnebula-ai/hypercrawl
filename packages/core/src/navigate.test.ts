@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { gotoWithFallback, type NavigablePage } from "./browser.js";
+import { gotoWithFallback, NETWORKIDLE_ATTEMPT_MS, type NavigablePage } from "./browser.js";
 
 /** A Playwright-shaped TimeoutError (name === "TimeoutError"). */
 function timeoutError(): Error {
@@ -14,7 +14,20 @@ describe("gotoWithFallback", () => {
     const page: NavigablePage = { goto };
     await gotoWithFallback(page, "https://x.test", { waitUntil: "networkidle", timeout: 30000 });
     expect(goto).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("https://x.test", { waitUntil: "networkidle", timeout: 30000 });
+    expect(goto).toHaveBeenCalledWith("https://x.test", {
+      waitUntil: "networkidle",
+      timeout: NETWORKIDLE_ATTEMPT_MS,
+    });
+  });
+
+  it("caps the networkidle attempt below the full timeout so MCP budgets survive fallback", async () => {
+    const goto = vi.fn().mockResolvedValue(undefined);
+    const page: NavigablePage = { goto };
+    await gotoWithFallback(page, "https://x.test", { waitUntil: "networkidle", timeout: 60_000 });
+    expect(goto).toHaveBeenCalledWith("https://x.test", {
+      waitUntil: "networkidle",
+      timeout: NETWORKIDLE_ATTEMPT_MS,
+    });
   });
 
   it("falls back to domcontentloaded when an explicit networkidle navigation times out", async () => {
@@ -25,6 +38,10 @@ describe("gotoWithFallback", () => {
     const page: NavigablePage = { goto };
     await gotoWithFallback(page, "https://ads.test", { waitUntil: "networkidle", timeout: 30000 });
     expect(goto).toHaveBeenCalledTimes(2);
+    expect(goto.mock.calls[0]![1]).toEqual({
+      waitUntil: "networkidle",
+      timeout: NETWORKIDLE_ATTEMPT_MS,
+    });
     expect(goto).toHaveBeenLastCalledWith("https://ads.test", {
       waitUntil: "domcontentloaded",
       timeout: 30000,

@@ -290,6 +290,13 @@ function isNavigationTimeout(err: unknown): boolean {
 }
 
 /**
+ * Cap for the first `networkidle` attempt inside {@link gotoWithFallback}.
+ * Full `timeout` spent on idle (then again on the fallback) can exceed MCP /
+ * HTTP client budgets before the DOM fallback ever runs (#230 prospeo/graco).
+ */
+export const NETWORKIDLE_ATTEMPT_MS = 10_000;
+
+/**
  * Navigate with a resilient wait strategy. `networkidle` is ideal for capturing
  * XHR-driven data, but ad/analytics-heavy pages (e.g. IMDb) never reach network-idle
  * and Playwright throws a TimeoutError after the budget — losing the whole fetch even
@@ -297,6 +304,9 @@ function isNavigationTimeout(err: unknown): boolean {
  * out, retry once with `domcontentloaded` (which resolves immediately on the now-loaded
  * page) so we still capture the rendered HTML. Non-idle waits and non-timeout errors
  * (DNS, connection refused) propagate unchanged.
+ *
+ * The idle attempt uses `min(timeout, NETWORKIDLE_ATTEMPT_MS)` so fallback still has
+ * budget inside typical MCP gateway deadlines (~30s).
  */
 export async function gotoWithFallback(
   page: NavigablePage,
@@ -304,8 +314,12 @@ export async function gotoWithFallback(
   opts: { waitUntil: WaitUntil; timeout: number },
 ): Promise<void> {
   if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  const idleTimeout =
+    opts.waitUntil === "networkidle"
+      ? Math.min(opts.timeout, NETWORKIDLE_ATTEMPT_MS)
+      : opts.timeout;
   try {
-    await page.goto(url, opts);
+    await page.goto(url, { waitUntil: opts.waitUntil, timeout: idleTimeout });
   } catch (err) {
     if (opts.waitUntil === "networkidle" && isNavigationTimeout(err)) {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: opts.timeout });
