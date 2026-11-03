@@ -86,7 +86,15 @@ export class SessionStore {
         .where(and(eq(sessions.tenantId, tenantId), eq(sessions.domain, candidate)))
         .orderBy(sql`${sessions.failedAt} asc nulls first`, desc(sessions.updatedAt));
       if (rows.length === 0) continue;
-      return rows.map(({ blob, ...meta }) => ({ ...meta, state: decryptJson<StorageState>(blob) }));
+      const out: SavedSession[] = [];
+      for (const { blob, ...meta } of rows) {
+        try {
+          out.push({ ...meta, state: decryptJson<StorageState>(blob) });
+        } catch {
+          // One corrupt ciphertext must not blank sibling accounts for this domain.
+        }
+      }
+      if (out.length > 0) return out;
     }
     return [];
   }

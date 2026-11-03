@@ -3,7 +3,7 @@ import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIR
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
-import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
+import { type Cookie } from "@hypercrawl/bridge";
 import {
   ALL_TOOL_TYPES,
   createAnthropicAgentModel,
@@ -21,6 +21,7 @@ import {
   type ToolType,
 } from "@hypercrawl/agent";
 import type { Page as PuppeteerPage } from "puppeteer";
+import { pullCookiesViaBridge } from "./session.js";
 type Env = Record<string, string | undefined>;
 
 /**
@@ -300,32 +301,10 @@ export interface CookiesOpts {
 
 export async function cookiesSyncCmd(env: Env, domain: string, opts: CookiesOpts = {}): Promise<string> {
   if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
-  const cfg = loadConfig(env);
-  if (opts.pullCookies) {
-    const cookies = await opts.pullCookies(domain);
-    assertNoLinkedInStorageState({ cookies });
-    return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
-  }
-  // Production path: ephemeral bridge, wait for Collector extension, pull, shut down.
-  const bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
-  try {
-    const deadline = Date.now() + 30_000;
-    let lastErr: unknown;
-    while (Date.now() < deadline) {
-      try {
-        const cookies = await bridge.callExtension<Cookie[]>({ type: "cookies.pull", domain }, 5_000);
-        assertNoLinkedInStorageState({ cookies });
-    return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
-      } catch (err) {
-        lastErr = err;
-        if (!(err instanceof Error) || !/bridge_unavailable/.test(err.message)) throw err;
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    }
-    throw lastErr ?? new Error("timed out waiting for the Collector extension to connect");
-  } finally {
-    await bridge.stop();
-  }
+  const pull = opts.pullCookies ?? ((d: string) => pullCookiesViaBridge(env, d));
+  const cookies = await pull(domain);
+  assertNoLinkedInStorageState({ cookies });
+  return JSON.stringify({ domain, count: cookies.length, cookies }, null, 2);
 }
 
 export interface ServeOptions {

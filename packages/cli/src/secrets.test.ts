@@ -165,7 +165,7 @@ describe("loadSession", () => {
     const { client } = fakeClient({ accessPayload: null });
     await expect(
       loadSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "example.com", { client }),
-    ).rejects.toThrow("secret_unavailable: session/example.com");
+    ).rejects.toThrow("secret_unavailable: session__example_com");
   });
 
   it("throws a clear error when HYPERCRAWL_GCP_PROJECT is unset", async () => {
@@ -211,6 +211,6 @@ describe("loadSession", () => {
     const { client } = fakeClient({ accessPayload: null });
     await expect(
       loadSession({ HYPERCRAWL_GCP_PROJECT: "p" }, "www.example.com", { client }),
-    ).rejects.toThrow("secret_unavailable: session/www.example.com");
+    ).rejects.toThrow("secret_unavailable: session__www_example_com");
   });
 });

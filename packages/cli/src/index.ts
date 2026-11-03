@@ -185,7 +185,7 @@ async function main(): Promise<void> {
         const domain = positionals[2];
         if (!domain) throw new Error("usage: hypercrawl auth push <domain>");
         const result = await pushSession(process.env, domain);
-        console.log(`Pushed session/${result.domain} -> secret ${result.secretId} version ${result.version}`);
+        console.log(`Pushed ${result.secretId} version ${result.version}`);
         return;
       }
       if (sub === "token") {
@@ -195,7 +195,7 @@ async function main(): Promise<void> {
         console.log(idToken);
         return;
       }
-      throw new Error("usage: hypercrawl auth <save|list|push> <domain> | token");
+      throw new Error("usage: hypercrawl auth save <domain> | auth list | auth push <domain> | auth token");
     }
     case "account": {
       const sub = arg;
