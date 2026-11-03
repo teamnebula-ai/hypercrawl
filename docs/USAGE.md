@@ -117,7 +117,7 @@ The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chr
 2. `chrome://extensions` → Developer mode → "Load unpacked" → select `packages/extension/`.
 3. Open the popup to verify "Local HyperCrawl connected". Press Save on a signed-in site to allow it, or edit the list under Settings.
 
-`hypercrawl_cookie_sync` (MCP) and `hypercrawl cookies sync <domain>` (CLI) then return live cookies for any domain you're signed into.
+`hypercrawl_cookie_sync` (MCP) and `hypercrawl cookies sync <domain>` (CLI) then return live cookies for any domain you're signed into. Over MCP, `hypercrawl_cookie_sync` prefers the Collector and falls back to the caller's saved session when the bridge is unavailable (source + count only — never cookie values). See README § Stored cookies through MCP / ENG-1540 checklist.
 
 ## Deploy (neb-server)
 See `deploy/README.md` for the `systemd --user` install. tl;dr: clone, edit `~/.config/hypercrawl/env`, run `bash ~/hypercrawl/deploy/install.sh`, then point openclaw at `http://<neb-server>:9967/mcp`.
