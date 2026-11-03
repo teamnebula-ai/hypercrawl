@@ -7,6 +7,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomBytes } from "node:crypto";
+import { sessions } from "@hypercrawl/db";
 import { SessionStore, type StorageState } from "./sessions.js";
 import {
   startRegistryTestDb,
@@ -77,12 +78,14 @@ describe.skipIf(!RUN)("SessionStore (encrypted, per-tenant)", () => {
     expect((got!.cookies[0] as { value: string }).value).toBe("tok-second");
   });
 
-  it("fails to decrypt with the wrong SESSION_ENC_KEY", async () => {
+  it("treats a wrong SESSION_ENC_KEY as no usable session (skip undecryptable rows)", async () => {
     process.env.SESSION_ENC_KEY = KEY_A;
     await store.putSession("local", "wrongkey.com", state("wrongkey"));
-    // Swap to a different valid 32-byte key — GCM auth tag verification must fail.
+    // Swap to a different valid 32-byte key — GCM auth tag verification fails.
+    // getSessions skips undecryptable rows (same path as corrupt ciphertext) so
+    // one bad blob cannot blank sibling accounts; with only that row, lookup is null.
     process.env.SESSION_ENC_KEY = KEY_B;
-    await expect(store.getSession("local", "wrongkey.com")).rejects.toThrow();
+    expect(await store.getSession("local", "wrongkey.com")).toBeNull();
     process.env.SESSION_ENC_KEY = KEY_A;
   });
 
@@ -280,6 +283,20 @@ describe.skipIf(!RUN)("SessionStore: several accounts per domain", () => {
     await store.putSession("other", "iso.x.com", xLogin("9", "theirs"), undefined, "9");
     expect(await store.getSessions("local", "iso.x.com")).toEqual([]);
     expect(await store.markSessionFailed("local", "iso.x.com", "9")).toBe(0);
+  });
+
+  it("skips a corrupt ciphertext row instead of failing the whole domain list", async () => {
+    process.env.SESSION_ENC_KEY = KEY_A;
+    await store.putSession("local", "mix.example.com", state("good"), undefined, "ok");
+    await env.db.insert(sessions).values({
+      tenantId: "local",
+      domain: "mix.example.com",
+      account: "bad",
+      storageStateEncrypted: Buffer.from("not-valid-gcm-ciphertext"),
+    });
+    const rows = await store.getSessions("local", "mix.example.com");
+    expect(rows.map((r) => r.account)).toEqual(["ok"]);
+    expect(tokenOf(rows[0]!.state)).toBe("tok-good");
   });
 });
 

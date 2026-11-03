@@ -146,6 +146,14 @@ describe("cookiesSyncCmd", () => {
     expect(out).toContain("github.com");
     expect(out).toContain('"name": "s"');
   });
+
+  it("refuses LinkedIn domains before any pull", async () => {
+    await expect(
+      cookiesSyncCmd({}, "www.linkedin.com", {
+        pullCookies: async () => [{ name: "x", value: "y", domain: ".linkedin.com", path: "/" }],
+      }),
+    ).rejects.toThrow(/Chrome|Collector|LinkedIn/i);
+  });
 });
 
 describe.skipIf(!RUN)("crawlCmd", () => {

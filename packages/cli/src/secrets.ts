@@ -39,7 +39,12 @@ const NOT_FOUND = 5;
  */
 export class SessionUnavailableError extends Error {
   constructor(domain: string, detail?: string) {
-    super("secret_unavailable: session/" + domain + (detail ? ` — ${detail}` : ""));
+    // Match secretIdFor so operators can grep Secret Manager with the same id.
+    super(
+      "secret_unavailable: session__" +
+        domain.replace(/[^a-zA-Z0-9_-]/g, "_") +
+        (detail ? ` — ${detail}` : ""),
+    );
     this.name = "SessionUnavailableError";
   }
 }
