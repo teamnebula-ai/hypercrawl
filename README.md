@@ -3663,6 +3663,19 @@ Use `hypercrawl_auth_list` to inspect saved domains, and `hypercrawl_crawl` or
 Saved lookups remain tenant scoped. LinkedIn retains its current Chrome profile
 reader. Regression coverage: `npm test -- packages/mcp-server/src/cookie-access.test.ts`.
 
+#### ENG-1540 acceptance checklist
+
+HyperCrawl side (this repo, already on `main` via PR #501):
+
+1. `npm test -- packages/mcp-server/src/cookie-access.test.ts` — Collector preferred, stored-session fallback on `bridge_unavailable`/empty, no cookie-value disclosure, tenant isolation, LinkedIn profile path, permission/store errors.
+2. Metadata listing only: `hypercrawl_auth_list` and `GET /v1/sessions` (domain/account/count/times — never values).
+3. Cookie-backed use path: `hypercrawl_crawl` / `hypercrawl_browser_open` with `authDomain` (or host-matched saved session).
+
+External gate (out of this repo — required to close Linear ENG-1540):
+
+4. Screddyice/backdoor `products_mcp` gateway must expose session list + cookie-backed URL-only crawl in its **read** policy for Muse (catalog is otherwise public search/crawl only).
+5. After that gateway release: Muse session-list / cookie-backed read and Hermes direct MCP cookie access must pass with native receipts. HyperCrawl alone does not close ENG-1540.
+
 ### HTTP MCP account credentials
 
 A per-user `hc_` API key works on the HTTP MCP endpoint with
