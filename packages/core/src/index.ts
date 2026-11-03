@@ -45,3 +45,8 @@ export * from "./ats.js";
 export * from "./ats-sweep.js";
 
 export * from "./linkedin-session.js";
+export * from "./video-detect.js";
+export * from "./youtube-captions.js";
+export * from "./html5-captions.js";
+export * from "./video-frames.js";
+export * from "./video-enrich.js";

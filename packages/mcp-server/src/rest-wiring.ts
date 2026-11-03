@@ -854,6 +854,8 @@ export function buildRestFacadeDeps(
       // usual 200. The success shape ({url, markdown} / {url, html}) is
       // unchanged. Also runs classifyCrawlBody on a successful fetch so an
       // interstitial served with 200 is not returned as if it were content.
+      // Video pages: when a YouTube / HTML5 player is present, transcript or
+      // frames can rescue what would otherwise be an EMPTY shell.
       const started = performance.now();
       let html: string;
       let fetchMs = 0;
@@ -867,15 +869,42 @@ export function buildRestFacadeDeps(
         return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       const bodyProblem = classifyCrawlBody(html);
-      if (bodyProblem) {
+      const { crawlWithVideoEnrichment } = await import("./crawl-video.js");
+      const enriched = format === "html"
+        ? null
+        : await crawlWithVideoEnrichment(html, url).catch(() => null);
+      if (bodyProblem && bodyProblem.code !== "EMPTY") {
         recordDataPathResult("crawl", false, bodyProblem.error);
         return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
+      }
+      if (bodyProblem?.code === "EMPTY" && !(enriched?.usable)) {
+        recordDataPathResult("crawl", false, bodyProblem.error);
+        return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
+      }
+      if (!bodyProblem && enriched && !enriched.usable && !htmlToMarkdown(html).trim()) {
+        recordDataPathResult("crawl", false, "upstream answered 200 but the body had no usable content");
+        return {
+          url,
+          blocked: true,
+          code: "EMPTY" as const,
+          retryable: false,
+          error: "upstream answered 200 but the body had no usable content",
+          timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 },
+        };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
       const convertStarted = performance.now();
-      const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
-      return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+      if (format === "html") {
+        return { url, html, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+      }
+      const markdown = enriched?.markdown ?? htmlToMarkdown(html);
+      return {
+        url,
+        markdown,
+        ...(enriched?.video ? { video: enriched.video } : {}),
+        timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) },
+      };
     },
     platform: async ({ platform, capability, url, limit }) => {
       if (platform.toLowerCase() === "linkedin" || (url && isLinkedInUrl(url))) {
