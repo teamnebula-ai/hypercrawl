@@ -2473,7 +2473,7 @@ scp /tmp/staging.bundle hypercrawl-gcp:/tmp/
 ssh hypercrawl-gcp 'sudo -u hypercrawl-staging git -C /home/hypercrawl-staging/hypercrawl fetch /tmp/staging.bundle staging \
   && sudo -u hypercrawl-staging git -C /home/hypercrawl-staging/hypercrawl reset --hard FETCH_HEAD \
   && sudo systemd-run --wait --pipe -p User=hypercrawl-staging -p MemoryMax=1G -p Environment=HOME=/home/hypercrawl-staging \
-       -p WorkingDirectory=/home/hypercrawl-staging/hypercrawl npm ci \
+       -p WorkingDirectory=/home/hypercrawl-staging/hypercrawl bash -lc "npm ci && npm run typecheck && npm run build:serve" \
   && sudo systemctl restart hypercrawl-staging.service'
 ```
 

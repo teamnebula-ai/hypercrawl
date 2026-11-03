@@ -29,7 +29,7 @@ Most jobs run headless and need nothing extra. A job that requests a real (non-h
 
        sudo apt-get install -y xvfb xauth
        # run the service under a virtual display so headful Chromium has somewhere to draw:
-       #   ExecStart=/usr/bin/python3 <repo>/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
+       #   ExecStart=/usr/bin/python3 <repo>/deploy/serve-xvfb.py /usr/bin/node packages/cli/dist/serve.mjs serve --transport http
 
 Use `deploy/serve-xvfb.py` with `KillMode=mixed` so stop signals reach the serving Node process while Xvfb remains available during drain. The GCP startup unit uses this launcher; a plain `xvfb-run` wrapper becomes systemd's main process and does not forward its stop signal to Node. When running rootless/containerized, also set `HYPERCRAWL_BROWSER_NOSANDBOX=1` so Chromium launches with `--no-sandbox --disable-dev-shm-usage`.
 

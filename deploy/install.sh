@@ -21,7 +21,7 @@ cp "$REPO_DIR/deploy/hypercrawl.service" "$SYSTEMD_DIR/hypercrawl.service"
 cp "$REPO_DIR/deploy/hypercrawl-health.service" "$SYSTEMD_DIR/hypercrawl-health.service"
 cp "$REPO_DIR/deploy/hypercrawl-health.timer" "$SYSTEMD_DIR/hypercrawl-health.timer"
 
-( cd "$REPO_DIR" && npm install && npx playwright install chromium )
+( cd "$REPO_DIR" && npm install && npm run typecheck && npm run build:serve && npx playwright install chromium )
 
 systemctl --user daemon-reload
 systemctl --user enable --now hypercrawl.service
