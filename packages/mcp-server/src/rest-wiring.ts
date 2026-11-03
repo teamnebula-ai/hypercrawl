@@ -949,6 +949,8 @@ export function buildRestFacadeDeps(
         costUsd: o.costUsd,
         blocked: o.blocked,
         ...(o.reason ? { reason: o.reason } : {}),
+        // Additive #230 attribution: per-rung ledger without changing success shape.
+        ...(Array.isArray(o.attempts) ? { attempts: o.attempts } : {}),
         ...(envelope ? { code: envelope.code, retryable: envelope.retryable } : {}),
       };
     },
