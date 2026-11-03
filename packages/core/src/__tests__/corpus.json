@@ -15,8 +15,8 @@
     },
     {
       "domain": "lincolnelectric.com",
-      "url": "https://www.lincolnelectric.com/en-us/company",
-      "why_chosen": "was ConnectTimeout in #230 (2026-09); as of 2026-11-03 Akamai Access Denied body (BLOCKED_403)",
+      "url": "https://www.lincolnelectric.com/en/company",
+      "why_chosen": "was ConnectTimeout in #230 (2026-09); /en-us/company is a soft-404 (Document Not Found) as of 2026-11-03; /en/company is the live path — Akamai denial without unblocker → BLOCKED_403; Bright Data unlocker returns chrome-only HTML (empty Sitecore main); residential browser times out",
       "rendered": "js",
       "expect_fields": [
         "company",

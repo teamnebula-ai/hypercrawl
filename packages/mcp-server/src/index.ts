@@ -1482,6 +1482,15 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...bodyProblem }) }],
         };
       }
+      // Soft-404 / EMPTY from classifyCrawlBody is only rescued by real video
+      // enrichment — not by boilerplate markdown that crawlHasUsableContent
+      // would count as success (#230 lincoln Document Not Found).
+      if (bodyProblem?.code === "EMPTY" && !enriched.video) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...bodyProblem }) }],
+        };
+      }
       if (!enriched.usable) {
         const envelope = bodyProblem ?? {
           code: "EMPTY" as const,

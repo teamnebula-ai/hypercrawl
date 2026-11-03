@@ -99,6 +99,29 @@ describe("resolveCapabilities", () => {
     expect(stateOf(report, "account-pool")).toBe("armed");
   });
 
+  it("arms managed-unblocker for brightdata only when zone is set", () => {
+    expect(stateOf(resolveCapabilities({ HYPERCRAWL_UNBLOCKER_API_KEY: "k" }), "managed-unblocker")).toBe("armed");
+    expect(
+      stateOf(
+        resolveCapabilities({
+          HYPERCRAWL_UNBLOCKER_API_KEY: "k",
+          HYPERCRAWL_UNBLOCKER_PROVIDER: "brightdata",
+        }),
+        "managed-unblocker",
+      ),
+    ).toBe("inert");
+    expect(
+      stateOf(
+        resolveCapabilities({
+          HYPERCRAWL_UNBLOCKER_API_KEY: "k",
+          HYPERCRAWL_UNBLOCKER_PROVIDER: "brightdata",
+          HYPERCRAWL_UNBLOCKER_ZONE: "hypercrawl_unlocker",
+        }),
+        "managed-unblocker",
+      ),
+    ).toBe("armed");
+  });
+
   it("reports the browser sandbox flag, the other half of the SRC outage", () => {
     expect(stateOf(resolveCapabilities({}), "browser-sandbox-relaxed")).toBe("inert");
     expect(stateOf(resolveCapabilities({ HYPERCRAWL_BROWSER_NOSANDBOX: "1" }), "browser-sandbox-relaxed"))
@@ -164,6 +187,9 @@ describe("formatCapabilities", () => {
       HYPERCRAWL_PROXIES: "http://a",
       HYPERCRAWL_CAPTCHA_API_KEY: "k",
       HYPERCRAWL_RESIDENTIAL_PROXY: "http://r",
+      HYPERCRAWL_UNBLOCKER_API_KEY: "k",
+      HYPERCRAWL_UNBLOCKER_PROVIDER: "brightdata",
+      HYPERCRAWL_UNBLOCKER_ZONE: "hypercrawl_unlocker",
       DATABASE_URL: "postgres://d",
       HYPERCRAWL_BROWSER_NOSANDBOX: "1",
     });

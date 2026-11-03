@@ -886,7 +886,11 @@ export function buildRestFacadeDeps(
         recordDataPathResult("crawl", false, bodyProblem.error);
         return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
-      if (bodyProblem?.code === "EMPTY" && !(enriched?.usable)) {
+      // EMPTY from classifyCrawlBody (true empty shell OR soft-404 boilerplate) may only
+      // be rescued by real video enrichment — not by "usable" markdown alone. Soft-404
+      // pages have hundreds of chars of error-page prose that crawlHasUsableContent
+      // would otherwise treat as success (#230 lincoln /en-us/company).
+      if (bodyProblem?.code === "EMPTY" && !enriched?.video) {
         recordDataPathResult("crawl", false, bodyProblem.error);
         return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }

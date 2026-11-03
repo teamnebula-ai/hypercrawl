@@ -935,6 +935,17 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
     expect(denied?.retryable).toBe(false);
   });
 
+  it("classifies Sitecore/IIS soft-404 bodies as EMPTY, not success markdown (#230 lincoln)", () => {
+    const soft404 = `<!DOCTYPE html><html><head><title>Document Not Found</title></head>
+<body><h3>Most likely causes:</h3>
+<p>The resource you are looking for (or one of its dependencies) has been removed.</p>
+<p>Requested URL:</p><p>/en-us/company</p>
+<p>User Name:</p><p>extranet\\Anonymous</p></body></html>`;
+    const empty = classifyCrawlBody(soft404);
+    expect(empty?.code).toBe("EMPTY");
+    expect(empty?.error).toMatch(/soft-404|document-not-found/i);
+  });
+
   it("fetchCrawlHtml retries EMPTY SPA shells once with waitUntil=load (#230 prospeo)", async () => {
     const waits: Array<string | undefined> = [];
     const html = await fetchCrawlHtml(async (_url, opts) => {

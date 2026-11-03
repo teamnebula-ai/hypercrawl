@@ -163,7 +163,20 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
             (error instanceof Error ? error.message : String(error)),
         );
       },
-      fetchHtml: (uu, proxy) => renderHtml(uu, proxy ? { ...fopts, proxy } : fopts),
+      // Residential is a best-effort IP retry before the managed unblocker.
+      // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
+      // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
+      fetchHtml: (uu, proxy) =>
+        renderHtml(
+          uu,
+          proxy
+            ? {
+                ...fopts,
+                proxy,
+                timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, 20_000),
+              }
+            : fopts,
+        ),
       env,
       // Wired only for a domain a platform provider handles. For any other domain the
       // specialist returns null without a request, and its paced rung would still take
