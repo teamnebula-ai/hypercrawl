@@ -47,9 +47,8 @@ COPY packages/registry/package.json   packages/registry/
 COPY packages/shared/package.json     packages/shared/
 COPY packages/toolgen/package.json    packages/toolgen/
 
-# devDependencies are required at runtime, not just to build: the entrypoint
-# runs TypeScript sources through tsx. Installing production-only left the
-# container downloading tsx from the network on every cold start.
+# Build tools (typescript, esbuild via tsx) live in devDependencies. Production
+# serves the compiled CLI bundle, but the image build still needs those tools.
 RUN npm ci --ignore-scripts --include=dev
 
 # Reconcile the browser against the version npm actually resolved. Costs
@@ -57,6 +56,11 @@ RUN npm ci --ignore-scripts --include=dev
 RUN npx playwright install chromium
 
 COPY . .
+
+# Gate the image on a clean typecheck, then emit packages/cli/dist/serve.mjs
+# (REVIEW-D). Matches deploy/gcp/vm-startup.sh so Cloud Run and the VM share
+# the same compiled entry.
+RUN npm run typecheck && npm run build:serve
 
 # Run as the non-root user the Playwright image already provisions.
 USER pwuser
@@ -66,8 +70,6 @@ EXPOSE 8080
 # `serve --transport http` mounts the tenant-aware REST facade at /v1/* and a
 # /health probe. Exec form so the process gets SIGTERM directly and Cloud Run
 # can drain it.
-# NODE_ENV is set here rather than before `npm ci`, which would have made npm
-# skip devDependencies and therefore tsx.
 ENV NODE_ENV=production
 
 # Wrapped in xvfb-run because the acquire ladder deliberately escalates to a
@@ -81,4 +83,4 @@ ENV NODE_ENV=production
 # -a picks a free display number so a restart cannot collide with a stale lock.
 # Resolve the executable from the installed Playwright version at runtime so a
 # lockfile/browser update cannot silently strand Puppeteer's account capture.
-CMD ["sh", "-c", "export PUPPETEER_EXECUTABLE_PATH=$(node -p 'require(\"playwright\").chromium.executablePath()'); HYPERCRAWL_HTTP_PORT=${PORT:-8080} xvfb-run -a ./node_modules/.bin/tsx packages/cli/src/index.ts serve --transport http"]
+CMD ["sh", "-c", "export PUPPETEER_EXECUTABLE_PATH=$(node -p 'require(\"playwright\").chromium.executablePath()'); HYPERCRAWL_HTTP_PORT=${PORT:-8080} xvfb-run -a /usr/bin/node packages/cli/dist/serve.mjs serve --transport http"]
