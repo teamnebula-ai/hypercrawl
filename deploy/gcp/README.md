@@ -233,6 +233,11 @@ Verify the serving image digest, both flags, database migrations and authenticat
 account path before owner login. Set the action switch to `0` to stop new actions.
 The config creates no accounts and does not bypass owner login or API scopes.
 
+The Cloud Run `Dockerfile` typechecks and runs `npm run build:serve`, then starts
+`packages/cli/dist/serve.mjs` (not `tsx` on TypeScript sources). After deploying a
+release that includes the #230 / REVIEW-D stack, smoke with
+`BASE_URL=… AUTH='Authorization: Bearer hc_…' ./scripts/post-deploy-smoke.sh`.
+
 Use a trusted, clean checkout of the reviewed release. Update both the startup
 script metadata and commit pin, then invoke the startup runner:
 
