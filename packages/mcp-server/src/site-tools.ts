@@ -203,9 +203,35 @@ const HARD_DENIAL_MARKERS = [
   "# access denied",
 ];
 
+/**
+ * Soft-404 / dead-URL bodies that still carry enough boilerplate markdown to
+ * pass the empty check (Sitecore "Document Not Found", IIS/ASP.NET "Most likely
+ * causes", etc.). Observed on lincoln `/en-us/company` via Bright Data (#230):
+ * the managed unblocker returned a real HTML error page that was incorrectly
+ * treated as success content.
+ */
+const SOFT_404_MARKERS = [
+  "<title>document not found</title>",
+  "document not found</title>",
+  "the resource you are looking for (or one of its dependencies) has been removed",
+  "most likely causes:", // paired with Requested URL: below
+];
+
+function looksSoft404(lower: string): boolean {
+  if (SOFT_404_MARKERS.some((m) => lower.includes(m))) {
+    // "most likely causes:" alone is too broad; require the Sitecore/IIS companion.
+    if (lower.includes("most likely causes:") && !lower.includes("requested url")) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 /** Classify a page whose fetch SUCCEEDED but whose body cannot serve the caller.
  *  A challenge marker in the body ⇒ CHALLENGE (retryable from another exit).
  *  A hard WAF denial body ⇒ BLOCKED_403 (not usable content — #230 lincoln baseline).
+ *  Soft-404 boilerplate ⇒ EMPTY (dead URL, not usable company content).
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
 export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
@@ -224,6 +250,13 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
       error: "upstream served an access-denied / WAF refusal page instead of content",
     };
   }
+  if (looksSoft404(lower)) {
+    return {
+      code: "EMPTY",
+      retryable: false,
+      error: "upstream answered 200 but the body is a soft-404 / document-not-found page",
+    };
+  }
   if (!htmlToMarkdown(html).trim()) {
     return {
       code: "EMPTY",
@@ -239,7 +272,9 @@ export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
 /**
  * Fetch HTML for crawl, recovering SPA shells that look EMPTY under the default
  * `domcontentloaded` wait (#230 prospeo). When the caller did not pick a wait
- * strategy and the first body has no usable markdown, retry once with `load`.
+ * strategy and the first body has **no markdown text**, retry once with `load`.
+ * Soft-404 / denial bodies that already carry boilerplate markdown also classify
+ * as EMPTY but must not trigger a second full escalation ladder.
  * Explicit `waitUntil` is honored as-is (no second navigation).
  */
 export async function fetchCrawlHtml(
@@ -252,6 +287,8 @@ export async function fetchCrawlHtml(
     opts.waitUntil ? { waitUntil: opts.waitUntil } : undefined,
   );
   if (opts.waitUntil) return first;
+  // Boilerplate soft-404 / WAF pages already have markdown — do not re-fetch.
+  if (htmlToMarkdown(first).trim()) return first;
   if (classifyCrawlBody(first)?.code !== "EMPTY") return first;
   return fetchHtml(url, { waitUntil: "load" });
 }
