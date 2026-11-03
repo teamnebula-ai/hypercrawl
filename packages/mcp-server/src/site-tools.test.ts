@@ -7,7 +7,7 @@ vi.mock("./public-fetch.js", async original => ({
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { registerSiteTools, classifyCrawlBody, classifyCrawlError } from "./site-tools.js";
+import { registerSiteTools, classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } from "./site-tools.js";
 import { buildServerDeps } from "./deps.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
@@ -934,6 +934,36 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
     expect(denied?.code).toBe("BLOCKED_403");
     expect(denied?.retryable).toBe(false);
   });
+
+  it("fetchCrawlHtml retries EMPTY SPA shells once with waitUntil=load (#230 prospeo)", async () => {
+    const waits: Array<string | undefined> = [];
+    const html = await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      if (opts?.waitUntil === "load") {
+        return "<h1>Dominate your market</h1><p>Flexible pricing plans for accurate lead data.</p>";
+      }
+      // SPA shell: large HTML, no usable markdown (matches prospeo at domcontentloaded).
+      return "<html><body><div id='__next'></div><script src='/app.js'></script></body></html>";
+    }, "https://prospeo.io/pricing");
+    expect(waits).toEqual([undefined, "load"]);
+    expect(classifyCrawlBody(html)).toBeUndefined();
+    expect(html).toContain("Dominate your market");
+  });
+
+  it("fetchCrawlHtml does not retry when waitUntil is explicit", async () => {
+    const waits: Array<string | undefined> = [];
+    const html = await fetchCrawlHtml(
+      async (_url, opts) => {
+        waits.push(opts?.waitUntil);
+        return "<html><body><div id='root'></div></body></html>";
+      },
+      "https://spa.test/",
+      { waitUntil: "domcontentloaded" },
+    );
+    expect(waits).toEqual(["domcontentloaded"]);
+    expect(classifyCrawlBody(html)?.code).toBe("EMPTY");
+  });
+
   async function connectWithFetch(fetchHtml: (url: string) => Promise<string>) {
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, { fetchHtml, registry: { recordRequest: async () => undefined }, tenantId: "t" });

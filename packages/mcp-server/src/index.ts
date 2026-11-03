@@ -1438,15 +1438,22 @@ export function createServer(deps: ServerDeps): McpServer {
     async ({ url, format, waitUntil, actions, includeData, backend, headless }) => {
       // Match REST /v1/crawl: fetch failures become structured envelopes
       // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
-      const { classifyCrawlBody, classifyCrawlError } = await import("./site-tools.js");
+      const { classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } = await import("./site-tools.js");
       let html: string;
       try {
-        html = await deps.fetchHtml(url, {
-          waitUntil,
+        const captureOpts = {
           actions: actions as CrawlAction[] | undefined,
           ...(backend ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
-        });
+        };
+        // When waitUntil is omitted, fetchCrawlHtml retries EMPTY SPA shells
+        // once with `load` (prospeo #230). Explicit waitUntil is honored as-is.
+        html = waitUntil
+          ? await deps.fetchHtml(url, { ...captureOpts, waitUntil })
+          : await fetchCrawlHtml(
+              (u, o) => deps.fetchHtml(u, { ...captureOpts, ...o }),
+              url,
+            );
       } catch (err) {
         const envelope = classifyCrawlError(err);
         return {

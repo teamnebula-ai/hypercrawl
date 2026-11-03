@@ -151,7 +151,14 @@ export interface RestFacadeDeps {
     items: (datasetId: string, page: { limit: number; offset: number }) =>
       Promise<{ itemCount: number; items: Array<{ seq: number; data: unknown }> } | null>;
   };
-  crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
+  crawl: (
+    url: string,
+    opts: {
+      format?: "markdown" | "html";
+      waitUntil?: "load" | "domcontentloaded" | "networkidle";
+      signal?: AbortSignal;
+    },
+  ) => Promise<unknown>;
   /** Anonymous public GET only; absence fails closed without falling back to crawl. */
   crawlPublic?: (url: string) => Promise<{ url: string; markdown: string }>;
   search: (
@@ -533,8 +540,25 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
-    const format = (req.body as { format?: "markdown" | "html" }).format;
-    return ok(await run(() => deps.crawl(url, { ...(format ? { format } : {}), ...(signal ? { signal } : {}) })));
+    const body = req.body as {
+      format?: "markdown" | "html";
+      waitUntil?: "load" | "domcontentloaded" | "networkidle";
+    };
+    const format = body.format;
+    const waitUntil = body.waitUntil;
+    const allowedWait = waitUntil === "load" || waitUntil === "domcontentloaded" || waitUntil === "networkidle";
+    if (waitUntil !== undefined && !allowedWait) {
+      return fail(400, "waitUntil must be load, domcontentloaded, or networkidle");
+    }
+    return ok(
+      await run(() =>
+        deps.crawl(url, {
+          ...(format ? { format } : {}),
+          ...(allowedWait ? { waitUntil } : {}),
+          ...(signal ? { signal } : {}),
+        }),
+      ),
+    );
   }
 
   if (method === "POST" && path === "/v1/acquire") {
