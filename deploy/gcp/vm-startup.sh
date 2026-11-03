@@ -158,8 +158,10 @@ fi
 # 5) Runtime dependencies and browser binary run as the service user. Root
 #    installs Chromium OS libraries through the pinned archive's Playwright CLI.
 # ----------------------------------------------------------------------------
-echo "==> [5/7] npm ci + Playwright Chromium"
-sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm ci && node node_modules/playwright/cli.js install chromium"
+echo "==> [5/7] npm ci + typecheck + compiled serve + Playwright Chromium"
+# Typecheck gates the release; build:serve emits packages/cli/dist/serve.mjs so
+# ExecStart runs compiled JS instead of loading TypeScript via tsx (REVIEW-D).
+sudo -u "${HYPERCRAWL_USER}" bash -lc "cd '${REPO_DIR}' && npm ci && npm run typecheck && npm run build:serve && node node_modules/playwright/cli.js install chromium"
 /usr/bin/node "${ROOT_RELEASE_DIR}/node_modules/playwright/cli.js" install-deps chromium
 
 # ----------------------------------------------------------------------------
@@ -212,7 +214,7 @@ Environment=HYPERCRAWL_EVALUATE=1
 EnvironmentFile=-/etc/hypercrawl/hypercrawl.env
 EnvironmentFile=-${HYPERCRAWL_HOME}/hypercrawl-residential.env
 # The supervisor forwards stop signals only to Node while xvfb-run keeps X alive.
-ExecStart=/usr/bin/python3 ${REPO_DIR}/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
+ExecStart=/usr/bin/python3 ${REPO_DIR}/deploy/serve-xvfb.py /usr/bin/node packages/cli/dist/serve.mjs serve --transport http
 # `always`, not `on-failure`: a clean or SIGKILL'd exit stays down otherwise (2026-09-14 OOM outage).
 Restart=always
 RestartSec=5

@@ -101,6 +101,9 @@ class StartupContractTests(unittest.TestCase):
         self.assertNotIn('cd "${REPO_DIR}" && npx playwright install-deps', source)
         self.assertIn('checkout --detach "${HYPERCRAWL_RELEASE_COMMIT}"', source)
         self.assertIn('status --porcelain --untracked-files=normal', source)
+        self.assertIn("npm run typecheck && npm run build:serve", source)
+        self.assertIn("packages/cli/dist/serve.mjs", source)
+        self.assertNotIn("--import tsx packages/cli/src/index.ts", source)
         self.assertLess(source.index('systemctl stop hypercrawl.service'), source.index('checkout --detach'))
         for artifact in ("hypercrawl-memory-safety.conf", "network-watchdog.sh", "hypercrawl-network-watchdog.service", "hypercrawl-network-watchdog.timer"):
             self.assertIn(f'"${{ROOT_RELEASE_DIR}}/deploy/gcp/{artifact}"', source)
