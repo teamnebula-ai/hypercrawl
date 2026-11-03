@@ -1422,7 +1422,9 @@ export function createServer(deps: ServerDeps): McpServer {
         "Fetch a URL (rendered) and return LLM-ready markdown. For SPA/search portals, " +
         "pass waitUntil='networkidle' and actions (click/fill/wait) to drive the page before capture. " +
         "Pass includeData=true to also surface the data BEHIND the page — embedded JSON payloads " +
-        "and detected frameworks — as a structured JSON block (ignored when format='html').",
+        "and detected frameworks — as a structured JSON block (ignored when format='html'). " +
+        "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
+        "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
       inputSchema: {
         url: z.string().url(),
         format: z.enum(["markdown", "html"]).optional(),
@@ -1447,8 +1449,15 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [{ type: "text" as const, text: JSON.stringify({ markdown, embedded, frameworks, dataHints }, null, 2) }],
         };
       }
-      const out = format === "html" ? html : htmlToMarkdown(html);
-      return { content: [{ type: "text" as const, text: out }] };
+      if (format === "html") {
+        return { content: [{ type: "text" as const, text: html }] };
+      }
+      const { crawlWithVideoEnrichment, videoCrawlContentBlocks } = await import("./crawl-video.js");
+      const enriched = await crawlWithVideoEnrichment(html, url);
+      if (!enriched.usable) {
+        throw new Error("EMPTY: upstream answered 200 but the body had no usable content");
+      }
+      return { content: videoCrawlContentBlocks(enriched) };
     },
   );
 
