@@ -35,7 +35,7 @@
     {
       "domain": "graco.com",
       "url": "https://www.graco.com/us/en/about-graco.html",
-      "why_chosen": "US mid-market fluid handling OEM",
+      "why_chosen": "US mid-market fluid handling OEM; Cloudflare JSD false-positive in looksBlocked (fixed 2026-11-03)",
       "rendered": "js",
       "expect_fields": [
         "graco",

@@ -155,7 +155,7 @@ export function classifyCrawlError(err: unknown): CrawlEnvelope {
   if (/timeout|ETIMEDOUT/i.test(message)) {
     return { code: "TIMEOUT", retryable: true, error: message };
   }
-  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|getaddrinfo/i.test(message)) {
+  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|getaddrinfo|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_REFUSED/i.test(message)) {
     return { code: "UNREACHABLE", retryable: true, error: message };
   }
   if (/\b429\b|rate.?limit/i.test(message)) {

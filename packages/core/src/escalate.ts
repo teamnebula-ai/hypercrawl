@@ -19,10 +19,15 @@ import { load } from "cheerio";
 
 /** Anti-bot challenge phrases/markers seen in block/interstitial pages (lowercased). */
 const BLOCK_MARKERS = [
-  "just a moment", // Cloudflare
+  "just a moment", // Cloudflare interstitial title
   "enable javascript and cookies", // Cloudflare
   "checking your browser", // Cloudflare (legacy)
-  "/cdn-cgi/challenge-platform", // Cloudflare challenge
+  // Cloudflare challenge paths — NOT `/cdn-cgi/challenge-platform/scripts/jsd/`,
+  // which Bot Management injects into ordinary successful pages (Graco / #230).
+  "/cdn-cgi/challenge-platform/h/",
+  "/cdn-cgi/challenge-platform/orchestrate/",
+  "cf-browser-verification",
+  "cf-challenge-running",
   "pardon our interruption", // PerimeterX / HUMAN
   "px-captcha", // PerimeterX
   "access denied", // Akamai

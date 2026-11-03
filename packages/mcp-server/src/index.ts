@@ -1436,12 +1436,24 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, format, waitUntil, actions, includeData, backend, headless }) => {
-      const html = await deps.fetchHtml(url, {
-        waitUntil,
-        actions: actions as CrawlAction[] | undefined,
-        ...(backend ? { backend } : {}),
-        ...(headless !== undefined ? { headless } : {}),
-      });
+      // Match REST /v1/crawl: fetch failures become structured envelopes
+      // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
+      const { classifyCrawlBody, classifyCrawlError } = await import("./site-tools.js");
+      let html: string;
+      try {
+        html = await deps.fetchHtml(url, {
+          waitUntil,
+          actions: actions as CrawlAction[] | undefined,
+          ...(backend ? { backend } : {}),
+          ...(headless !== undefined ? { headless } : {}),
+        });
+      } catch (err) {
+        const envelope = classifyCrawlError(err);
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...envelope }) }],
+        };
+      }
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok");
       if (includeData && format !== "html") {
         const { markdown, embedded, frameworks, dataHints } = extractPageData(html);
@@ -1454,7 +1466,6 @@ export function createServer(deps: ServerDeps): McpServer {
       }
       // Same classifier as REST /v1/crawl: challenge/empty are errors, but a
       // video transcript or frames can rescue an otherwise EMPTY shell (#230).
-      const { classifyCrawlBody } = await import("./site-tools.js");
       const { crawlWithVideoEnrichment, videoCrawlContentBlocks } = await import("./crawl-video.js");
       const bodyProblem = classifyCrawlBody(html);
       const enriched = await crawlWithVideoEnrichment(html, url);

@@ -916,6 +916,12 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(classifyCrawlError(new Error("browser process exited")).code).toBe("UNKNOWN");
   });
 
+  it("maps Playwright DNS failures to UNREACHABLE (#230 pioneerservice)", () => {
+    expect(
+      classifyCrawlError(new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at https://gone.test/")).code,
+    ).toBe("UNREACHABLE");
+  });
+
   it("classifies Akamai access-denied bodies as BLOCKED_403, not usable markdown (#230)", () => {
     const akamai = `# Access Denied
 

@@ -18,16 +18,18 @@ Track 3 of the multi-fix design. This branch stacks on video crawl enrichment.
 | `prospeo.io/pricing` | 200, empty markdown | rich markdown with `waitUntil=load`; `networkidle` hit MCP `-32001` timeout; public-http EMPTY (Next shell) | wait strategy / client budget | Idle never settles; full 30s idle + fallback exceeded MCP deadline |
 | `pioneerservice.com/about-us/` | HTTP 500 | `net::ERR_NAME_NOT_RESOLVED` | DNS | Apex/www no longer resolve (NXDOMAIN) |
 | `lincolnelectric.com/.../company` | ConnectTimeout | Akamai `# Access Denied` + `errors.edgesuite.net` returned as **success markdown** | WAF body misclassified | `looksBlocked` knew "access denied"; `classifyCrawlBody` did not |
-| `graco.com/.../about-graco.html` | (corpus) | MCP timeout on `load` | latency / budget | Same family as idle budget pressure |
+| `graco.com/.../about-graco.html` | (corpus) | MCP timeout; public crawl BLOCKED | false `looksBlocked` | Cloudflare Bot Management JSD script `/cdn-cgi/challenge-platform/scripts/jsd/main.js` matched the broad challenge marker → 20s challenge wait + wasted escalation |
 
 ## Fixes from diagnosis
 
 - **BLOCKED_403 body markers** in `classifyCrawlBody` (Akamai / edgesuite / Incapsula) so WAF refusals are not silently returned as content.
 - **Cap `networkidle` attempt** at `NETWORKIDLE_ATTEMPT_MS` (10s) inside `gotoWithFallback` so the `domcontentloaded` fallback still fits typical MCP budgets.
+- **Narrow Cloudflare challenge markers** — keep `/h/` + `/orchestrate/` paths; ignore JSD beacons on real pages (Graco).
+- **MCP crawl fetch errors** go through `classifyCrawlError` (UNREACHABLE/TIMEOUT/…) for parity with REST.
 - **Corpus `why_chosen` refresh** for the three baselines to match current failure modes (still 20 domains; pioneerservice kept as UNREACHABLE sentinel).
 
 ## Still follow-up
 
 - Residential / unblocker path for Akamai-hard sites (lincoln) — escalation already exists; production exits may need tuning.
-- Graco (and similar) hang under `load` — separate latency investigation on hypercrawl-vm nightly.
 - Raise extractable-text bar to ≥200 chars after boilerplate strip once stripping is reliable.
+- Re-probe Graco on production after this lands (expect public + browser crawl to succeed).
