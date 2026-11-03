@@ -43,6 +43,39 @@ describe("handleRest", () => {
     expect(received).toBe(controller.signal);
   });
 
+  it("forwards waitUntil into crawl (#230 SPA shells)", async () => {
+    let received: { waitUntil?: string } | undefined;
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://prospeo.io/pricing", waitUntil: "load" },
+      },
+      deps({
+        crawl: async (_url, opts) => {
+          received = opts;
+          return { ok: true };
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(received?.waitUntil).toBe("load");
+  });
+
+  it("rejects invalid waitUntil on /v1/crawl", async () => {
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://example.com", waitUntil: "ready" },
+      },
+      deps(),
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("serves health without auth", async () => {
     const res = await handleRest(
       { method: "GET", path: "/v1/health", headers: {}, body: undefined },

@@ -78,7 +78,7 @@ import {
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { traceAccountCaptures } from "./account-capture.js";
-import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
+import { classifyCrawlError, classifyCrawlBody, fetchCrawlHtml } from "./site-tools.js";
 import { readPublicMarkdown } from "./public-crawl.js";
 import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
 
@@ -378,6 +378,12 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   url: { type: "string", format: "uri" },
                   format: { type: "string", enum: ["markdown", "html"] },
+                  waitUntil: {
+                    type: "string",
+                    enum: ["load", "domcontentloaded", "networkidle"],
+                    description:
+                      "Playwright navigation wait. Default domcontentloaded; EMPTY SPA shells automatically retry once with load (#230).",
+                  },
                 },
               },
             },
@@ -845,7 +851,7 @@ export function buildRestFacadeDeps(
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
-    crawl: async (url, { format }) => {
+    crawl: async (url, { format, waitUntil }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
       // failure looked the same downstream and the audit could not tell them
@@ -856,12 +862,15 @@ export function buildRestFacadeDeps(
       // interstitial served with 200 is not returned as if it were content.
       // Video pages: when a YouTube / HTML5 player is present, transcript or
       // frames can rescue what would otherwise be an EMPTY shell.
+      // #230: honor waitUntil and auto-retry EMPTY SPA shells with `load`.
       const started = performance.now();
       let html: string;
       let fetchMs = 0;
       try {
         const fetchStarted = performance.now();
-        html = await deps.fetchHtml(url);
+        html = await fetchCrawlHtml(deps.fetchHtml, url, {
+          ...(waitUntil ? { waitUntil } : {}),
+        });
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);

@@ -234,6 +234,28 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
   return undefined;
 }
 
+export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
+
+/**
+ * Fetch HTML for crawl, recovering SPA shells that look EMPTY under the default
+ * `domcontentloaded` wait (#230 prospeo). When the caller did not pick a wait
+ * strategy and the first body has no usable markdown, retry once with `load`.
+ * Explicit `waitUntil` is honored as-is (no second navigation).
+ */
+export async function fetchCrawlHtml(
+  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil }) => Promise<string>,
+  url: string,
+  opts: { waitUntil?: CrawlWaitUntil } = {},
+): Promise<string> {
+  const first = await fetchHtml(
+    url,
+    opts.waitUntil ? { waitUntil: opts.waitUntil } : undefined,
+  );
+  if (opts.waitUntil) return first;
+  if (classifyCrawlBody(first)?.code !== "EMPTY") return first;
+  return fetchHtml(url, { waitUntil: "load" });
+}
+
 async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {
   if (a.fetchMode === "public-http-first") {
     try {
