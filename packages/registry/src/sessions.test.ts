@@ -78,12 +78,14 @@ describe.skipIf(!RUN)("SessionStore (encrypted, per-tenant)", () => {
     expect((got!.cookies[0] as { value: string }).value).toBe("tok-second");
   });
 
-  it("fails to decrypt with the wrong SESSION_ENC_KEY", async () => {
+  it("treats a wrong SESSION_ENC_KEY as no usable session (skip undecryptable rows)", async () => {
     process.env.SESSION_ENC_KEY = KEY_A;
     await store.putSession("local", "wrongkey.com", state("wrongkey"));
-    // Swap to a different valid 32-byte key — GCM auth tag verification must fail.
+    // Swap to a different valid 32-byte key — GCM auth tag verification fails.
+    // getSessions skips undecryptable rows (same path as corrupt ciphertext) so
+    // one bad blob cannot blank sibling accounts; with only that row, lookup is null.
     process.env.SESSION_ENC_KEY = KEY_B;
-    await expect(store.getSession("local", "wrongkey.com")).rejects.toThrow();
+    expect(await store.getSession("local", "wrongkey.com")).toBeNull();
     process.env.SESSION_ENC_KEY = KEY_A;
   });
 
