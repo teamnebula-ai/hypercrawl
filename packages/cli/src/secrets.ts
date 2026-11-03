@@ -3,7 +3,7 @@ import { readFile as fsReadFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "@hypercrawl/shared";
 import type { StorageState } from "./session.js";
-import { getSession, sessionDomainCandidates } from "@hypercrawl/registry";
+import { canonicalSessionDomain, getSession, normalizeHost, sessionDomainCandidates } from "@hypercrawl/registry";
 
 type Env = Record<string, string | undefined>;
 
@@ -60,8 +60,34 @@ function isAlreadyExists(err: unknown): boolean {
   return err instanceof Error && /already.?exists/i.test(err.message);
 }
 
-function secretIdFor(domain: string): string {
-  return "session__" + domain.replace(/[^a-zA-Z0-9_-]/g, "_");
+/**
+ * Map an already-normalized host to its Secret Manager id (no www strip).
+ * Used by loadSession's candidate walk so a legacy `session__www_*` secret
+ * remains reachable. Only hostname-shaped values are accepted — injective
+ * among valid DNS hosts because dots become underscores and `_` never appears
+ * in DNS labels.
+ */
+export function secretIdForHost(host: string): string {
+  const normalized = normalizeHost(host);
+  if (!normalized) throw new Error(`invalid session domain: ${JSON.stringify(host)}`);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(normalized)) {
+    return "session__" + normalized.replace(/\./g, "_");
+  }
+  const labels = normalized.split(".");
+  if (
+    labels.length < 2 ||
+    labels.some((l) => !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(l))
+  ) {
+    throw new Error(
+      `invalid session domain: ${JSON.stringify(host)} (expected a hostname like example.com)`,
+    );
+  }
+  return "session__" + normalized.replace(/\./g, "_");
+}
+
+/** Canonical write path: strip www., then map to Secret Manager id. */
+export function secretIdFor(domain: string): string {
+  return secretIdForHost(canonicalSessionDomain(domain) || normalizeHost(domain));
 }
 
 function requireProject(env: Env): string {
@@ -120,8 +146,9 @@ export async function pushSession(
   const project = requireProject(env);
   const cfg = loadConfig(env);
   const client = opts.client ?? (await defaultClient());
+  const canonical = canonicalSessionDomain(domain) || domain;
 
-  const secretId = secretIdFor(domain);
+  const secretId = secretIdFor(canonical);
 
   // Read from the encrypted per-tenant store, which is where `auth save`
   // writes. Persistence moved there from a plaintext
@@ -130,7 +157,7 @@ export async function pushSession(
   // failed with ENOENT on a path nothing writes any more.
   const load = opts.loadSession ?? ((t: string, d: string) => getSession(t, d));
   const tenantId = env.HYPERCRAWL_TENANT_ID || "local";
-  const state = await load(tenantId, domain);
+  const state = await load(tenantId, canonical);
 
   let payload: string;
   if (state) {
@@ -169,7 +196,7 @@ export async function pushSession(
   });
 
   const version = (added.name ?? "").split("/").pop() ?? "";
-  return { domain, secretId, version };
+  return { domain: canonical, secretId, version };
 }
 
 export interface LoadSessionOpts {
@@ -211,7 +238,7 @@ export async function loadSession(
   // (e.g. `linkedin.com`) still serves a crawl of `www.linkedin.com` on this
   // fallback path, not just the DB-first one.
   for (const candidate of sessionDomainCandidates(domain)) {
-    const secretId = secretIdFor(candidate);
+    const secretId = secretIdForHost(candidate);
     const name = `projects/${project}/secrets/${secretId}/versions/latest`;
 
     let data: Uint8Array | string | null | undefined;

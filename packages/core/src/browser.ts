@@ -1,3 +1,4 @@
+import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { isIP } from "node:net";
@@ -7,6 +8,9 @@ import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
 import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
+
+/** Re-export so existing `@hypercrawl/core` importers keep working. */
+export type { StorageState };
 
 /**
  * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
@@ -23,15 +27,6 @@ export function serverBrowserArgs(
     return [...base, "--no-sandbox", "--disable-dev-shm-usage"];
   }
   return base.length ? [...base] : [];
-}
-
-/**
- * Structural shape of a Playwright storageState (authed session).
- * Defined locally so core never depends on cli for the cookie/session types.
- */
-export interface StorageState {
-  cookies: unknown[];
-  origins: unknown[];
 }
 
 // Chromium's default headless User-Agent contains "HeadlessChrome", which common

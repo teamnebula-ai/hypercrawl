@@ -30,8 +30,20 @@ export function normalizeHost(host: string): string {
 }
 
 /**
+ * Canonical domain for *writing* session rows / Secret Manager ids.
+ * Strips a leading `www.` only when another label remains afterward
+ * (`www.example.com` → `example.com`; leaves `www.com` alone).
+ */
+export function canonicalSessionDomain(host: string): string {
+  const normalized = normalizeHost(host);
+  if (!normalized) return "";
+  if (/^www\.[^.]+\./i.test(normalized)) return normalized.replace(/^www\./i, "");
+  return normalized;
+}
+
+/**
  * `www.linkedin.com` → `["www.linkedin.com", "linkedin.com"]`.
- * `linkedin.com` → `["linkedin.com"]`.
+ * `linkedin.com` → `["linkedin.com", "www.linkedin.com"]` (apex then legacy www twin).
  * An IP address or single label returns just itself.
  */
 export function sessionDomainCandidates(host: string): string[] {
@@ -48,6 +60,12 @@ export function sessionDomainCandidates(host: string): string[] {
   const out: string[] = [];
   for (let i = 0; i <= labels.length - 2; i += 1) {
     out.push(labels.slice(i).join("."));
+  }
+  // Apex lookups must still find a session saved under www.* before canonical
+  // writes landed. Prefer exact/parents first so a deliberate apex row wins.
+  if (!normalized.startsWith("www.") && labels.length >= 2) {
+    const wwwTwin = `www.${normalized}`;
+    if (!out.includes(wwwTwin)) out.push(wwwTwin);
   }
   return out;
 }
