@@ -20,6 +20,7 @@ fi
 
 python3 - "$CORPUS" "$BASE_URL" "$TOKEN" <<'PY'
 import json, sys, time, urllib.request
+sys.stdout.reconfigure(line_buffering=True)
 
 corpus_path, base, token = sys.argv[1], sys.argv[2].rstrip("/"), sys.argv[3]
 entries = json.load(open(corpus_path))["entries"]
@@ -28,19 +29,24 @@ empty_success = 0
 latencies = []
 
 
-def structured_ok(payload: dict, expect_fields: list[str]) -> bool:
-    """AC3: structured data — non-empty object, preferably hitting expect_fields."""
+def structured_ok(payload: dict, expect_fields: list[str]) -> tuple[bool, str]:
+    """AC3: structured data — non-empty dict/list (agent JSON or hydration records)."""
     data = payload.get("data")
     if payload.get("blocked"):
-        return False
-    if not isinstance(data, dict) or not data:
-        return False
+        return False, "blocked"
+    if data is None or data == {} or data == [] or data == "":
+        return False, "empty"
+    if not isinstance(data, (dict, list)):
+        return False, f"type={type(data).__name__}"
     blob = json.dumps(data, ensure_ascii=False).lower()
     if len(blob) < 40:
-        return False
-    # Prefer field hits when present; accept rich structured objects otherwise.
-    hits = sum(1 for f in expect_fields if f.lower() in blob)
-    return hits >= 1 or len(blob) >= 200
+        return False, "tiny"
+    md = (payload.get("markdown") or "").lower()
+    hits = sum(1 for f in expect_fields if f.lower() in blob or f.lower() in md)
+    # Prefer expect_fields; accept rich hydration/agent payloads otherwise.
+    if hits >= 1 or len(blob) >= 200:
+        return True, "ok"
+    return False, "no_fields"
 
 
 for e in entries:
@@ -61,16 +67,23 @@ for e in entries:
             ms = (time.time() - t0) * 1000
             latencies.append(ms)
             data = payload.get("data")
-            if structured_ok(payload, e.get("expect_fields") or []):
+            good, reason = structured_ok(payload, e.get("expect_fields") or [])
+            if good:
                 ok += 1
-                nkeys = len(data) if isinstance(data, dict) else 0
-                print(f"OK   {e['domain']}: {int(ms)}ms keys={nkeys} via={payload.get('via')}")
-            elif not payload.get("blocked") and (data is None or data == {} or data == ""):
+                shape = (
+                    f"dict_keys={len(data)}"
+                    if isinstance(data, dict)
+                    else f"list_n={len(data)}"
+                    if isinstance(data, list)
+                    else type(data).__name__
+                )
+                print(f"OK   {e['domain']}: {int(ms)}ms {shape} via={payload.get('via')}")
+            elif reason == "empty":
                 empty_success += 1
                 print(f"EMPTY {e['domain']}: silent/near-empty acquire success")
             else:
                 print(
-                    f"FAIL {e['domain']}: blocked={payload.get('blocked')} "
+                    f"FAIL {e['domain']}: reason={reason} blocked={payload.get('blocked')} "
                     f"code={payload.get('code')} via={payload.get('via')} "
                     f"err={(payload.get('error') or '')[:80]}"
                 )
