@@ -40,6 +40,31 @@ describe("looksBlocked", () => {
     expect(looksBlocked(page, 200)).toBe(false);
     expect(looksBlocked("<html><body>/cdn-cgi/challenge-platform/h/flow</body></html>")).toBe(true);
   });
+
+  it("flags empty-title SPA chrome shells so residential can run (#230 Kennametal)", () => {
+    const shell =
+      "<html><head><title></title></head><body><div id='root'>" +
+      "<!--" +
+      "x".repeat(6000) +
+      "--></div></body></html>";
+    expect(looksBlocked(shell, 200)).toBe(true);
+  });
+
+  it("flags mid-size contentless chrome shells (#230 SAIA)", () => {
+    const stub =
+      "<html><head><title>SAIA</title></head><body><div id='app'>" +
+      "x".repeat(3000) +
+      "</div></body></html>";
+    // No h1/article/hydration; body text is a long opaque blob with no paragraph —
+    // still "readable" length > 150 via raw text. Use empty-ish body instead:
+    const cookieWall =
+      "<html><head><title>SAIA</title></head><body>" +
+      "<script>" +
+      "x".repeat(3200) +
+      "</script><div id='onetrust'></div></body></html>";
+    expect(looksBlocked(cookieWall, 200)).toBe(true);
+    expect(looksBlocked(stub, 200)).toBe(false); // opaque but long visible text — leave alone
+  });
 });
 
 describe("fetchWithEscalation", () => {
@@ -454,10 +479,13 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
     expect(r.blocked).toBe(false);
   });
 
-  it("skips residential on Akamai Access Denied when an unblocker is configured", async () => {
+  it("tries residential before unblocker on Akamai Access Denied (#230 IProyal)", async () => {
     const denied = "<html><body>Access Denied</body></html>";
-    // Typed params so the mock's call tuple has an index 1 to assert on.
-    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => denied);
+    const fetchHtml = vi.fn(async (_url: string, proxy?: string) =>
+      proxy
+        ? "<html><body><h1>through the proxy</h1><p>Residential cleared the wall.</p></body></html>"
+        : denied,
+    );
     const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
     const r = await fetchWithEscalation("https://www.lincolnelectric.com/en", {
       fetchHtml,
@@ -465,14 +493,30 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
       unblockerFetch,
     });
 
-    expect(fetchHtml.mock.calls.every((c) => c[1] === undefined)).toBe(true);
-    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+    expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
+    expect(unblockerFetch).not.toHaveBeenCalled();
     expect(r).toEqual({
-      html: expect.stringContaining("Welding equipment"),
+      html: expect.stringContaining("Residential cleared"),
       escalated: true,
       blocked: false,
-      via: "unblocker",
+      via: "residential",
     });
+  });
+
+  it("falls through to unblocker when residential still Access Denied", async () => {
+    const denied = "<html><body>Access Denied</body></html>";
+    const fetchHtml = vi.fn(async () => denied);
+    const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
+    const r = await fetchWithEscalation("https://www.fastenal.com/", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+      unblockerFetch,
+    });
+
+    expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+    expect(r.via).toBe("unblocker");
+    expect(r.blocked).toBe(false);
   });
 
   it("still tries residential on Access Denied when no unblocker is configured", async () => {

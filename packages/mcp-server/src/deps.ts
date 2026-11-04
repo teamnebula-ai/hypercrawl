@@ -173,7 +173,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
             ? {
                 ...fopts,
                 proxy,
-                timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, 20_000),
+                timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, 30_000),
               }
             : fopts,
         ),

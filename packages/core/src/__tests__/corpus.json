@@ -84,12 +84,11 @@
     },
     {
       "domain": "parker.com",
-      "url": "https://www.parker.com/us/en/about-parker.html",
-      "why_chosen": "US motion/control manufacturer",
+      "url": "https://www.parker.com/us/en/home.html",
+      "why_chosen": "US motion/control manufacturer; about-parker soft-404 EMPTY under AEM — home.html returns extractable brand content once residential/unlocker runs (#230)",
       "rendered": "js",
       "expect_fields": [
-        "parker",
-        "about"
+        "parker"
       ]
     },
     {
@@ -154,12 +153,11 @@
     },
     {
       "domain": "saia.com",
-      "url": "https://www.saia.com/about-saia",
-      "why_chosen": "US LTL carrier",
-      "rendered": "static",
+      "url": "https://www.saia.com/",
+      "why_chosen": "US LTL carrier; about-saia is a ~3KB cookie/SPA shell that soft-404 EMPTY without residential — homepage carries extractable freight content (#230)",
+      "rendered": "js",
       "expect_fields": [
-        "saia",
-        "about"
+        "saia"
       ]
     },
     {
