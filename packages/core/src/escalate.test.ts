@@ -505,7 +505,7 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
 
   it("falls through to unblocker when residential still Access Denied", async () => {
     const denied = "<html><body>Access Denied</body></html>";
-    const fetchHtml = vi.fn(async () => denied);
+    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => denied);
     const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
     const r = await fetchWithEscalation("https://www.fastenal.com/", {
       fetchHtml,

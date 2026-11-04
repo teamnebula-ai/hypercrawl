@@ -77,8 +77,9 @@ export function looksBlocked(html: string, status?: number): boolean {
   // `<title></title>` and almost no readable copy. Treating them as success
   // short-circuits residential + unblocker, then soft-404 EMPTY downstream (#230).
   const titleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-  if (titleMatch && html.length >= 5000) {
-    const titleText = titleMatch[1].replace(/\s+/g, " ").trim();
+  const titleInner = titleMatch?.[1];
+  if (titleInner !== undefined && html.length >= 5000) {
+    const titleText = titleInner.replace(/\s+/g, " ").trim();
     if (titleText.length === 0) {
       const $ = load(html);
       $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
