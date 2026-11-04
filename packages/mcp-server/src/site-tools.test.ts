@@ -13,11 +13,11 @@ import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const SITE: Record<string, string> = {
-  "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
-  "https://x.test/a": `<h1>A</h1><a href="/">home</a>`,
-  "https://x.test/b": `<h1>B</h1>`,
+  "https://x.test/": `<a href="/a">a</a><a href="/b">b</a><p>Seed page for crawl traversal tests.</p>`,
+  "https://x.test/a": `<h1>A</h1><p>Page A body copy for extractable markdown.</p><a href="/">home</a>`,
+  "https://x.test/b": `<h1>B</h1><p>Page B body copy for extractable markdown.</p>`,
   "https://x.test/sitemap.xml": `<urlset><url><loc>https://x.test/c</loc></url></urlset>`,
-  "https://x.test/c": `<h1>C</h1>`,
+  "https://x.test/c": `<h1>C</h1><p>Page C body copy for extractable markdown.</p>`,
 };
 
 async function connect() {
@@ -134,7 +134,10 @@ describe("site tools", () => {
     const server = new McpServer({ name: "mode-test", version: "0" });
     const calls: string[] = [];
     registerSiteTools(server, {
-      fetchHtml: async (url) => { calls.push(url); return "<h1>Authenticated company page</h1>"; },
+      fetchHtml: async (url) => {
+        calls.push(url);
+        return "<h1>Authenticated company page</h1><p>Signed-in firmographic body copy.</p>";
+      },
       publicHttpFetch: async () => { throw new UnsafePublicUrl("public destination refused"); },
       registry: { recordRequest: async () => undefined }, tenantId: "t",
     });
@@ -664,8 +667,8 @@ describe("site tools", () => {
       "https://y.test/sitemap.xml": `<sitemapindex><sitemap><loc>https://y.test/sm-a.xml</loc></sitemap><sitemap><loc>https://y.test/sm-b.xml</loc></sitemap></sitemapindex>`,
       "https://y.test/sm-a.xml": `<urlset><url><loc>https://y.test/from-a</loc></url></urlset>`,
       "https://y.test/sm-b.xml": `<urlset><url><loc>https://y.test/from-b</loc></url></urlset>`,
-      "https://y.test/from-a": `<h1>A</h1>`,
-      "https://y.test/from-b": `<h1>B</h1>`,
+      "https://y.test/from-a": `<h1>A</h1><p>From sitemap A.</p>`,
+      "https://y.test/from-b": `<h1>B</h1><p>From sitemap B.</p>`,
     };
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, {
@@ -944,6 +947,22 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
     const empty = classifyCrawlBody(soft404);
     expect(empty?.code).toBe("EMPTY");
     expect(empty?.error).toMatch(/soft-404|document-not-found/i);
+  });
+
+  it("classifies Apache Not Found and title-only shells as EMPTY (#230 corpus)", () => {
+    const apache = `<html><head><title>Not Found</title></head>
+<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>`;
+    expect(classifyCrawlBody(apache)?.code).toBe("EMPTY");
+
+    const aemMiss = `<html><body><h3>No Results Found</h3>
+<p>The application has encountered an error.</p></body></html>`;
+    expect(classifyCrawlBody(aemMiss)?.code).toBe("EMPTY");
+
+    // Parker about page: huge AEM chrome + lone heading markdown.
+    const titleOnly = `<html><head><title>About Parker</title></head><body>${"<!-- chrome -->".repeat(400)}<h1>About Parker</h1></body></html>`;
+    expect(classifyCrawlBody(titleOnly)?.code).toBe("EMPTY");
+    // Short real pages must not false-positive.
+    expect(classifyCrawlBody("<h1>Coffee</h1>")).toBeUndefined();
   });
 
   it("fetchCrawlHtml retries EMPTY SPA shells once with waitUntil=load (#230 prospeo)", async () => {
