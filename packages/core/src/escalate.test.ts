@@ -456,7 +456,8 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
 
   it("skips residential on Akamai Access Denied when an unblocker is configured", async () => {
     const denied = "<html><body>Access Denied</body></html>";
-    const fetchHtml = vi.fn(async () => denied);
+    // Typed params so the mock's call tuple has an index 1 to assert on.
+    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => denied);
     const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
     const r = await fetchWithEscalation("https://www.lincolnelectric.com/en", {
       fetchHtml,
@@ -476,7 +477,7 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
 
   it("still tries residential on Access Denied when no unblocker is configured", async () => {
     const denied = "<html><body>Access Denied</body></html>";
-    const fetchHtml = vi.fn(async (_u: string, proxy?: string) =>
+    const fetchHtml = vi.fn(async (_url: string, proxy?: string) =>
       proxy ? "<html><body><h1>through the proxy</h1></body></html>" : denied,
     );
     const r = await fetchWithEscalation("https://www.lincolnelectric.com/en", {
