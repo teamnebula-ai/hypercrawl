@@ -54,7 +54,7 @@
     },
     {
       "domain": "donaldson.com",
-      "url": "https://www.donaldson.com/en-us/about-us/",
+      "url": "https://www.donaldson.com/en-us/",
       "why_chosen": "US filtration manufacturer",
       "rendered": "js",
       "expect_fields": [
