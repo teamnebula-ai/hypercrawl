@@ -173,7 +173,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
             ? {
                 ...fopts,
                 proxy,
-                timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, 30_000),
+                // SAIA-class SPAs need ~45s through IProyal before readable copy
+                // appears; 30s cut the residential rung off mid-navigation (#230).
+                timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
               }
             : fopts,
         ),

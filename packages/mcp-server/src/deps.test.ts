@@ -94,7 +94,7 @@ describe("buildServerDeps", () => {
     expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", { backend: "puppeteer", headless: true });
     expect(renderHtml).toHaveBeenNthCalledWith(2, "https://example.com", {
       backend: "puppeteer", headless: true, proxy: "http://proxy.example:8080",
-      timeoutMs: 30_000,
+      timeoutMs: 55_000,
     });
   });
   it("resolves the request tenant from the ALS context, else the process default", async () => {
