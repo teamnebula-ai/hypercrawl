@@ -29,7 +29,7 @@ describe("issue #230 crawl corpus (frozen offline)", () => {
     expect(raw.entries).toHaveLength(20);
     const domains = raw.entries.map((e) => e.domain);
     expect(domains).toEqual(expect.arrayContaining([
-      "pioneerservice.com",
+      "caterpillar.com",
       "lincolnelectric.com",
       "prospeo.io",
     ]));
