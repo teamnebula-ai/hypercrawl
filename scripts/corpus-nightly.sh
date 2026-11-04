@@ -42,7 +42,10 @@ for e in entries:
     )
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=60) as res:
+        # Escalate (direct → residential → unlocker) routinely exceeds 60s on
+        # Akamai/AEM hosts; 90s still fails loud under #230's hang budget while
+        # giving the unlocker time to return.
+        with urllib.request.urlopen(req, timeout=90) as res:
             payload = json.loads(res.read().decode())
             ms = (time.time() - t0) * 1000
             latencies.append(ms)

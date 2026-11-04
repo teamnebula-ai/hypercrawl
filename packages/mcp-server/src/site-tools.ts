@@ -215,6 +215,8 @@ const SOFT_404_MARKERS = [
   "document not found</title>",
   "the resource you are looking for (or one of its dependencies) has been removed",
   "most likely causes:", // paired with Requested URL: below
+  "the requested url was not found on this server", // Apache default 404
+  "404 error |", // Parker AEM title stub
 ];
 
 function looksSoft404(lower: string): boolean {
@@ -223,6 +225,10 @@ function looksSoft404(lower: string): boolean {
     if (lower.includes("most likely causes:") && !lower.includes("requested url")) {
       return false;
     }
+    return true;
+  }
+  // AEM / app "No Results Found" error pages (ODFL about URLs, 2026-11-04).
+  if (lower.includes("no results found") && lower.includes("the application has encountered")) {
     return true;
   }
   return false;
@@ -257,7 +263,18 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
       error: "upstream answered 200 but the body is a soft-404 / document-not-found page",
     };
   }
-  if (!htmlToMarkdown(html).trim()) {
+  const markdown = htmlToMarkdown(html).trim();
+  if (!markdown) {
+    return {
+      code: "EMPTY",
+      retryable: false,
+      error: "upstream answered 200 but the body had no usable content",
+    };
+  }
+  // Title-only AEM/SPA stubs ("# About Parker") used to pass as success because
+  // markdown was non-empty. A lone heading with no body copy is not usable
+  // firmographic content (#230 corpus silent-empty).
+  if (/^#\s+[^\n#]+$/.test(markdown)) {
     return {
       code: "EMPTY",
       retryable: false,
