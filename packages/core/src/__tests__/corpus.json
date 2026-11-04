@@ -84,8 +84,8 @@
     },
     {
       "domain": "parker.com",
-      "url": "https://www.parker.com/us/en/home.html",
-      "why_chosen": "US motion/control manufacturer; about-parker soft-404 EMPTY under AEM — home.html returns extractable brand content once residential/unlocker runs (#230)",
+      "url": "https://investors.parker.com/",
+      "why_chosen": "US motion/control manufacturer; www.parker.com AEM paths soft-404 or Access Denied under unlocker — investors.parker.com returns extractable IR content via BD markdown (#230)",
       "rendered": "js",
       "expect_fields": [
         "parker"
@@ -133,12 +133,11 @@
     },
     {
       "domain": "fastenal.com",
-      "url": "https://www.fastenal.com/about",
-      "why_chosen": "US industrial distribution",
+      "url": "https://www.fastenal.com/product/company",
+      "why_chosen": "US industrial distribution; /about is Akamai Access Denied + unlocker timeout — /product/company returns extractable catalog/company copy via BD markdown (#230)",
       "rendered": "js",
       "expect_fields": [
-        "fastenal",
-        "about"
+        "fastenal"
       ]
     },
     {
