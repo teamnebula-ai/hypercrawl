@@ -958,6 +958,10 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
 <p>The application has encountered an error.</p></body></html>`;
     expect(classifyCrawlBody(aemMiss)?.code).toBe("EMPTY");
 
+    const regalMiss = `<html><body><h1>404</h1><h2>Page Not Found</h2>
+<p>The requested page does not exist. We will try to automatically redirect you.</p></body></html>`;
+    expect(classifyCrawlBody(regalMiss)?.code).toBe("EMPTY");
+
     // Parker about page: huge AEM chrome + lone heading markdown.
     const titleOnly = `<html><head><title>About Parker</title></head><body>${"<!-- chrome -->".repeat(400)}<h1>About Parker</h1></body></html>`;
     expect(classifyCrawlBody(titleOnly)?.code).toBe("EMPTY");

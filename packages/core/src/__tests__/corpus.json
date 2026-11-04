@@ -64,12 +64,12 @@
     },
     {
       "domain": "regalrexnord.com",
-      "url": "https://www.regalrexnord.com/about",
-      "why_chosen": "US power transmission manufacturer",
+      "url": "https://www.regalrexnord.com/",
+      "why_chosen": "US power transmission manufacturer; /about is a soft-404 ('Page Not Found') as of 2026-11-04; homepage returns extractable content via unlocker",
       "rendered": "js",
       "expect_fields": [
         "regal",
-        "about"
+        "industrial"
       ]
     },
     {

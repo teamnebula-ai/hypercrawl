@@ -217,6 +217,8 @@ const SOFT_404_MARKERS = [
   "most likely causes:", // paired with Requested URL: below
   "the requested url was not found on this server", // Apache default 404
   "404 error |", // Parker AEM title stub
+  "the requested page does not exist", // Regal Rexnord soft-404
+  "404 | page not found",
 ];
 
 function looksSoft404(lower: string): boolean {
@@ -229,6 +231,10 @@ function looksSoft404(lower: string): boolean {
   }
   // AEM / app "No Results Found" error pages (ODFL about URLs, 2026-11-04).
   if (lower.includes("no results found") && lower.includes("the application has encountered")) {
+    return true;
+  }
+  // Generic multi-line "Page Not Found" shells with an auto-redirect promise.
+  if (lower.includes("page not found") && lower.includes("automatically redirect")) {
     return true;
   }
   return false;
