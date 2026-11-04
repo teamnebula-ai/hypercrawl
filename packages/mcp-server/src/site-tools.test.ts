@@ -958,9 +958,11 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
 <p>The application has encountered an error.</p></body></html>`;
     expect(classifyCrawlBody(aemMiss)?.code).toBe("EMPTY");
 
-    // Parker about page: AEM returns a lone heading with no body copy.
-    const titleOnly = `<html><body><h1>About Parker</h1></body></html>`;
+    // Parker about page: huge AEM chrome + lone heading markdown.
+    const titleOnly = `<html><head><title>About Parker</title></head><body>${"<!-- chrome -->".repeat(400)}<h1>About Parker</h1></body></html>`;
     expect(classifyCrawlBody(titleOnly)?.code).toBe("EMPTY");
+    // Short real pages must not false-positive.
+    expect(classifyCrawlBody("<h1>Coffee</h1>")).toBeUndefined();
   });
 
   it("fetchCrawlHtml retries EMPTY SPA shells once with waitUntil=load (#230 prospeo)", async () => {

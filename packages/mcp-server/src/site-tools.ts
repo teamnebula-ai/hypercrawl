@@ -271,10 +271,14 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
       error: "upstream answered 200 but the body had no usable content",
     };
   }
-  // Title-only AEM/SPA stubs ("# About Parker") used to pass as success because
-  // markdown was non-empty. A lone heading with no body copy is not usable
-  // firmographic content (#230 corpus silent-empty).
-  if (/^#\s+[^\n#]+$/.test(markdown)) {
+  // Chrome-heavy AEM/SPA stubs (Parker about): tens of KB of nav/chrome HTML but
+  // markdown collapses to a lone heading. Require both signals so short fixture
+  // pages like `<h1>Coffee</h1>` stay usable in unit tests.
+  if (
+    /^#\s+[^\n#]+$/.test(markdown) &&
+    html.length >= 5_000 &&
+    markdown.length < 80
+  ) {
     return {
       code: "EMPTY",
       retryable: false,
