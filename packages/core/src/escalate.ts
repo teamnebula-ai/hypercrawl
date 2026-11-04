@@ -51,6 +51,20 @@ const BLOCK_MARKERS = [
  */
 import { shouldBypassProxy } from "./proxy.js";
 
+/**
+ * True when the body is specifically an Akamai/edge "Access Denied" refusal
+ * (not a generic Cloudflare interstitial). Used to skip the residential rung
+ * when a managed unblocker is configured — residential IPs do not clear these
+ * fortresses, and the retry burns the #230 hang budget before the unlocker runs.
+ */
+export function isWafAccessDenied(html: string): boolean {
+  const lower = html.toLowerCase();
+  return (
+    lower.includes("access denied") ||
+    lower.includes("you don't have permission to access")
+  );
+}
+
 export function looksBlocked(html: string, status?: number): boolean {
   if (status === 403 || status === 429 || status === 503) return true;
 
@@ -225,7 +239,14 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // proxy down for the unrelated sites that do need it. Those hosts are reachable
   // directly, which the earlier direct tier already attempted.
   const env = deps.env ?? process.env;
-  const proxy = shouldBypassProxy(url, env)
+  // Akamai-style "Access Denied" pages are TLS/bot fortresses. A residential IP
+  // almost never clears them, but the retry still burns ~20s (and often a full
+  // navigation timeout) before the managed unblocker can run. When an unblocker
+  // is configured, skip straight to it — that is the tier that can actually win,
+  // and it keeps hard targets inside the #230 ≤60s hang budget.
+  const skipResidentialForWaf =
+    Boolean(deps.unblockerFetch) && direct !== undefined && isWafAccessDenied(direct);
+  const proxy = shouldBypassProxy(url, env) || skipResidentialForWaf
     ? undefined
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   if (proxy) {
