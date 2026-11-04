@@ -453,4 +453,39 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
     expect(r.via).toBe("residential");
     expect(r.blocked).toBe(false);
   });
+
+  it("skips residential on Akamai Access Denied when an unblocker is configured", async () => {
+    const denied = "<html><body>Access Denied</body></html>";
+    const fetchHtml = vi.fn(async () => denied);
+    const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
+    const r = await fetchWithEscalation("https://www.lincolnelectric.com/en", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+      unblockerFetch,
+    });
+
+    expect(fetchHtml.mock.calls.every((c) => c[1] === undefined)).toBe(true);
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+    expect(r).toEqual({
+      html: expect.stringContaining("Welding equipment"),
+      escalated: true,
+      blocked: false,
+      via: "unblocker",
+    });
+  });
+
+  it("still tries residential on Access Denied when no unblocker is configured", async () => {
+    const denied = "<html><body>Access Denied</body></html>";
+    const fetchHtml = vi.fn(async (_u: string, proxy?: string) =>
+      proxy ? "<html><body><h1>through the proxy</h1></body></html>" : denied,
+    );
+    const r = await fetchWithEscalation("https://www.lincolnelectric.com/en", {
+      fetchHtml,
+      residentialProxy: "http://resi:1",
+    });
+
+    expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
+    expect(r.via).toBe("residential");
+    expect(r.blocked).toBe(false);
+  });
 });

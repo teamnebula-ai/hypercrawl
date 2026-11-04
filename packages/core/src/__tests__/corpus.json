@@ -15,12 +15,12 @@
     },
     {
       "domain": "lincolnelectric.com",
-      "url": "https://www.lincolnelectric.com/en/company",
-      "why_chosen": "was ConnectTimeout in #230 (2026-09); /en-us/company is a soft-404 (Document Not Found) as of 2026-11-03; /en/company is the live path — Akamai denial without unblocker → BLOCKED_403; Bright Data unlocker returns chrome-only HTML (empty Sitecore main); residential browser times out",
+      "url": "https://www.lincolnelectric.com/en",
+      "why_chosen": "was ConnectTimeout in #230 (2026-09); /en-us/company soft-404; /en/company is an empty Sitecore <main> shell even through Bright Data Web Unlocker (nav/footer only after chrome strip); homepage /en returns extractable markdown via unlocker (XpertLINC / welding) as of 2026-11-04",
       "rendered": "js",
       "expect_fields": [
-        "company",
-        "welding"
+        "welding",
+        "lincoln"
       ]
     },
     {
