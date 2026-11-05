@@ -479,13 +479,10 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
     expect(r.blocked).toBe(false);
   });
 
-  it("tries residential before unblocker on Akamai Access Denied (#230 IProyal)", async () => {
+  it("skips residential on Akamai Access Denied when an unblocker is configured (IProyal burn)", async () => {
     const denied = "<html><body>Access Denied</body></html>";
-    const fetchHtml = vi.fn(async (_url: string, proxy?: string) =>
-      proxy
-        ? "<html><body><h1>through the proxy</h1><p>Residential cleared the wall.</p></body></html>"
-        : denied,
-    );
+    // Typed params so the mock's call tuple has an index 1 to assert on.
+    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => denied);
     const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
     const r = await fetchWithEscalation("https://www.lincolnelectric.com/en", {
       fetchHtml,
@@ -493,29 +490,39 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
       unblockerFetch,
     });
 
-    expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
-    expect(unblockerFetch).not.toHaveBeenCalled();
+    expect(fetchHtml.mock.calls.every((c) => c[1] === undefined)).toBe(true);
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
     expect(r).toEqual({
-      html: expect.stringContaining("Residential cleared"),
+      html: expect.stringContaining("Welding equipment"),
       escalated: true,
       blocked: false,
-      via: "residential",
+      via: "unblocker",
     });
   });
 
-  it("falls through to unblocker when residential still Access Denied", async () => {
-    const denied = "<html><body>Access Denied</body></html>";
-    const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => denied);
-    const unblockerFetch = vi.fn(async () => "<html><body><h1>Company</h1><p>Welding equipment for every crew.</p></body></html>");
-    const r = await fetchWithEscalation("https://www.fastenal.com/", {
+  it("still uses residential for empty SPA shells even when an unblocker is armed", async () => {
+    // Kennametal/SAIA-class: empty title + thin readable copy is looksBlocked, but
+    // it is NOT Access Denied — IProyal is the tier that clears those soft walls.
+    const shell =
+      "<html><head><title></title></head><body><div id='root'>" +
+      "<!--" +
+      "x".repeat(6000) +
+      "--></div></body></html>";
+    const fetchHtml = vi.fn(async (_url: string, proxy?: string) =>
+      proxy
+        ? "<html><body><h1>SAIA Freight</h1><p>LTL Less Than Truckload across the network.</p></body></html>"
+        : shell,
+    );
+    const unblockerFetch = vi.fn(async () => "<html><body><h1>via unlocker</h1></body></html>");
+    const r = await fetchWithEscalation("https://www.saia.com/", {
       fetchHtml,
       residentialProxy: "http://resi:1",
       unblockerFetch,
     });
 
     expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
-    expect(unblockerFetch).toHaveBeenCalledTimes(1);
-    expect(r.via).toBe("unblocker");
+    expect(unblockerFetch).not.toHaveBeenCalled();
+    expect(r.via).toBe("residential");
     expect(r.blocked).toBe(false);
   });
 

@@ -53,9 +53,10 @@ import { shouldBypassProxy } from "./proxy.js";
 
 /**
  * True when the body is specifically an Akamai/edge "Access Denied" refusal
- * (not a generic Cloudflare interstitial). Kept for callers/tests that want to
- * name that refusal shape; the ladder no longer skips residential on it —
- * IProyal (and other residential exits) must still get a turn on hard walls.
+ * (not a generic Cloudflare interstitial). Used to skip the residential rung
+ * when a managed unblocker is configured — residential IPs almost never clear
+ * these fortresses, and a full Chromium session through IProyal still bills
+ * multi‑MB before Bright Data (markdown) gets a turn.
  */
 export function isWafAccessDenied(html: string): boolean {
   const lower = html.toLowerCase();
@@ -255,11 +256,16 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // proxy down for the unrelated sites that do need it. Those hosts are reachable
   // directly, which the earlier direct tier already attempted.
   const env = deps.env ?? process.env;
-  // Always offer the residential rung when configured (IProyal / Apify / etc.).
-  // Skipping it on Akamai "Access Denied" because an unblocker was armed left
-  // hard corpus hosts (fastenal, parker) without the residential exit that the
-  // deploy already pays for — unblocker still runs after if residential fails.
-  const proxy = shouldBypassProxy(url, env)
+  // Akamai-style "Access Denied" pages are TLS/bot fortresses. A residential IP
+  // almost never clears them, but the retry still burns metered IProyal bandwidth
+  // (full browser + assets, up to the residential timeout) before the managed
+  // unblocker can run. When an unblocker is configured, skip straight to it —
+  // Bright Data markdown is the tier that actually wins on those hosts (#230).
+  // Empty SPA shells (Kennametal/SAIA) are NOT Access Denied: they still take
+  // the residential rung, which is where IProyal does clear soft walls.
+  const skipResidentialForWaf =
+    Boolean(deps.unblockerFetch) && direct !== undefined && isWafAccessDenied(direct);
+  const proxy = shouldBypassProxy(url, env) || skipResidentialForWaf
     ? undefined
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   if (proxy) {
