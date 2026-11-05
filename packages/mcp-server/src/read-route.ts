@@ -10,7 +10,7 @@ import { buildDirectRenderHtml } from "./browser-capture.js";
 type Env = Record<string, string | undefined>;
 
 const CRITERIA = {
-  direct: "A logged-out read of the public page is enough. It is free, risks no account, and shows the newest 5 to 10 posts.",
+  direct: "A logged-out read of the public page is enough. It is free, risks no account, and shows the newest 5 posts.",
   protected:
     "The caller needs what a logged-out read cannot give: older history, more posts than the public page shows, " +
     "or the direct read already failed or is failing and the data is still needed. It uses a signed-in account on a metered proxy.",

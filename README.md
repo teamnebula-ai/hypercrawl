@@ -52,7 +52,7 @@ invalid/unsafe input returns 400 and unusable upstream content returns 502.
 
 HyperCrawl reads X one of two ways, chosen per read.
 
-- **Direct:** a logged-out browser on the server's own address with no proxy. It uses no proxy data and puts no account at risk. The public page shows only the newest 5 to 10 posts and the profile header.
+- **Direct:** a logged-out browser on the server's own address with no proxy. It uses no proxy data and puts no account at risk. The public page shows only the 5 newest posts, including any pinned one, and the profile header.
 - **Protected:** the signed-in pool account on its exit (`HYPERCRAWL_NATIVE_PROXY_X_COM`). It can see more, and its data is metered.
 
 JEV chooses when `JEV_OPENROUTER_API_KEY` is set on that deployment. With no key, a failed call or an unsure answer, the read goes direct. If a direct read finds nothing, JEV is asked again, and the read stops unless JEV confidently says protected. Pass `purpose` to `/v1/platform` or `hypercrawl_platform` to say what you need, such as "need posts from 2024".
