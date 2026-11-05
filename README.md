@@ -1690,6 +1690,8 @@ Playwright temp profile folders nothing has written to for
 idle headless browsers, and anything this user does not own. If it cannot read the process list
 it removes nothing. Saved logins are never in these folders. Below the free-space minimum the
 run logs LOW DISK and the `profiles` health check goes degraded; a failed sweep degrades it too.
+The sweep runs only where a profile directory is set, which today means the VM and not Cloud Run.
+[`deploy/README.md`](deploy/README.md) lists both deployments and how to update the VM.
 
 Profile storage cleans itself up (`profile-cleanup.ts`), at `hypercrawl serve` startup and
 hourly, across both profile directories. The budget is the stricter of
