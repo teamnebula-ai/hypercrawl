@@ -2,8 +2,8 @@
  * X's public profile page, as a logged-out visitor gets it. This page is a
  * different build from the logged-in app: Tailwind classes and no data-testid, the
  * posts are already in the page so no timeline request fires, it shows no dates,
- * and scrolling adds nothing. Expect the newest 5 to 10 posts. Verified against a
- * live page from a server address on 2026-11-05.
+ * and scrolling adds nothing. Expect 5 posts, a pinned one included. Verified on
+ * nine live profiles from a server address on 2026-11-05.
  */
 
 import * as cheerio from "cheerio";
