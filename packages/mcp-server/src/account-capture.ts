@@ -25,7 +25,7 @@ import {
   type AccountSessionDeps,
   type SessionOutcome,
 } from "./account-session.js";
-import { resolveNativeProxy, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
+import { meterPage, resolveNativeProxy, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -132,6 +132,7 @@ async function runOnAccountPage<T>(
     headless: true,
     storageState: session.storageState,
   });
+  const report = await meterPage(page, "protected", navigateUrl);
   try {
     const result = await op(page);
     await releaseAccountSession(opts.store, tenantId, session.account, classify(result), now());
@@ -141,6 +142,7 @@ async function runOnAccountPage<T>(
     await releaseAccountSession(opts.store, tenantId, session.account, "soft", now());
     throw err;
   } finally {
+    report();
     await close();
   }
 }
