@@ -50,6 +50,43 @@ interface ProviderRequest {
  * null when no provider/key is configured OR the request fails. NEVER throws — the
  * caller treats null as "this tier is unavailable" and falls through to the next one.
  */
+/** Escape text for embedding inside an HTML text node / attribute. */
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * Bright Data `data_format:markdown` returns plain markdown, not HTML. Wrap it so
+ * looksBlocked / turndown / soft-404 classifiers still see a normal document.
+ * Bodies that already look like HTML (other providers, or a raw fallback) pass through.
+ */
+export function wrapUnblockerMarkdownAsHtml(body: string): string | null {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+  if (/^<!doctype html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return trimmed;
+
+  const firstLine =
+    trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0)
+      ?.replace(/^#+\s*/, "")
+      .trim() ?? "";
+  const title = escapeHtml((firstLine || "Untitled").slice(0, 120));
+  const paras = trimmed
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => `<p>${escapeHtml(p)}</p>`)
+    .join("\n");
+  if (!paras) return null;
+  return `<!doctype html><html><head><title>${title}</title></head><body><article>${paras}</article></body></html>`;
+}
+
 export async function unblockerFetch(url: string, opts: UnblockerOptions): Promise<string | null> {
   if (!opts.apiKey) return null;
   const provider = (opts.provider || "scrapingbee").toLowerCase() as UnblockerProvider;
@@ -87,9 +124,13 @@ function buildProviderRequest(
     }
 
     case "brightdata": {
-      // Bright Data Web Unlocker: POST { zone, url, format:"raw" } -> raw HTML. The
-      // zone is REQUIRED by the API; without it the tier stays inert (null) rather
-      // than firing a request the API rejects. JS rendering is automatic server-side.
+      // Bright Data Web Unlocker: POST { zone, url, format:"raw", data_format:"markdown" }.
+      // The zone is REQUIRED; without it the tier stays inert (null). `format:raw`
+      // alone often returns SPA chrome shells (empty <title>, almost no readable
+      // copy) for Akamai/AEM hosts — `data_format:markdown` waits for rendered text
+      // and returns extractable copy (#230 Kennametal). We wrap that markdown into
+      // a minimal HTML document so the rest of the ladder (looksBlocked, turndown)
+      // keeps working unchanged.
       if (!opts.zone) return null;
       const endpoint = opts.endpoint || "https://api.brightdata.com/request";
       return {
@@ -97,8 +138,14 @@ function buildProviderRequest(
         init: {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-          body: JSON.stringify({ zone: opts.zone, url, format: "raw" }),
+          body: JSON.stringify({
+            zone: opts.zone,
+            url,
+            format: "raw",
+            data_format: "markdown",
+          }),
         },
+        unwrap: (body) => wrapUnblockerMarkdownAsHtml(body),
       };
     }
 

@@ -84,12 +84,11 @@
     },
     {
       "domain": "parker.com",
-      "url": "https://www.parker.com/us/en/about-parker.html",
-      "why_chosen": "US motion/control manufacturer",
+      "url": "https://investors.parker.com/",
+      "why_chosen": "US motion/control manufacturer; www.parker.com AEM paths soft-404 or Access Denied under unlocker — investors.parker.com returns extractable IR content via BD markdown (#230)",
       "rendered": "js",
       "expect_fields": [
-        "parker",
-        "about"
+        "parker"
       ]
     },
     {
@@ -134,12 +133,11 @@
     },
     {
       "domain": "fastenal.com",
-      "url": "https://www.fastenal.com/about",
-      "why_chosen": "US industrial distribution",
+      "url": "https://www.fastenal.com/product/company",
+      "why_chosen": "US industrial distribution; /about is Akamai Access Denied + unlocker timeout — /product/company returns extractable catalog/company copy via BD markdown (#230)",
       "rendered": "js",
       "expect_fields": [
-        "fastenal",
-        "about"
+        "fastenal"
       ]
     },
     {
@@ -154,12 +152,11 @@
     },
     {
       "domain": "saia.com",
-      "url": "https://www.saia.com/about-saia",
-      "why_chosen": "US LTL carrier",
-      "rendered": "static",
+      "url": "https://www.saia.com/",
+      "why_chosen": "US LTL carrier; about-saia is a ~3KB cookie/SPA shell that soft-404 EMPTY without residential — homepage carries extractable freight content (#230)",
+      "rendered": "js",
       "expect_fields": [
-        "saia",
-        "about"
+        "saia"
       ]
     },
     {
