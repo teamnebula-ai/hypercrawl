@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, profileStorageHealth, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
@@ -984,5 +984,31 @@ it("serves /v1/sessions from the injected session store, and documents the route
 
   it("leaves sessions unwired when the server has no session store", () => {
     expect(buildRestFacadeDeps(fakeDeps(""), {}).sessions).toBeUndefined();
+  });
+});
+
+describe("profileStorageHealth", () => {
+  const clean = {
+    ok: true as const, at: "2026-11-05T12:00:00.000Z", profileCount: 1, totalBytes: 10, budgetBytes: 100, cacheTrimmedBytes: 0,
+    evicted: [], overBudget: false, tempRemoved: 2, tempRemovedBytes: 5, lowDisk: false,
+  };
+
+  it("is ok on a clean run and reports the sweep", () => {
+    const { check } = profileStorageHealth(clean);
+    expect(check.status).toBe("ok");
+    expect(check.detail).toContain("removed 2 browser temp folders");
+  });
+
+  it("degrades on a low disk and names it", () => {
+    const { check } = profileStorageHealth({ ...clean, lowDisk: true, overBudget: true });
+    expect(check.status).toBe("degraded");
+    expect(check.detail).toContain("disk is below the free-space minimum");
+    expect(check.detail).not.toContain("every remaining profile");
+  });
+
+  it("degrades when the sweep failed and says why", () => {
+    const { check } = profileStorageHealth({ ...clean, tempError: "ps missing" });
+    expect(check.status).toBe("degraded");
+    expect(check.detail).toContain("ps missing");
   });
 });
