@@ -1683,12 +1683,13 @@ A fresh Save clears the mark. `hypercrawl_browser_open` sessions still inject co
 
 Leftover browser folders clean themselves up too (`browser-temp-cleanup.ts`). A browser that
 is killed or crashes leaves its temporary folder behind, and a full disk makes every browser on
-the host die with "Target page, context or browser has been closed". Each cleanup pass removes
-Puppeteer, Playwright and Chrome temp folders nothing has written to for
+the host die with "Target page, context or browser has been closed". Each cleanup pass (which runs when a profile directory is configured) removes Puppeteer and
+Playwright temp profile folders nothing has written to for
 `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` (default 24, or 1 while the disk is below
-`HYPERCRAWL_PROFILE_MIN_FREE_BYTES`). It skips a folder whose browser is still running and
-anything this user does not own. Saved logins are never in these folders. Below the free-space
-minimum the run logs LOW DISK and the `profiles` health check goes degraded.
+`HYPERCRAWL_PROFILE_MIN_FREE_BYTES`). It skips any folder a running process names, which covers
+idle headless browsers, and anything this user does not own. If it cannot read the process list
+it removes nothing. Saved logins are never in these folders. Below the free-space minimum the
+run logs LOW DISK and the `profiles` health check goes degraded; a failed sweep degrades it too.
 
 Profile storage cleans itself up (`profile-cleanup.ts`), at `hypercrawl serve` startup and
 hourly, across both profile directories. The budget is the stricter of

@@ -677,9 +677,10 @@ export function profileStorageHealth(last: CleanupStatus | undefined): { check: 
   const checkedAt = Date.parse(last.at);
   if (!last.ok) return { check: { status: "degraded", detail: `profile storage cleanup failed: ${last.error}`, checkedAt }, report: { lastCleanup: last } };
   const detail = `${last.profileCount} profiles, ${last.totalBytes} of ${last.budgetBytes} bytes; last cleanup trimmed ${last.cacheTrimmedBytes} cache bytes, evicted ${last.evicted.length}, removed ${last.tempRemoved} browser temp folders` +
+    (last.tempError ? `; browser temp sweep failed: ${last.tempError}` : "") +
     (last.lowDisk ? "; disk is below the free-space minimum" : last.overBudget ? "; still over budget (every remaining profile is in use or recently saved)" : "");
   return {
-    check: { status: last.overBudget || last.lowDisk ? "degraded" : "ok", detail, checkedAt },
+    check: { status: last.overBudget || last.lowDisk || last.tempError ? "degraded" : "ok", detail, checkedAt },
     report: { profileCount: last.profileCount, totalBytes: last.totalBytes, budgetBytes: last.budgetBytes, lastCleanup: last },
   };
 }

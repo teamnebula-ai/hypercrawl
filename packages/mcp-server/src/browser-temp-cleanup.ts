@@ -1,24 +1,26 @@
 /**
- * Removes the temporary folders browsers leave behind.
+ * Removes the temporary profile folders browsers leave behind.
  *
- * Puppeteer and Playwright give each throwaway browser its own folder in the
+ * Puppeteer and Playwright give each throwaway browser a profile folder in the
  * system temp directory and delete it on a clean close. A killed or crashed
  * browser never gets that far, so the folders pile up until the disk is full,
  * and then every browser on the host dies mid-navigation.
  *
- * Only folders with a known browser prefix are candidates. One is removed when
- * this user owns it, nothing inside it was written within the age limit, and
- * its Chrome SingletonLock does not point at a live process. Saved logins are
- * not here: they live in the profile roots that profile-cleanup.ts manages.
+ * A folder is removed only when it has a known profile prefix, this user owns
+ * it, nothing inside it was written within the age limit, and no running
+ * process names it. Browsers carry their folder in --user-data-dir, headless
+ * ones included, and an idle browser can go hours without writing, so the
+ * process list is the check that protects it. When the process list or a
+ * folder cannot be read, nothing is removed. Saved logins are not here: they
+ * live in the profile roots that profile-cleanup.ts manages.
  */
 
-import { lstat, readdir, readlink, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
-export const BROWSER_TEMP_PREFIXES = [
-  "puppeteer_dev_profile-", "playwright_chromiumdev_profile-", "playwright-artifacts-",
-  ".org.chromium.Chromium.", "org.chromium.Chromium.", ".com.google.Chrome.", "com.google.Chrome.",
-];
+export const BROWSER_TEMP_PREFIXES = ["puppeteer_dev_profile-", "puppeteer_dev_chrome_profile-", "playwright_chromiumdev_profile-"];
 
 export interface BrowserTempDeps {
   dir: string;
@@ -26,29 +28,37 @@ export interface BrowserTempDeps {
   now?: () => number;
   /** This process's user. Defaults to process.getuid(). */
   uid?: number;
-  isAlive?: (pid: number) => boolean;
+  /** Every running process's command line. Defaults to ps. */
+  commands?: () => Promise<string>;
   remove?: (path: string) => Promise<void>;
   log?: (message: string) => void;
 }
 
 export interface BrowserTempResult { removed: number; removedBytes: number; inUse: number; failed: number }
 
-function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
+async function psCommands(): Promise<string> {
+  const { stdout } = await promisify(execFile)("ps", ["-axww", "-o", "command="], { maxBuffer: 64 * 1024 * 1024 });
+  return stdout;
 }
 
-/** Total size and newest write under `path`, without following symlinks. */
+/** Total size and newest write under `path`. Anything unreadable counts as written just now. */
 async function measure(path: string): Promise<{ bytes: number; newest: number }> {
-  const info = await lstat(path).catch(() => undefined);
-  if (!info) return { bytes: 0, newest: 0 };
+  const gone = (err: NodeJS.ErrnoException) => err.code === "ENOENT";
+  let info;
+  try {
+    info = await lstat(path);
+  } catch (err) {
+    return { bytes: 0, newest: gone(err as NodeJS.ErrnoException) ? 0 : Infinity };
+  }
   const seen = { bytes: info.isFile() ? info.size : 0, newest: info.mtimeMs };
   if (!info.isDirectory()) return seen;
-  for (const name of await readdir(path).catch(() => [] as string[])) {
+  let names: string[];
+  try {
+    names = await readdir(path);
+  } catch (err) {
+    return gone(err as NodeJS.ErrnoException) ? seen : { ...seen, newest: Infinity };
+  }
+  for (const name of names) {
     const child = await measure(join(path, name));
     seen.bytes += child.bytes;
     seen.newest = Math.max(seen.newest, child.newest);
@@ -56,31 +66,29 @@ async function measure(path: string): Promise<{ bytes: number; newest: number }>
   return seen;
 }
 
-/** True when the folder's SingletonLock names a live process, or cannot be read as a process id. */
-async function lockedByLiveBrowser(dir: string, isAlive: (pid: number) => boolean): Promise<boolean> {
-  const target = await readlink(join(dir, "SingletonLock")).catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? undefined : ""));
-  if (target === undefined) return false;
-  const pid = /-(\d+)$/.exec(target)?.[1];
-  return pid ? isAlive(Number(pid)) : true;
-}
-
 /** One sweep of the temp directory. A folder that cannot be removed is logged and skipped. */
 export async function cleanBrowserTemp(deps: BrowserTempDeps): Promise<BrowserTempResult> {
   const now = (deps.now ?? Date.now)();
   const uid = deps.uid ?? process.getuid?.();
-  const isAlive = deps.isAlive ?? processIsAlive;
   const remove = deps.remove ?? ((path: string) => rm(path, { recursive: true, force: true }));
   const log = deps.log ?? ((m: string) => console.log(m));
   const result: BrowserTempResult = { removed: 0, removedBytes: 0, inUse: 0, failed: 0 };
 
+  const expired: Array<{ name: string; path: string; bytes: number }> = [];
   for (const name of await readdir(deps.dir)) {
     if (!BROWSER_TEMP_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
     const path = join(deps.dir, name);
     const info = await lstat(path).catch(() => undefined);
-    if (!info || info.isSymbolicLink() || (uid !== undefined && info.uid !== uid)) continue;
+    if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) continue;
     const { bytes, newest } = await measure(path);
-    if (now - newest < deps.maxAgeMs) continue;
-    if (info.isDirectory() && await lockedByLiveBrowser(path, isAlive)) {
+    if (now - newest >= deps.maxAgeMs) expired.push({ name, path, bytes });
+  }
+  if (!expired.length) return result;
+
+  // Read after the folders are chosen, so a browser started during the scan is seen.
+  const running = await (deps.commands ?? psCommands)();
+  for (const { name, path, bytes } of expired) {
+    if (running.includes(name)) {
       result.inUse += 1;
       continue;
     }

@@ -83,7 +83,9 @@ export interface CleanupResult {
   /** Leftover browser folders the temp sweep removed. */
   tempRemoved: number;
   tempRemovedBytes: number;
-  /** True when the disk stayed below the free-space minimum after this run. */
+  /** Why the temp sweep could not run, when it could not. */
+  tempError?: string;
+  /** True when a disk stayed below the free-space minimum after this run. */
   lowDisk: boolean;
 }
 
@@ -154,10 +156,17 @@ export async function cleanProfileStorage(deps: CleanupDeps): Promise<CleanupRes
   const free = deps.freeBytes ?? (async (root: string) => { const s = await statfs(root); return s.bavail * s.bsize; });
   const s = deps.settings;
   let temp = { removed: 0, removedBytes: 0 };
+  let tempError: string | undefined;
   if (deps.browserTemp) {
-    const { dir, maxAgeMs } = deps.browserTemp;
-    const tight = (await free(dir)) < s.minFreeBytes;
-    temp = await cleanBrowserTemp({ dir, maxAgeMs: tight ? Math.min(maxAgeMs, LOW_DISK_TEMP_AGE_MS) : maxAgeMs, now: () => now, log });
+    // A failed sweep must not stop the profile pass below.
+    try {
+      const { dir, maxAgeMs } = deps.browserTemp;
+      const tight = (await free(dir)) < s.minFreeBytes;
+      temp = await cleanBrowserTemp({ dir, maxAgeMs: tight ? Math.min(maxAgeMs, LOW_DISK_TEMP_AGE_MS) : maxAgeMs, now: () => now, log });
+    } catch (err) {
+      tempError = err instanceof Error ? err.message : String(err);
+      log(`HyperCrawl browser temp: sweep failed: ${tempError}`);
+    }
   }
   const profiles: Profile[] = [];
   let freeBytes = Infinity;
@@ -166,7 +175,6 @@ export async function cleanProfileStorage(deps: CleanupDeps): Promise<CleanupRes
     freeBytes = Math.min(freeBytes, await free(root));
   }
   let total = profiles.reduce((n, p) => n + p.bytes, 0);
-  const totalBefore = total;
   // Stricter of the byte budget and leaving minFreeBytes free on the disk.
   const budget = Math.max(0, Math.min(s.budgetBytes, total + freeBytes - s.minFreeBytes));
   let trimmed = 0;
@@ -209,11 +217,16 @@ export async function cleanProfileStorage(deps: CleanupDeps): Promise<CleanupRes
     log(`HyperCrawl profiles: evicted ${ownerText(p)} (unused ${Math.floor((now - p.lastUsed) / DAY_MS)} days, ${p.bytes} bytes); they must save that login again`);
   }
 
-  const freeAfter = freeBytes + totalBefore - total;
+  // Measured again, per disk: what this run freed may be on a different disk from the full one.
+  let freeAfter = Infinity;
+  for (const path of new Set([...deps.roots, ...(deps.browserTemp ? [deps.browserTemp.dir] : [])])) {
+    freeAfter = Math.min(freeAfter, await free(path).catch(() => Infinity));
+  }
   const result: CleanupResult = {
     at: new Date(now).toISOString(), profileCount: profiles.length - evictedCount, totalBytes: total, budgetBytes: budget,
     cacheTrimmedBytes: trimmed, evicted, overBudget: total > budget,
     tempRemoved: temp.removed, tempRemovedBytes: temp.removedBytes, lowDisk: freeAfter < s.minFreeBytes,
+    ...(tempError ? { tempError } : {}),
   };
   if (trimmed || evicted.length || result.overBudget || temp.removed || result.lowDisk) {
     const problem = result.lowDisk ? `; LOW DISK, ${freeAfter} bytes free, minimum ${s.minFreeBytes}`

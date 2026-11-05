@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lutimes, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanBrowserTemp } from "./browser-temp-cleanup.js";
@@ -29,26 +30,17 @@ async function leftover(root: string, name: string, hoursAgo: number, bytes = 10
   return dir;
 }
 
-/** Chrome's lock, written when the browser started: as old as the rest of the folder. */
-async function lock(dir: string, target: string) {
-  await symlink(target, join(dir, "SingletonLock"));
-  const at = new Date(NOW - 48 * HOUR);
-  await lutimes(join(dir, "SingletonLock"), at, at);
-  await utimes(dir, at, at);
-}
-
 const run = (dir: string, over: Partial<Parameters<typeof cleanBrowserTemp>[0]> = {}) =>
-  cleanBrowserTemp({ dir, maxAgeMs: 24 * HOUR, now: () => NOW, isAlive: () => false, log: () => {}, ...over });
+  cleanBrowserTemp({ dir, maxAgeMs: 24 * HOUR, now: () => NOW, commands: async () => "", log: () => {}, ...over });
 
 describe("cleanBrowserTemp", () => {
-  it("removes every kind of browser leftover past the age limit and counts the bytes", async () => {
+  it("removes every kind of leftover profile past the age limit and counts the bytes", async () => {
     const root = await setup();
-    const old = await Promise.all(["puppeteer_dev_profile-aB3", "playwright_chromiumdev_profile-x1", "playwright-artifacts-y2",
-      ".org.chromium.Chromium.z3", "org.chromium.Chromium.z4", ".com.google.Chrome.z5", "com.google.Chrome.z6"]
+    const old = await Promise.all(["puppeteer_dev_profile-aB3", "puppeteer_dev_chrome_profile-c4", "playwright_chromiumdev_profile-x1"]
       .map((n) => leftover(root, n, 48)));
     const result = await run(root);
     expect(old.filter((d) => existsSync(d))).toEqual([]);
-    expect(result).toMatchObject({ removed: 7, removedBytes: 7000, failed: 0 });
+    expect(result).toMatchObject({ removed: 3, removedBytes: 3000, failed: 0 });
   });
 
   it("keeps a folder written inside the age limit, even when the folder itself looks old", async () => {
@@ -60,37 +52,58 @@ describe("cleanBrowserTemp", () => {
     expect(existsSync(dir)).toBe(true);
   });
 
-  it("keeps an old folder whose browser is still running", async () => {
+  it("keeps an old folder a running browser names, with no lock file, as a headless browser leaves it", async () => {
     const root = await setup();
-    const dir = await leftover(root, "puppeteer_dev_profile-live", 48);
-    await lock(dir, "hypercrawl-vm-4242");
-    const result = await run(root, { isAlive: (pid) => pid === 4242 });
+    const dir = await leftover(root, "playwright_chromiumdev_profile-live", 48);
+    const result = await run(root, { commands: async () => `/opt/chrome --headless --user-data-dir=${dir} about:blank\n` });
     expect(existsSync(dir)).toBe(true);
     expect(result).toMatchObject({ removed: 0, inUse: 1 });
   });
 
-  it("removes an old folder whose browser process has died", async () => {
+  it("sees a real running process through ps", async () => {
     const root = await setup();
-    const dir = await leftover(root, "puppeteer_dev_profile-dead", 48);
-    await lock(dir, "hypercrawl-vm-4242");
-    expect((await run(root)).removed).toBe(1);
+    const dir = await leftover(root, "puppeteer_dev_profile-realproc", 48);
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)", "--", `--user-data-dir=${dir}`], { stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const live = await cleanBrowserTemp({ dir: root, maxAgeMs: 24 * HOUR, now: () => NOW, log: () => {} });
+      expect(live).toMatchObject({ removed: 0, inUse: 1 });
+      expect(existsSync(dir)).toBe(true);
+    } finally {
+      const exited = new Promise((resolve) => { if (child.exitCode !== null) resolve(null); else child.once("exit", resolve); });
+      child.kill("SIGKILL");
+      await exited;
+    }
+    const dead = await cleanBrowserTemp({ dir: root, maxAgeMs: 24 * HOUR, now: () => NOW, log: () => {} });
+    expect(dead.removed).toBe(1);
     expect(existsSync(dir)).toBe(false);
   });
 
-  it("treats a lock it cannot read as in use", async () => {
+  it("removes nothing when the process list cannot be read", async () => {
     const root = await setup();
-    const dir = await leftover(root, "puppeteer_dev_profile-odd", 48);
-    await lock(dir, "not-a-pid");
-    expect((await run(root)).inUse).toBe(1);
+    const dir = await leftover(root, "puppeteer_dev_profile-a", 48);
+    await expect(run(root, { commands: async () => { throw new Error("ps missing"); } })).rejects.toThrow("ps missing");
     expect(existsSync(dir)).toBe(true);
+  });
+
+  it("keeps a folder it cannot fully read, because a recent write may be inside", async () => {
+    const root = await setup();
+    const dir = await leftover(root, "puppeteer_dev_profile-sealed", 48);
+    await chmod(join(dir, "Default"), 0o000);
+    const at = new Date(NOW - 48 * HOUR);
+    await utimes(dir, at, at);
+    try {
+      expect((await run(root)).removed).toBe(0);
+      expect(existsSync(dir)).toBe(true);
+    } finally { await chmod(join(dir, "Default"), 0o755); }
   });
 
   it("never touches anything else in the temp directory", async () => {
     const root = await setup();
-    const other = await leftover(root, "hypercrawl-important", 48);
-    const near = await leftover(root, "my_puppeteer_dev_profile-x", 48);
+    const kept = await Promise.all(["hypercrawl-important", "my_puppeteer_dev_profile-x", "org.chromium.Chromium.a1", "playwright-artifacts-b2"]
+      .map((n) => leftover(root, n, 48)));
     expect((await run(root)).removed).toBe(0);
-    expect(existsSync(other) && existsSync(near)).toBe(true);
+    expect(kept.every((d) => existsSync(d))).toBe(true);
   });
 
   it("does not follow a matching symlink out of the temp directory", async () => {

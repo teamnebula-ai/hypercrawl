@@ -226,6 +226,27 @@ describe("browser temp sweep inside the hourly cleanup", () => {
     expect(logs.join("\n")).not.toContain("every remaining profile");
   });
 
+  it("still cleans profiles when the sweep cannot run, and says why", async () => {
+    const root = await setup();
+    const dir = await profile(root, "p", { login: 10 * KB, cache: 2_000 * KB, usedDaysAgo: 1, savedDaysAgo: 30 });
+    const logs: string[] = [];
+    const result = await cleanProfileStorage({ ...deps(root, join(root, "no-such-temp"), 10_000 * KB), log: (m: string) => logs.push(m) });
+    expect(result.tempError).toBeTruthy();
+    expect(result.cacheTrimmedBytes).toBe(2_000 * KB);
+    expect(existsSync(join(dir, "Default", "Cookies"))).toBe(true);
+    expect(logs.join("\n")).toContain("sweep failed");
+  });
+
+  it("reports low disk when the disk it freed is not the full one", async () => {
+    const [root, full] = [await setup(), await setup()];
+    await profile(root, "p", { login: 10 * KB, cache: 2_000 * KB, usedDaysAgo: 1, savedDaysAgo: 30 });
+    const result = await cleanProfileStorage({
+      ...deps(root, full, 0, { minFreeBytes: 500 * KB }),
+      freeBytes: async (path: string) => (path === full ? KB : 10_000 * KB),
+    });
+    expect(result.lowDisk).toBe(true);
+  });
+
   it("reads the age limit from the environment and refuses a bad value", () => {
     expect(browserTempMaxAgeMs({})).toBe(24 * HOUR);
     expect(browserTempMaxAgeMs({ HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: "6" })).toBe(6 * HOUR);

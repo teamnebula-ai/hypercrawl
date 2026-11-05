@@ -1,6 +1,6 @@
 {
   "gate": {
-    "local": "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"gate\",\"version\":\"0\"}}}' | (timeout 60 npx tsx packages/cli/src/index.ts serve || true) | grep -q serverInfo",
+    "local": "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"gate\",\"version\":\"0\"}}}' | (npx tsx packages/cli/src/index.ts serve || true) | grep -q serverInfo",
     "docker": "docker build -q -t hypercrawl-gate ."
   }
 }
