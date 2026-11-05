@@ -204,6 +204,10 @@ curl -sS https://hypercrawl.example/v1/analyze \
   -d '{"prompt":"current product name and price","sources":["https://example.com/product"],"format":"json"}'
 ```
 
+## A proxy outage does not count against an account
+
+When the proxy refuses a signed-in read, for example because its balance ran out, the account's health stays as it was. The read stops at once and logs `proxy refused`. Two ordinary failed reads in a row still mark an account banned, because that usually means a dead session. An account already marked banned by an outage stays banned until `hypercrawl_account_verify` passes.
+
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
 HyperCrawl's social providers can drive an authenticated account (a pooled

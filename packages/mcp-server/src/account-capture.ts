@@ -14,6 +14,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, withDrivablePage } from "@hypercrawl/core";
+import { isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
@@ -108,6 +109,22 @@ function nudgeFor(page: unknown): () => Promise<void> {
 }
 
 /**
+ * Spot the proxy refusing a page. That says nothing about the account: an empty
+ * balance once took a working X account to "banned" through two failed reads.
+ */
+function proxyWatch(url: string) {
+  let refused = false;
+  return {
+    refused: () => refused,
+    onNavError: (err: unknown) => {
+      refused = isProxyTunnelFailure(err);
+      if (refused) console.warn(`[hypercrawl] proxy refused ${url}; account health left unchanged`);
+      return refused;
+    },
+  };
+}
+
+/**
  * Run `op` on an authenticated account page for `navigateUrl`'s platform, writing
  * the pool transition from `classify`. Returns the op's result, or null when no
  * account was available (caller then uses its anonymous fallback) or the op threw.
@@ -116,7 +133,7 @@ async function runOnAccountPage<T>(
   opts: AccountCaptureOpts,
   navigateUrl: string,
   op: (page: unknown) => Promise<T>,
-  classify: (result: T) => SessionOutcome,
+  classify: (result: T) => SessionOutcome | "skip",
 ): Promise<{ used: true; result: T } | { used: false }> {
   const platform = accountPlatformForUrl(navigateUrl);
   if (!platform) return { used: false };
@@ -134,11 +151,12 @@ async function runOnAccountPage<T>(
   });
   try {
     const result = await op(page);
-    await releaseAccountSession(opts.store, tenantId, session.account, classify(result), now());
+    const outcome = classify(result);
+    if (outcome !== "skip") await releaseAccountSession(opts.store, tenantId, session.account, outcome, now());
     return { used: true, result };
   } catch (err) {
     // Transient failure on this account: cool it, don't burn it. Surface to fallback.
-    await releaseAccountSession(opts.store, tenantId, session.account, "soft", now());
+    if (!isProxyTunnelFailure(err)) await releaseAccountSession(opts.store, tenantId, session.account, "soft", now());
     throw err;
   } finally {
     await close();
@@ -179,6 +197,7 @@ export function buildAccountBrowserCapture(
   return async (navigateUrl, matchUrlSubstring) => {
     if (isLinkedInUrl(navigateUrl)) return null;
     let outcome: { used: true; result: unknown | null } | { used: false } = { used: false };
+    const watch = proxyWatch(navigateUrl);
     try {
       outcome = await runOnAccountPage(
         opts,
@@ -188,8 +207,9 @@ export function buildAccountBrowserCapture(
             tries: 24,
             intervalMs: 2000,
             nudge: nudgeFor(page),
+            onNavError: watch.onNavError,
           }),
-        (result) => (result ? "ok" : "soft"),
+        (result) => (result ? "ok" : watch.refused() ? "skip" : "soft"),
       );
     } catch {
       outcome = { used: false };
@@ -208,6 +228,7 @@ export function buildAccountBrowserCaptureAll(
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
     if (isLinkedInUrl(navigateUrl)) return [];
     let outcome: { used: true; result: unknown[] } | { used: false } = { used: false };
+    const watch = proxyWatch(navigateUrl);
     try {
       outcome = await runOnAccountPage(
         opts,
@@ -218,8 +239,9 @@ export function buildAccountBrowserCaptureAll(
             intervalMs: 2000,
             maxPages,
             nudge: nudgeFor(page),
+            onNavError: watch.onNavError,
           }),
-        (result) => (result.length > 0 ? "ok" : "soft"),
+        (result) => (result.length > 0 ? "ok" : watch.refused() ? "skip" : "soft"),
       );
     } catch {
       outcome = { used: false };
@@ -238,6 +260,7 @@ export function buildAccountBrowserRenderHtml(
   return async (navigateUrl) => {
     if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
     let outcome: { used: true; result: string | null } | { used: false } = { used: false };
+    const watch = proxyWatch(navigateUrl);
     try {
       outcome = await runOnAccountPage(
         opts,
@@ -247,11 +270,12 @@ export function buildAccountBrowserRenderHtml(
             goto: (u: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
             content: () => Promise<string>;
           };
-          await p.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(() => {});
+          await p.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: 90_000 }).catch(watch.onNavError);
+          if (watch.refused()) return null;
           const html = await p.content().catch(() => null);
           return typeof html === "string" && html.length > 0 ? html : null;
         },
-        (result) => (result ? "ok" : "soft"),
+        (result) => (result ? "ok" : watch.refused() ? "skip" : "soft"),
       );
     } catch {
       outcome = { used: false };

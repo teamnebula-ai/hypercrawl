@@ -35,6 +35,8 @@ export interface CaptureOptions {
    * scroll here. Errors are swallowed. Omitted -> no nudging (navigation alone).
    */
   nudge?: () => Promise<void>;
+  /** Told why navigation failed. Return true to stop polling a page that never loaded. */
+  onNavError?: (err: unknown) => boolean;
   /**
    * CONTENT gate. When the URL matches, the response's JSON is accepted only if
    * this returns true — the way to pick the right response among several that
@@ -90,8 +92,11 @@ export async function captureJsonAfterNavigate(
       .catch(() => {});
   });
 
-  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch(() => {});
-  for (let i = 0; i < tries && captured === null; i++) {
+  let gaveUp = false;
+  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch((err) => {
+    gaveUp = opts.onNavError?.(err) === true;
+  });
+  for (let i = 0; i < tries && captured === null && !gaveUp; i++) {
     if (opts.nudge) await opts.nudge().catch(() => {});
     await new Promise((r) => setTimeout(r, intervalMs));
   }
@@ -136,8 +141,11 @@ export async function captureAllJsonAfterNavigate(
       .catch(() => {});
   });
 
-  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch(() => {});
-  for (let i = 0; i < tries && captured.length < maxPages; i++) {
+  let gaveUp = false;
+  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch((err) => {
+    gaveUp = opts.onNavError?.(err) === true;
+  });
+  for (let i = 0; i < tries && captured.length < maxPages && !gaveUp; i++) {
     if (opts.nudge) await opts.nudge().catch(() => {});
     await new Promise((r) => setTimeout(r, intervalMs));
   }
