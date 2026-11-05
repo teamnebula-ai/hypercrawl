@@ -161,7 +161,7 @@ describe("ProfileCleanup worker", () => {
 
 describe("createProfileCleanup", () => {
   it("is off without a profile root but still validates settings", () => {
-    expect(createProfileCleanup({}, [], [undefined])).toBeUndefined();
+    expect(createProfileCleanup({}, [], [undefined])).toBeInstanceOf(ProfileCleanup);
     expect(() => createProfileCleanup({ HYPERCRAWL_PROFILE_BUDGET_BYTES: "lots" }, [], [undefined])).toThrow(/HYPERCRAWL_PROFILE_BUDGET_BYTES/);
   });
 
@@ -251,6 +251,19 @@ describe("browser temp sweep inside the hourly cleanup", () => {
     expect(browserTempMaxAgeMs({})).toBe(24 * HOUR);
     expect(browserTempMaxAgeMs({ HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: "6" })).toBe(6 * HOUR);
     expect(() => browserTempMaxAgeMs({ HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: "0" })).toThrow(/HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS/);
+  });
+
+  it("still sweeps on a host with no profile directory", async () => {
+    const temp = await setup();
+    const old = await leftover(temp, "puppeteer_dev_profile-old", 48);
+    vi.stubEnv("TMPDIR", temp);
+    try {
+      const cleanup = createProfileCleanup({ HYPERCRAWL_PROFILE_MIN_FREE_BYTES: "0" }, [], [undefined]);
+      await cleanup.tick();
+      const last = cleanup.lastResult();
+      expect(last).toMatchObject({ ok: true, profileCount: 0, tempRemoved: 1, overBudget: false, lowDisk: false });
+      expect(existsSync(old)).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("is switched on for the serving process, in the system temp directory", async () => {

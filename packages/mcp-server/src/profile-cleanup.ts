@@ -280,16 +280,15 @@ export class ProfileCleanup {
 }
 
 /**
- * The serving process's cleanup over every configured profile root, or
- * undefined when no profile directory is set. Settings are validated even
- * then, so a typo fails at startup rather than when profiles are turned on.
- * Locks come from the same store instances that saves and crawls use.
+ * The serving process's cleanup over every configured profile root. With no
+ * profile directory set it still runs, because any host with browsers leaves
+ * temp folders behind; only the temp sweep has work to do then. Locks come from
+ * the same store instances that saves and crawls use.
  */
-export function createProfileCleanup(env: Env, stores: Array<{ tryLock(dir: string): (() => void) | undefined } | undefined>, roots: Array<string | undefined>): ProfileCleanup | undefined {
+export function createProfileCleanup(env: Env, stores: Array<{ tryLock(dir: string): (() => void) | undefined } | undefined>, roots: Array<string | undefined>): ProfileCleanup {
   const settings = profileCleanupSettings(env);
   const maxAgeMs = browserTempMaxAgeMs(env);
   const dirs = roots.filter((r): r is string => Boolean(r));
-  if (!dirs.length) return undefined;
   const live = stores.filter((s): s is { tryLock(dir: string): (() => void) | undefined } => Boolean(s));
   return new ProfileCleanup({
     roots: dirs, settings,

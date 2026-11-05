@@ -8,7 +8,7 @@ merging to `main` updates neither.
 | Deployment | Used by | Notes |
 |---|---|---|
 | GCP VM `hypercrawl-vm` (project `hypercrawl-neb`), public at `https://mcp.hypercrawl.teamnebula.ai/mcp` | Grok bots, Claude Code | Holds saved browser logins. Update steps are below. |
-| Cloud Run service `hypercrawl` (project `teamnebula-ai`) | HyperScale, NEBOS | No profile directory, so the browser temp sweep does not run there. |
+| Cloud Run service `hypercrawl` (project `teamnebula-ai`) | HyperScale, NEBOS | `/tmp` is held in memory, so it runs the browser temp sweep with a 1-hour limit. See `deploy/cloudrun-upgrade.md`. |
 
 `hypercrawl.teamnebula.ai` without the `mcp.` prefix redirects to the marketing site. Never use
 it as an MCP address.
