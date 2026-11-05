@@ -1,0 +1,38 @@
+# Requires an isolated runner; do not enable privileged CI on the shared Mac agent.
+# The disposable Docker daemon is removed with the workflow, cleaning its containers.
+labels:
+  runtime: isolated-docker
+when:
+- event: pull_request
+  evaluate: CI_COMMIT_PULL_REQUEST_DRAFT != "true"
+- event: push
+  branch: main
+- event: manual
+steps:
+- name: validation
+  image: node:22-bookworm@sha256:a288699fc0f9676950742fae6efcd015180aa7ef2bf8a6477e4b0a8cc0ab1b3f
+  environment:
+    CI: 'true'
+    HYPERCRAWL_BROWSER_NOSANDBOX: '1'
+    DOCKER_HOST: tcp://docker:2375
+    TESTCONTAINERS_HOST_OVERRIDE: docker
+    TESTCONTAINERS_RYUK_DISABLED: 'true'
+  commands:
+  - apt-get update && apt-get install -y --no-install-recommends zsh python3 docker.io build-essential
+  - npm ci
+  - npx tsc -p tsconfig.json
+  - npx playwright install --with-deps chromium
+  - python3 -m unittest discover -s tests -p 'test_*.py'
+  - python3 -m unittest discover -s deploy/neb-llm-shim -p 'test_*.py'
+  - timeout 120 sh -c "until docker info >/dev/null 2>&1; do sleep 2; done"
+  - npx vitest run
+  - python3 -m unittest discover -s deploy/searxng -p 'test_*.py'
+  - bash -n deploy/searxng/install.sh
+services:
+  docker:
+    image: docker:27-dind@sha256:ad9e28ccfdf76cf44248258090e07d8353b9628725d8a716bab176bd71200d7d
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ''
+    commands:
+    - dockerd --host=tcp://0.0.0.0:2375 --tls=false

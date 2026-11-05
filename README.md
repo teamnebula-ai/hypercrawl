@@ -2205,6 +2205,8 @@ nudge, so the next request never ends on an assistant turn.
 
 ## Testing
 
+For the local CI pilot and its isolated runtime requirements, see [Woodpecker validation](docs/woodpecker-ci.md).
+
 `pinnedDeliveryFetch` in `@hypercrawl/registry` accepts the addresses returned by
 `resolveSafeWebhookUrl` and connects to those addresses while preserving the
 URL hostname and TLS verification. It requires HTTPS, rejects redirects, and
