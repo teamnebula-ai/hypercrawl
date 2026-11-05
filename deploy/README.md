@@ -1,7 +1,20 @@
-# HyperCrawl — neb-server deploy
+# HyperCrawl deploy
+
+## Where it runs
+
+HyperCrawl is a hosted service with two separate deployments. Both build from this repo, and
+merging to `main` updates neither.
+
+| Deployment | Used by | Notes |
+|---|---|---|
+| GCP VM `hypercrawl-vm` (project `hypercrawl-neb`), public at `https://mcp.hypercrawl.teamnebula.ai/mcp` | Grok bots, Claude Code | Holds saved browser logins. Update steps are below. |
+| Cloud Run service `hypercrawl` (project `teamnebula-ai`) | HyperScale, NEBOS | No profile directory, so the browser temp sweep does not run there. |
+
+`hypercrawl.teamnebula.ai` without the `mcp.` prefix redirects to the marketing site. Never use
+it as an MCP address.
 
 ## Prerequisites
-- Ubuntu 22.04+ (neb-server is fine), user `ubuntu` with `systemctl --user` available
+- Ubuntu 22.04+, a user with `systemctl --user` available
 - Node 22+, git, build tools for `better-sqlite3` (`build-essential` + `python3`)
 - Allow lingering services so the `--user` unit runs without an active SSH session:
       sudo loginctl enable-linger $USER
@@ -33,8 +46,27 @@ Most jobs run headless and need nothing extra. A job that requests a real (non-h
 
 Use `deploy/serve-xvfb.py` with `KillMode=mixed` so stop signals reach the serving Node process while Xvfb remains available during drain. The GCP startup unit uses this launcher; a plain `xvfb-run` wrapper becomes systemd's main process and does not forward its stop signal to Node. When running rootless/containerized, also set `HYPERCRAWL_BROWSER_NOSANDBOX=1` so Chromium launches with `--no-sandbox --disable-dev-shm-usage`.
 
-## Update
-       cd ~/hypercrawl && git pull && systemctl --user restart hypercrawl.service
+## Update the VM
+
+The VM checkout pulls from a local release mirror, not GitHub, and the mirror's `main` can differ
+from GitHub's. The service runs the built bundle `packages/cli/dist/serve.mjs`, so restarting
+without building runs old code.
+
+1. On your machine, bundle the commit and copy it over:
+       git bundle create release.bundle refs/remotes/origin/main ^<commit-on-the-vm>
+       gcloud compute scp release.bundle hypercrawl-vm:/tmp/release.bundle --zone us-central1-a --project hypercrawl-neb --tunnel-through-iap
+2. On the VM, add it to the mirror as a new ref. This overwrites nothing:
+       sudo git -C /var/tmp/hypercrawl-release-source.git fetch /tmp/release.bundle refs/remotes/origin/main:refs/deploy/<name>
+3. As the `hypercrawl` user, in the checkout, keep a rollback copy and build:
+       cp packages/cli/dist/serve.mjs packages/cli/dist/serve.mjs.prev-<old-commit>
+       git fetch origin refs/deploy/<name>
+       git checkout --detach <sha>
+       npm run -s build:serve
+4. Restart and check it:
+       sudo systemctl restart hypercrawl.service
+       curl -sS http://127.0.0.1:9967/health
+
+To roll back, restore the `.prev-` bundle, check out the old commit and restart.
 
 ## Logs
-       journalctl --user -u hypercrawl.service -f
+       sudo journalctl -u hypercrawl.service -f
