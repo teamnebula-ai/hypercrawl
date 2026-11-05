@@ -1681,6 +1681,15 @@ crawl tries the next saved login; when none is left the crawl fails with "the sa
 <site> login stopped working on the server; press Save on <site> again in the Collector".
 A fresh Save clears the mark. `hypercrawl_browser_open` sessions still inject cookies.
 
+Leftover browser folders clean themselves up too (`browser-temp-cleanup.ts`). A browser that
+is killed or crashes leaves its temporary folder behind, and a full disk makes every browser on
+the host die with "Target page, context or browser has been closed". Each cleanup pass removes
+Puppeteer, Playwright and Chrome temp folders nothing has written to for
+`HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` (default 24, or 1 while the disk is below
+`HYPERCRAWL_PROFILE_MIN_FREE_BYTES`). It skips a folder whose browser is still running and
+anything this user does not own. Saved logins are never in these folders. Below the free-space
+minimum the run logs LOW DISK and the `profiles` health check goes degraded.
+
 Profile storage cleans itself up (`profile-cleanup.ts`), at `hypercrawl serve` startup and
 hourly, across both profile directories. The budget is the stricter of
 `HYPERCRAWL_PROFILE_BUDGET_BYTES` (default 4 GiB) and keeping
