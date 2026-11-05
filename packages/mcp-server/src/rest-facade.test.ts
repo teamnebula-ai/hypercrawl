@@ -777,6 +777,16 @@ describe("POST /v1/platform", () => {
     expect(res.json).toMatchObject({ req: { platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 }, tenantSeen: "acme" });
   });
 
+  it("passes the caller's purpose to the reader", async () => {
+    const res = await call({ platform: "x", capability: "posts", url: "https://x.com/a", purpose: "daily digest" });
+    expect(res.json).toMatchObject({ req: { purpose: "daily digest" } });
+  });
+
+  it("rejects a purpose that is not short text", async () => {
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", purpose: 7 })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", purpose: "a".repeat(301) })).status).toBe(400);
+  });
+
   it("rejects bad input and unauthenticated calls", async () => {
     expect((await call({ capability: "posts", url: "https://x.com/a" })).status).toBe(400);
     expect((await call({ platform: "x", url: "https://x.com/a" })).status).toBe(400);

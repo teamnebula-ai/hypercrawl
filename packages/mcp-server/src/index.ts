@@ -50,6 +50,7 @@ import {
   buildBrowserCaptureAll,
   buildBrowserRenderHtml,
 } from "./browser-capture.js";
+import { buildReadRouting, type ReadRouting } from "./read-route.js";
 import {
   ALL_TOOL_TYPES,
   createGuard,
@@ -240,6 +241,8 @@ export interface ServerDeps {
   browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
   browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
   browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /** Direct/protected read routing for platform reads. See read-route.ts. */
+  readRouting?: ReadRouting;
   /**
    * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
    * body: whether the final result still looks blocked, and which tier produced it.
@@ -427,6 +430,7 @@ export {
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export { probeAccount } from "./account-probe.js";
+export { buildReadRouting, type ReadRouting } from "./read-route.js";
 export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
 
@@ -943,6 +947,7 @@ export function createServer(deps: ServerDeps): McpServer {
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
   const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const readRouting = deps.readRouting ?? buildReadRouting(process.env, () => deps.tenantId);
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
@@ -1331,9 +1336,13 @@ export function createServer(deps: ServerDeps): McpServer {
           .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
         url: z.string().url().optional().describe("Address a specific page instead of `input`."),
         limit: z.number().int().positive().optional(),
+        purpose: z.string().max(300).optional().describe(
+          "Why you want this. On X it helps choose between a free logged-out read of the newest posts " +
+          "and a metered signed-in read: say so if you need older history.",
+        ),
       },
     },
-    async ({ platform, capability, input, url, limit }) => {
+    async ({ platform, capability, input, url, limit, purpose }) => {
       const provider = resolveProviderById(platform);
       if (!provider) {
         const available = PROVIDERS.map((p) => p.id).sort().join(", ");
@@ -1373,7 +1382,7 @@ export function createServer(deps: ServerDeps): McpServer {
           : undefined;
       const unavailable: string[] = [];
       const result = await platformFetch(
-        { capability, url, input: { ...input, platform }, limit },
+        { capability, url, input: { ...input, platform }, limit, ...(purpose ? { purpose } : {}) },
         {
           onUnavailable: (reason) => unavailable.push(reason),
           cookies: platformCookies,
@@ -1381,6 +1390,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(browserCapture ? { browserCapture } : {}),
           ...(browserCaptureAll ? { browserCaptureAll } : {}),
           ...(browserRenderHtml ? { browserRenderHtml } : {}),
+          ...readRouting,
         },
       );
       if (!result) {
