@@ -25,7 +25,7 @@ import {
   solverFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
-import { platformFetchHtml, resolveProviderByUrl } from "@hypercrawl/platforms";
+import { platformFetchHtml, resolveProviderByUrl, xProvider } from "@hypercrawl/platforms";
 import {
   buildBrowserCapture,
   buildBrowserCaptureAll,
@@ -35,7 +35,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
-import { buildReadRouting, ladderOverrides } from "./read-route.js";
+import { buildReadRouting, ladderOverrides, staysOnRoutedRead, X_PAGE_REFUSED } from "./read-route.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -154,6 +154,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     (u) => robotsDelays.delayMs(u),
   );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+    const routedOnly = staysOnRoutedRead(u, fopts);
     const r = await fetchWithEscalation(u, {
       ...ladderOverrides(u),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
@@ -169,8 +170,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       // Residential is a best-effort IP retry before the managed unblocker.
       // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
       // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
-      fetchHtml: (uu, proxy) =>
-        renderHtml(
+      fetchHtml: async (uu, proxy) => {
+        if (routedOnly) throw new Error(X_PAGE_REFUSED);
+        return renderHtml(
           uu,
           proxy
             ? {
@@ -181,12 +183,13 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
                 timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
               }
             : fopts,
-        ),
+        );
+      },
       env,
       // Wired only for a domain a platform provider handles. For any other domain the
       // specialist returns null without a request, and its paced rung would still take
       // a throttle slot, doubling the spacing of every ordinary page.
-      ...(resolveProviderByUrl(u)
+      ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
         ? {
             specialistFetch: (uu: string) =>
               platformFetchHtml(uu, {
@@ -197,7 +200,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
               }),
           }
         : {}),
-      unblockerFetch: (uu) =>
+      unblockerFetch: async (uu) => routedOnly ? null :
         runUnblocker(uu, {
           provider: unblockerProvider,
           apiKey: unblockerApiKey,

@@ -477,6 +477,17 @@ describe("xProvider read routes", () => {
     expect(asks[1]).toMatchObject({ directResult: { records: 0, error: "timed out" } });
   });
 
+  it("reads a single post from its own page, not the author's newest posts", async () => {
+    const opened: string[] = [];
+    const { ctx } = routed(["direct"]);
+    const url = "https://x.com/ada/status/2117681681658437728";
+    const directRenderHtml = async (u: string) => { opened.push(u); return PUBLIC_PAGE; };
+    const r = await xProvider.fetch({ capability: "posts", url }, { ...ctx, directRenderHtml });
+    expect(opened).toEqual([url]);
+    expect(r!.records).toHaveLength(1);
+    expect(r!.records[0]!.id).toBe("2117681681658437728");
+  });
+
   it("reads a profile from the public page on the direct route", async () => {
     const { ctx } = routed(["direct"]);
     const browserCapture = vi.fn(async () => null);

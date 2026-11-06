@@ -57,7 +57,9 @@ HyperCrawl reads X one of two ways, chosen per read.
 
 JEV chooses when `JEV_OPENROUTER_API_KEY` is set on that deployment. With no key, a failed call or an unsure answer, the read goes direct. If a direct read finds nothing, JEV is asked again, and the read stops unless JEV confidently says protected. Pass `purpose` to `/v1/platform` or `hypercrawl_platform` to say what you need, such as "need posts from 2024".
 
-Account checks, posting and logins never ask. They stay on the account's exit. The crawl ladder skips its residential rung for X pages. Decisions log a `[hypercrawl:read]` `route` line, and direct reads a `read` line.
+Account checks, posting and logins never ask. They stay on the account's exit. Decisions log a `[hypercrawl:read]` `route` line, and direct reads a `read` line.
+
+A crawl or acquire of an X page uses the same two routes and nothing else: no residential rung, no unblocker and no saved login. A URL for one post reads that post's own page. Pages the reader cannot address, such as search, fail with a clear error. A crawl that passes `actions` still drives the real page. The protected route needs a usable pool account. Without one the read returns nothing, because a logged-out read on the proxy shows no more than the direct route.
 
 ## Reads log the data they use
 

@@ -12,11 +12,13 @@ import type { PlatformRecord } from "../types.js";
 const WEB = "https://x.com";
 /** X post ids are snowflakes: the top bits are milliseconds since this moment. */
 const POST_EPOCH_MS = 1288834974657n;
+/** Ids below this are from before November 2010 and carry no time. */
+const FIRST_TIMED_ID = 29_700_000_000n;
 const STATUS_PATH = /^\/([^/]+)\/status\/(\d+)$/;
 
 /** When a post was made, from its id. The page itself shows only "Nov 3". */
 export function postIdToIso(id: string): string | undefined {
-  if (!/^\d{10,25}$/.test(id)) return undefined;
+  if (!/^\d{10,25}$/.test(id) || BigInt(id) < FIRST_TIMED_ID) return undefined;
   return new Date(Number((BigInt(id) >> 22n) + POST_EPOCH_MS)).toISOString();
 }
 
@@ -34,7 +36,9 @@ function compactCount(text: string): number | undefined {
   return Math.round(Number(match[1]!.replace(/,/g, "")) * scale);
 }
 
-function readPost($: cheerio.CheerioAPI, article: Parameters<cheerio.CheerioAPI>[0]) {
+type Article = Parameters<cheerio.CheerioAPI>[0];
+
+function readPost($: cheerio.CheerioAPI, article: Article) {
   /** Elements of this post, leaving out a quoted post nested inside it. */
   const own = (selector: string) =>
     $(article).find(selector).filter((_, el) => $(el).closest("article")[0] === article);
@@ -42,13 +46,41 @@ function readPost($: cheerio.CheerioAPI, article: Parameters<cheerio.CheerioAPI>
     .toArray()
     .map((el) => $(el).attr("href")?.match(STATUS_PATH))
     .find(Boolean);
-  if (!link) return null;
   const text = own('[dir="auto"]')
     .map((_, el) => $(el).text().trim())
     .get()
     .filter(Boolean)
     .join("\n\n");
-  return { screenName: link[1]!, id: link[2]!, text, own };
+  return { screenName: link?.[1], id: link?.[2], text, own };
+}
+
+function toRecord(
+  $: cheerio.CheerioAPI,
+  article: Article,
+  post: ReturnType<typeof readPost>,
+  who: { id: string; screenName: string; handle: string },
+): PlatformRecord {
+  const stats = post.own('[role="group"]').attr("aria-label") ?? "";
+  const nested = $(article).find("article").first();
+  const quoted = nested.length > 0 ? readPost($, nested[0]!) : null;
+  const hrefs = post.own("a[href]").map((_i, el) => $(el).attr("href")).get().join(" ");
+  const mediaTypes = (["photo", "video"] as const).filter((type) => hrefs.includes(`/${type}/`));
+  const createdAt = postIdToIso(who.id);
+  return {
+    id: who.id,
+    url: `${WEB}/${who.screenName}/status/${who.id}`,
+    fields: {
+      text: post.text,
+      screenName: who.screenName,
+      favoriteCount: countIn(stats, "like"),
+      retweetCount: countIn(stats, "repost"),
+      replyCount: countIn(stats, "repl"),
+      mediaTypes,
+      isRetweet: who.screenName.toLowerCase() !== who.handle.toLowerCase(),
+      ...(quoted ? { isQuote: true, quotedText: quoted.text, quotedScreenName: quoted.screenName } : {}),
+    },
+    ...(createdAt ? { createdAt } : {}),
+  };
 }
 
 /** The posts on a public profile page, newest first. Empty for a login wall. */
@@ -58,30 +90,20 @@ export function mapXPublicPosts(html: string, handle: string): PlatformRecord[] 
   $("article").each((_, article) => {
     if ($(article).parents("article").length > 0) return;
     const post = readPost($, article);
-    if (!post) return;
-    const stats = post.own('[role="group"]').attr("aria-label") ?? "";
-    const nested = $(article).find("article").first();
-    const quoted = nested.length > 0 ? readPost($, nested[0]!) : null;
-    const hrefs = post.own("a[href]").map((_i, el) => $(el).attr("href")).get().join(" ");
-    const mediaTypes = (["photo", "video"] as const).filter((type) => hrefs.includes(`/${type}/`));
-    const createdAt = postIdToIso(post.id);
-    records.push({
-      id: post.id,
-      url: `${WEB}/${post.screenName}/status/${post.id}`,
-      fields: {
-        text: post.text,
-        screenName: post.screenName,
-        favoriteCount: countIn(stats, "like"),
-        retweetCount: countIn(stats, "repost"),
-        replyCount: countIn(stats, "repl"),
-        mediaTypes,
-        isRetweet: post.screenName.toLowerCase() !== handle.toLowerCase(),
-        ...(quoted ? { isQuote: true, quotedText: quoted.text, quotedScreenName: quoted.screenName } : {}),
-      },
-      ...(createdAt ? { createdAt } : {}),
-    });
+    if (post.id && post.screenName) records.push(toRecord($, article, post, { id: post.id, screenName: post.screenName, handle }));
   });
   return records.sort((a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1));
+}
+
+/**
+ * One post from its own page. The page lists the post first and replies after it,
+ * and the post has no date link of its own, so its id comes from the URL.
+ */
+export function mapXPublicPost(html: string, handle: string, id: string): PlatformRecord[] {
+  const $ = cheerio.load(html);
+  const main = $("article").first()[0];
+  if (!main) return [];
+  return [toRecord($, main, readPost($, main), { id, screenName: handle, handle })];
 }
 
 /** The profile header of a public page. Empty when the page has no follower links. */

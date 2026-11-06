@@ -24,6 +24,7 @@ import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, envProxyPoolUrls, nextEnvProx
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
+  xProvider,
   type CaptureablePage,
 } from "@hypercrawl/platforms";
 
@@ -138,7 +139,8 @@ export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) =>
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring) => {
-    if (isLinkedInUrl(navigateUrl)) return null;
+    // Logged out, a proxy shows X nothing the free direct route cannot.
+    if (isLinkedInUrl(navigateUrl) || xProvider.matches(navigateUrl)) return null;
     const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     const report = await meterPage(page, "proxied", navigateUrl);
@@ -180,7 +182,7 @@ export type BrowserCaptureAll = (
 export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
-    if (isLinkedInUrl(navigateUrl)) return [];
+    if (isLinkedInUrl(navigateUrl) || xProvider.matches(navigateUrl)) return [];
     const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
     const report = await meterPage(page, "proxied", navigateUrl);
