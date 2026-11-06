@@ -769,6 +769,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
             ...(browserCapture ? { browserCapture } : {}),
             ...(browserCaptureAll ? { browserCaptureAll } : {}),
             ...(browserRenderHtml ? { browserRenderHtml } : {}),
+            ...deps.readRouting,
           }),
         runExtract,
         runAgent: runAgentRung,

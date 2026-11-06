@@ -7,7 +7,7 @@ import type {
   PlatformContext,
   ReadAsk,
 } from "../types.js";
-import { mapXPublicPosts, mapXPublicProfile, recordsHtml } from "./x-public.js";
+import { mapXPublicPost, mapXPublicPosts, mapXPublicProfile, recordsHtml } from "./x-public.js";
 
 /**
  * X / Twitter — NATIVE (Path B, no-KYC). Two routes, picked per read by
@@ -355,12 +355,15 @@ async function readDirect(
   ctx: PlatformContext,
   handle: string,
   profileUrl: string,
+  tweetId: string | undefined,
 ): Promise<PlatformResult | null | undefined> {
   if (!ctx.routeRead || !ctx.directRenderHtml) return undefined;
+  const postId = req.capability === "posts" ? tweetId : undefined;
+  const url = postId ? `${profileUrl}/status/${postId}` : profileUrl;
   const ask: ReadAsk = {
     platform: "x",
     capability: req.capability,
-    url: profileUrl,
+    url,
     ...(req.limit ? { limit: req.limit } : {}),
     ...(req.purpose ? { purpose: req.purpose } : {}),
   };
@@ -369,14 +372,14 @@ async function readDirect(
   let html: string | null = null;
   let error: string | undefined;
   try {
-    html = await ctx.directRenderHtml(profileUrl);
+    html = await ctx.directRenderHtml(url);
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   }
   const map = req.capability === "profile" ? mapXPublicProfile : mapXPublicPosts;
-  const found = html ? map(html, handle) : [];
+  const found = !html ? [] : postId ? mapXPublicPost(html, handle, postId) : map(html, handle);
   const failure = error ? { error } : {};
-  ctx.onRead?.({ platform: "x", capability: req.capability, url: profileUrl, route: "direct", records: found.length, ...failure });
+  ctx.onRead?.({ platform: "x", capability: req.capability, url, route: "direct", records: found.length, ...failure });
   if (found.length > 0) {
     const records = req.limit ? found.slice(0, req.limit) : found;
     return { kind: req.capability, records, html: recordsHtml(records), costUsd: 0, engine: "direct" };
@@ -415,7 +418,7 @@ export const xProvider: PlatformProvider = {
     const profileUrl = `${WEB}/${handle}`;
 
     if (req.capability === "profile" || req.capability === "posts") {
-      const direct = await readDirect(req, ctx, handle, profileUrl);
+      const direct = await readDirect(req, ctx, handle, profileUrl, route?.kind === "tweet" ? route.tweetId : undefined);
       if (direct !== undefined) return direct;
     }
 

@@ -117,3 +117,15 @@ export function buildReadRouting(env: Env, tenant: () => string): ReadRouting {
 export function ladderOverrides(url: string): { residentialProxy?: string } {
   return xProvider.matches(url) ? { residentialProxy: "" } : {};
 }
+
+/**
+ * An X crawl stays on the routed read: the ladder's other rungs would spend proxy
+ * data or put a saved login on the wrong address. Actions drive a real page, so a
+ * caller who passes them keeps the ladder.
+ */
+export function staysOnRoutedRead(url: string, opts?: { actions?: unknown[] }): boolean {
+  return xProvider.matches(url) && !opts?.actions?.length;
+}
+
+export const X_PAGE_REFUSED =
+  "this X page could not be read logged out, and signed-in reads only run through the X reader";
