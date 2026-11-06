@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { resolveProxyUrl, parseProxyUrl } from "@hypercrawl/core";
-import { withSession, buildBrowserCapture, buildDirectRenderHtml, meterPage, siteNativeProxy } from "./browser-capture.js";
+import { withSession, buildBrowserCapture, buildBrowserCaptureAll, buildDirectRenderHtml, meterPage, siteNativeProxy } from "./browser-capture.js";
 
 describe("withSession", () => {
   it("substitutes a fresh session id into a {session} template", () => {
@@ -23,6 +23,15 @@ describe("buildBrowserCapture", () => {
   it("is a function when a proxy is configured", () => {
     expect(typeof buildBrowserCapture({ HYPERCRAWL_NATIVE_PROXY: "http://u:p@h:1" })).toBe("function");
     expect(typeof buildBrowserCapture({ HYPERCRAWL_PROXY: "http://u:p@h:1" })).toBe("function");
+  });
+});
+
+describe("logged-out captures on a proxy", () => {
+  const env = { HYPERCRAWL_NATIVE_PROXY_X_COM: "http://u:p@metered.example:1" };
+
+  it("refuse X, because the free direct route already shows everything logged out", async () => {
+    expect(await buildBrowserCapture(env)!("https://x.com/ada", "UserTweets")).toBeNull();
+    expect(await buildBrowserCaptureAll(env)!("https://x.com/ada", "UserTweets")).toEqual([]);
   });
 });
 

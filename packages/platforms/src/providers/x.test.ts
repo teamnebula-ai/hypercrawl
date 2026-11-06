@@ -402,3 +402,105 @@ describe("mapTweet post context", () => {
     expect(mapTweet({ rest_id: "5", legacy: { full_text: "RT @bob: hi", retweeted_status_result: { result: {} } } })?.fields.isRetweet).toBe(true);
   });
 });
+
+describe("xProvider read routes", () => {
+  const PUBLIC_PAGE = `<html><body><main>
+    <h1><span>Ada</span></h1><a href="/ada/following">6 Following</a><a href="/ada/verified_followers">7 Followers</a>
+    <article class="flex flex-col gap-1"><a href="/ada/status/2117681681658437728">Nov 3</a>
+    <div dir="auto">direct words</div><div aria-label="1 reply, 2 reposts, 3 likes" role="group"></div></article>
+    </main></body></html>`;
+  const REQ = { capability: "posts" as const, url: "https://x.com/ada", limit: 20 };
+
+  function routed(routes: Array<"direct" | "protected">, html: string | null | Error = PUBLIC_PAGE) {
+    const asks: unknown[] = [];
+    const reads: Array<Record<string, unknown>> = [];
+    const unavailable: string[] = [];
+    const browserCaptureAll = vi.fn(async () => [USER_TWEETS]);
+    const ctx: PlatformContext = {
+      browserCaptureAll,
+      directRenderHtml: async () => {
+        if (html instanceof Error) throw html;
+        return html;
+      },
+      routeRead: async (ask) => {
+        asks.push(ask);
+        return routes.shift() ?? "direct";
+      },
+      onRead: (r) => void reads.push(r as unknown as Record<string, unknown>),
+      onUnavailable: (r) => void unavailable.push(r),
+    };
+    return { ctx, asks, reads, unavailable, browserCaptureAll };
+  }
+
+  it("reads posts from the public page and never opens the paid capture when the route is direct", async () => {
+    const { ctx, browserCaptureAll, reads } = routed(["direct"]);
+    const r = await xProvider.fetch(REQ, ctx);
+    expect(r).toMatchObject({ kind: "posts", engine: "direct", costUsd: 0 });
+    expect(r!.records[0]!.fields.text).toBe("direct words");
+    expect(r!.html).toContain("direct words");
+    expect(browserCaptureAll).not.toHaveBeenCalled();
+    expect(reads[0]).toMatchObject({ route: "direct", records: 1 });
+  });
+
+  it("uses the signed-in capture when the route is protected", async () => {
+    const { ctx, browserCaptureAll } = routed(["protected"]);
+    const r = await xProvider.fetch(REQ, ctx);
+    expect(r?.engine).toBe("native");
+    expect(browserCaptureAll).toHaveBeenCalledOnce();
+  });
+
+  it("passes the caller's purpose to the router", async () => {
+    const { ctx, asks } = routed(["direct"]);
+    await xProvider.fetch({ ...REQ, purpose: "daily digest" }, ctx);
+    expect(asks[0]).toMatchObject({ platform: "x", capability: "posts", url: REQ.url, limit: 20, purpose: "daily digest" });
+  });
+
+  it("stops without spending when a direct read finds nothing and the router does not escalate", async () => {
+    const { ctx, browserCaptureAll, unavailable, asks, reads } = routed(["direct", "direct"], "<html></html>");
+    expect(await xProvider.fetch(REQ, ctx)).toBeNull();
+    expect(browserCaptureAll).not.toHaveBeenCalled();
+    expect(asks[1]).toMatchObject({ directResult: { records: 0 } });
+    expect(unavailable[0]).toMatch(/direct read/i);
+    expect(reads[0]).toMatchObject({ route: "direct", records: 0 });
+  });
+
+  it("escalates to the signed-in capture when the router says so after an empty direct read", async () => {
+    const { ctx, browserCaptureAll } = routed(["direct", "protected"], "<html></html>");
+    const r = await xProvider.fetch(REQ, ctx);
+    expect(r?.engine).toBe("native");
+    expect(browserCaptureAll).toHaveBeenCalledOnce();
+  });
+
+  it("shows the router why a direct read failed", async () => {
+    const { ctx, asks } = routed(["direct", "direct"], new Error("timed out"));
+    expect(await xProvider.fetch(REQ, ctx)).toBeNull();
+    expect(asks[1]).toMatchObject({ directResult: { records: 0, error: "timed out" } });
+  });
+
+  it("reads a single post from its own page, not the author's newest posts", async () => {
+    const opened: string[] = [];
+    const { ctx } = routed(["direct"]);
+    const url = "https://x.com/ada/status/2117681681658437728";
+    const directRenderHtml = async (u: string) => { opened.push(u); return PUBLIC_PAGE; };
+    const r = await xProvider.fetch({ capability: "posts", url }, { ...ctx, directRenderHtml });
+    expect(opened).toEqual([url]);
+    expect(r!.records).toHaveLength(1);
+    expect(r!.records[0]!.id).toBe("2117681681658437728");
+  });
+
+  it("reads a profile from the public page on the direct route", async () => {
+    const { ctx } = routed(["direct"]);
+    const browserCapture = vi.fn(async () => null);
+    const r = await xProvider.fetch({ capability: "profile", url: REQ.url }, { ...ctx, browserCapture });
+    expect(r).toMatchObject({ kind: "profile", engine: "direct" });
+    expect(r!.records[0]!.fields).toMatchObject({ handle: "ada", followerCount: 7 });
+    expect(browserCapture).not.toHaveBeenCalled();
+  });
+
+  it("keeps the signed-in capture when no router is wired, so account checks stay on the account", async () => {
+    const browserCaptureAll = vi.fn(async () => [USER_TWEETS]);
+    const r = await xProvider.fetch(REQ, { browserCaptureAll });
+    expect(r?.engine).toBe("native");
+    expect(browserCaptureAll).toHaveBeenCalledOnce();
+  });
+});

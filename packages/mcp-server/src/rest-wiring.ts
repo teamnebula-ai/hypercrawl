@@ -920,7 +920,7 @@ export function buildRestFacadeDeps(
         timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) },
       };
     },
-    platform: async ({ platform, capability, url, limit }) => {
+    platform: async ({ platform, capability, url, limit, purpose }) => {
       if (platform.toLowerCase() === "linkedin" || (url && isLinkedInUrl(url))) {
         return { blocked: true, reason: "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." };
       }
@@ -933,12 +933,13 @@ export function buildRestFacadeDeps(
       // The same capture seams the hypercrawl_platform tool uses, so a pooled
       // login (account-aware capture) is picked exactly as it is over MCP.
       const result = await platformFetch(
-        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}) },
+        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}), ...(purpose ? { purpose } : {}) },
         {
           onUnavailable: (reason) => unavailable.push(reason),
           ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
           ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
           ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+          ...deps.readRouting,
         },
       );
       // A loud miss, never an empty success: the caller must tell "unreadable" from "no posts".

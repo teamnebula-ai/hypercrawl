@@ -25,7 +25,7 @@ import {
   solverFromEnv,
   unblockerFetch as runUnblocker,
 } from "@hypercrawl/core";
-import { platformFetchHtml, resolveProviderByUrl } from "@hypercrawl/platforms";
+import { platformFetchHtml, resolveProviderByUrl, xProvider } from "@hypercrawl/platforms";
 import {
   buildBrowserCapture,
   buildBrowserCaptureAll,
@@ -35,6 +35,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
+import { buildReadRouting, ladderOverrides, staysOnRoutedRead, X_PAGE_REFUSED } from "./read-route.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -121,6 +122,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const regularRender = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   const browserRenderHtml = async (url: string) => isLinkedInUrl(url)
     ? (await collectorRead(url)).html : regularRender ? regularRender(url) : null;
+  const readRouting = buildReadRouting(env, () => currentTenant() ?? defaultTenant);
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -152,7 +154,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     (u) => robotsDelays.delayMs(u),
   );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+    const routedOnly = staysOnRoutedRead(u, fopts);
     const r = await fetchWithEscalation(u, {
+      ...ladderOverrides(u),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
       onRungError: (rung, error) => {
         // A failing rung is otherwise indistinguishable from an absent one: a
@@ -166,8 +170,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       // Residential is a best-effort IP retry before the managed unblocker.
       // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
       // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
-      fetchHtml: (uu, proxy) =>
-        renderHtml(
+      fetchHtml: async (uu, proxy) => {
+        if (routedOnly) throw new Error(X_PAGE_REFUSED);
+        return renderHtml(
           uu,
           proxy
             ? {
@@ -178,22 +183,24 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
                 timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
               }
             : fopts,
-        ),
+        );
+      },
       env,
       // Wired only for a domain a platform provider handles. For any other domain the
       // specialist returns null without a request, and its paced rung would still take
       // a throttle slot, doubling the spacing of every ordinary page.
-      ...(resolveProviderByUrl(u)
+      ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
         ? {
             specialistFetch: (uu: string) =>
               platformFetchHtml(uu, {
                 ...(browserCapture ? { browserCapture } : {}),
                 ...(browserCaptureAll ? { browserCaptureAll } : {}),
                 browserRenderHtml,
+                ...readRouting,
               }),
           }
         : {}),
-      unblockerFetch: (uu) =>
+      unblockerFetch: async (uu) => routedOnly ? null :
         runUnblocker(uu, {
           provider: unblockerProvider,
           apiKey: unblockerApiKey,
@@ -260,6 +267,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(browserCapture ? { browserCapture } : {}),
     ...(browserCaptureAll ? { browserCaptureAll } : {}),
     browserRenderHtml,
+    readRouting,
     // Live getter: resolves the current request's tenant, else the process
     // default. Reading deps.tenantId in a handler running inside runWithTenant
     // yields that request's tenant.

@@ -48,6 +48,19 @@ The existing `crawl` key permission applies, and the OpenAPI operation ID is
 `post_v1_crawl_public`. It uses the same reader and returns `{url, markdown}`;
 invalid/unsafe input returns 400 and unusable upstream content returns 502.
 
+## X reads take a direct or protected route
+
+HyperCrawl reads X one of two ways, chosen per read.
+
+- **Direct:** a logged-out browser on the server's own address with no proxy. It uses no proxy data and puts no account at risk. The public page shows only the 5 newest posts, including any pinned one, and the profile header.
+- **Protected:** the signed-in pool account on its exit (`HYPERCRAWL_NATIVE_PROXY_X_COM`). It can see more, and its data is metered.
+
+JEV chooses when `JEV_OPENROUTER_API_KEY` is set on that deployment. With no key, a failed call or an unsure answer, the read goes direct. If a direct read finds nothing, JEV is asked again, and the read stops unless JEV confidently says protected. Pass `purpose` to `/v1/platform` or `hypercrawl_platform` to say what you need, such as "need posts from 2024".
+
+Account checks, posting and logins never ask. They stay on the account's exit. Decisions log a `[hypercrawl:read]` `route` line, and direct reads a `read` line.
+
+A crawl or acquire of an X page uses the same two routes and nothing else: no residential rung, no unblocker and no saved login. A URL for one post reads that post's own page. Pages the reader cannot address, such as search, fail with a clear error. A crawl that passes `actions` still drives the real page. The protected route needs a usable pool account. Without one the read returns nothing, because a logged-out read on the proxy shows no more than the direct route.
+
 ## Reads log the data they use
 
 Every browser page opened for a platform read logs a `[hypercrawl:read]` line with its route, URL, bytes downloaded and time taken. The route is `protected` for a signed-in account, `proxied` for a logged-out page on a proxy, and `direct` for a logged-out page with no proxy. Search the logs for that tag to see what is using metered proxy data.

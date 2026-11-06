@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mapXPublicPosts, mapXPublicProfile, postIdToIso, recordsHtml } from "./x-public.js";
+import { mapXPublicPost, mapXPublicPosts, mapXPublicProfile, postIdToIso, recordsHtml } from "./x-public.js";
 
 /** The markup X serves a logged-out visitor: Tailwind classes, no data-testid. */
 function post(o: {
@@ -42,6 +42,9 @@ describe("postIdToIso", () => {
   });
   it("returns undefined for something that is not a post id", () => {
     expect(postIdToIso("nope")).toBeUndefined();
+  });
+  it("returns undefined for an id from before ids carried a time", () => {
+    expect(postIdToIso("20000000000")).toBeUndefined();
   });
 });
 
@@ -105,6 +108,32 @@ describe("mapXPublicPosts", () => {
 
   it("returns nothing for a page with no posts, such as a login wall", () => {
     expect(mapXPublicPosts("<html><body><h1>Sign in to X</h1></body></html>", "ada")).toEqual([]);
+  });
+});
+
+describe("mapXPublicPost", () => {
+  /** A post's own page: the main post has no link to itself, and replies follow. */
+  const statusPage = `<html><body><main>
+    <article class="flex flex-col gap-1">
+      <a href="/ada"><span>@ada</span></a>
+      <div dir="auto">the main post</div>
+      <div role="link"><a href="/grace/status/2117675460884934784"></a><article>
+        <a href="/grace/status/2117675460884934784">Nov 3</a><div dir="auto">quoted</div></article></div>
+      <div aria-label="3 replies, 4 reposts, 5 likes" role="group"></div>
+    </article>
+    <article class="flex flex-col gap-1"><a href="/bob/status/2117788690340876507">Nov 4</a>
+      <div dir="auto">a reply</div></article>
+    </main></body></html>`;
+
+  it("reads the main post and leaves the replies out", () => {
+    const records = mapXPublicPost(statusPage, "ada", "2117681681658437728");
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ id: "2117681681658437728", url: "https://x.com/ada/status/2117681681658437728" });
+    expect(records[0]!.fields).toMatchObject({ text: "the main post", screenName: "ada", favoriteCount: 5, quotedText: "quoted" });
+  });
+
+  it("returns nothing when the page has no post", () => {
+    expect(mapXPublicPost("<html><body><h1>Sign in to X</h1></body></html>", "ada", "2117681681658437728")).toEqual([]);
   });
 });
 
