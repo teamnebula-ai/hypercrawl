@@ -56,6 +56,20 @@ export function urlMatches(url: string, match: string): boolean {
 }
 
 /**
+ * Load the page and report whether to stop polling. A proxy that rejects its own
+ * login does not fail navigation: Chromium loads a 407 page, so that is checked too.
+ */
+async function navigate(page: CaptureablePage, url: string, timeout: number, opts: CaptureOptions): Promise<boolean> {
+  try {
+    const res = (await page.goto(url, { waitUntil: "domcontentloaded", timeout })) as { status?: () => number } | null;
+    if (res?.status?.() !== 407) return false;
+    return opts.onNavError?.(new Error("proxy connection failed: it answered 407")) === true;
+  } catch (err) {
+    return opts.onNavError?.(err) === true;
+  }
+}
+
+/**
  * Subscribe to responses, navigate, and resolve with the first JSON body whose
  * URL contains `matchUrlSubstring` — or null if none arrives within the budget.
  * Never throws: a navigation error or a non-JSON body degrades to null so the
@@ -92,10 +106,7 @@ export async function captureJsonAfterNavigate(
       .catch(() => {});
   });
 
-  let gaveUp = false;
-  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch((err) => {
-    gaveUp = opts.onNavError?.(err) === true;
-  });
+  const gaveUp = await navigate(page, navigateUrl, gotoTimeoutMs, opts);
   for (let i = 0; i < tries && captured === null && !gaveUp; i++) {
     if (opts.nudge) await opts.nudge().catch(() => {});
     await new Promise((r) => setTimeout(r, intervalMs));
@@ -141,10 +152,7 @@ export async function captureAllJsonAfterNavigate(
       .catch(() => {});
   });
 
-  let gaveUp = false;
-  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch((err) => {
-    gaveUp = opts.onNavError?.(err) === true;
-  });
+  const gaveUp = await navigate(page, navigateUrl, gotoTimeoutMs, opts);
   for (let i = 0; i < tries && captured.length < maxPages && !gaveUp; i++) {
     if (opts.nudge) await opts.nudge().catch(() => {});
     await new Promise((r) => setTimeout(r, intervalMs));

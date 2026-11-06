@@ -21,6 +21,7 @@
  */
 
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, envProxyPoolUrls, nextEnvProxy, withDrivablePage } from "@hypercrawl/core";
+import { isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
@@ -92,6 +93,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
         {
           tries: 24,
           intervalMs: 2000,
+          onNavError: isProxyTunnelFailure,
           // Puppeteer's mouse.wheel takes an object (unlike Playwright's).
           nudge: async () => {
             await (
@@ -133,6 +135,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
           tries: 24,
           intervalMs: 2000,
           maxPages,
+          onNavError: isProxyTunnelFailure,
           nudge: async () => {
             await (
               page as unknown as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }

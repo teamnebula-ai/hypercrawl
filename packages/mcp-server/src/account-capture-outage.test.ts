@@ -5,6 +5,7 @@ import {
   buildAccountBrowserCaptureAll,
   buildAccountBrowserRenderHtml,
 } from "./account-capture.js";
+import { buildBrowserCaptureAll } from "./browser-capture.js";
 
 // The browser is the outside world; the pool, session and capture code stay real.
 vi.mock("@hypercrawl/core", async (original) => ({
@@ -88,5 +89,30 @@ describe("a proxy outage is not the account's fault", () => {
     await read;
     vi.useRealTimers();
     expect(markHealth).toHaveBeenCalledWith("t1", "acct-1", expect.objectContaining({ health: "cooling" }));
+  });
+});
+
+describe("a proxy that rejects its login", () => {
+  it("counts as a proxy problem, not the account's", async () => {
+    const page = {
+      on: () => {},
+      goto: async () => ({ status: () => 407 }),
+      content: async () => "<html></html>",
+      mouse: { wheel: async () => {} },
+    };
+    vi.mocked(withDrivablePage).mockResolvedValue({ page, close: async () => {} } as never);
+    const { opts, markHealth } = pool();
+    await buildAccountBrowserCaptureAll(opts)("https://x.com/ada", "UserTweets", 1);
+    expect(markHealth).not.toHaveBeenCalled();
+  });
+});
+
+describe("logged-out captures on a dead proxy", () => {
+  it("give up at once too", async () => {
+    pageFailingWith(PROXY_REFUSED);
+    const started = Date.now();
+    const capture = buildBrowserCaptureAll({ HYPERCRAWL_NATIVE_PROXY: "http://u:p@exit.example:1" })!;
+    await capture("https://www.tiktok.com/@ada", "item_list", 1);
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 });
