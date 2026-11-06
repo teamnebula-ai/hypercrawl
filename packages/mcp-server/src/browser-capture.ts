@@ -76,6 +76,63 @@ function hasNativeProxy(env: Env): boolean {
   );
 }
 
+/** Images and video a direct read does not need. A logged-out page parses without them. */
+const HEAVY_CONTENT = ["*.jpg*", "*.jpeg*", "*.png*", "*.webp*", "*.gif*", "*.mp4*", "*.m3u8*", "*.woff*", "*pbs.twimg.com*", "*video.twimg.com*"];
+
+interface CdpPage {
+  createCDPSession?: () => Promise<{
+    send: (method: string, params?: unknown) => Promise<unknown>;
+    on: (event: string, listener: (e: { encodedDataLength: number }) => void) => void;
+  }>;
+}
+
+/**
+ * Count what a page downloads and log it when the returned function runs, so a
+ * read's data use shows up per route. Logging never fails a read: a page without
+ * CDP (Playwright, a test double) simply goes unmeasured.
+ */
+export async function meterPage(page: unknown, route: string, url: string, blockUrls?: string[]): Promise<() => void> {
+  const started = Date.now();
+  let bytes = 0;
+  try {
+    const session = await (page as CdpPage).createCDPSession?.();
+    if (!session) return () => {};
+    await session.send("Network.enable");
+    if (blockUrls) await session.send("Network.setBlockedURLs", { urls: blockUrls });
+    session.on("Network.loadingFinished", (e) => { bytes += e.encodedDataLength; });
+  } catch (err) {
+    console.warn(`[hypercrawl] could not meter ${url}: ${err instanceof Error ? err.message : String(err)}`);
+    return () => {};
+  }
+  return () => console.error(`[hypercrawl:read] ${JSON.stringify({ event: "page", route, url, bytes, ms: Date.now() - started })}`);
+}
+
+/**
+ * Render a public page logged out with no proxy. `proxy: ""` matters: the browser
+ * layer treats a missing proxy as "take the next one from the shared pool".
+ */
+export function buildDirectRenderHtml(deps: { open?: typeof withDrivablePage } = {}): BrowserRenderHtml {
+  const open = deps.open ?? withDrivablePage;
+  return async (navigateUrl) => {
+    if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+    const { page, close } = await open({ proxy: "", backend: "puppeteer", headless: true });
+    const report = await meterPage(page, "direct", navigateUrl, HEAVY_CONTENT);
+    try {
+      const p = page as unknown as {
+        goto: (u: string, o: { waitUntil: string; timeout: number }) => Promise<unknown>;
+        waitForSelector: (s: string, o: { timeout: number }) => Promise<unknown>;
+        content: () => Promise<string>;
+      };
+      await p.goto(navigateUrl, { waitUntil: "networkidle2", timeout: 30_000 }).catch(() => {});
+      await p.waitForSelector("article", { timeout: 5_000 }).catch(() => {});
+      return await p.content();
+    } finally {
+      report();
+      await close();
+    }
+  };
+}
+
 export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
 
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
@@ -84,6 +141,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
     if (isLinkedInUrl(navigateUrl)) return null;
     const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    const report = await meterPage(page, "proxied", navigateUrl);
     try {
       return await captureJsonAfterNavigate(
         page as unknown as CaptureablePage,
@@ -101,6 +159,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
         },
       );
     } finally {
+      report();
       await close();
     }
   };
@@ -124,6 +183,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
     if (isLinkedInUrl(navigateUrl)) return [];
     const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    const report = await meterPage(page, "proxied", navigateUrl);
     try {
       return await captureAllJsonAfterNavigate(
         page as unknown as CaptureablePage,
@@ -141,6 +201,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
         },
       );
     } finally {
+      report();
       await close();
     }
   };
@@ -162,6 +223,7 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
     if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
     const proxy = requireNativeProxy(env, navigateUrl);
     const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    const report = await meterPage(page, "proxied", navigateUrl);
     try {
       const p = page as unknown as {
         goto: (u: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
@@ -171,6 +233,7 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
       const html = await p.content().catch(() => null);
       return typeof html === "string" && html.length > 0 ? html : null;
     } finally {
+      report();
       await close();
     }
   };

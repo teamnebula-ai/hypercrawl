@@ -48,6 +48,10 @@ The existing `crawl` key permission applies, and the OpenAPI operation ID is
 `post_v1_crawl_public`. It uses the same reader and returns `{url, markdown}`;
 invalid/unsafe input returns 400 and unusable upstream content returns 502.
 
+## Reads log the data they use
+
+Every browser page opened for a platform read logs a `[hypercrawl:read]` line with its route, URL, bytes downloaded and time taken. The route is `protected` for a signed-in account, `proxied` for a logged-out page on a proxy, and `direct` for a logged-out page with no proxy. Search the logs for that tag to see what is using metered proxy data.
+
 ## The health probe can fail, and how to verify a deploy
 
 Small HTML pages with readable paragraph content do not require a heading to
