@@ -1,0 +1,34 @@
+# Crow CI quality gate (mirrors .github/workflows/ci.yml).
+# No privileged Docker-in-Docker; Playwright Chromium matches GitHub CI.
+# Keep GitHub `CI` + CodeQL enabled until Crow is green on the same SHA.
+# CodeQL stays on GitHub (security gate Crow does not cover).
+when:
+  - event: pull_request
+    evaluate: CI_COMMIT_PULL_REQUEST_DRAFT != "true"
+  - event: push
+    branch: main
+  - event: manual
+
+steps:
+  - name: typecheck
+    image: node:22-bookworm
+    commands:
+      - npm ci
+      - npx tsc -p tsconfig.json
+
+  - name: test
+    image: node:22-bookworm
+    environment:
+      CI: "true"
+      HYPERCRAWL_BROWSER_NOSANDBOX: "1"
+    commands:
+      - apt-get update && apt-get install -y --no-install-recommends zsh
+      - npm ci
+      - npx playwright install --with-deps chromium
+      - python3 -m unittest discover -s tests -p "test_*.py"
+      - python3 -m unittest discover -s deploy/neb-llm-shim -p "test_*.py"
+      - npx vitest run
+      - python3 -m unittest discover -s deploy/searxng -p "test_*.py"
+      - bash -n deploy/searxng/install.sh
+    when:
+      status: [success, failure]
