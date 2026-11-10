@@ -86,8 +86,17 @@ describe("local database provisioning in isolated PostgreSQL", () => {
       expect((await container.exec(["psql", "-U", "postgres", "-d", "postgres", "-c", setup])).exitCode).toBe(0);
       const source = readFileSync(script, "utf8");
       const sql = source.split("<<'SQL'")[1]!.split("\n").slice(2).join("\n").split("\nSQL")[0]!;
-      const result = spawnSync("docker", ["exec", "-i", container.getId(), "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-v", "runtime_role=runtime_probe"], { input: sql, encoding: "utf8" });
-      expect(result.status).toBe(3); expect(result.stderr).toContain("unexpected privileges");
+      // Feed SQL via container.exec so Crow (Docker socket mount) and GitHub
+      // runners behave the same. Host `docker exec -i` returns status 1 under
+      // nested socket clients even when the SQL rejection is correct.
+      const encoded = Buffer.from(sql, "utf8").toString("base64");
+      const result = await container.exec([
+        "bash",
+        "-c",
+        `echo '${encoded}' | base64 -d | psql -U postgres -d postgres -v ON_ERROR_STOP=1 -v runtime_role=runtime_probe`,
+      ]);
+      expect(result.exitCode).toBe(3);
+      expect(result.output).toContain("unexpected privileges");
     } finally { await container.stop(); }
   }, 180_000);
 

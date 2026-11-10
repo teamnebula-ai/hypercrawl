@@ -95,7 +95,14 @@ describe("cleanBrowserTemp", () => {
     try {
       expect((await run(root)).removed).toBe(0);
       expect(existsSync(dir)).toBe(true);
-    } finally { await chmod(join(dir, "Default"), 0o755); }
+    } finally {
+      try {
+        await chmod(join(dir, "Default"), 0o755);
+      } catch (err) {
+        // Crow/overlay cleanup may already have removed Default after the seal.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
   });
 
   it("never touches anything else in the temp directory", async () => {

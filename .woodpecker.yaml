@@ -30,7 +30,7 @@ steps:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     commands:
-      - apt-get update && apt-get install -y --no-install-recommends zsh docker.io
+      - apt-get update && apt-get install -y --no-install-recommends zsh
       - npm ci
       - npx playwright install --with-deps chromium
       - python3 -m unittest discover -s tests -p "test_*.py"
