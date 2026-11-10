@@ -1,7 +1,11 @@
 # Crow CI quality gate (mirrors .github/workflows/ci.yml).
-# No privileged Docker-in-Docker; Playwright Chromium matches GitHub CI.
-# Keep GitHub `CI` + CodeQL enabled until Crow is green on the same SHA.
-# CodeQL stays on GitHub (security gate Crow does not cover).
+# Pin to GCP amd64. Mount the agent Docker socket so testcontainers
+# (provision-db) can start Postgres the same way GitHub-hosted runners do.
+# Repo needs trusted volumes on Crow (already set). CodeQL stays on GitHub.
+# Keep GitHub `CI` enabled until Crow posts green on the same SHA.
+labels:
+  platform: linux/amd64
+
 when:
   - event: pull_request
     evaluate: CI_COMMIT_PULL_REQUEST_DRAFT != "true"
@@ -21,8 +25,12 @@ steps:
     environment:
       CI: "true"
       HYPERCRAWL_BROWSER_NOSANDBOX: "1"
+      DOCKER_HOST: unix:///var/run/docker.sock
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     commands:
-      - apt-get update && apt-get install -y --no-install-recommends zsh
+      - apt-get update && apt-get install -y --no-install-recommends zsh docker.io
       - npm ci
       - npx playwright install --with-deps chromium
       - python3 -m unittest discover -s tests -p "test_*.py"
