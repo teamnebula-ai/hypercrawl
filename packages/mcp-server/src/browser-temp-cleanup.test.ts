@@ -86,7 +86,11 @@ describe("cleanBrowserTemp", () => {
     expect(existsSync(dir)).toBe(true);
   });
 
-  it("keeps a folder it cannot fully read, because a recent write may be inside", async () => {
+  // Mode 000 does not seal against root (Crow containers and some CI images).
+  // GitHub-hosted runners use uid 1001, where the seal works as intended.
+  it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(
+    "keeps a folder it cannot fully read, because a recent write may be inside",
+    async () => {
     const root = await setup();
     const dir = await leftover(root, "puppeteer_dev_profile-sealed", 48);
     await chmod(join(dir, "Default"), 0o000);
@@ -95,8 +99,16 @@ describe("cleanBrowserTemp", () => {
     try {
       expect((await run(root)).removed).toBe(0);
       expect(existsSync(dir)).toBe(true);
-    } finally { await chmod(join(dir, "Default"), 0o755); }
-  });
+    } finally {
+      try {
+        await chmod(join(dir, "Default"), 0o755);
+      } catch (err) {
+        // Crow/overlay cleanup may already have removed Default after the seal.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
+  },
+  );
 
   it("never touches anything else in the temp directory", async () => {
     const root = await setup();
