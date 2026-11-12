@@ -281,6 +281,9 @@ export class SiteProfiles {
 export async function launchProfileBrowser(input: LaunchInput): Promise<OpenedBrowser> {
   const { page, close } = await withDrivablePage({
     userDataDir: input.userDataDir, proxy: input.proxyUrl, headless: input.headless, viewport: VIEWPORT, cdpUrl: "",
+    // LinkedIn/server profile reads are text/HTML; drop media so sticky IProyal exits bill less.
+    // Guided login (headless:false) keeps an empty list so the live view is unblocked.
+    blockResources: input.headless === false ? [] : ["image", "font", "media"],
     ...(input.userAgent ? { userAgent: input.userAgent } : {}),
   });
   const context = (page as unknown as { context(): PlaywrightContext }).context();

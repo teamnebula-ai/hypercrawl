@@ -13,7 +13,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, withDrivablePage } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, withDrivablePage } from "@hypercrawl/core";
 import { isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
@@ -147,6 +147,7 @@ async function runOnAccountPage<T>(
     proxy,
     backend: "puppeteer",
     headless: true,
+    blockResources: [...PATH_B_BLOCK_RESOURCES],
     storageState: session.storageState,
   });
   const report = await meterPage(page, "protected", navigateUrl);
