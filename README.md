@@ -65,6 +65,47 @@ A crawl or acquire of an X page uses the same two routes and nothing else: no re
 
 Every browser page opened for a platform read logs a `[hypercrawl:read]` line with its route, URL, bytes downloaded and time taken. The route is `protected` for a signed-in account, `proxied` for a logged-out page on a proxy, and `direct` for a logged-out page with no proxy. Search the logs for that tag to see what is using metered proxy data.
 
+## Keeping IProyal GB low (X + LinkedIn)
+
+Pay-per-GB residential burns fastest when Chromium downloads images, fonts and video
+through the sticky exit, or when the same credential is also used for general crawl
+escalation. The intended split:
+
+| Role | Config |
+|---|---|
+| X protected / account login | `HYPERCRAWL_NATIVE_PROXY_X_COM` — sticky or dedicated ISP |
+| LinkedIn server profile | sticky exit via `HYPERCRAWL_PROXIES` / account-proxy assignment |
+| X public reads | direct (no proxy); JEV only escalates to protected when needed |
+| LinkedIn day-to-day | Collector Chrome first; VM profile only as fallback |
+| General crawl / WAF | direct → `HYPERCRAWL_UNBLOCKER_*`, not the X/LinkedIn IProyal bucket |
+
+Path-B social captures (and headless LinkedIn server-profile reads) abort `image`,
+`font` and `media` before they load — Playwright via `page.route`, Puppeteer via CDP
+`Network.setBlockedURLs` — so metered sessions keep the GraphQL/HTML bytes and drop
+CDN weight. Optional `HYPERCRAWL_BLOCK_RESOURCES` does the same for other Playwright/
+Puppeteer opens. Prefer a dedicated ISP IP for sticky accounts over rotating
+residential GB when the platform accepts it.
+
+## Profile and browser self-cleaning
+
+Server browser profiles grow Chrome caches without bound. On `hypercrawl serve`,
+`createProfileCleanup` runs at startup and hourly:
+
+1. Sweeps leftover Puppeteer/Playwright temp profiles under the system temp dir
+   (`browser-temp-cleanup.ts`) that are idle, owned by this user, and older than
+   `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` (default 24h; 1h when the disk is low).
+2. Trims cache directories inside saved profiles (`Cache`, `Code Cache`, `GPUCache`, …)
+   when total profile bytes exceed `HYPERCRAWL_PROFILE_BUDGET_BYTES` (default 4 GiB)
+   or free disk falls below `HYPERCRAWL_PROFILE_MIN_FREE_BYTES` (default 2 GiB).
+3. Evicts whole idle profiles unused for `HYPERCRAWL_PROFILE_IDLE_EVICT_DAYS`
+   (default 30), never one in use or saved in the last 7 days.
+4. Caps any single profile's caches at `HYPERCRAWL_PROFILE_CACHE_CAP_BYTES`
+   (default 150 MiB).
+
+`/health` and `/v1/health` expose `profiles` / `profileStorage` so a deploy can see
+the last cleanup result. This is disk hygiene for the VM, not IProyal billing —
+bandwidth savings come from the routing and resource-blocking rules above.
+
 ## The health probe can fail, and how to verify a deploy
 
 Small HTML pages with readable paragraph content do not require a heading to

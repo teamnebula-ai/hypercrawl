@@ -97,13 +97,15 @@ there is no element target and no horizontal axis.
 |---|---|---|
 | `HYPERCRAWL_MAX_SESSIONS` | 4 | Concurrent browser sessions before `hypercrawl_browser_open` refuses |
 | `HYPERCRAWL_EVENT_RING` | 500 | Acquisition records retained for metrics/events/speed |
-| `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime |
+| `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime — turn on for repeated public/API-replay reads so unchanged pages are not refetched through a proxy |
 | `HYPERCRAWL_CACHE_MAX_ENTRIES` | 200 | Response-cache entry cap; oldest evicted first |
-| `HYPERCRAWL_BLOCK_RESOURCES` | *(empty)* | Comma-separated resource types to abort (`image,font,media,stylesheet`). Playwright only. Do not block `stylesheet` when you need a screenshot |
+| `HYPERCRAWL_BLOCK_RESOURCES` | *(empty)* | Comma-separated resource types to abort (`image,font,media,stylesheet`) on Playwright (`page.route`) and Puppeteer (CDP blocked URLs). Path-B social captures already drop `image,font,media`. Do not block `stylesheet` when you need a screenshot |
 | `HYPERCRAWL_BROWSER_CDP` | *(unset)* | CDP endpoint (e.g. `http://localhost:9222`) of an already-running Chromium to attach to and drive, instead of launching one. Incompatible with a saved session/storageState — attach uses the running browser's own signed-in context |
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |
 | `HYPERCRAWL_CB_RESET_MS` | 60000 | How long a tripped proxy stays skipped |
-| `HYPERCRAWL_NATIVE_PROXY` | *(empty)* | Sticky residential endpoint for native Path-B capture (falls back to `HYPERCRAWL_PROXY`). A `{session}` placeholder is rotated per capture. Native social providers stay inert without it |
+| `HYPERCRAWL_NATIVE_PROXY` | *(empty)* | Sticky residential endpoint for native Path-B capture (falls back to `HYPERCRAWL_PROXY`). A `{session}` placeholder is rotated per capture. Native social providers stay inert without it. Prefer a dedicated ISP / sticky IProyal exit for X + LinkedIn; keep pay-per-GB residential off the general crawl ladder |
+| `HYPERCRAWL_NATIVE_PROXY_X_COM` | *(empty)* | Per-site sticky exit for `x.com` protected reads and account logins |
+| `HYPERCRAWL_RESIDENTIAL_PROXY` | *(empty)* | Escalation exit for soft-blocked general sites. Keep this separate from the X/LinkedIn IProyal sticky credential |
 | `DATABASE_URL` | *(empty)* | Postgres for the registry + the `platform_accounts` account pool. Absent → the account pool is inert, so the login-walled platforms (IG/X/FB/LinkedIn) can't authenticate and return nothing |
 | `SESSION_ENC_KEY` | *(empty)* | AES-256-GCM key (hex-64 or base64→32B) encrypting stored sessions + pooled account state at rest |
 | `DATABASE_CONNECTION_TIMEOUT_MS` | 10000 | Maximum wait for a service-pool connection |

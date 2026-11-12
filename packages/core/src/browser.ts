@@ -527,11 +527,16 @@ export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): P
 }
 
 /**
+ * Resource types Path-B / protected social reads can drop without losing GraphQL
+ * or embedded HTML data. Prefer this over stylesheet when a screenshot is needed.
+ */
+export const PATH_B_BLOCK_RESOURCES = ["image", "font", "media"] as const;
+
+/**
  * Resource types to abort before they load, and the shared env default.
- *
- * Playwright only: the Puppeteer backend needs setRequestInterception, which is
- * deliberately out of scope — leaving it unblocked is honest, half-implementing
- * it would make the option silently mean different things per backend.
+ * Empty when unset — Path-B capture seams pass {@link PATH_B_BLOCK_RESOURCES}
+ * explicitly so metered proxy sessions stay lean without forcing agent screenshots
+ * to drop images.
  */
 export function resolveBlockedResources(
   explicit: string[] | undefined,
@@ -543,12 +548,63 @@ export function resolveBlockedResources(
   return raw.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-/** Abort the listed resource types on a Playwright page. No-op for an empty list. */
-async function applyResourceBlocking(page: Page, blocked: string[]): Promise<void> {
+/**
+ * URL patterns for CDP Network.setBlockedURLs from resource-type names.
+ * Used on the Puppeteer path so blocking coexists with callers that already use
+ * setRequestInterception (Instagram API pages).
+ */
+export function blockedResourceUrlPatterns(blocked: string[]): string[] {
+  const urls: string[] = [];
+  if (blocked.includes("image")) {
+    urls.push(
+      "*.jpg*", "*.jpeg*", "*.png*", "*.webp*", "*.gif*", "*.svg*", "*.ico*", "*.avif*",
+      "*pbs.twimg.com*", "*media.licdn.com*",
+    );
+  }
+  if (blocked.includes("font")) urls.push("*.woff*", "*.woff2*", "*.ttf*", "*.otf*", "*.eot*");
+  if (blocked.includes("media")) {
+    urls.push("*.mp4*", "*.m3u8*", "*.webm*", "*.mp3*", "*.m4a*", "*video.twimg.com*");
+  }
+  if (blocked.includes("stylesheet")) urls.push("*.css*");
+  return urls;
+}
+
+type ResourceBlockPage = {
+  route?: (url: string, handler: (route: {
+    request(): { resourceType(): string };
+    abort(): Promise<void>;
+    continue(): Promise<void>;
+  }) => void) => Promise<unknown>;
+  createCDPSession?: () => Promise<{
+    send: (method: string, params?: unknown) => Promise<unknown>;
+  }>;
+};
+
+/**
+ * Abort the listed resource types before they load. Playwright uses `page.route`;
+ * Puppeteer uses CDP `Network.setBlockedURLs` so it does not fight with
+ * setRequestInterception. No-op for an empty list.
+ */
+export async function applyResourceBlocking(
+  page: ResourceBlockPage,
+  blocked: string[],
+): Promise<void> {
   if (blocked.length === 0) return;
-  await page.route("**/*", (route) =>
-    blocked.includes(route.request().resourceType()) ? route.abort() : route.continue(),
-  );
+  if (typeof page.route === "function") {
+    await page.route("**/*", (route) =>
+      blocked.includes(route.request().resourceType()) ? route.abort() : route.continue(),
+    );
+    return;
+  }
+  const urls = blockedResourceUrlPatterns(blocked);
+  if (urls.length === 0 || typeof page.createCDPSession !== "function") return;
+  try {
+    const session = await page.createCDPSession();
+    await session.send("Network.enable");
+    await session.send("Network.setBlockedURLs", { urls });
+  } catch {
+    // Metering / blocking must never fail a read; leave traffic unblocked.
+  }
 }
 
 /** Options for {@link withDrivablePage}. */
@@ -595,8 +651,7 @@ export interface DrivablePageOptions {
    * "stylesheet". Defaults from HYPERCRAWL_BLOCK_RESOURCES (comma-separated).
    * Cuts page weight sharply, which matters on metered residential bandwidth.
    * Do NOT block "stylesheet" when the caller needs a screenshot.
-   *
-   * Playwright only — see resolveBlockedResources.
+   * Honored on Playwright (`page.route`) and Puppeteer (CDP blocked URLs).
    */
   blockResources?: string[];
   /** Inject a Browser (e.g. a fake in tests). When omitted, a real chromium browser is launched. */
@@ -919,11 +974,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // The playwright path returns a Playwright Page; cast at the seam so DrivablePage.page
   // keeps its `Page` type for today's consumers (mcp-server/cli createPlaywrightDriver).
   const page = rawPage as Page;
-  // Playwright only: page.route does not exist on a Puppeteer page, so gating on the
-  // backend is what keeps this from throwing rather than silently doing nothing.
-  if (backendId === "playwright") {
-    await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
-  }
+  await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
   const feedbackPage = rawPage as ProxyFeedbackPage & {
     context?: () => ProxyFeedbackContext;
     browserContext?: () => ProxyFeedbackContext;

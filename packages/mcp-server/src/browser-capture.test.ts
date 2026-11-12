@@ -116,14 +116,34 @@ describe("meterPage", () => {
   it("logs the route and the bytes a page downloaded", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const listeners: Array<(e: { encodedDataLength: number }) => void> = [];
-    const page = { createCDPSession: async () => ({ send: async () => null, on: (_e: string, l: (typeof listeners)[number]) => void listeners.push(l) }) };
+    const sends: Array<[string, unknown?]> = [];
+    const page = {
+      createCDPSession: async () => ({
+        send: async (method: string, params?: unknown) => { sends.push([method, params]); return null; },
+        on: (_e: string, l: (typeof listeners)[number]) => void listeners.push(l),
+      }),
+    };
     const report = await meterPage(page, "protected", "https://x.com/ada");
+    expect(sends).toContainEqual(["Network.enable", undefined]);
+    expect(sends.some(([m, p]) => m === "Network.setBlockedURLs" && Array.isArray((p as { urls: string[] }).urls))).toBe(true);
     listeners[0]!({ encodedDataLength: 1200 });
     listeners[0]!({ encodedDataLength: 300 });
     report();
     const line = JSON.parse(String(log.mock.calls[0]![0]).replace("[hypercrawl:read] ", ""));
     expect(line).toMatchObject({ event: "page", route: "protected", url: "https://x.com/ada", bytes: 1500 });
     log.mockRestore();
+  });
+
+  it("can meter without blocking when asked", async () => {
+    const sends: string[] = [];
+    const page = {
+      createCDPSession: async () => ({
+        send: async (method: string) => { sends.push(method); return null; },
+        on: () => {},
+      }),
+    };
+    await meterPage(page, "direct", "https://x.com/ada", false);
+    expect(sends).toEqual(["Network.enable"]);
   });
 
   it("does nothing on a page it cannot measure", async () => {
