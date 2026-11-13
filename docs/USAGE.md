@@ -97,8 +97,9 @@ there is no element target and no horizontal axis.
 |---|---|---|
 | `HYPERCRAWL_MAX_SESSIONS` | 4 | Concurrent browser sessions before `hypercrawl_browser_open` refuses |
 | `HYPERCRAWL_EVENT_RING` | 500 | Acquisition records retained for metrics/events/speed |
-| `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime — turn on for repeated public/API-replay reads so unchanged pages are not refetched through a proxy |
-| `HYPERCRAWL_CACHE_MAX_ENTRIES` | 200 | Response-cache entry cap; oldest evicted first |
+| `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime for safe API-replay payloads — turn on for repeated public/API-replay reads so unchanged pages are not refetched through a proxy. Also arms the extract-result cache when `HYPERCRAWL_EXTRACT_CACHE_TTL_MS` is unset |
+| `HYPERCRAWL_EXTRACT_CACHE_TTL_MS` | *(falls back to `HYPERCRAWL_CACHE_TTL_MS`)* | Extract-tool result cache lifetime. A warm `hypercrawl_extract` hit returns typed fields without `fetchHtml` (Ghost-style sub-ms path). Prefer this when you want extract caching without enabling API-replay caching |
+| `HYPERCRAWL_CACHE_MAX_ENTRIES` | 200 | Shared entry cap for response + extract caches; oldest evicted first |
 | `HYPERCRAWL_BLOCK_RESOURCES` | *(empty)* | Comma-separated resource types to abort (`image,font,media,stylesheet`) on Playwright (`page.route`) and Puppeteer (CDP blocked URLs). Path-B social captures already drop `image,font,media`. Do not block `stylesheet` when you need a screenshot |
 | `HYPERCRAWL_BROWSER_CDP` | *(unset)* | CDP endpoint (e.g. `http://localhost:9222`) of an already-running Chromium to attach to and drive, instead of launching one. Incompatible with a saved session/storageState — attach uses the running browser's own signed-in context |
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |

@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { apiReplayCacheKey, cacheFromEnv, ResponseCache } from "./cache.js";
+import {
+  apiReplayCacheKey,
+  cacheFromEnv,
+  extractCacheFromEnv,
+  extractResultCacheKey,
+  ResponseCache,
+} from "./cache.js";
 
 describe("ResponseCache", () => {
   it("returns a stored value before the TTL elapses", () => {
@@ -49,23 +55,23 @@ describe("ResponseCache", () => {
     expect(c.size()).toBe(0);
   });
 
-  it("clear empties it", () => {
-    const c = new ResponseCache({ ttlMs: 1000, maxEntries: 5 });
-    c.set("a", "1");
-    c.clear();
-    expect(c.size()).toBe(0);
-  });
-
-  it("is disabled when ttlMs is 0 — set is a no-op", () => {
+  it("ignores set when ttlMs is 0", () => {
     const c = new ResponseCache({ ttlMs: 0, maxEntries: 5 });
     c.set("k", "v");
+    expect(c.size()).toBe(0);
     expect(c.get("k")).toBeNull();
+  });
+
+  it("clear empties the cache", () => {
+    const c = new ResponseCache({ ttlMs: 1000, maxEntries: 5 });
+    c.set("k", "v");
+    c.clear();
     expect(c.size()).toBe(0);
   });
 });
 
 describe("apiReplayCacheKey", () => {
-  it("keys by URL and a canonical extraction schema", () => {
+  it("is stable across object key insertion order", () => {
     const a = apiReplayCacheKey("https://example.com/p/1", { fields: { title: "string", price: "number" } });
     const b = apiReplayCacheKey("https://example.com/p/1", { fields: { price: "number", title: "string" } });
     const c = apiReplayCacheKey("https://example.com/p/2", { fields: { price: "number", title: "string" } });
@@ -92,5 +98,64 @@ describe("cacheFromEnv", () => {
     for (let index = 0; index < 201; index += 1) cache.set(String(index), "value");
     expect(cache.size()).toBe(200);
     expect(cache.get("0")).toBeNull();
+  });
+});
+
+describe("extractResultCacheKey", () => {
+  it("is stable for the same tenant/domain/tool/url", () => {
+    const a = extractResultCacheKey({
+      tenantId: "acme",
+      domain: "news.ycombinator.com",
+      tool: "extract_stories",
+      url: "https://news.ycombinator.com/",
+    });
+    const b = extractResultCacheKey({
+      tenantId: "acme",
+      domain: "news.ycombinator.com",
+      tool: "extract_stories",
+      url: "https://news.ycombinator.com/",
+    });
+    expect(a).toBe(b);
+  });
+
+  it("differs across tenant, tool, or url", () => {
+    const base = {
+      tenantId: "acme",
+      domain: "news.ycombinator.com",
+      tool: "extract_stories",
+      url: "https://news.ycombinator.com/",
+    };
+    expect(extractResultCacheKey({ ...base, tenantId: "other" })).not.toBe(extractResultCacheKey(base));
+    expect(extractResultCacheKey({ ...base, tool: "other" })).not.toBe(extractResultCacheKey(base));
+    expect(extractResultCacheKey({ ...base, url: "https://news.ycombinator.com/newest" })).not.toBe(
+      extractResultCacheKey(base),
+    );
+  });
+});
+
+describe("extractCacheFromEnv", () => {
+  it("prefers HYPERCRAWL_EXTRACT_CACHE_TTL_MS over the shared response-cache TTL", () => {
+    const cache = extractCacheFromEnv({
+      HYPERCRAWL_EXTRACT_CACHE_TTL_MS: "5000",
+      HYPERCRAWL_CACHE_TTL_MS: "1000",
+      HYPERCRAWL_CACHE_MAX_ENTRIES: "10",
+    });
+    cache.set("k", "v");
+    expect(cache.get("k")).toBe("v");
+  });
+
+  it("falls back to HYPERCRAWL_CACHE_TTL_MS when extract TTL is unset", () => {
+    const cache = extractCacheFromEnv({
+      HYPERCRAWL_CACHE_TTL_MS: "1000",
+      HYPERCRAWL_CACHE_MAX_ENTRIES: "10",
+    });
+    cache.set("k", "v");
+    expect(cache.get("k")).toBe("v");
+  });
+
+  it("stays disabled when neither TTL is set", () => {
+    const cache = extractCacheFromEnv({});
+    cache.set("k", "v");
+    expect(cache.size()).toBe(0);
   });
 });

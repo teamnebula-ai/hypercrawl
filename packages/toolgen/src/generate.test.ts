@@ -96,4 +96,27 @@ describe("generateTemplate", () => {
     expect(t.tools).toHaveLength(1);
     expect(t.tools[0]!.description).toContain("```js");
   });
+
+  it("recovers complete tools from a truncated LLM JSON payload", async () => {
+    // Hosted generate_public often dies mid-token after the first tool object
+    // ("...\"inp"). Keep every fully-formed tool instead of discarding the run.
+    const complete = JSON.stringify(JSON.parse(cannedTools).tools[0]);
+    const truncated = `{"tools":[${complete},{"name":"half","description":"cut","inp`;
+    expect(() => JSON.parse(truncated)).toThrow();
+    const t = await generateTemplate(
+      { url: "https://www.reddit.com/r/news/", html: "<main><h3>Post</h3></main>", now: "2026-05-27T00:00:00.000Z" },
+      fakeLlm(truncated),
+    );
+    expect(t.tools).toHaveLength(1);
+    expect(t.tools[0]!.name).toBe("reddit_extract_posts");
+  });
+
+  it("still throws when truncation leaves no complete tool object", async () => {
+    await expect(
+      generateTemplate(
+        { url: "https://x.com/", html: "<p>x</p>" },
+        fakeLlm('{"tools":[{"name":"extract_hn","description":"Extract","inp'),
+      ),
+    ).rejects.toThrow(/valid JSON/);
+  });
 });
