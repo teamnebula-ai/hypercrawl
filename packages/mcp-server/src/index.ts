@@ -31,8 +31,10 @@ import {
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
+  type ResponseCache,
   closeBrowserPools,
 } from "@hypercrawl/core";
+import { extractWithCache } from "./extract-cache.js";
 // platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
 // (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
 // the URL-addressed acquire() ladder. They are NOT interchangeable: platformFetch
@@ -391,6 +393,17 @@ export interface ServerDeps {
    * when called with learn=true.
    */
   learnApi?: (url: string, needle: string) => Promise<CapturedRequest | null>;
+  /**
+   * TTL cache for successful API-replay payloads in the data waterfall.
+   * Built from HYPERCRAWL_CACHE_TTL_MS (0 disables).
+   */
+  responseCache?: ResponseCache;
+  /**
+   * TTL cache for hypercrawl_extract / ladder extract results. Built from
+   * HYPERCRAWL_EXTRACT_CACHE_TTL_MS, falling back to HYPERCRAWL_CACHE_TTL_MS.
+   * A warm hit skips fetchHtml entirely (Ghost-style sub-ms path).
+   */
+  extractCache?: ResponseCache;
 }
 
 /**
@@ -682,8 +695,16 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const templates = await deps.registry.findByDomain(deps.tenantId, host);
       const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
       if (!tool) return null; // no learned extract tool for this domain -> skip
-      const html = await deps.fetchHtml(u, captureOpts);
-      return normalizeExtract(runExtractTool(tool, html));
+      const { result } = await extractWithCache({
+        ...(deps.extractCache ? { cache: deps.extractCache } : {}),
+        tenantId: deps.tenantId,
+        domain: host,
+        tool: tool.name,
+        url: u,
+        fetchHtml: () => deps.fetchHtml(u, captureOpts),
+        run: (html) => runExtractTool(tool, html),
+      });
+      return normalizeExtract(result);
     };
     const runAgentRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: AgentRunConfig = {
@@ -763,6 +784,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                 .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
                 .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
             },
+            ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
           }),
         runSpecialist: (u) =>
           platformFetchDefault(u, {
@@ -1588,6 +1610,7 @@ export function createServer(deps: ServerDeps): McpServer {
             .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
             .catch((err) => console.error("hypercrawl_data: upsertApiTemplate failed (non-fatal)", err));
         },
+        ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
         ...learnDeps,
       });
       // The waterfall is the ladder's tier 1, free of model spend. A markdown floor is
@@ -1693,20 +1716,30 @@ export function createServer(deps: ServerDeps): McpServer {
           ],
         };
       }
-      const html = await deps.fetchHtml(url, {
-        ...(backend ? { backend } : {}),
-        ...(headless !== undefined ? { headless } : {}),
+      const { result, cached } = await extractWithCache({
+        ...(deps.extractCache ? { cache: deps.extractCache } : {}),
+        tenantId: deps.tenantId,
+        domain,
+        tool,
+        url,
+        fetchHtml: () =>
+          deps.fetchHtml(url, {
+            ...(backend ? { backend } : {}),
+            ...(headless !== undefined ? { headless } : {}),
+          }),
+        run: (html) => runExtractTool(def, html),
       });
-      const result = runExtractTool(def, html);
       // Self-repair: persist any heal-recovered selectors back into the template
       // so the repair survives across requests. Non-fatal — a write failure must
-      // not break the extract response.
+      // not break the extract response. Cached hits have empty healed.
       for (const [field, h] of Object.entries(result.healed)) {
         deps.registry
           .promoteHealedSelector(deps.tenantId, domain, def._ghost_meta.url_pattern, field, h)
           .catch((err) => console.error("hypercrawl_extract: promoteHealedSelector failed (non-fatal)", err));
       }
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify({ ...result, cached }, null, 2) }],
+      };
     },
   );
 

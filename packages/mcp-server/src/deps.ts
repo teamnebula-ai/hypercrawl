@@ -24,6 +24,9 @@ import {
   looksBlocked,
   solverFromEnv,
   unblockerFetch as runUnblocker,
+  cacheFromEnv,
+  extractCacheFromEnv,
+  type ResponseCache,
 } from "@hypercrawl/core";
 import { platformFetchHtml, resolveProviderByUrl, xProvider } from "@hypercrawl/platforms";
 import {
@@ -74,6 +77,10 @@ export interface BuildServerDepsOptions {
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
+  /** Override the API-replay response cache (tests). Defaults to cacheFromEnv. */
+  responseCache?: ResponseCache;
+  /** Override the extract-result cache (tests). Defaults to extractCacheFromEnv. */
+  extractCache?: ResponseCache;
 }
 
 /** Build the base ServerDeps, applying any caller overrides. */
@@ -254,6 +261,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const llm = resolveToolgenClient(env);
   const generate: ServerDeps["generate"] | undefined =
     opts.generate ?? (llm ? (input) => generateTemplate(input, llm) : undefined);
+  const responseCache = opts.responseCache ?? cacheFromEnv(env);
+  const extractCache = opts.extractCache ?? extractCacheFromEnv(env);
 
   return {
     fetchHtml,
@@ -261,6 +270,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     collectorRead,
     ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     registry,
+    responseCache,
+    extractCache,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled
     // platform without building a second browser stack. Spread-conditional
     // because each is undefined when no proxy is configured.
