@@ -84,6 +84,18 @@ export function resolveCapabilities(env: Env = process.env): CapabilityReport {
       ),
       cap("captcha-solver", isSet(env, "HYPERCRAWL_CAPTCHA_API_KEY"), ["HYPERCRAWL_CAPTCHA_API_KEY"]),
       cap("residential-escalation", isSet(env, "HYPERCRAWL_RESIDENTIAL_PROXY"), ["HYPERCRAWL_RESIDENTIAL_PROXY"]),
+      // Bright Data Web Unlocker also needs HYPERCRAWL_UNBLOCKER_ZONE; other providers
+      // activate on API key alone (see packages/core/src/unblocker.ts).
+      cap(
+        "managed-unblocker",
+        isSet(env, "HYPERCRAWL_UNBLOCKER_API_KEY") &&
+          ((env.HYPERCRAWL_UNBLOCKER_PROVIDER || "scrapingbee").toLowerCase() !== "brightdata" ||
+            isSet(env, "HYPERCRAWL_UNBLOCKER_ZONE")),
+        ["HYPERCRAWL_UNBLOCKER_API_KEY", "HYPERCRAWL_UNBLOCKER_PROVIDER", "HYPERCRAWL_UNBLOCKER_ZONE"],
+        isSet(env, "HYPERCRAWL_UNBLOCKER_API_KEY")
+          ? `via ${env.HYPERCRAWL_UNBLOCKER_PROVIDER || "scrapingbee"}`
+          : undefined,
+      ),
       // DATABASE_URL admits account storage; this does not verify its schema or connectivity.
       cap("account-pool", isSet(env, "DATABASE_URL"), ["DATABASE_URL"]),
       cap(

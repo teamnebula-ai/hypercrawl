@@ -15,7 +15,7 @@ WorkingDirectory=/home/hypercrawl-staging/hypercrawl
 Environment=HOME=/home/hypercrawl-staging
 Environment=HYPERCRAWL_EVALUATE=1
 EnvironmentFile=/etc/hypercrawl-staging/hypercrawl-staging.env
-ExecStart=/usr/bin/python3 /home/hypercrawl-staging/hypercrawl/deploy/serve-xvfb.py /usr/bin/node --import tsx packages/cli/src/index.ts serve --transport http
+ExecStart=/usr/bin/python3 /home/hypercrawl-staging/hypercrawl/deploy/serve-xvfb.py /usr/bin/node packages/cli/dist/serve.mjs serve --transport http
 KillMode=mixed
 TimeoutStopSec=30
 Restart=on-failure

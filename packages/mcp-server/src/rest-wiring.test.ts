@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
+import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, profileStorageHealth, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
 import type { ServerDeps } from "./index.js";
@@ -44,6 +44,26 @@ describe("buildRestFacadeDeps", () => {
     const rest = buildRestFacadeDeps(fakeDeps("<h1>Raw</h1>"), {});
     const out = (await rest.crawl("https://x.test/", { format: "html" })) as { html: string };
     expect(out.html).toBe("<h1>Raw</h1>");
+  });
+
+  it("crawl returns EMPTY for soft-404 boilerplate, not success markdown (#230 lincoln)", async () => {
+    // Soft-404 pages have plenty of prose that crawlHasUsableContent would count as
+    // usable — classifyCrawlBody marks them EMPTY, and video rescue must not override.
+    const soft404 = `<!DOCTYPE html><html><head><title>Document Not Found</title></head>
+<body><h3>Most likely causes:</h3>
+<p>The resource you are looking for (or one of its dependencies) has been removed.</p>
+<p>Requested URL:</p><p>/en-us/company</p></body></html>`;
+    const rest = buildRestFacadeDeps(fakeDeps(soft404), {});
+    const out = (await rest.crawl("https://www.lincolnelectric.com/en-us/company", {})) as {
+      blocked?: boolean;
+      code?: string;
+      error?: string;
+      markdown?: string;
+    };
+    expect(out.blocked).toBe(true);
+    expect(out.code).toBe("EMPTY");
+    expect(out.error).toMatch(/soft-404|document-not-found/i);
+    expect(out.markdown).toBeUndefined();
   });
 
   it("search fetches the provider URL and parses organic results", async () => {
@@ -964,5 +984,31 @@ it("serves /v1/sessions from the injected session store, and documents the route
 
   it("leaves sessions unwired when the server has no session store", () => {
     expect(buildRestFacadeDeps(fakeDeps(""), {}).sessions).toBeUndefined();
+  });
+});
+
+describe("profileStorageHealth", () => {
+  const clean = {
+    ok: true as const, at: "2026-11-05T12:00:00.000Z", profileCount: 1, totalBytes: 10, budgetBytes: 100, cacheTrimmedBytes: 0,
+    evicted: [], overBudget: false, tempRemoved: 2, tempRemovedBytes: 5, lowDisk: false,
+  };
+
+  it("is ok on a clean run and reports the sweep", () => {
+    const { check } = profileStorageHealth(clean);
+    expect(check.status).toBe("ok");
+    expect(check.detail).toContain("removed 2 browser temp folders");
+  });
+
+  it("degrades on a low disk and names it", () => {
+    const { check } = profileStorageHealth({ ...clean, lowDisk: true, overBudget: true });
+    expect(check.status).toBe("degraded");
+    expect(check.detail).toContain("disk is below the free-space minimum");
+    expect(check.detail).not.toContain("every remaining profile");
+  });
+
+  it("degrades when the sweep failed and says why", () => {
+    const { check } = profileStorageHealth({ ...clean, tempError: "ps missing" });
+    expect(check.status).toBe("degraded");
+    expect(check.detail).toContain("ps missing");
   });
 });

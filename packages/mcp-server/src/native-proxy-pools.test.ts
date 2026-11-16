@@ -35,7 +35,7 @@ describe("shared pools at native capture boundaries", () => {
       const options = io.open.mock.calls[0]![0];
       expect(options.proxy).toMatch(/pool-/);
       expect(options.proxy).not.toContain("{session}");
-      expect(options).toMatchObject({ backend: "puppeteer", headless: true });
+      expect(options).toMatchObject({ backend: "puppeteer", headless: true, blockResources: ["image", "font", "media"] });
       expect(io.close).toHaveBeenCalledOnce();
     });
     it(`stays inert without a configured exit at anonymous seam ${index}`, () => {

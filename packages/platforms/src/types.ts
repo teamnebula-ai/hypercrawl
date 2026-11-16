@@ -43,6 +43,35 @@ export interface PlatformResult {
   engine: string;
 }
 
+/**
+ * How a read reaches a platform. `direct` is logged out from the server's own
+ * address: free, no account at stake, and limited to what the public page shows.
+ * `protected` is the signed-in account on its proxy: metered, and able to see more.
+ * Posting and logins never come through here; they always use the account's exit.
+ */
+export type ReadRoute = "direct" | "protected";
+
+/** What the router is asked. `directResult` is set on the second ask, after a direct miss. */
+export interface ReadAsk {
+  platform: string;
+  capability: PlatformCapability;
+  url: string;
+  limit?: number;
+  /** The caller's reason, in its own words. Untrusted text. */
+  purpose?: string;
+  directResult?: { records: number; error?: string };
+}
+
+/** How a routed read ended. */
+export interface ReadOutcome {
+  platform: string;
+  capability: PlatformCapability;
+  url: string;
+  route: ReadRoute;
+  records: number;
+  error?: string;
+}
+
 export interface PlatformRequest {
   capability: PlatformCapability;
   /** URL-addressed entry. Mutually exclusive with `input` in practice. */
@@ -51,6 +80,8 @@ export interface PlatformRequest {
   input?: Record<string, unknown>;
   /** Caller's cap on returned records. Providers SHOULD honor it. */
   limit?: number;
+  /** Why the caller wants this, for a provider that routes reads. Untrusted text. */
+  purpose?: string;
 }
 
 export interface PlatformContext {
@@ -99,6 +130,19 @@ export interface PlatformContext {
    * the wiring layer; absent -> a provider that needs it falls back or returns null.
    */
   browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /**
+   * Rendered HTML of a public page, logged out and with no proxy. Absent -> the
+   * provider has no direct route. See {@link ReadRoute}.
+   */
+  directRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /**
+   * Picks the route for a read. Absent -> the provider keeps its signed-in capture,
+   * which is what an account check needs. After a direct miss, `protected` means
+   * escalate and `direct` means stop without spending.
+   */
+  routeRead?: (ask: ReadAsk) => Promise<ReadRoute>;
+  /** Told how each routed read ended, for logging and the router's history. */
+  onRead?: (outcome: ReadOutcome) => void;
   /**
    * Told WHY a provider returned null when the cause is not the input: an HTTP
    * refusal, a missing credential. The acquire ladder treats null as "try the

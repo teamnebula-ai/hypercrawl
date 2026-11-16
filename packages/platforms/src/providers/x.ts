@@ -5,10 +5,14 @@ import type {
   PlatformResult,
   PlatformRequest,
   PlatformContext,
+  ReadAsk,
 } from "../types.js";
+import { mapXPublicPost, mapXPublicPosts, mapXPublicProfile, recordsHtml } from "./x-public.js";
 
 /**
- * X / Twitter — NATIVE (Path B, no-KYC). Served by HyperCrawl's OWN stealth
+ * X / Twitter — NATIVE (Path B, no-KYC). Two routes, picked per read by
+ * ctx.routeRead (see ReadRoute): `direct` reads the public page logged out with no
+ * proxy (x-public.ts); `protected` is HyperCrawl's OWN stealth
  * browser through a residential proxy: navigate to the profile, let X's JS run
  * its guest/authenticated GraphQL, and intercept the response. We never
  * reverse-engineer the signed transaction-id header — we capture what the page
@@ -341,6 +345,50 @@ function hostOf(url: string): string | null {
   }
 }
 
+/**
+ * The logged-out route. Returns the result, null to stop without spending, or
+ * undefined to carry on to the signed-in capture. The router sees a read twice
+ * when the first direct attempt finds nothing, so it can weigh that evidence.
+ */
+async function readDirect(
+  req: PlatformRequest,
+  ctx: PlatformContext,
+  handle: string,
+  profileUrl: string,
+  tweetId: string | undefined,
+): Promise<PlatformResult | null | undefined> {
+  if (!ctx.routeRead || !ctx.directRenderHtml) return undefined;
+  const postId = req.capability === "posts" ? tweetId : undefined;
+  const url = postId ? `${profileUrl}/status/${postId}` : profileUrl;
+  const ask: ReadAsk = {
+    platform: "x",
+    capability: req.capability,
+    url,
+    ...(req.limit ? { limit: req.limit } : {}),
+    ...(req.purpose ? { purpose: req.purpose } : {}),
+  };
+  if ((await ctx.routeRead(ask)) === "protected") return undefined;
+
+  let html: string | null = null;
+  let error: string | undefined;
+  try {
+    html = await ctx.directRenderHtml(url);
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+  const map = req.capability === "profile" ? mapXPublicProfile : mapXPublicPosts;
+  const found = !html ? [] : postId ? mapXPublicPost(html, handle, postId) : map(html, handle);
+  const failure = error ? { error } : {};
+  ctx.onRead?.({ platform: "x", capability: req.capability, url, route: "direct", records: found.length, ...failure });
+  if (found.length > 0) {
+    const records = req.limit ? found.slice(0, req.limit) : found;
+    return { kind: req.capability, records, html: recordsHtml(records), costUsd: 0, engine: "direct" };
+  }
+  if ((await ctx.routeRead({ ...ask, directResult: { records: 0, ...failure } })) === "protected") return undefined;
+  ctx.onUnavailable?.(`x direct read found nothing${error ? ` (${error})` : ""}; the protected route was not used`);
+  return null;
+}
+
 export const xProvider: PlatformProvider = {
   id: "x",
   capabilities: ["profile", "posts"],
@@ -368,6 +416,11 @@ export const xProvider: PlatformProvider = {
     if (!handle) return null;
     // The paginated path (browserCaptureAll) is preferred and doesn't require browserCapture.
     const profileUrl = `${WEB}/${handle}`;
+
+    if (req.capability === "profile" || req.capability === "posts") {
+      const direct = await readDirect(req, ctx, handle, profileUrl, route?.kind === "tweet" ? route.tweetId : undefined);
+      if (direct !== undefined) return direct;
+    }
 
     if (req.capability === "profile") {
       // A profile needs one UserByScreenName response; multi-page collection

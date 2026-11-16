@@ -78,7 +78,7 @@ import {
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { traceAccountCaptures } from "./account-capture.js";
-import { classifyCrawlError, classifyCrawlBody } from "./site-tools.js";
+import { classifyCrawlError, classifyCrawlBody, fetchCrawlHtml } from "./site-tools.js";
 import { readPublicMarkdown } from "./public-crawl.js";
 import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
 
@@ -378,6 +378,12 @@ export const REST_OPENAPI_SPEC = {
                 properties: {
                   url: { type: "string", format: "uri" },
                   format: { type: "string", enum: ["markdown", "html"] },
+                  waitUntil: {
+                    type: "string",
+                    enum: ["load", "domcontentloaded", "networkidle"],
+                    description:
+                      "Playwright navigation wait. Default domcontentloaded; EMPTY SPA shells automatically retry once with load (#230).",
+                  },
                 },
               },
             },
@@ -670,10 +676,11 @@ export function profileStorageHealth(last: CleanupStatus | undefined): { check: 
   if (!last) return { check: { status: "unknown", detail: "profile storage cleanup has not run yet" }, report: { lastCleanup: null } };
   const checkedAt = Date.parse(last.at);
   if (!last.ok) return { check: { status: "degraded", detail: `profile storage cleanup failed: ${last.error}`, checkedAt }, report: { lastCleanup: last } };
-  const detail = `${last.profileCount} profiles, ${last.totalBytes} of ${last.budgetBytes} bytes; last cleanup trimmed ${last.cacheTrimmedBytes} cache bytes, evicted ${last.evicted.length}` +
-    (last.overBudget ? "; still over budget (every remaining profile is in use or recently saved)" : "");
+  const detail = `${last.profileCount} profiles, ${last.totalBytes} of ${last.budgetBytes} bytes; last cleanup trimmed ${last.cacheTrimmedBytes} cache bytes, evicted ${last.evicted.length}, removed ${last.tempRemoved} browser temp folders` +
+    (last.tempError ? `; browser temp sweep failed: ${last.tempError}` : "") +
+    (last.lowDisk ? "; disk is below the free-space minimum" : last.overBudget ? "; still over budget (every remaining profile is in use or recently saved)" : "");
   return {
-    check: { status: last.overBudget ? "degraded" : "ok", detail, checkedAt },
+    check: { status: last.overBudget || last.lowDisk || last.tempError ? "degraded" : "ok", detail, checkedAt },
     report: { profileCount: last.profileCount, totalBytes: last.totalBytes, budgetBytes: last.budgetBytes, lastCleanup: last },
   };
 }
@@ -845,7 +852,7 @@ export function buildRestFacadeDeps(
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
-    crawl: async (url, { format }) => {
+    crawl: async (url, { format, waitUntil }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
       // failure looked the same downstream and the audit could not tell them
@@ -854,12 +861,17 @@ export function buildRestFacadeDeps(
       // usual 200. The success shape ({url, markdown} / {url, html}) is
       // unchanged. Also runs classifyCrawlBody on a successful fetch so an
       // interstitial served with 200 is not returned as if it were content.
+      // Video pages: when a YouTube / HTML5 player is present, transcript or
+      // frames can rescue what would otherwise be an EMPTY shell.
+      // #230: honor waitUntil and auto-retry EMPTY SPA shells with `load`.
       const started = performance.now();
       let html: string;
       let fetchMs = 0;
       try {
         const fetchStarted = performance.now();
-        html = await deps.fetchHtml(url);
+        html = await fetchCrawlHtml(deps.fetchHtml, url, {
+          ...(waitUntil ? { waitUntil } : {}),
+        });
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);
@@ -867,17 +879,48 @@ export function buildRestFacadeDeps(
         return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
       const bodyProblem = classifyCrawlBody(html);
-      if (bodyProblem) {
+      const { crawlWithVideoEnrichment } = await import("./crawl-video.js");
+      const enriched = format === "html"
+        ? null
+        : await crawlWithVideoEnrichment(html, url).catch(() => null);
+      if (bodyProblem && bodyProblem.code !== "EMPTY") {
         recordDataPathResult("crawl", false, bodyProblem.error);
         return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
+      }
+      // EMPTY from classifyCrawlBody (true empty shell OR soft-404 boilerplate) may only
+      // be rescued by real video enrichment — not by "usable" markdown alone. Soft-404
+      // pages have hundreds of chars of error-page prose that crawlHasUsableContent
+      // would otherwise treat as success (#230 lincoln /en-us/company).
+      if (bodyProblem?.code === "EMPTY" && !enriched?.video) {
+        recordDataPathResult("crawl", false, bodyProblem.error);
+        return { url, blocked: true, ...bodyProblem, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
+      }
+      if (!bodyProblem && enriched && !enriched.usable && !htmlToMarkdown(html).trim()) {
+        recordDataPathResult("crawl", false, "upstream answered 200 but the body had no usable content");
+        return {
+          url,
+          blocked: true,
+          code: "EMPTY" as const,
+          retryable: false,
+          error: "upstream answered 200 but the body had no usable content",
+          timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 },
+        };
       }
       recordDataPathResult("crawl", true);
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
       const convertStarted = performance.now();
-      const result = format === "html" ? { url, html } : { url, markdown: htmlToMarkdown(html) };
-      return { ...result, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+      if (format === "html") {
+        return { url, html, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+      }
+      const markdown = enriched?.markdown ?? htmlToMarkdown(html);
+      return {
+        url,
+        markdown,
+        ...(enriched?.video ? { video: enriched.video } : {}),
+        timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) },
+      };
     },
-    platform: async ({ platform, capability, url, limit }) => {
+    platform: async ({ platform, capability, url, limit, purpose }) => {
       if (platform.toLowerCase() === "linkedin" || (url && isLinkedInUrl(url))) {
         return { blocked: true, reason: "LinkedIn structured API capture is disabled. Use hypercrawl_linkedin_read for current-profile page content." };
       }
@@ -890,12 +933,13 @@ export function buildRestFacadeDeps(
       // The same capture seams the hypercrawl_platform tool uses, so a pooled
       // login (account-aware capture) is picked exactly as it is over MCP.
       const result = await platformFetch(
-        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}) },
+        { capability: capability as Parameters<typeof platformFetch>[0]["capability"], url, input: { platform }, ...(limit ? { limit } : {}), ...(purpose ? { purpose } : {}) },
         {
           onUnavailable: (reason) => unavailable.push(reason),
           ...(deps.browserCapture ? { browserCapture: deps.browserCapture } : {}),
           ...(deps.browserCaptureAll ? { browserCaptureAll: deps.browserCaptureAll } : {}),
           ...(deps.browserRenderHtml ? { browserRenderHtml: deps.browserRenderHtml } : {}),
+          ...deps.readRouting,
         },
       );
       // A loud miss, never an empty success: the caller must tell "unreadable" from "no posts".
@@ -920,6 +964,8 @@ export function buildRestFacadeDeps(
         costUsd: o.costUsd,
         blocked: o.blocked,
         ...(o.reason ? { reason: o.reason } : {}),
+        // Additive #230 attribution: per-rung ledger without changing success shape.
+        ...(Array.isArray(o.attempts) ? { attempts: o.attempts } : {}),
         ...(envelope ? { code: envelope.code, retryable: envelope.retryable } : {}),
       };
     },

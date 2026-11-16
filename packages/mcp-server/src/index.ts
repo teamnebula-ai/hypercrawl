@@ -31,8 +31,10 @@ import {
   toAcquireRecord,
   type AcquireRecord,
   type AcquireOutcome,
+  type ResponseCache,
   closeBrowserPools,
 } from "@hypercrawl/core";
+import { extractWithCache } from "./extract-cache.js";
 // platformFetch/resolveProviderById/PROVIDERS back the hypercrawl_platform tool
 // (the directly-addressed entry point); platformFetchDefault/platformFetchHtml back
 // the URL-addressed acquire() ladder. They are NOT interchangeable: platformFetch
@@ -50,6 +52,7 @@ import {
   buildBrowserCaptureAll,
   buildBrowserRenderHtml,
 } from "./browser-capture.js";
+import { buildReadRouting, type ReadRouting } from "./read-route.js";
 import {
   ALL_TOOL_TYPES,
   createGuard,
@@ -240,6 +243,8 @@ export interface ServerDeps {
   browserCapture?: (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
   browserCaptureAll?: (navigateUrl: string, matchUrlSubstring: string, maxPages?: number) => Promise<unknown[]>;
   browserRenderHtml?: (navigateUrl: string) => Promise<string | null>;
+  /** Direct/protected read routing for platform reads. See read-route.ts. */
+  readRouting?: ReadRouting;
   /**
    * Like {@link ServerDeps.fetchHtml}, but preserves the escalation verdict alongside the
    * body: whether the final result still looks blocked, and which tier produced it.
@@ -388,6 +393,17 @@ export interface ServerDeps {
    * when called with learn=true.
    */
   learnApi?: (url: string, needle: string) => Promise<CapturedRequest | null>;
+  /**
+   * TTL cache for successful API-replay payloads in the data waterfall.
+   * Built from HYPERCRAWL_CACHE_TTL_MS (0 disables).
+   */
+  responseCache?: ResponseCache;
+  /**
+   * TTL cache for hypercrawl_extract / ladder extract results. Built from
+   * HYPERCRAWL_EXTRACT_CACHE_TTL_MS, falling back to HYPERCRAWL_CACHE_TTL_MS.
+   * A warm hit skips fetchHtml entirely (Ghost-style sub-ms path).
+   */
+  extractCache?: ResponseCache;
 }
 
 /**
@@ -427,6 +443,7 @@ export {
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export { probeAccount } from "./account-probe.js";
+export { buildReadRouting, type ReadRouting } from "./read-route.js";
 export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
 
@@ -678,8 +695,16 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const templates = await deps.registry.findByDomain(deps.tenantId, host);
       const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
       if (!tool) return null; // no learned extract tool for this domain -> skip
-      const html = await deps.fetchHtml(u, captureOpts);
-      return normalizeExtract(runExtractTool(tool, html));
+      const { result } = await extractWithCache({
+        ...(deps.extractCache ? { cache: deps.extractCache } : {}),
+        tenantId: deps.tenantId,
+        domain: host,
+        tool: tool.name,
+        url: u,
+        fetchHtml: () => deps.fetchHtml(u, captureOpts),
+        run: (html) => runExtractTool(tool, html),
+      });
+      return normalizeExtract(result);
     };
     const runAgentRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: AgentRunConfig = {
@@ -759,12 +784,14 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                 .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
                 .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
             },
+            ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
           }),
         runSpecialist: (u) =>
           platformFetchDefault(u, {
             ...(browserCapture ? { browserCapture } : {}),
             ...(browserCaptureAll ? { browserCaptureAll } : {}),
             ...(browserRenderHtml ? { browserRenderHtml } : {}),
+            ...deps.readRouting,
           }),
         runExtract,
         runAgent: runAgentRung,
@@ -943,6 +970,7 @@ export function createServer(deps: ServerDeps): McpServer {
   const browserCapture = accountCaptures?.browserCapture ?? anonCapture;
   const browserCaptureAll = accountCaptures?.browserCaptureAll ?? anonCaptureAll;
   const browserRenderHtml = deps.browserRenderHtml ?? accountCaptures?.browserRenderHtml ?? anonRenderHtml;
+  const readRouting = deps.readRouting ?? buildReadRouting(process.env, () => deps.tenantId);
 
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
@@ -1331,9 +1359,13 @@ export function createServer(deps: ServerDeps): McpServer {
           .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
         url: z.string().url().optional().describe("Address a specific page instead of `input`."),
         limit: z.number().int().positive().optional(),
+        purpose: z.string().max(300).optional().describe(
+          "Why you want this. On X it helps choose between a free logged-out read of the newest posts " +
+          "and a metered signed-in read: say so if you need older history.",
+        ),
       },
     },
-    async ({ platform, capability, input, url, limit }) => {
+    async ({ platform, capability, input, url, limit, purpose }) => {
       const provider = resolveProviderById(platform);
       if (!provider) {
         const available = PROVIDERS.map((p) => p.id).sort().join(", ");
@@ -1373,7 +1405,7 @@ export function createServer(deps: ServerDeps): McpServer {
           : undefined;
       const unavailable: string[] = [];
       const result = await platformFetch(
-        { capability, url, input: { ...input, platform }, limit },
+        { capability, url, input: { ...input, platform }, limit, ...(purpose ? { purpose } : {}) },
         {
           onUnavailable: (reason) => unavailable.push(reason),
           cookies: platformCookies,
@@ -1381,6 +1413,7 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(browserCapture ? { browserCapture } : {}),
           ...(browserCaptureAll ? { browserCaptureAll } : {}),
           ...(browserRenderHtml ? { browserRenderHtml } : {}),
+          ...readRouting,
         },
       );
       if (!result) {
@@ -1422,7 +1455,9 @@ export function createServer(deps: ServerDeps): McpServer {
         "Fetch a URL (rendered) and return LLM-ready markdown. For SPA/search portals, " +
         "pass waitUntil='networkidle' and actions (click/fill/wait) to drive the page before capture. " +
         "Pass includeData=true to also surface the data BEHIND the page — embedded JSON payloads " +
-        "and detected frameworks — as a structured JSON block (ignored when format='html').",
+        "and detected frameworks — as a structured JSON block (ignored when format='html'). " +
+        "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
+        "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
       inputSchema: {
         url: z.string().url(),
         format: z.enum(["markdown", "html"]).optional(),
@@ -1434,12 +1469,31 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ url, format, waitUntil, actions, includeData, backend, headless }) => {
-      const html = await deps.fetchHtml(url, {
-        waitUntil,
-        actions: actions as CrawlAction[] | undefined,
-        ...(backend ? { backend } : {}),
-        ...(headless !== undefined ? { headless } : {}),
-      });
+      // Match REST /v1/crawl: fetch failures become structured envelopes
+      // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
+      const { classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } = await import("./site-tools.js");
+      let html: string;
+      try {
+        const captureOpts = {
+          actions: actions as CrawlAction[] | undefined,
+          ...(backend ? { backend } : {}),
+          ...(headless !== undefined ? { headless } : {}),
+        };
+        // When waitUntil is omitted, fetchCrawlHtml retries EMPTY SPA shells
+        // once with `load` (prospeo #230). Explicit waitUntil is honored as-is.
+        html = waitUntil
+          ? await deps.fetchHtml(url, { ...captureOpts, waitUntil })
+          : await fetchCrawlHtml(
+              (u, o) => deps.fetchHtml(u, { ...captureOpts, ...o }),
+              url,
+            );
+      } catch (err) {
+        const envelope = classifyCrawlError(err);
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...envelope }) }],
+        };
+      }
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok");
       if (includeData && format !== "html") {
         const { markdown, embedded, frameworks, dataHints } = extractPageData(html);
@@ -1447,8 +1501,41 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [{ type: "text" as const, text: JSON.stringify({ markdown, embedded, frameworks, dataHints }, null, 2) }],
         };
       }
-      const out = format === "html" ? html : htmlToMarkdown(html);
-      return { content: [{ type: "text" as const, text: out }] };
+      if (format === "html") {
+        return { content: [{ type: "text" as const, text: html }] };
+      }
+      // Same classifier as REST /v1/crawl: challenge/empty are errors, but a
+      // video transcript or frames can rescue an otherwise EMPTY shell (#230).
+      const { crawlWithVideoEnrichment, videoCrawlContentBlocks } = await import("./crawl-video.js");
+      const bodyProblem = classifyCrawlBody(html);
+      const enriched = await crawlWithVideoEnrichment(html, url);
+      if (bodyProblem && bodyProblem.code !== "EMPTY") {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...bodyProblem }) }],
+        };
+      }
+      // Soft-404 / EMPTY from classifyCrawlBody is only rescued by real video
+      // enrichment — not by boilerplate markdown that crawlHasUsableContent
+      // would count as success (#230 lincoln Document Not Found).
+      if (bodyProblem?.code === "EMPTY" && !enriched.video) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...bodyProblem }) }],
+        };
+      }
+      if (!enriched.usable) {
+        const envelope = bodyProblem ?? {
+          code: "EMPTY" as const,
+          retryable: false,
+          error: "upstream answered 200 but the body had no usable content",
+        };
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...envelope }) }],
+        };
+      }
+      return { content: videoCrawlContentBlocks(enriched) };
     },
   );
 
@@ -1523,6 +1610,7 @@ export function createServer(deps: ServerDeps): McpServer {
             .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(d, p, req, () => new Date()))
             .catch((err) => console.error("hypercrawl_data: upsertApiTemplate failed (non-fatal)", err));
         },
+        ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
         ...learnDeps,
       });
       // The waterfall is the ladder's tier 1, free of model spend. A markdown floor is
@@ -1628,20 +1716,30 @@ export function createServer(deps: ServerDeps): McpServer {
           ],
         };
       }
-      const html = await deps.fetchHtml(url, {
-        ...(backend ? { backend } : {}),
-        ...(headless !== undefined ? { headless } : {}),
+      const { result, cached } = await extractWithCache({
+        ...(deps.extractCache ? { cache: deps.extractCache } : {}),
+        tenantId: deps.tenantId,
+        domain,
+        tool,
+        url,
+        fetchHtml: () =>
+          deps.fetchHtml(url, {
+            ...(backend ? { backend } : {}),
+            ...(headless !== undefined ? { headless } : {}),
+          }),
+        run: (html) => runExtractTool(def, html),
       });
-      const result = runExtractTool(def, html);
       // Self-repair: persist any heal-recovered selectors back into the template
       // so the repair survives across requests. Non-fatal — a write failure must
-      // not break the extract response.
+      // not break the extract response. Cached hits have empty healed.
       for (const [field, h] of Object.entries(result.healed)) {
         deps.registry
           .promoteHealedSelector(deps.tenantId, domain, def._ghost_meta.url_pattern, field, h)
           .catch((err) => console.error("hypercrawl_extract: promoteHealedSelector failed (non-fatal)", err));
       }
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify({ ...result, cached }, null, 2) }],
+      };
     },
   );
 

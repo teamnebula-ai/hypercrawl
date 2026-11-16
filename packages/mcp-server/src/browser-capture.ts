@@ -20,10 +20,19 @@
  * back to its bridge/signed path rather than launching a doomed datacenter browser.
  */
 
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, envProxyPoolUrls, nextEnvProxy, withDrivablePage } from "@hypercrawl/core";
+import {
+  isLinkedInUrl,
+  LINKEDIN_PROFILE_REQUIRED,
+  PATH_B_BLOCK_RESOURCES,
+  envProxyPoolUrls,
+  nextEnvProxy,
+  withDrivablePage,
+} from "@hypercrawl/core";
+import { isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
+  xProvider,
   type CaptureablePage,
 } from "@hypercrawl/platforms";
 
@@ -76,14 +85,94 @@ function hasNativeProxy(env: Env): boolean {
   );
 }
 
+/**
+ * Images, fonts and video a social read does not need for GraphQL / embedded JSON.
+ * Applied on every Path-B meter (direct, proxied, protected) so IProyal GB stays on
+ * the data XHRs rather than media CDNs.
+ */
+export const HEAVY_CONTENT = [
+  "*.jpg*", "*.jpeg*", "*.png*", "*.webp*", "*.gif*", "*.svg*", "*.ico*",
+  "*.mp4*", "*.m3u8*", "*.webm*", "*.woff*", "*.woff2*",
+  "*pbs.twimg.com*", "*video.twimg.com*", "*media.licdn.com*",
+];
+
+/** Shared Path-B browser options: stealth puppeteer, no images/fonts/media. */
+const PATH_B_BROWSER = {
+  backend: "puppeteer" as const,
+  headless: true,
+  blockResources: [...PATH_B_BLOCK_RESOURCES],
+};
+
+interface CdpPage {
+  createCDPSession?: () => Promise<{
+    send: (method: string, params?: unknown) => Promise<unknown>;
+    on: (event: string, listener: (e: { encodedDataLength: number }) => void) => void;
+  }>;
+}
+
+/**
+ * Count what a page downloads and log it when the returned function runs, so a
+ * read's data use shows up per route. Logging never fails a read: a page without
+ * CDP (Playwright, a test double) simply goes unmeasured.
+ */
+export async function meterPage(
+  page: unknown,
+  route: string,
+  url: string,
+  /** URL patterns to block; defaults to {@link HEAVY_CONTENT}. Pass `false` to meter only. */
+  blockUrls: string[] | false = HEAVY_CONTENT,
+): Promise<() => void> {
+  const started = Date.now();
+  let bytes = 0;
+  try {
+    const session = await (page as CdpPage).createCDPSession?.();
+    if (!session) return () => {};
+    await session.send("Network.enable");
+    if (blockUrls) await session.send("Network.setBlockedURLs", { urls: blockUrls });
+    session.on("Network.loadingFinished", (e) => { bytes += e.encodedDataLength; });
+  } catch (err) {
+    console.warn(`[hypercrawl] could not meter ${url}: ${err instanceof Error ? err.message : String(err)}`);
+    return () => {};
+  }
+  return () => console.error(`[hypercrawl:read] ${JSON.stringify({ event: "page", route, url, bytes, ms: Date.now() - started })}`);
+}
+
+/**
+ * Render a public page logged out with no proxy. `proxy: ""` matters: the browser
+ * layer treats a missing proxy as "take the next one from the shared pool".
+ */
+export function buildDirectRenderHtml(deps: { open?: typeof withDrivablePage } = {}): BrowserRenderHtml {
+  const open = deps.open ?? withDrivablePage;
+  return async (navigateUrl) => {
+    if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+    const { page, close } = await open({ proxy: "", ...PATH_B_BROWSER });
+    const report = await meterPage(page, "direct", navigateUrl);
+    try {
+      const p = page as unknown as {
+        goto: (u: string, o: { waitUntil: string; timeout: number }) => Promise<unknown>;
+        waitForSelector: (s: string, o: { timeout: number }) => Promise<unknown>;
+        content: () => Promise<string>;
+      };
+      await p.goto(navigateUrl, { waitUntil: "networkidle2", timeout: 30_000 }).catch(() => {});
+      await p.waitForSelector("article", { timeout: 5_000 }).catch(() => {});
+      return await p.content();
+    } finally {
+      report();
+      await close();
+    }
+  };
+}
+
 export type BrowserCapture = (navigateUrl: string, matchUrlSubstring: string) => Promise<unknown | null>;
 
 export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring) => {
-    if (isLinkedInUrl(navigateUrl)) return null;
+    // Logged out, a proxy shows X nothing the free direct route cannot.
+    if (isLinkedInUrl(navigateUrl) || xProvider.matches(navigateUrl)) return null;
     const proxy = requireNativeProxy(env, navigateUrl);
-    const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    const { page, close } = await withDrivablePage({ proxy, ...PATH_B_BROWSER });
+    const report = await meterPage(page, "proxied", navigateUrl);
     try {
       return await captureJsonAfterNavigate(
         page as unknown as CaptureablePage,
@@ -92,6 +181,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
         {
           tries: 24,
           intervalMs: 2000,
+          onNavError: isProxyTunnelFailure,
           // Puppeteer's mouse.wheel takes an object (unlike Playwright's).
           nudge: async () => {
             await (
@@ -101,6 +191,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
         },
       );
     } finally {
+      report();
       await close();
     }
   };
@@ -121,9 +212,10 @@ export type BrowserCaptureAll = (
 export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined {
   if (!hasNativeProxy(env)) return undefined;
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
-    if (isLinkedInUrl(navigateUrl)) return [];
+    if (isLinkedInUrl(navigateUrl) || xProvider.matches(navigateUrl)) return [];
     const proxy = requireNativeProxy(env, navigateUrl);
-    const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    const { page, close } = await withDrivablePage({ proxy, ...PATH_B_BROWSER });
+    const report = await meterPage(page, "proxied", navigateUrl);
     try {
       return await captureAllJsonAfterNavigate(
         page as unknown as CaptureablePage,
@@ -133,6 +225,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
           tries: 24,
           intervalMs: 2000,
           maxPages,
+          onNavError: isProxyTunnelFailure,
           nudge: async () => {
             await (
               page as unknown as { mouse: { wheel: (o: { deltaY: number }) => Promise<void> } }
@@ -141,6 +234,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
         },
       );
     } finally {
+      report();
       await close();
     }
   };
@@ -161,7 +255,8 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
   return async (navigateUrl) => {
     if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
     const proxy = requireNativeProxy(env, navigateUrl);
-    const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true });
+    const { page, close } = await withDrivablePage({ proxy, ...PATH_B_BROWSER });
+    const report = await meterPage(page, "proxied", navigateUrl);
     try {
       const p = page as unknown as {
         goto: (u: string, o?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
@@ -171,6 +266,7 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
       const html = await p.content().catch(() => null);
       return typeof html === "string" && html.length > 0 ? html : null;
     } finally {
+      report();
       await close();
     }
   };

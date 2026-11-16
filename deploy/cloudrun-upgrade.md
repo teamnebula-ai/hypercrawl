@@ -120,6 +120,16 @@ gcloud run deploy hypercrawl --project teamnebula-ai --region us-central1 \
   --image us-central1-docker.pkg.dev/teamnebula-ai/cloud-run-source-deploy/hypercrawl@sha256:REVIEWED_DIGEST
 ```
 
+Cloud Run holds `/tmp` in memory, so leftover browser folders count against the instance's limit.
+Keep `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS=1` and `HYPERCRAWL_PROFILE_MIN_FREE_BYTES=0` on the
+service. The second stops an in-memory `/tmp` reading as a low disk.
+
+Traffic is pinned to a named revision, so a deploy creates a revision without moving traffic.
+Deploy with `--no-traffic --tag <name>`, test the tagged URL, then move traffic with
+`gcloud run services update-traffic hypercrawl --to-revisions <revision>=100`, and confirm it
+with `gcloud run services describe`. Compare the service template to the serving revision first:
+a deploy inherits the template, including settings that never went live.
+
 Keep Instagram disabled until the database, scoped proxy secret, organization
 allowlist and authenticated live-view path are verified. The live-view state is
 process-local, so its traffic must reach the instance that owns the login. Do not

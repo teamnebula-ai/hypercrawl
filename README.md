@@ -48,6 +48,64 @@ The existing `crawl` key permission applies, and the OpenAPI operation ID is
 `post_v1_crawl_public`. It uses the same reader and returns `{url, markdown}`;
 invalid/unsafe input returns 400 and unusable upstream content returns 502.
 
+## X reads take a direct or protected route
+
+HyperCrawl reads X one of two ways, chosen per read.
+
+- **Direct:** a logged-out browser on the server's own address with no proxy. It uses no proxy data and puts no account at risk. The public page shows only the 5 newest posts, including any pinned one, and the profile header.
+- **Protected:** the signed-in pool account on its exit (`HYPERCRAWL_NATIVE_PROXY_X_COM`). It can see more, and its data is metered.
+
+JEV chooses when `JEV_OPENROUTER_API_KEY` is set on that deployment. With no key, a failed call or an unsure answer, the read goes direct. If a direct read finds nothing, JEV is asked again, and the read stops unless JEV confidently says protected. Pass `purpose` to `/v1/platform` or `hypercrawl_platform` to say what you need, such as "need posts from 2024".
+
+Account checks, posting and logins never ask. They stay on the account's exit. Decisions log a `[hypercrawl:read]` `route` line, and direct reads a `read` line.
+
+A crawl or acquire of an X page uses the same two routes and nothing else: no residential rung, no unblocker and no saved login. A URL for one post reads that post's own page. Pages the reader cannot address, such as search, fail with a clear error. A crawl that passes `actions` still drives the real page. The protected route needs a usable pool account. Without one the read returns nothing, because a logged-out read on the proxy shows no more than the direct route.
+
+## Reads log the data they use
+
+Every browser page opened for a platform read logs a `[hypercrawl:read]` line with its route, URL, bytes downloaded and time taken. The route is `protected` for a signed-in account, `proxied` for a logged-out page on a proxy, and `direct` for a logged-out page with no proxy. Search the logs for that tag to see what is using metered proxy data.
+
+## Keeping IProyal GB low (X + LinkedIn)
+
+Pay-per-GB residential burns fastest when Chromium downloads images, fonts and video
+through the sticky exit, or when the same credential is also used for general crawl
+escalation. The intended split:
+
+| Role | Config |
+|---|---|
+| X protected / account login | `HYPERCRAWL_NATIVE_PROXY_X_COM` — sticky or dedicated ISP |
+| LinkedIn server profile | sticky exit via `HYPERCRAWL_PROXIES` / account-proxy assignment |
+| X public reads | direct (no proxy); JEV only escalates to protected when needed |
+| LinkedIn day-to-day | Collector Chrome first; VM profile only as fallback |
+| General crawl / WAF | direct → `HYPERCRAWL_UNBLOCKER_*`, not the X/LinkedIn IProyal bucket |
+
+Path-B social captures (and headless LinkedIn server-profile reads) abort `image`,
+`font` and `media` before they load — Playwright via `page.route`, Puppeteer via CDP
+`Network.setBlockedURLs` — so metered sessions keep the GraphQL/HTML bytes and drop
+CDN weight. Optional `HYPERCRAWL_BLOCK_RESOURCES` does the same for other Playwright/
+Puppeteer opens. Prefer a dedicated ISP IP for sticky accounts over rotating
+residential GB when the platform accepts it.
+
+## Profile and browser self-cleaning
+
+Server browser profiles grow Chrome caches without bound. On `hypercrawl serve`,
+`createProfileCleanup` runs at startup and hourly:
+
+1. Sweeps leftover Puppeteer/Playwright temp profiles under the system temp dir
+   (`browser-temp-cleanup.ts`) that are idle, owned by this user, and older than
+   `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` (default 24h; 1h when the disk is low).
+2. Trims cache directories inside saved profiles (`Cache`, `Code Cache`, `GPUCache`, …)
+   when total profile bytes exceed `HYPERCRAWL_PROFILE_BUDGET_BYTES` (default 4 GiB)
+   or free disk falls below `HYPERCRAWL_PROFILE_MIN_FREE_BYTES` (default 2 GiB).
+3. Evicts whole idle profiles unused for `HYPERCRAWL_PROFILE_IDLE_EVICT_DAYS`
+   (default 30), never one in use or saved in the last 7 days.
+4. Caps any single profile's caches at `HYPERCRAWL_PROFILE_CACHE_CAP_BYTES`
+   (default 150 MiB).
+
+`/health` and `/v1/health` expose `profiles` / `profileStorage` so a deploy can see
+the last cleanup result. This is disk hygiene for the VM, not IProyal billing —
+bandwidth savings come from the routing and resource-blocking rules above.
+
 ## The health probe can fail, and how to verify a deploy
 
 Small HTML pages with readable paragraph content do not require a heading to
@@ -185,7 +243,8 @@ existing HyperCrawl paths:
 
 | Gap | Status | Production path |
 |---|---|---|
-| API-replay response cache | implemented | Successful replay payloads use a key that covers the URL, extraction schema, replay template, and tenant. HyperCrawl caches only public, bodyless GET templates with known-safe headers and no query string. Cookies, authorization data, API keys, tokens, signed parameters, request bodies, query parameters, and unknown headers bypass the cache. Configure `HYPERCRAWL_CACHE_TTL_MS`; `0` disables caching. `HYPERCRAWL_CACHE_MAX_ENTRIES` defaults to `200`. |
+| API-replay response cache | implemented | Successful replay payloads use a key that covers the URL, extraction schema, replay template, and tenant. HyperCrawl caches only public, bodyless GET templates with known-safe headers and no query string. Cookies, authorization data, API keys, tokens, signed parameters, request bodies, query parameters, and unknown headers bypass the cache. Configure `HYPERCRAWL_CACHE_TTL_MS`; `0` disables caching. `HYPERCRAWL_CACHE_MAX_ENTRIES` defaults to `200`. Wired into `hypercrawl_data` / acquire waterfall. |
+| Extract-result cache | implemented | Warm `hypercrawl_extract` (and ladder extract) hits return typed fields without `fetchHtml`. Keyed by tenant + domain + tool + URL. `HYPERCRAWL_EXTRACT_CACHE_TTL_MS` preferred; falls back to `HYPERCRAWL_CACHE_TTL_MS`. Responses include `cached: true\|false`. |
 | Self-healing extraction | implemented | Selector misses run the structural heal cascade first. When at least 30% of the stored fields still miss and an LLM generator is configured, HyperCrawl queues one regeneration job per tenant and tool. The bounded queue gives tenants separate worker capacity, limits retained HTML, and applies a one-minute cooldown. HyperCrawl binds recovery to the stored host and path, merges concurrent selector updates with optimistic locking, and promotes only extract tools that preserve the stored field contract and repair an original field on the captured page and an independent refetch. Proven selector heals persist even if regeneration fails. Recovery passes its deadline signal into promotion, and the service database pool caps connection wait and SQL execution time. |
 | Deep fingerprint evasion | implemented | Browser contexts use the supported init-script layer in `packages/core/src/stealth.ts`: coherent rotating device profiles, Canvas and audio noise, WebGL vendor/renderer masking, WebRTC leak blocking, screen/device properties, and browser shims. HyperCrawl does not claim that JavaScript or request headers can change Chromium's TLS fingerprint. |
 | Unified prompt-to-data route | implemented | `POST /v1/analyze` accepts a prompt of up to 4,096 characters plus optional HTTP(S) sources. Without sources it reads the real `/v1/search` response and selects up to ten unique URLs. HyperCrawl fetches each source through a DNS-pinned transport that validates every GET redirect and rejects URL credentials or DNS answers in loopback, private, transition, link-local, multicast, or reserved ranges. The route returns `503` when that safe adapter is unavailable. Search discovery and source acquisition share a process-wide semaphore capped at three and honor client disconnects. The response retains at most 5 MB of results, and partial failures do not discard successful sources. HyperCrawl selects exact-URL learned tools from prompt terms or returns bounded prompt-relevant passages from the safe response body. A source with no relevant answer reports a failure instead of raw markdown. Output supports `json`, `markdown`, and `table`; OpenAPI documents the route at `/v1/openapi.json`. |
@@ -203,6 +262,10 @@ curl -sS https://hypercrawl.example/v1/analyze \
   -H "Content-Type: application/json" \
   -d '{"prompt":"current product name and price","sources":["https://example.com/product"],"format":"json"}'
 ```
+
+## A proxy outage does not count against an account
+
+When the proxy refuses a signed-in read, for example because its balance ran out, the account's health stays as it was. The read stops at once and logs `proxy refused`. Two ordinary failed reads in a row still mark an account banned, because that usually means a dead session. An account already marked banned by an outage stays banned until `hypercrawl_account_verify` passes.
 
 ## Knowing whether a capture was authenticated: GET /v1/accounts
 
@@ -1681,6 +1744,19 @@ crawl tries the next saved login; when none is left the crawl fails with "the sa
 <site> login stopped working on the server; press Save on <site> again in the Collector".
 A fresh Save clears the mark. `hypercrawl_browser_open` sessions still inject cookies.
 
+Leftover browser folders clean themselves up too (`browser-temp-cleanup.ts`). A browser that
+is killed or crashes leaves its temporary folder behind, and a full disk makes every browser on
+the host die with "Target page, context or browser has been closed". Each cleanup pass removes Puppeteer and Playwright temp profile folders nothing has written to for
+`HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` (default 24, or 1 while the disk is below
+`HYPERCRAWL_PROFILE_MIN_FREE_BYTES`). It skips any folder a running process names, which covers
+idle headless browsers, and anything this user does not own. If it cannot read the process list
+it removes nothing. Saved logins are never in these folders. Below the free-space minimum the
+run logs LOW DISK and the `profiles` health check goes degraded; a failed sweep degrades it too.
+The sweep runs on every `hypercrawl serve`, with or without a profile directory. On Cloud Run,
+`/tmp` is held in memory, so leftovers count against the instance's limit; set
+`HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS=1` and `HYPERCRAWL_PROFILE_MIN_FREE_BYTES=0` there.
+[`deploy/README.md`](deploy/README.md) lists both deployments and how to update the VM.
+
 Profile storage cleans itself up (`profile-cleanup.ts`), at `hypercrawl serve` startup and
 hourly, across both profile directories. The budget is the stricter of
 `HYPERCRAWL_PROFILE_BUDGET_BYTES` (default 4 GiB) and keeping
@@ -2473,7 +2549,7 @@ scp /tmp/staging.bundle hypercrawl-gcp:/tmp/
 ssh hypercrawl-gcp 'sudo -u hypercrawl-staging git -C /home/hypercrawl-staging/hypercrawl fetch /tmp/staging.bundle staging \
   && sudo -u hypercrawl-staging git -C /home/hypercrawl-staging/hypercrawl reset --hard FETCH_HEAD \
   && sudo systemd-run --wait --pipe -p User=hypercrawl-staging -p MemoryMax=1G -p Environment=HOME=/home/hypercrawl-staging \
-       -p WorkingDirectory=/home/hypercrawl-staging/hypercrawl npm ci \
+       -p WorkingDirectory=/home/hypercrawl-staging/hypercrawl bash -lc "npm ci && npm run typecheck && npm run build:serve" \
   && sudo systemctl restart hypercrawl-staging.service'
 ```
 
@@ -3662,6 +3738,19 @@ Use `hypercrawl_auth_list` to inspect saved domains, and `hypercrawl_crawl` or
 `hypercrawl_browser_open` with `authDomain` to use the login on the server.
 Saved lookups remain tenant scoped. LinkedIn retains its current Chrome profile
 reader. Regression coverage: `npm test -- packages/mcp-server/src/cookie-access.test.ts`.
+
+#### ENG-1540 acceptance checklist
+
+HyperCrawl side (this repo, already on `main` via PR #501):
+
+1. `npm test -- packages/mcp-server/src/cookie-access.test.ts` — Collector preferred, stored-session fallback on `bridge_unavailable`/empty, no cookie-value disclosure, tenant isolation, LinkedIn profile path, permission/store errors.
+2. Metadata listing only: `hypercrawl_auth_list` and `GET /v1/sessions` (domain/account/count/times — never values).
+3. Cookie-backed use path: `hypercrawl_crawl` / `hypercrawl_browser_open` with `authDomain` (or host-matched saved session).
+
+External gate (out of this repo — required to close Linear ENG-1540):
+
+4. Screddyice/backdoor `products_mcp` gateway must expose session list + cookie-backed URL-only crawl in its **read** policy for Muse (catalog is otherwise public search/crawl only).
+5. After that gateway release: Muse session-list / cookie-backed read and Hermes direct MCP cookie access must pass with native receipts. HyperCrawl alone does not close ENG-1540.
 
 ### HTTP MCP account credentials
 

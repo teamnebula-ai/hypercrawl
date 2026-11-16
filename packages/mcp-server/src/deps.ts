@@ -24,8 +24,11 @@ import {
   looksBlocked,
   solverFromEnv,
   unblockerFetch as runUnblocker,
+  cacheFromEnv,
+  extractCacheFromEnv,
+  type ResponseCache,
 } from "@hypercrawl/core";
-import { platformFetchHtml, resolveProviderByUrl } from "@hypercrawl/platforms";
+import { platformFetchHtml, resolveProviderByUrl, xProvider } from "@hypercrawl/platforms";
 import {
   buildBrowserCapture,
   buildBrowserCaptureAll,
@@ -35,6 +38,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
+import { buildReadRouting, ladderOverrides, staysOnRoutedRead, X_PAGE_REFUSED } from "./read-route.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -73,6 +77,10 @@ export interface BuildServerDepsOptions {
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
+  /** Override the API-replay response cache (tests). Defaults to cacheFromEnv. */
+  responseCache?: ResponseCache;
+  /** Override the extract-result cache (tests). Defaults to extractCacheFromEnv. */
+  extractCache?: ResponseCache;
 }
 
 /** Build the base ServerDeps, applying any caller overrides. */
@@ -121,6 +129,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const regularRender = accountCaptures?.browserRenderHtml ?? anonRenderHtml;
   const browserRenderHtml = async (url: string) => isLinkedInUrl(url)
     ? (await collectorRead(url)).html : regularRender ? regularRender(url) : null;
+  const readRouting = buildReadRouting(env, () => currentTenant() ?? defaultTenant);
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -152,7 +161,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     (u) => robotsDelays.delayMs(u),
   );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+    const routedOnly = staysOnRoutedRead(u, fopts);
     const r = await fetchWithEscalation(u, {
+      ...ladderOverrides(u),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
       onRungError: (rung, error) => {
         // A failing rung is otherwise indistinguishable from an absent one: a
@@ -163,22 +174,40 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
             (error instanceof Error ? error.message : String(error)),
         );
       },
-      fetchHtml: (uu, proxy) => renderHtml(uu, proxy ? { ...fopts, proxy } : fopts),
+      // Residential is a best-effort IP retry before the managed unblocker.
+      // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
+      // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
+      fetchHtml: async (uu, proxy) => {
+        if (routedOnly) throw new Error(X_PAGE_REFUSED);
+        return renderHtml(
+          uu,
+          proxy
+            ? {
+                ...fopts,
+                proxy,
+                // SAIA-class SPAs need ~45s through IProyal before readable copy
+                // appears; 30s cut the residential rung off mid-navigation (#230).
+                timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
+              }
+            : fopts,
+        );
+      },
       env,
       // Wired only for a domain a platform provider handles. For any other domain the
       // specialist returns null without a request, and its paced rung would still take
       // a throttle slot, doubling the spacing of every ordinary page.
-      ...(resolveProviderByUrl(u)
+      ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
         ? {
             specialistFetch: (uu: string) =>
               platformFetchHtml(uu, {
                 ...(browserCapture ? { browserCapture } : {}),
                 ...(browserCaptureAll ? { browserCaptureAll } : {}),
                 browserRenderHtml,
+                ...readRouting,
               }),
           }
         : {}),
-      unblockerFetch: (uu) =>
+      unblockerFetch: async (uu) => routedOnly ? null :
         runUnblocker(uu, {
           provider: unblockerProvider,
           apiKey: unblockerApiKey,
@@ -232,6 +261,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const llm = resolveToolgenClient(env);
   const generate: ServerDeps["generate"] | undefined =
     opts.generate ?? (llm ? (input) => generateTemplate(input, llm) : undefined);
+  const responseCache = opts.responseCache ?? cacheFromEnv(env);
+  const extractCache = opts.extractCache ?? extractCacheFromEnv(env);
 
   return {
     fetchHtml,
@@ -239,12 +270,15 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     collectorRead,
     ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     registry,
+    responseCache,
+    extractCache,
     // Exposed so a non-MCP surface (the REST façade) can serve a walled
     // platform without building a second browser stack. Spread-conditional
     // because each is undefined when no proxy is configured.
     ...(browserCapture ? { browserCapture } : {}),
     ...(browserCaptureAll ? { browserCaptureAll } : {}),
     browserRenderHtml,
+    readRouting,
     // Live getter: resolves the current request's tenant, else the process
     // default. Reading deps.tenantId in a handler running inside runWithTenant
     // yields that request's tenant.

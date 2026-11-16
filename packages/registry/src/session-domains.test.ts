@@ -7,7 +7,7 @@
  * crawl ran unauthenticated with no error, which reads as an expired login.
  */
 import { describe, expect, it } from "vitest";
-import { normalizeHost, sessionDomainCandidates } from "./session-domains.js";
+import { canonicalSessionDomain, normalizeHost, sessionDomainCandidates } from "./session-domains.js";
 
 describe("normalizeHost", () => {
   it("lowercases, and drops a port and a trailing dot", () => {
@@ -22,11 +22,29 @@ describe("normalizeHost", () => {
   });
 });
 
+describe("canonicalSessionDomain", () => {
+  it("strips www when another label remains", () => {
+    expect(canonicalSessionDomain("WWW.Example.com")).toBe("example.com");
+    expect(canonicalSessionDomain("www.linkedin.com:443")).toBe("linkedin.com");
+  });
+
+  it("does not strip www.com down to com", () => {
+    expect(canonicalSessionDomain("www.com")).toBe("www.com");
+  });
+});
+
 describe("sessionDomainCandidates", () => {
   it("offers the exact host before its parent", () => {
     expect(sessionDomainCandidates("www.linkedin.com")).toEqual([
       "www.linkedin.com",
       "linkedin.com",
+    ]);
+  });
+
+  it("offers a www twin after apex so legacy www rows still resolve", () => {
+    expect(sessionDomainCandidates("linkedin.com")).toEqual([
+      "linkedin.com",
+      "www.linkedin.com",
     ]);
   });
 
@@ -41,11 +59,15 @@ describe("sessionDomainCandidates", () => {
       "a.b.example.com",
       "b.example.com",
       "example.com",
+      "www.a.b.example.com",
     ]);
   });
 
   it("never offers a bare TLD", () => {
-    expect(sessionDomainCandidates("linkedin.com")).toEqual(["linkedin.com"]);
+    expect(sessionDomainCandidates("linkedin.com")).toEqual([
+      "linkedin.com",
+      "www.linkedin.com",
+    ]);
     expect(sessionDomainCandidates("a.b.example.com")).not.toContain("com");
   });
 

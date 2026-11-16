@@ -51,15 +51,19 @@ describe("unblockerFetch", () => {
     expect(r).toBe("<html><h1>via oxy</h1></html>");
   });
 
-  it("builds a Bright Data request with the required zone, Bearer auth, and format:raw", async () => {
-    const fetchImpl = vi.fn(async (_u: string, _init?: RequestInit) => okHtml("<html><h1>via brd</h1></html>"));
+  it("builds a Bright Data request with zone, Bearer auth, and data_format:markdown", async () => {
+    const fetchImpl = vi.fn(async (_u: string, _init?: RequestInit) =>
+      okHtml("# About Kennametal\n\nTooling for every crew."),
+    );
     const r = await unblockerFetch("https://target.com/page", {
       provider: "brightdata",
       apiKey: "BRDTOKEN",
       zone: "hypercrawl_unlocker",
       fetch: fetchImpl as unknown as typeof fetch,
     });
-    expect(r).toBe("<html><h1>via brd</h1></html>");
+    expect(r).toContain("<title>About Kennametal</title>");
+    expect(r).toContain("<article>");
+    expect(r).toContain("Tooling for every crew.");
     const [calledUrl, init] = fetchImpl.mock.calls[0]! as [string, RequestInit];
     expect(calledUrl).toBe("https://api.brightdata.com/request");
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer BRDTOKEN");
@@ -67,7 +71,19 @@ describe("unblockerFetch", () => {
       zone: "hypercrawl_unlocker",
       url: "https://target.com/page",
       format: "raw",
+      data_format: "markdown",
     });
+  });
+
+  it("passes Bright Data HTML bodies through without re-wrapping", async () => {
+    const fetchImpl = vi.fn(async () => okHtml("<html><h1>via brd</h1></html>"));
+    const r = await unblockerFetch("https://target.com/page", {
+      provider: "brightdata",
+      apiKey: "BRDTOKEN",
+      zone: "hypercrawl_unlocker",
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    expect(r).toBe("<html><h1>via brd</h1></html>");
   });
 
   it("is inert (null) for Bright Data when no zone is configured", async () => {

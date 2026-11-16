@@ -87,12 +87,50 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
+function cacheLimitsFromEnv(
+  env: NodeJS.ProcessEnv,
+  ttlKeys: string[],
+): { ttlMs: number; maxEntries: number } {
+  let ttlMs = 0;
+  for (const key of ttlKeys) {
+    const raw = Number(env[key]);
+    if (Number.isFinite(raw) && raw > 0) {
+      ttlMs = raw;
+      break;
+    }
+  }
+  const maxRaw = Number(env.HYPERCRAWL_CACHE_MAX_ENTRIES ?? 200);
+  return {
+    ttlMs,
+    maxEntries: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 200,
+  };
+}
+
 /** Build a cache from env: HYPERCRAWL_CACHE_TTL_MS, HYPERCRAWL_CACHE_MAX_ENTRIES. */
 export function cacheFromEnv(env: NodeJS.ProcessEnv = process.env): ResponseCache {
-  const ttlRaw = Number(env.HYPERCRAWL_CACHE_TTL_MS ?? 0);
-  const maxRaw = Number(env.HYPERCRAWL_CACHE_MAX_ENTRIES ?? 200);
-  return new ResponseCache({
-    ttlMs: Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : 0,
-    maxEntries: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 200,
-  });
+  return new ResponseCache(cacheLimitsFromEnv(env, ["HYPERCRAWL_CACHE_TTL_MS"]));
+}
+
+/**
+ * Cache key for a generated extract-tool result. Tenant-scoped so one caller's
+ * cached fields never leak to another; URL + tool name keep page variants apart.
+ */
+export function extractResultCacheKey(input: {
+  tenantId: string;
+  domain: string;
+  tool: string;
+  url: string;
+}): string {
+  return JSON.stringify(["extract", input.tenantId, input.domain, input.tool, input.url]);
+}
+
+/**
+ * Extract-result cache from env. Prefers HYPERCRAWL_EXTRACT_CACHE_TTL_MS, then
+ * falls back to HYPERCRAWL_CACHE_TTL_MS so turning on the shared cache also arms
+ * the Ghost-style extract fast path. 0 / unset disables.
+ */
+export function extractCacheFromEnv(env: NodeJS.ProcessEnv = process.env): ResponseCache {
+  return new ResponseCache(
+    cacheLimitsFromEnv(env, ["HYPERCRAWL_EXTRACT_CACHE_TTL_MS", "HYPERCRAWL_CACHE_TTL_MS"]),
+  );
 }

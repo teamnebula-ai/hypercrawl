@@ -155,7 +155,7 @@ export function classifyCrawlError(err: unknown): CrawlEnvelope {
   if (/timeout|ETIMEDOUT/i.test(message)) {
     return { code: "TIMEOUT", retryable: true, error: message };
   }
-  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|getaddrinfo/i.test(message)) {
+  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|getaddrinfo|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_REFUSED/i.test(message)) {
     return { code: "UNREACHABLE", retryable: true, error: message };
   }
   if (/\b429\b|rate.?limit/i.test(message)) {
@@ -188,8 +188,62 @@ const CHALLENGE_MARKERS = [
   "prove you're human",
 ];
 
+/**
+ * Hard WAF denial bodies (Akamai / Imperva / etc.). Distinct from CHALLENGE:
+ * these pages already refused the request; retrying the same exit will not help.
+ * Phrases are kept specific so a marketing page that mentions "access denied"
+ * in prose is less likely to false-positive than a bare substring hunt.
+ */
+const HARD_DENIAL_MARKERS = [
+  "you don't have permission to access", // Akamai edgesuite
+  "errors.edgesuite.net",
+  "request unsuccessful. incapsula",
+  "access denied</h1>",
+  "<h1>access denied</h1>",
+  "# access denied",
+];
+
+/**
+ * Soft-404 / dead-URL bodies that still carry enough boilerplate markdown to
+ * pass the empty check (Sitecore "Document Not Found", IIS/ASP.NET "Most likely
+ * causes", etc.). Observed on lincoln `/en-us/company` via Bright Data (#230):
+ * the managed unblocker returned a real HTML error page that was incorrectly
+ * treated as success content.
+ */
+const SOFT_404_MARKERS = [
+  "<title>document not found</title>",
+  "document not found</title>",
+  "the resource you are looking for (or one of its dependencies) has been removed",
+  "most likely causes:", // paired with Requested URL: below
+  "the requested url was not found on this server", // Apache default 404
+  "404 error |", // Parker AEM title stub
+  "the requested page does not exist", // Regal Rexnord soft-404
+  "404 | page not found",
+];
+
+function looksSoft404(lower: string): boolean {
+  if (SOFT_404_MARKERS.some((m) => lower.includes(m))) {
+    // "most likely causes:" alone is too broad; require the Sitecore/IIS companion.
+    if (lower.includes("most likely causes:") && !lower.includes("requested url")) {
+      return false;
+    }
+    return true;
+  }
+  // AEM / app "No Results Found" error pages (ODFL about URLs, 2026-11-04).
+  if (lower.includes("no results found") && lower.includes("the application has encountered")) {
+    return true;
+  }
+  // Generic multi-line "Page Not Found" shells with an auto-redirect promise.
+  if (lower.includes("page not found") && lower.includes("automatically redirect")) {
+    return true;
+  }
+  return false;
+}
+
 /** Classify a page whose fetch SUCCEEDED but whose body cannot serve the caller.
  *  A challenge marker in the body ⇒ CHALLENGE (retryable from another exit).
+ *  A hard WAF denial body ⇒ BLOCKED_403 (not usable content — #230 lincoln baseline).
+ *  Soft-404 boilerplate ⇒ EMPTY (dead URL, not usable company content).
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
 export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
@@ -201,7 +255,36 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
       error: "upstream served an interstitial or challenge page instead of content",
     };
   }
-  if (!htmlToMarkdown(html).trim()) {
+  if (HARD_DENIAL_MARKERS.some((m) => lower.includes(m))) {
+    return {
+      code: "BLOCKED_403",
+      retryable: false,
+      error: "upstream served an access-denied / WAF refusal page instead of content",
+    };
+  }
+  if (looksSoft404(lower)) {
+    return {
+      code: "EMPTY",
+      retryable: false,
+      error: "upstream answered 200 but the body is a soft-404 / document-not-found page",
+    };
+  }
+  const markdown = htmlToMarkdown(html).trim();
+  if (!markdown) {
+    return {
+      code: "EMPTY",
+      retryable: false,
+      error: "upstream answered 200 but the body had no usable content",
+    };
+  }
+  // Chrome-heavy AEM/SPA stubs (Parker about): tens of KB of nav/chrome HTML but
+  // markdown collapses to a lone heading. Require both signals so short fixture
+  // pages like `<h1>Coffee</h1>` stay usable in unit tests.
+  if (
+    /^#\s+[^\n#]+$/.test(markdown) &&
+    html.length >= 5_000 &&
+    markdown.length < 80
+  ) {
     return {
       code: "EMPTY",
       retryable: false,
@@ -209,6 +292,32 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
     };
   }
   return undefined;
+}
+
+export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
+
+/**
+ * Fetch HTML for crawl, recovering SPA shells that look EMPTY under the default
+ * `domcontentloaded` wait (#230 prospeo). When the caller did not pick a wait
+ * strategy and the first body has **no markdown text**, retry once with `load`.
+ * Soft-404 / denial bodies that already carry boilerplate markdown also classify
+ * as EMPTY but must not trigger a second full escalation ladder.
+ * Explicit `waitUntil` is honored as-is (no second navigation).
+ */
+export async function fetchCrawlHtml(
+  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil }) => Promise<string>,
+  url: string,
+  opts: { waitUntil?: CrawlWaitUntil } = {},
+): Promise<string> {
+  const first = await fetchHtml(
+    url,
+    opts.waitUntil ? { waitUntil: opts.waitUntil } : undefined,
+  );
+  if (opts.waitUntil) return first;
+  // Boilerplate soft-404 / WAF pages already have markdown — do not re-fetch.
+  if (htmlToMarkdown(first).trim()) return first;
+  if (classifyCrawlBody(first)?.code !== "EMPTY") return first;
+  return fetchHtml(url, { waitUntil: "load" });
 }
 
 async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {

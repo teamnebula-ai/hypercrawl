@@ -10,7 +10,7 @@ StartLimitBurst=10
 Type=simple
 WorkingDirectory=%h/hypercrawl
 EnvironmentFile=%h/.config/hypercrawl/env
-ExecStart=/usr/bin/env node --import tsx packages/cli/src/index.ts serve --transport http
+ExecStart=/usr/bin/env node packages/cli/dist/serve.mjs serve --transport http
 KillMode=mixed
 TimeoutStopSec=30
 # `always`, not `on-failure`: a clean or SIGKILL'd exit stays down otherwise (2026-09-14 OOM outage).

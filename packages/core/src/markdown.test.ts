@@ -18,6 +18,20 @@ describe("htmlToMarkdown", () => {
     const html = "<body><header>site</header><main><p>article body</p></main></body>";
     expect(htmlToMarkdown(html)).toBe("article body");
   });
+  it("falls back to body when <main> is an empty CMS shell (#230 lincoln)", () => {
+    // Sitecore ships `<main class="main component-view">` with no readable text while
+    // the company copy lives as siblings under body. Preferring that empty main used
+    // to yield EMPTY markdown despite a full page of content.
+    const html =
+      "<body><nav>menu</nav>" +
+      '<main class="main component-view"><div data-placeholder="true"></div></main>' +
+      '<div class="content"><h1>Company</h1><p>Lincoln Electric is a welding equipment manufacturer.</p></div>' +
+      "</body>";
+    const md = htmlToMarkdown(html);
+    expect(md).toContain("Company");
+    expect(md).toContain("Lincoln Electric");
+    expect(md).not.toContain("menu");
+  });
   it("captures every top-level <article> on a listing page with no <main>", () => {
     // Blog/news index pages repeat <article> per item and often have no <main>
     // wrapper. cheerio's .html() returns only the FIRST match's inner HTML, so the

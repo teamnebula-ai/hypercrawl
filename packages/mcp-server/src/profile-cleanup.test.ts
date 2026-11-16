@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanProfileStorage, createProfileCleanup, profileCleanupSettings, ProfileCleanup, type ProfileCleanupSettings } from "./profile-cleanup.js";
+import { browserTempMaxAgeMs, cleanProfileStorage, createProfileCleanup, profileCleanupSettings, ProfileCleanup, type ProfileCleanupSettings } from "./profile-cleanup.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true }))); });
@@ -161,7 +161,7 @@ describe("ProfileCleanup worker", () => {
 
 describe("createProfileCleanup", () => {
   it("is off without a profile root but still validates settings", () => {
-    expect(createProfileCleanup({}, [], [undefined])).toBeUndefined();
+    expect(createProfileCleanup({}, [], [undefined])).toBeInstanceOf(ProfileCleanup);
     expect(() => createProfileCleanup({ HYPERCRAWL_PROFILE_BUDGET_BYTES: "lots" }, [], [undefined])).toThrow(/HYPERCRAWL_PROFILE_BUDGET_BYTES/);
   });
 
@@ -174,5 +174,108 @@ describe("createProfileCleanup", () => {
     await worker.tick();
     expect(existsSync(join(dir, "Default", "Cache"))).toBe(true);
     expect(worker.lastResult()).toMatchObject({ ok: true, profileCount: 1 });
+  });
+});
+
+describe("browser temp sweep inside the hourly cleanup", () => {
+  const HOUR = 3_600_000;
+  async function leftover(root: string, name: string, hoursAgo: number) {
+    const dir = join(root, name);
+    await mkdir(dir);
+    await writeFile(join(dir, "f"), Buffer.alloc(KB));
+    const at = new Date(NOW - hoursAgo * HOUR);
+    await utimes(join(dir, "f"), at, at);
+    await utimes(dir, at, at);
+    return dir;
+  }
+  const deps = (root: string, temp: string, freeBytes: number, over: Partial<ProfileCleanupSettings> = {}) => ({
+    roots: [root], settings: settings(over), tryLock: () => () => {}, now: () => NOW, freeBytes: async () => freeBytes, log: () => {},
+    browserTemp: { dir: temp, maxAgeMs: 24 * HOUR },
+  });
+
+  it("removes old leftovers and reports them", async () => {
+    const [root, temp] = [await setup(), await setup()];
+    const old = await leftover(temp, "puppeteer_dev_profile-old", 48);
+    const result = await cleanProfileStorage(deps(root, temp, 10_000 * KB));
+    expect(existsSync(old)).toBe(false);
+    expect(result).toMatchObject({ tempRemoved: 1, tempRemovedBytes: KB, lowDisk: false });
+  });
+
+  it("tightens the age limit to an hour when the disk is below the free-space minimum", async () => {
+    const [root, temp] = [await setup(), await setup()];
+    const fresh = await leftover(temp, "puppeteer_dev_profile-fresh", 2);
+    const live = await leftover(temp, "puppeteer_dev_profile-now", 0);
+    await cleanProfileStorage(deps(root, temp, KB, { minFreeBytes: 500 * KB }));
+    expect(existsSync(fresh)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+  });
+
+  it("keeps a two-hour-old folder when the disk has room", async () => {
+    const [root, temp] = [await setup(), await setup()];
+    const fresh = await leftover(temp, "puppeteer_dev_profile-fresh", 2);
+    await cleanProfileStorage(deps(root, temp, 10_000 * KB, { minFreeBytes: 500 * KB }));
+    expect(existsSync(fresh)).toBe(true);
+  });
+
+  it("names a low disk as the problem instead of blaming the profiles", async () => {
+    const [root, temp] = [await setup(), await setup()];
+    const logs: string[] = [];
+    const result = await cleanProfileStorage({ ...deps(root, temp, KB, { minFreeBytes: 500 * KB }), log: (m: string) => logs.push(m) });
+    expect(result.lowDisk).toBe(true);
+    expect(logs.join("\n")).toContain("LOW DISK");
+    expect(logs.join("\n")).not.toContain("every remaining profile");
+  });
+
+  it("still cleans profiles when the sweep cannot run, and says why", async () => {
+    const root = await setup();
+    const dir = await profile(root, "p", { login: 10 * KB, cache: 2_000 * KB, usedDaysAgo: 1, savedDaysAgo: 30 });
+    const logs: string[] = [];
+    const result = await cleanProfileStorage({ ...deps(root, join(root, "no-such-temp"), 10_000 * KB), log: (m: string) => logs.push(m) });
+    expect(result.tempError).toBeTruthy();
+    expect(result.cacheTrimmedBytes).toBe(2_000 * KB);
+    expect(existsSync(join(dir, "Default", "Cookies"))).toBe(true);
+    expect(logs.join("\n")).toContain("sweep failed");
+  });
+
+  it("reports low disk when the disk it freed is not the full one", async () => {
+    const [root, full] = [await setup(), await setup()];
+    await profile(root, "p", { login: 10 * KB, cache: 2_000 * KB, usedDaysAgo: 1, savedDaysAgo: 30 });
+    const result = await cleanProfileStorage({
+      ...deps(root, full, 0, { minFreeBytes: 500 * KB }),
+      freeBytes: async (path: string) => (path === full ? KB : 10_000 * KB),
+    });
+    expect(result.lowDisk).toBe(true);
+  });
+
+  it("reads the age limit from the environment and refuses a bad value", () => {
+    expect(browserTempMaxAgeMs({})).toBe(24 * HOUR);
+    expect(browserTempMaxAgeMs({ HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: "6" })).toBe(6 * HOUR);
+    expect(() => browserTempMaxAgeMs({ HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: "0" })).toThrow(/HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS/);
+  });
+
+  it("still sweeps on a host with no profile directory", async () => {
+    const temp = await setup();
+    const old = await leftover(temp, "puppeteer_dev_profile-old", 48);
+    vi.stubEnv("TMPDIR", temp);
+    try {
+      const cleanup = createProfileCleanup({ HYPERCRAWL_PROFILE_MIN_FREE_BYTES: "0" }, [], [undefined]);
+      await cleanup.tick();
+      const last = cleanup.lastResult();
+      expect(last).toMatchObject({ ok: true, profileCount: 0, tempRemoved: 1, overBudget: false, lowDisk: false });
+      expect(existsSync(old)).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("is switched on for the serving process, in the system temp directory", async () => {
+    const [root, temp] = [await setup(), await setup()];
+    const old = await leftover(temp, "puppeteer_dev_profile-old", 48);
+    vi.stubEnv("TMPDIR", temp);
+    try {
+      const cleanup = createProfileCleanup({}, [{ tryLock: () => () => {} }], [root]);
+      await cleanup?.tick();
+      const last = cleanup?.lastResult();
+      expect(last && last.ok && last.tempRemoved).toBe(1);
+      expect(existsSync(old)).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
   });
 });

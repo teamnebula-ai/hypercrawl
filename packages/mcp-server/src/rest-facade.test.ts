@@ -43,6 +43,39 @@ describe("handleRest", () => {
     expect(received).toBe(controller.signal);
   });
 
+  it("forwards waitUntil into crawl (#230 SPA shells)", async () => {
+    let received: { waitUntil?: string } | undefined;
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://prospeo.io/pricing", waitUntil: "load" },
+      },
+      deps({
+        crawl: async (_url, opts) => {
+          received = opts;
+          return { ok: true };
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(received?.waitUntil).toBe("load");
+  });
+
+  it("rejects invalid waitUntil on /v1/crawl", async () => {
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://example.com", waitUntil: "ready" },
+      },
+      deps(),
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("serves health without auth", async () => {
     const res = await handleRest(
       { method: "GET", path: "/v1/health", headers: {}, body: undefined },
@@ -742,6 +775,16 @@ describe("POST /v1/platform", () => {
     const res = await call({ platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 });
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ req: { platform: "x", capability: "posts", url: "https://x.com/Altimor", limit: 20 }, tenantSeen: "acme" });
+  });
+
+  it("passes the caller's purpose to the reader", async () => {
+    const res = await call({ platform: "x", capability: "posts", url: "https://x.com/a", purpose: "daily digest" });
+    expect(res.json).toMatchObject({ req: { purpose: "daily digest" } });
+  });
+
+  it("rejects a purpose that is not short text", async () => {
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", purpose: 7 })).status).toBe(400);
+    expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a", purpose: "a".repeat(301) })).status).toBe(400);
   });
 
   it("rejects bad input and unauthenticated calls", async () => {

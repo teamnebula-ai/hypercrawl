@@ -19,10 +19,15 @@ import { load } from "cheerio";
 
 /** Anti-bot challenge phrases/markers seen in block/interstitial pages (lowercased). */
 const BLOCK_MARKERS = [
-  "just a moment", // Cloudflare
+  "just a moment", // Cloudflare interstitial title
   "enable javascript and cookies", // Cloudflare
   "checking your browser", // Cloudflare (legacy)
-  "/cdn-cgi/challenge-platform", // Cloudflare challenge
+  // Cloudflare challenge paths — NOT `/cdn-cgi/challenge-platform/scripts/jsd/`,
+  // which Bot Management injects into ordinary successful pages (Graco / #230).
+  "/cdn-cgi/challenge-platform/h/",
+  "/cdn-cgi/challenge-platform/orchestrate/",
+  "cf-browser-verification",
+  "cf-challenge-running",
   "pardon our interruption", // PerimeterX / HUMAN
   "px-captcha", // PerimeterX
   "access denied", // Akamai
@@ -46,6 +51,21 @@ const BLOCK_MARKERS = [
  */
 import { shouldBypassProxy } from "./proxy.js";
 
+/**
+ * True when the body is specifically an Akamai/edge "Access Denied" refusal
+ * (not a generic Cloudflare interstitial). Used to skip the residential rung
+ * when a managed unblocker is configured — residential IPs almost never clear
+ * these fortresses, and a full Chromium session through IProyal still bills
+ * multi‑MB before Bright Data (markdown) gets a turn.
+ */
+export function isWafAccessDenied(html: string): boolean {
+  const lower = html.toLowerCase();
+  return (
+    lower.includes("access denied") ||
+    lower.includes("you don't have permission to access")
+  );
+}
+
 export function looksBlocked(html: string, status?: number): boolean {
   if (status === 403 || status === 429 || status === 503) return true;
 
@@ -54,10 +74,25 @@ export function looksBlocked(html: string, status?: number): boolean {
     if (lower.includes(m)) return true;
   }
 
-  // Tiny + contentless: short body with no real content signal. Pages that carry an
-  // <h1>, an <article>, readable paragraphs, or embedded data (JSON-LD / hydration state)
-  // are real even when small, so they are spared.
-  if (html.length < 2500) {
+  // Empty-title SPA/chrome shells (Kennametal-class): tens of KB of markup with
+  // `<title></title>` and almost no readable copy. Treating them as success
+  // short-circuits residential + unblocker, then soft-404 EMPTY downstream (#230).
+  const titleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const titleInner = titleMatch?.[1];
+  if (titleInner !== undefined && html.length >= 5000) {
+    const titleText = titleInner.replace(/\s+/g, " ").trim();
+    if (titleText.length === 0) {
+      const $ = load(html);
+      $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
+      const readable = $("body").text().replace(/\s+/g, " ").trim();
+      if (readable.length < 200) return true;
+    }
+  }
+
+  // Short / mid chrome shells (SAIA-class ~3KB cookie walls, empty AEM shells):
+  // no heading / article / hydration payload and almost no readable body text.
+  // Threshold raised past 2500 so 3–8KB SPA stubs escalate instead of soft-404 EMPTY.
+  if (html.length < 8000) {
     const hasContent =
       lower.includes("<h1") ||
       lower.includes("<article") ||
@@ -68,12 +103,13 @@ export function looksBlocked(html: string, status?: number): boolean {
     if (!hasContent) {
       const $ = load(html);
       $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
+      const readable = $("body").text().replace(/\s+/g, " ").trim();
       // Small informational pages need not have a heading. A substantial visible
       // paragraph is content; empty markup and short "please wait" stubs are not.
       const readableParagraph = $("body p").toArray().some((p) =>
         $(p).text().replace(/\s+/g, " ").trim().length >= 80,
       );
-      if (!readableParagraph) return true;
+      if (!readableParagraph && readable.length < 150) return true;
     }
   }
   return false;
@@ -220,7 +256,16 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // proxy down for the unrelated sites that do need it. Those hosts are reachable
   // directly, which the earlier direct tier already attempted.
   const env = deps.env ?? process.env;
-  const proxy = shouldBypassProxy(url, env)
+  // Akamai-style "Access Denied" pages are TLS/bot fortresses. A residential IP
+  // almost never clears them, but the retry still burns metered IProyal bandwidth
+  // (full browser + assets, up to the residential timeout) before the managed
+  // unblocker can run. When an unblocker is configured, skip straight to it —
+  // Bright Data markdown is the tier that actually wins on those hosts (#230).
+  // Empty SPA shells (Kennametal/SAIA) are NOT Access Denied: they still take
+  // the residential rung, which is where IProyal does clear soft walls.
+  const skipResidentialForWaf =
+    Boolean(deps.unblockerFetch) && direct !== undefined && isWafAccessDenied(direct);
+  const proxy = shouldBypassProxy(url, env) || skipResidentialForWaf
     ? undefined
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   if (proxy) {

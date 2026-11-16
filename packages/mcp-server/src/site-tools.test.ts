@@ -7,17 +7,17 @@ vi.mock("./public-fetch.js", async original => ({
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { registerSiteTools, classifyCrawlBody, classifyCrawlError } from "./site-tools.js";
+import { registerSiteTools, classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } from "./site-tools.js";
 import { buildServerDeps } from "./deps.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 afterEach(() => { vi.mocked(fetchPublicText).mockReset().mockRejectedValue(new Error("anonymous transport unavailable")); });
 
 const SITE: Record<string, string> = {
-  "https://x.test/": `<a href="/a">a</a><a href="/b">b</a>`,
-  "https://x.test/a": `<h1>A</h1><a href="/">home</a>`,
-  "https://x.test/b": `<h1>B</h1>`,
+  "https://x.test/": `<a href="/a">a</a><a href="/b">b</a><p>Seed page for crawl traversal tests.</p>`,
+  "https://x.test/a": `<h1>A</h1><p>Page A body copy for extractable markdown.</p><a href="/">home</a>`,
+  "https://x.test/b": `<h1>B</h1><p>Page B body copy for extractable markdown.</p>`,
   "https://x.test/sitemap.xml": `<urlset><url><loc>https://x.test/c</loc></url></urlset>`,
-  "https://x.test/c": `<h1>C</h1>`,
+  "https://x.test/c": `<h1>C</h1><p>Page C body copy for extractable markdown.</p>`,
 };
 
 async function connect() {
@@ -134,7 +134,10 @@ describe("site tools", () => {
     const server = new McpServer({ name: "mode-test", version: "0" });
     const calls: string[] = [];
     registerSiteTools(server, {
-      fetchHtml: async (url) => { calls.push(url); return "<h1>Authenticated company page</h1>"; },
+      fetchHtml: async (url) => {
+        calls.push(url);
+        return "<h1>Authenticated company page</h1><p>Signed-in firmographic body copy.</p>";
+      },
       publicHttpFetch: async () => { throw new UnsafePublicUrl("public destination refused"); },
       registry: { recordRequest: async () => undefined }, tenantId: "t",
     });
@@ -664,8 +667,8 @@ describe("site tools", () => {
       "https://y.test/sitemap.xml": `<sitemapindex><sitemap><loc>https://y.test/sm-a.xml</loc></sitemap><sitemap><loc>https://y.test/sm-b.xml</loc></sitemap></sitemapindex>`,
       "https://y.test/sm-a.xml": `<urlset><url><loc>https://y.test/from-a</loc></url></urlset>`,
       "https://y.test/sm-b.xml": `<urlset><url><loc>https://y.test/from-b</loc></url></urlset>`,
-      "https://y.test/from-a": `<h1>A</h1>`,
-      "https://y.test/from-b": `<h1>B</h1>`,
+      "https://y.test/from-a": `<h1>A</h1><p>From sitemap A.</p>`,
+      "https://y.test/from-b": `<h1>B</h1><p>From sitemap B.</p>`,
     };
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, {
@@ -915,6 +918,86 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(classifyCrawlBody("<h1>Cloudflare setup</h1><p>We use a CAPTCHA on our login form.</p>")).toBeUndefined();
     expect(classifyCrawlError(new Error("browser process exited")).code).toBe("UNKNOWN");
   });
+
+  it("maps Playwright DNS failures to UNREACHABLE (#230 pioneerservice)", () => {
+    expect(
+      classifyCrawlError(new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at https://gone.test/")).code,
+    ).toBe("UNREACHABLE");
+  });
+
+  it("classifies Akamai access-denied bodies as BLOCKED_403, not usable markdown (#230)", () => {
+    const akamai = `# Access Denied
+
+You don't have permission to access "http://www.lincolnelectric.com/en-us/company" on this server.
+
+Reference #18.753d117.1793694842.357da2ff
+
+https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
+    const denied = classifyCrawlBody(akamai);
+    expect(denied?.code).toBe("BLOCKED_403");
+    expect(denied?.retryable).toBe(false);
+  });
+
+  it("classifies Sitecore/IIS soft-404 bodies as EMPTY, not success markdown (#230 lincoln)", () => {
+    const soft404 = `<!DOCTYPE html><html><head><title>Document Not Found</title></head>
+<body><h3>Most likely causes:</h3>
+<p>The resource you are looking for (or one of its dependencies) has been removed.</p>
+<p>Requested URL:</p><p>/en-us/company</p>
+<p>User Name:</p><p>extranet\\Anonymous</p></body></html>`;
+    const empty = classifyCrawlBody(soft404);
+    expect(empty?.code).toBe("EMPTY");
+    expect(empty?.error).toMatch(/soft-404|document-not-found/i);
+  });
+
+  it("classifies Apache Not Found and title-only shells as EMPTY (#230 corpus)", () => {
+    const apache = `<html><head><title>Not Found</title></head>
+<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>`;
+    expect(classifyCrawlBody(apache)?.code).toBe("EMPTY");
+
+    const aemMiss = `<html><body><h3>No Results Found</h3>
+<p>The application has encountered an error.</p></body></html>`;
+    expect(classifyCrawlBody(aemMiss)?.code).toBe("EMPTY");
+
+    const regalMiss = `<html><body><h1>404</h1><h2>Page Not Found</h2>
+<p>The requested page does not exist. We will try to automatically redirect you.</p></body></html>`;
+    expect(classifyCrawlBody(regalMiss)?.code).toBe("EMPTY");
+
+    // Parker about page: huge AEM chrome + lone heading markdown.
+    const titleOnly = `<html><head><title>About Parker</title></head><body>${"<!-- chrome -->".repeat(400)}<h1>About Parker</h1></body></html>`;
+    expect(classifyCrawlBody(titleOnly)?.code).toBe("EMPTY");
+    // Short real pages must not false-positive.
+    expect(classifyCrawlBody("<h1>Coffee</h1>")).toBeUndefined();
+  });
+
+  it("fetchCrawlHtml retries EMPTY SPA shells once with waitUntil=load (#230 prospeo)", async () => {
+    const waits: Array<string | undefined> = [];
+    const html = await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      if (opts?.waitUntil === "load") {
+        return "<h1>Dominate your market</h1><p>Flexible pricing plans for accurate lead data.</p>";
+      }
+      // SPA shell: large HTML, no usable markdown (matches prospeo at domcontentloaded).
+      return "<html><body><div id='__next'></div><script src='/app.js'></script></body></html>";
+    }, "https://prospeo.io/pricing");
+    expect(waits).toEqual([undefined, "load"]);
+    expect(classifyCrawlBody(html)).toBeUndefined();
+    expect(html).toContain("Dominate your market");
+  });
+
+  it("fetchCrawlHtml does not retry when waitUntil is explicit", async () => {
+    const waits: Array<string | undefined> = [];
+    const html = await fetchCrawlHtml(
+      async (_url, opts) => {
+        waits.push(opts?.waitUntil);
+        return "<html><body><div id='root'></div></body></html>";
+      },
+      "https://spa.test/",
+      { waitUntil: "domcontentloaded" },
+    );
+    expect(waits).toEqual(["domcontentloaded"]);
+    expect(classifyCrawlBody(html)?.code).toBe("EMPTY");
+  });
+
   async function connectWithFetch(fetchHtml: (url: string) => Promise<string>) {
     const server = new McpServer({ name: "t", version: "0" });
     registerSiteTools(server, { fetchHtml, registry: { recordRequest: async () => undefined }, tenantId: "t" });

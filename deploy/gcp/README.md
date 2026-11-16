@@ -233,6 +233,11 @@ Verify the serving image digest, both flags, database migrations and authenticat
 account path before owner login. Set the action switch to `0` to stop new actions.
 The config creates no accounts and does not bypass owner login or API scopes.
 
+The Cloud Run `Dockerfile` typechecks and runs `npm run build:serve`, then starts
+`packages/cli/dist/serve.mjs` (not `tsx` on TypeScript sources). After deploying a
+release that includes the #230 / REVIEW-D stack, smoke with
+`BASE_URL=… AUTH='Authorization: Bearer hc_…' ./scripts/post-deploy-smoke.sh`.
+
 Use a trusted, clean checkout of the reviewed release. Update both the startup
 script metadata and commit pin, then invoke the startup runner:
 
@@ -245,7 +250,7 @@ npm install                                  # REQUIRED when deps/lockfile chang
 npx playwright install chromium              # REQUIRED when the lockfile bumped Playwright,
                                              #   else scraping fails with "Executable doesn't exist"
 sudo systemctl restart hypercrawl.service
-# verify (service cold-starts via xvfb-run+tsx — poll ~30s, not 4s):
+# verify (service cold-starts via xvfb + compiled serve.mjs — poll ~30s, not 4s):
 curl -sS http://127.0.0.1:9967/healthz       # -> {"ok":true,"status":"alive"}  (the process is up)
 curl -sS -f http://127.0.0.1:9967/health | jq .   # readiness; non-zero exit = a critical subsystem is down
 # then exercise the data path, which readiness reports as "unknown" until real traffic arrives:
@@ -258,11 +263,12 @@ gcloud compute ssh <vm-name> --zone=<zone> --project=<project> \
 ```
 
 Startup stops the existing service before changing its checkout, uses `npm ci`,
-installs the matching Chromium binary and starts the updated unit. It rejects a
-dirty source checkout. A failed installation can leave the service stopped; an
-operator must resolve the error before rerunning it. Existing database and proxy
-credential files stay in place. Database provisioning and migrations use their
-separate opt-in procedure.
+runs `npm run typecheck` + `npm run build:serve` (emits `packages/cli/dist/serve.mjs`
+for the systemd `ExecStart`), installs the matching Chromium binary and starts the
+updated unit. It rejects a dirty source checkout. A failed installation can leave
+the service stopped; an operator must resolve the error before rerunning it.
+Existing database and proxy credential files stay in place. Database provisioning
+and migrations use their separate opt-in procedure.
 
 After startup, verify readiness and an authenticated data path on the VM:
 

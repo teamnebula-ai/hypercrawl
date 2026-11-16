@@ -35,6 +35,8 @@ export interface CaptureOptions {
    * scroll here. Errors are swallowed. Omitted -> no nudging (navigation alone).
    */
   nudge?: () => Promise<void>;
+  /** Told why navigation failed. Return true to stop polling a page that never loaded. */
+  onNavError?: (err: unknown) => boolean;
   /**
    * CONTENT gate. When the URL matches, the response's JSON is accepted only if
    * this returns true — the way to pick the right response among several that
@@ -51,6 +53,20 @@ export interface CaptureOptions {
  */
 export function urlMatches(url: string, match: string): boolean {
   return match.split("|").some((part) => part.length > 0 && url.includes(part));
+}
+
+/**
+ * Load the page and report whether to stop polling. A proxy that rejects its own
+ * login does not fail navigation: Chromium loads a 407 page, so that is checked too.
+ */
+async function navigate(page: CaptureablePage, url: string, timeout: number, opts: CaptureOptions): Promise<boolean> {
+  try {
+    const res = (await page.goto(url, { waitUntil: "domcontentloaded", timeout })) as { status?: () => number } | null;
+    if (res?.status?.() !== 407) return false;
+    return opts.onNavError?.(new Error("proxy connection failed: it answered 407")) === true;
+  } catch (err) {
+    return opts.onNavError?.(err) === true;
+  }
 }
 
 /**
@@ -90,8 +106,8 @@ export async function captureJsonAfterNavigate(
       .catch(() => {});
   });
 
-  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch(() => {});
-  for (let i = 0; i < tries && captured === null; i++) {
+  const gaveUp = await navigate(page, navigateUrl, gotoTimeoutMs, opts);
+  for (let i = 0; i < tries && captured === null && !gaveUp; i++) {
     if (opts.nudge) await opts.nudge().catch(() => {});
     await new Promise((r) => setTimeout(r, intervalMs));
   }
@@ -136,8 +152,8 @@ export async function captureAllJsonAfterNavigate(
       .catch(() => {});
   });
 
-  await page.goto(navigateUrl, { waitUntil: "domcontentloaded", timeout: gotoTimeoutMs }).catch(() => {});
-  for (let i = 0; i < tries && captured.length < maxPages; i++) {
+  const gaveUp = await navigate(page, navigateUrl, gotoTimeoutMs, opts);
+  for (let i = 0; i < tries && captured.length < maxPages && !gaveUp; i++) {
     if (opts.nudge) await opts.nudge().catch(() => {});
     await new Promise((r) => setTimeout(r, intervalMs));
   }

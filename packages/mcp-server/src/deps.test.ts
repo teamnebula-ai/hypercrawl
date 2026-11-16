@@ -3,6 +3,41 @@ import { Registry } from "@hypercrawl/registry";
 import { buildServerDeps } from "./deps.js";
 import { runWithTenant } from "./tenant-context.js";
 
+describe("X pages on the crawl ladder", () => {
+  const env = {
+    HYPERCRAWL_CRAWL_DELAY_MS: "0",
+    HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1",
+    HYPERCRAWL_UNBLOCKER_PROVIDER: "brightdata",
+    HYPERCRAWL_UNBLOCKER_API_KEY: "k",
+  };
+
+  it("stops at the routed read instead of falling through to a paid or signed-in rung", async () => {
+    const renderHtml = vi.fn(async () => "<html><body>page</body></html>");
+    const unblocker = vi.fn(async () => new Response("<html>paid</html>"));
+    vi.stubGlobal("fetch", unblocker);
+    const deps = buildServerDeps(env, { version: "test", renderHtml });
+    await expect(deps.fetchPage!("https://x.com/search?q=hypercrawl")).rejects.toThrow(/signed-in/);
+    expect(renderHtml).not.toHaveBeenCalled();
+    // robots.txt is the one request a polite crawl may still send.
+    expect(unblocker.mock.calls.filter((c) => !String((c as unknown[])[0]).endsWith("/robots.txt"))).toEqual([]);
+    vi.unstubAllGlobals();
+  });
+
+  it("still drives the page when the caller passes actions", async () => {
+    const renderHtml = vi.fn(async () => `<html><body>${"content ".repeat(400)}</body></html>`);
+    const deps = buildServerDeps(env, { version: "test", renderHtml });
+    const page = await deps.fetchPage!("https://x.com/ada", { actions: [{ type: "wait", ms: 1 }] as never });
+    expect(page.html).toContain("content");
+    expect((renderHtml.mock.calls[0] as unknown[])[1]).toMatchObject({ actions: [{ type: "wait", ms: 1 }] });
+  });
+
+  it("leaves other sites on the ladder", async () => {
+    const renderHtml = vi.fn(async () => `<html><body>${"content ".repeat(400)}</body></html>`);
+    const deps = buildServerDeps(env, { version: "test", renderHtml });
+    expect((await deps.fetchPage!("https://example.com/")).html).toContain("content");
+  });
+});
+
 describe("buildServerDeps", () => {
   it("builds crawl pacing from the injected environment", () => {
     const deps = buildServerDeps(
@@ -94,6 +129,7 @@ describe("buildServerDeps", () => {
     expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", { backend: "puppeteer", headless: true });
     expect(renderHtml).toHaveBeenNthCalledWith(2, "https://example.com", {
       backend: "puppeteer", headless: true, proxy: "http://proxy.example:8080",
+      timeoutMs: 55_000,
     });
   });
   it("resolves the request tenant from the ALS context, else the process default", async () => {

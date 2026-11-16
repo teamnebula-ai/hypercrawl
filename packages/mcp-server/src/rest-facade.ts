@@ -151,7 +151,14 @@ export interface RestFacadeDeps {
     items: (datasetId: string, page: { limit: number; offset: number }) =>
       Promise<{ itemCount: number; items: Array<{ seq: number; data: unknown }> } | null>;
   };
-  crawl: (url: string, opts: { format?: "markdown" | "html"; signal?: AbortSignal }) => Promise<unknown>;
+  crawl: (
+    url: string,
+    opts: {
+      format?: "markdown" | "html";
+      waitUntil?: "load" | "domcontentloaded" | "networkidle";
+      signal?: AbortSignal;
+    },
+  ) => Promise<unknown>;
   /** Anonymous public GET only; absence fails closed without falling back to crawl. */
   crawlPublic?: (url: string) => Promise<{ url: string; markdown: string }>;
   search: (
@@ -164,7 +171,7 @@ export interface RestFacadeDeps {
    * `{platform:"x", capability:"posts", url}` returns that profile's posts as
    * records. Unlike /v1/acquire it never guesses what the caller wants from a URL.
    */
-  platform?: (req: { platform: string; capability: string; url: string; limit?: number }) => Promise<unknown>;
+  platform?: (req: { platform: string; capability: string; url: string; limit?: number; purpose?: string }) => Promise<unknown>;
   /**
    * Instagram profile + audience discovery for one reference account.
    *
@@ -533,8 +540,25 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
-    const format = (req.body as { format?: "markdown" | "html" }).format;
-    return ok(await run(() => deps.crawl(url, { ...(format ? { format } : {}), ...(signal ? { signal } : {}) })));
+    const body = req.body as {
+      format?: "markdown" | "html";
+      waitUntil?: "load" | "domcontentloaded" | "networkidle";
+    };
+    const format = body.format;
+    const waitUntil = body.waitUntil;
+    const allowedWait = waitUntil === "load" || waitUntil === "domcontentloaded" || waitUntil === "networkidle";
+    if (waitUntil !== undefined && !allowedWait) {
+      return fail(400, "waitUntil must be load, domcontentloaded, or networkidle");
+    }
+    return ok(
+      await run(() =>
+        deps.crawl(url, {
+          ...(format ? { format } : {}),
+          ...(allowedWait ? { waitUntil } : {}),
+          ...(signal ? { signal } : {}),
+        }),
+      ),
+    );
   }
 
   if (method === "POST" && path === "/v1/acquire") {
@@ -546,7 +570,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
 
   if (method === "POST" && path === "/v1/platform") {
     if (typeof deps.platform !== "function") return fail(503, "platform readers unavailable");
-    const body = (req.body ?? {}) as { platform?: unknown; capability?: unknown; limit?: unknown };
+    const body = (req.body ?? {}) as { platform?: unknown; capability?: unknown; limit?: unknown; purpose?: unknown };
     const url = requireUrl(req.body);
     if (typeof body.platform !== "string" || !body.platform) return fail(400, "body requires a 'platform' string");
     if (typeof body.capability !== "string" || !body.capability) return fail(400, "body requires a 'capability' string");
@@ -554,8 +578,12 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 1 || (body.limit as number) > 100)) {
       return fail(400, "'limit' must be an integer from 1 to 100");
     }
+    if (body.purpose !== undefined && (typeof body.purpose !== "string" || body.purpose.length > 300)) {
+      return fail(400, "'purpose' must be a string of at most 300 characters");
+    }
     const platform = body.platform, capability = body.capability, limit = body.limit as number | undefined;
-    return ok(await run(() => deps.platform!({ platform, capability, url, ...(limit ? { limit } : {}) })));
+    const purpose = body.purpose as string | undefined;
+    return ok(await run(() => deps.platform!({ platform, capability, url, ...(limit ? { limit } : {}), ...(purpose ? { purpose } : {}) })));
   }
 
   if (method === "POST" && path === "/v1/search") {

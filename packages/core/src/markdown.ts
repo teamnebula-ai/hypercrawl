@@ -43,10 +43,19 @@ export function htmlToMarkdown(html: string): string {
  * lose all but the first region. We keep only outermost matches — an element nested
  * inside another match is already contained in that parent's serialization, so
  * including it again would duplicate content. Returns null when nothing matches.
+ *
+ * Also skips contentless shells: Sitecore (and similar CMS) pages ship an empty
+ * `<main class="main component-view">` while the readable copy lives as siblings
+ * under `<body>`. Preferring that empty main dropped lincoln `/en/company` to
+ * EMPTY despite a 280KB body with real company text (#230).
  */
 function collectTopLevel($: cheerio.CheerioAPI, selector: string): string | null {
   const els = $(selector).toArray();
   if (els.length === 0) return null;
   const top = els.filter((el) => !els.some((other) => other !== el && cheerio.contains(other, el)));
-  return top.map((el) => $.html(el)).join("\n");
+  const withText = top.filter(
+    (el) => $(el).text().replace(/\s+/g, " ").trim().length >= 40,
+  );
+  if (withText.length === 0) return null;
+  return withText.map((el) => $.html(el)).join("\n");
 }
