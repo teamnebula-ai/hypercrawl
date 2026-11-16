@@ -3,7 +3,7 @@
  * answer means direct, the free route. Posting and logins never ask.
  */
 
-import { createJevChoiceJudge, type JevChoiceJudge } from "@hypercrawl/core";
+import { createJevChoiceJudge, ipRoyalBudgetHealth, type JevChoiceJudge } from "@hypercrawl/core";
 import { xProvider, type ReadAsk, type ReadOutcome, type ReadRoute } from "@hypercrawl/platforms";
 import { buildDirectRenderHtml } from "./browser-capture.js";
 
@@ -62,6 +62,7 @@ export function createReadRouter(deps: {
   judge?: ReadRouteJudge;
   tenant: () => string;
   log?: (line: Record<string, unknown>) => void;
+  paidReadsPaused?: () => Promise<boolean>;
 }): ReadRouter {
   const log = deps.log ?? ((line) => console.error(`[hypercrawl:read] ${JSON.stringify(line)}`));
   const history = new Map<string, boolean[]>();
@@ -72,7 +73,8 @@ export function createReadRouter(deps: {
   };
   return {
     async routeRead(ask) {
-      const result = deps.judge
+      const paused = await deps.paidReadsPaused?.();
+      const result = deps.judge && !paused
         ? await deps.judge.assess({ ...ask, recentDirect: recent(ask.platform) })
         : ({ choice: "unavailable" } as const);
       const answered = result.choice !== "unavailable";
@@ -82,7 +84,7 @@ export function createReadRouter(deps: {
         tenant: deps.tenant(),
         ...ask,
         route,
-        decidedBy: answered ? "llm" : "default",
+        decidedBy: paused ? "proxy_budget" : answered ? "llm" : "default",
         ...(answered
           ? { choice: result.choice, confidence: result.confidence, costUsd: result.costUsd, decisionId: result.decisionId }
           : {}),
@@ -108,7 +110,10 @@ export interface ReadRouting extends ReadRouter {
 export function buildReadRouting(env: Env, tenant: () => string): ReadRouting {
   const judge = createReadRouteJudgeFromEnv(env);
   return {
-    ...createReadRouter({ ...(judge ? { judge } : {}), tenant }),
+    ...createReadRouter({
+      ...(judge ? { judge } : {}), tenant,
+      paidReadsPaused: async () => (await ipRoyalBudgetHealth(env)).status === "degraded",
+    }),
     directRenderHtml: buildDirectRenderHtml(),
   };
 }

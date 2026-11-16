@@ -33,6 +33,8 @@ import {
   withDeadline,
   dataPathHealth,
   probeProxyEgress,
+  ipRoyalBudgetHealth,
+  isIpRoyalProxy,
   recordDataPathResult,
   runHealthChecks,
   summarizeHealth,
@@ -80,6 +82,7 @@ import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl 
 import { traceAccountCaptures } from "./account-capture.js";
 import { classifyCrawlError, classifyCrawlBody, fetchCrawlHtml } from "./site-tools.js";
 import { readPublicMarkdown } from "./public-crawl.js";
+import { fetchPublicText } from "./public-fetch.js";
 import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
 
 /** Each concurrent caller receives its own mutable response object. */
@@ -617,6 +620,36 @@ function proxyHost(url: string | undefined): string | null {
  */
 const CRITICAL_SUBSYSTEMS = ["egress", "search", "crawl", "acquire"] as const;
 
+async function probePublicEgress(): Promise<SubsystemHealth> {
+  try {
+    if (!await fetchPublicText("https://example.com/", { signal: AbortSignal.timeout(2500) })) {
+      return { status: "down", detail: "direct public fetch returned no text" };
+    }
+    return { status: "ok", detail: "direct public fetch reachable" };
+  } catch {
+    return { status: "down", detail: "direct public fetch unavailable" };
+  }
+}
+
+function configuredProxy(env: NodeJS.ProcessEnv): string | undefined {
+  const urls = [
+    env.HYPERCRAWL_PROXY?.trim(),
+    ...envProxyPoolUrls(env),
+    env.HYPERCRAWL_RESIDENTIAL_PROXY?.trim(),
+    ...Object.entries(env).filter(([key]) => /^HYPERCRAWL_NATIVE_PROXY(?:_|$)/.test(key))
+      .map(([, value]) => value?.trim()),
+  ].filter((url): url is string => Boolean(url));
+  return urls.find(isIpRoyalProxy) ?? urls[0];
+}
+
+async function probeConfiguredProxy(proxy: string | undefined, env: NodeJS.ProcessEnv): Promise<SubsystemHealth> {
+  if (isIpRoyalProxy(proxy)) {
+    const budget = await ipRoyalBudgetHealth(env);
+    if (budget.status === "degraded") return budget;
+  }
+  return probeProxyEgress(proxy, { env });
+}
+
 /**
  * Ask a configured SearXNG node for configuration, without running a search.
  * This is NODE liveness only. A real search can be billed by the configured
@@ -704,8 +737,10 @@ export function buildHealthReporter(
 
   const build = async (): Promise<Record<string, SubsystemHealth>> => {
     const env = opts.env ?? process.env;
+    const proxy = configuredProxy(env);
     const active = opts.probes ?? {
-      egress: () => probeProxyEgress(undefined, { env }),
+      egress: proxy ? probePublicEgress : async () => ({ status: "unconfigured" as const }),
+      proxy_egress: () => probeConfiguredProxy(proxy, env),
       searxng_node: () => probeSearxng(serpOptsFromEnv(env).searxngBaseUrl),
     };
     return runHealthChecks(active, { budgetMs: opts.budgetMs ?? 6_000 });
@@ -725,8 +760,12 @@ export function buildHealthReporter(
     if (storage) checks.profiles = storage.check;
     const readiness = Object.fromEntries(Object.entries(checks).filter(([name, check]) =>
       name !== "searxng_node" || check.status !== "ok"));
+    const proxyStatus = checks.proxy_egress?.status;
+    // Browser/search observations can use the proxy. While it is unavailable,
+    // public readiness depends on the actual direct fetch probe.
+    const critical = proxyStatus === "down" || proxyStatus === "degraded" ? ["egress"] : CRITICAL_SUBSYSTEMS;
     return {
-      ...summarizeHealth(readiness, CRITICAL_SUBSYSTEMS),
+      ...summarizeHealth(readiness, critical),
       checks,
       ...(opts.version ? { version: opts.version } : {}),
       ...(storage ? { profileStorage: storage.report } : {}),

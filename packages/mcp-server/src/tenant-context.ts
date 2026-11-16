@@ -11,12 +11,13 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { runWithIpRoyalJob } from "@hypercrawl/core";
 
 const storage = new AsyncLocalStorage<string>();
 
 /** Run fn with `tenantId` as the ambient request tenant. */
 export function runWithTenant<T>(tenantId: string, fn: () => T): T {
-  return storage.run(tenantId, fn);
+  return storage.run(tenantId, () => runWithIpRoyalJob(fn));
 }
 
 /** The ambient request tenant, or undefined outside a run. */
