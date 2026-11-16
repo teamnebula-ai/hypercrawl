@@ -371,7 +371,7 @@ button{padding:9px 14px;font-size:14px;border-radius:6px;border:1px solid #555;b
 </style></head><body>
 <header><b>Log in to ${platform}</b><span id="s">waiting for login…</span></header>
 <div id="bar">
-<span>1. Click a field in the page below. 2. Type or paste here, then Send.</span>
+<span>Click a field below, then type here. Use Send to type only, or Enter to submit.</span>
 <input id="t" autocomplete="on" autocapitalize="none" spellcheck="false" placeholder="Type or paste, then press Send">
 <button id="send">Send</button><button data-k="Enter">Enter ⏎</button><button data-k="Tab">Tab</button><button data-k="Backspace">⌫</button>
 <label><input type="checkbox" id="hide"> hide what I type</label>
@@ -389,9 +389,10 @@ frameTimer=setInterval(frame,300);frame();
 v.addEventListener('click',e=>{const r=v.getBoundingClientRect();post({type:'click',x:Math.round((e.clientX-r.left)*${VIEWPORT.width}/r.width),y:Math.round((e.clientY-r.top)*${VIEWPORT.height}/r.height)});t.focus()});
 v.addEventListener('wheel',e=>{e.preventDefault();post({type:'scroll',dy:Math.round(e.deltaY)})},{passive:false});
 const send=()=>{const text=t.value;if(!text)return;t.value='';for(let i=0;i<text.length;i+=400)post({type:'type',text:text.slice(i,i+400)})};
+const sendKey=key=>{send();post({type:'key',key})};
 document.getElementById('send').onclick=send;
-t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send()}});
-document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{send();post({type:'key',key:b.dataset.k})});
+t.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();if(!e.repeat)sendKey('Enter')}});
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>sendKey(b.dataset.k));
 document.getElementById('hide').onchange=e=>{t.type=e.target.checked?'password':'text';t.focus()};
 stateTimer=setInterval(async()=>{if(ended)return;try{const response=await fetch(base+'/state');if(terminal(response))return;if(!response.ok)return;const r=await response.json();if(r.state&&r.state!=='waiting')finish(r.state==='saved'?'Logged in and saved. You can close this tab.':(['expired','gone'].includes(r.state)?unavailable:(r.detail||'This login could not finish. Start a new login.')))}catch{}},2000);
 </script></body></html>`;
