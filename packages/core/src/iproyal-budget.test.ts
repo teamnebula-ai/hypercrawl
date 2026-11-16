@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createIpRoyalBudget, isIpRoyalProxy, admitIpRoyalProxy } from "./iproyal-budget.js";
+import { createIpRoyalBudget, isIpRoyalProxy, admitIpRoyalProxy, runWithIpRoyalJob } from "./iproyal-budget.js";
 import { withDrivablePage } from "./browser.js";
 
 const proxy = "http://user:password@geo.iproyal.com:12321";
@@ -45,6 +45,17 @@ describe("IPRoyal admission", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("preserves admission across pages within the same job", async () => {
+    const env = { HYPERCRAWL_IPROYAL_PAUSED: "0" };
+    await runWithIpRoyalJob(async () => {
+      await admitIpRoyalProxy(proxy, env);
+      env.HYPERCRAWL_IPROYAL_PAUSED = "1";
+      await expect(runWithIpRoyalJob(() => admitIpRoyalProxy(proxy, env))).rejects.toThrow(/paused/);
+      await expect(admitIpRoyalProxy(proxy, env)).resolves.toBeUndefined();
+    });
+    await expect(admitIpRoyalProxy(proxy, env)).rejects.toThrow(/paused/);
   });
 
   it("consults the read-only balance once for concurrent admissions", async () => {

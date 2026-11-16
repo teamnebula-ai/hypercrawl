@@ -1,9 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import type { SubsystemHealth } from "./health.js";
 
 const BALANCE_URL = "https://resi-api.iproyal.com/v1/me";
 const BALANCE_TTL_MS = 30_000;
 const DEFAULT_RESERVE_GB = 0.25;
+const runningJob = new AsyncLocalStorage<{ admitted: boolean }>();
+
+/** Give an already admitted request the same admission for its subsequent pages. */
+export function runWithIpRoyalJob<T>(job: () => T): T {
+  return runningJob.run({ admitted: false }, job);
+}
 
 export function isIpRoyalProxy(proxy: string | undefined): boolean {
   if (!proxy) return false;
@@ -80,6 +87,9 @@ export async function admitIpRoyalProxy(
   budget = ipRoyalBudgetHealth,
 ): Promise<void> {
   if (!isIpRoyalProxy(proxy)) return;
+  const job = runningJob.getStore();
+  if (job?.admitted) return;
   const health = await budget(env);
   if (health.status === "degraded") throw new IpRoyalAdmissionError(health.detail);
+  if (job) job.admitted = true;
 }

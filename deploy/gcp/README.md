@@ -297,8 +297,8 @@ path.
 Set `HYPERCRAWL_IPROYAL_PAUSED=1` to refuse new IPRoyal browser sessions and
 skip managed crawl recovery while draining. On the VM, configure
 `HYPERCRAWL_IPROYAL_PAUSE_FILE=/etc/hypercrawl/iproyal.paused` and create or
-remove the marker to pause or resume without restarting the service. Existing
-open browsers can finish on their assigned exit while the provider has credit.
+remove the marker to pause or resume without restarting the service. Active
+requests that already used IPRoyal can finish while the provider has credit.
 
 For low-balance admission, mount the Residential API token as
 `HYPERCRAWL_IPROYAL_API_TOKEN`. HyperCrawl reads the main account's available
@@ -322,14 +322,10 @@ MCP `tools/list` and confirm `hypercrawl_browser_evaluate` appears. Open a
 browser session on a harmless page, evaluate a read-only expression, and close
 the session. A successful health check alone does not prove tool discovery.
 
-`/health` is the readiness report and it can fail. It checks egress (one CONNECT
-through the proxy pool), the configured SearXNG node, and the recent real
-outcomes of search/crawl/acquire. A 503 with `checks.egress.status: "down"` and a
-407 in its detail means the proxy account's credentials are dead: rotate them in
-the vendor dashboard, update `HYPERCRAWL_PROXIES`, `HYPERCRAWL_NATIVE_PROXY` and
-`HYPERCRAWL_RESIDENTIAL_PROXY` in `~/hypercrawl-residential.env`, then restart.
-That was the state of the box on 2026-09-10, when the old constant `/health`
-reported `{"ok":true}` while every browser fetch timed out.
+`/health` is the readiness report. It reports direct egress, configured proxy
+egress and the SearXNG node alongside recent search, crawl and acquire results.
+A 407 in `checks.proxy_egress.detail` means the gateway rejected the proxy
+authentication. Check the vendor account and the configured proxy credentials.
 
 ## Serving-process stop contract
 
