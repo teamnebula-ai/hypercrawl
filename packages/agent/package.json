@@ -9,7 +9,7 @@
     "@hypercrawl/shared": "*",
     "@hypercrawl/registry": "*",
     "@anthropic-ai/sdk": "^0.39.0",
-    "zod": "^3.24.0",
+    "zod": "^4.6.7",
     "playwright": "^1.49.0",
     "puppeteer": "^25.14.0"
   }
