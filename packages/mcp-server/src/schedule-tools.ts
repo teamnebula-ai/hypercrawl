@@ -18,7 +18,7 @@ export function registerScheduleTools(server: McpServer, deps: ScheduleToolsDeps
   server.registerTool("hypercrawl_schedule_create", {
     description: "Create a recurring cron schedule that enqueues a registered run kind.",
     inputSchema: { cron: z.string(), kind: z.string().describe(`Run kind: ${kinds.join(", ")}`),
-      input: z.record(z.unknown()).optional(), timezone: z.string().optional(), enabled: z.boolean().optional() },
+      input: z.record(z.string(), z.unknown()).optional(), timezone: z.string().optional(), enabled: z.boolean().optional() },
   }, async ({ cron, kind, input, timezone, enabled }) => scopedTool(deps, "hypercrawl_schedule_create", async (tenant) => {
     if (!kinds.includes(kind)) return err(`unknown run kind '${kind}'. Known kinds: ${kinds.join(", ")}.`);
     return ok(view(await deps.createSchedule(tenant, { cron, runKind: kind,

@@ -1354,7 +1354,7 @@ export function createServer(deps: ServerDeps): McpServer {
           .enum(["profile", "posts", "events", "guests", "search", "comments", "company", "followers"])
           .describe("Which capability to invoke. Must be one the provider declares."),
         input: z
-          .record(z.unknown())
+          .record(z.string(), z.unknown())
           .optional()
           .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
         url: z.string().url().optional().describe("Address a specific page instead of `input`."),
@@ -1837,7 +1837,7 @@ export function createServer(deps: ServerDeps): McpServer {
         // Driving modality. "dom" (default) = the Batch 2 DOM agent; "vision" = the
         // Batch 3 Computer-Use loop. Omitted => "dom", so existing callers are unchanged.
         driver: z.enum(["dom", "vision"]).optional(),
-        schema: z.record(z.unknown()).optional(),
+        schema: z.record(z.string(), z.unknown()).optional(),
         allowDomains: z.array(z.string()).optional(),
         allowActions: z.array(z.string()).optional(),
         maxSteps: z.number().optional(),
@@ -1956,7 +1956,7 @@ export function createServer(deps: ServerDeps): McpServer {
         // The creator profile. `fields` is the keyed identity/contact map the field-map matches
         // against form labels; `answers` is free-form Q→A the long-tail agent can draw on.
         profile: z.object({
-          fields: z.record(z.string()),
+          fields: z.record(z.string(), z.string()),
           answers: z
             .array(z.object({ question: z.string(), answer: z.string() }))
             .optional(),
@@ -1971,7 +1971,7 @@ export function createServer(deps: ServerDeps): McpServer {
         headless: headlessSchema,
         driver: z.enum(["dom", "vision"]).optional(),
         // Authed session for logged-in application portals (encrypted session store shape).
-        storageState: z.record(z.unknown()).optional(),
+        storageState: z.record(z.string(), z.unknown()).optional(),
         // Bound the long-tail agent work (and, for vision, model spend).
         maxSteps: z.number().optional(),
         maxUsd: z.number().optional(),

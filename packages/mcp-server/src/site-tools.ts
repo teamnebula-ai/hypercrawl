@@ -105,7 +105,7 @@ const crawlShape = {
   needle: z.string().optional(),
   maxUsd: z.number().positive().optional(),
   maxSlotSeconds: z.number().positive().optional(),
-  previousHashes: z.record(z.string()).optional(),
+  previousHashes: z.record(z.string(), z.string()).optional(),
   track: z.boolean().optional(),
   trackAs: z.string().min(1).optional(),
 };

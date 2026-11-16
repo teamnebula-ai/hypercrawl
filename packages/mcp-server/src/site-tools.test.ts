@@ -389,6 +389,15 @@ describe("site tools", () => {
     ]);
   });
 
+  it("publishes previousHashes as a string-valued map in the MCP tool schema", async () => {
+    const { tools } = await client.listTools();
+    const crawl = tools.find(({ name }) => name === "hypercrawl_crawl_site");
+    expect(crawl?.inputSchema.properties?.previousHashes).toMatchObject({
+      type: "object",
+      additionalProperties: { type: "string" },
+    });
+  });
+
   it("hypercrawl_crawl_site tracks changes against previousHashes (new/unchanged/changed/removed)", async () => {
     const out1 = parse(await client.callTool({ name: "hypercrawl_crawl_site", arguments: { url: "https://x.test/", maxPages: 10 } }));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
