@@ -89,3 +89,18 @@ it("reports uncertain input once without claiming that it will retry", async () 
     expect(await f.page.locator("#bar").count()).toBe(1);
   } finally { await f.close(); }
 }, 15000);
+
+it("forwards text and the submit key when the user presses Enter in the text box", async () => {
+  const f = await fixture(200, 200);
+  try {
+    const inputs: string[] = [];
+    f.page.on("request", (request) => {
+      if (new URL(request.url()).pathname !== "/login/input") return;
+      const { type, key } = request.postDataJSON();
+      inputs.push(key ? `${type}:${key}` : type);
+    });
+    await f.page.locator("#t").fill("synthetic input");
+    await f.page.locator("#t").press("Enter");
+    await expect.poll(() => inputs, { timeout: 2000 }).toEqual(["type", "key:Enter"]);
+  } finally { await f.close(); }
+}, 15000);
