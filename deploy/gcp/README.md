@@ -292,6 +292,22 @@ The liveness response proves that the process answers. Readiness checks egress
 and configured subsystems; the authenticated search verifies the requested data
 path.
 
+## Residential proxy budget
+
+Set `HYPERCRAWL_IPROYAL_PAUSED=1` to refuse new IPRoyal browser sessions and
+skip managed crawl recovery while draining. On the VM, configure
+`HYPERCRAWL_IPROYAL_PAUSE_FILE=/etc/hypercrawl/iproyal.paused` and create or
+remove the marker to pause or resume without restarting the service. Existing
+open browsers can finish on their assigned exit while the provider has credit.
+
+For low-balance admission, mount the Residential API token as
+`HYPERCRAWL_IPROYAL_API_TOKEN`. HyperCrawl reads the main account's available
+traffic from the read-only balance endpoint and admits new IPRoyal sessions only
+above `HYPERCRAWL_IPROYAL_RESERVE_GB` (default 0.25). Leave a reserve sized for
+the number of concurrent browsers, external consumers, and the 30-second
+balance cache. Public HTTP reads stay direct. The health report checks direct
+egress and shows paid proxy degradation in `proxy_egress`.
+
 ## Enable browser evaluation on the existing VM
 
 Shawn authorized `hypercrawl_browser_evaluate` for the production MCP. The startup

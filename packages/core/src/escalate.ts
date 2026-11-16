@@ -14,6 +14,7 @@
  * JS-challenge) sites like IMDb — those need a managed unblocker, a separate concern.
  */
 
+import { admitIpRoyalProxy } from "./iproyal-budget.js";
 import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
 
@@ -276,6 +277,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     // still throws the most recent transport failure.
     const viaResidential = await rung("residential", async () => {
       try {
+        await admitIpRoyalProxy(proxy, env);
         return await deps.fetchHtml(url, proxy);
       } catch (err) {
         lastError = err;

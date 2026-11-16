@@ -1,3 +1,4 @@
+import { admitIpRoyalProxy } from "./iproyal-budget.js";
 import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
@@ -419,6 +420,7 @@ async function withContextPage<T>(
   // Resolve the proxy ONCE (rotating the env pool a single step per fetch) so we can
   // both seed the context with it and report its outcome back to the circuit-breaker.
   const proxyUrl = resolveProxyUrl(opts.proxy);
+  await admitIpRoyalProxy(proxyUrl);
 
   const contextOpts = buildContextOptions({
     userAgent: opts.userAgent,
@@ -474,6 +476,7 @@ async function withBackendPage<T>(
     timeout: opts.timeoutMs ?? 30000,
   };
   const proxyUrl = resolveProxyUrl(opts.proxy);
+  await admitIpRoyalProxy(proxyUrl);
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
   const abort = () => { void close().catch(() => {}); };
@@ -879,6 +882,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   if (opts.browser) {
     const browser = opts.browser;
     const proxyUrl = resolveProxyUrl(opts.proxy);
+    await admitIpRoyalProxy(proxyUrl);
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: opts.userAgent,
@@ -912,6 +916,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // reuse a profile.
   if (opts.userDataDir) {
     const proxyUrl = resolveProxyUrl(opts.proxy);
+    await admitIpRoyalProxy(proxyUrl);
     const persistentProxy = parseProxyUrl(proxyUrl);
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
@@ -953,6 +958,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // No injected browser: route through the resolved backend's drivable opener. The backend
   // owns the browser it launches, so its `close()` tears down the page/context AND browser.
   const proxyUrl = resolveProxyUrl(opts.proxy);
+  await admitIpRoyalProxy(proxyUrl);
   const spec: OpenPageSpec = {
     headless: opts.headless ?? true,
     ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),

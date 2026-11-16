@@ -15,6 +15,7 @@ import { isLinkedInUrl } from "@hypercrawl/core";
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  isIpRoyalPaused,
   crawlThrottleFromEnv,
   DEFAULT_CRAWL_DELAY_MS,
   RobotsDelayCache,
@@ -207,7 +208,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
               }),
           }
         : {}),
-      unblockerFetch: async (uu) => routedOnly ? null :
+      unblockerFetch: async (uu) => routedOnly || isIpRoyalPaused(env) ? null :
         runUnblocker(uu, {
           provider: unblockerProvider,
           apiKey: unblockerApiKey,
@@ -219,7 +220,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
             // No .catch here: fetchWithEscalation's rung wrapper reports the
             // failure through onRungError and then falls through, so a dead
             // solver is visible instead of silent.
-            captchaFetch: (uu: string) =>
+            captchaFetch: (uu: string) => isIpRoyalPaused(env) ? Promise.resolve(null) :
               renderHtml(uu, { ...fopts, solveCaptcha: true }),
           }
         : {}),

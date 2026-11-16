@@ -908,6 +908,16 @@ describe("buildHealthReporter", () => {
     expect(report.status).toBe("down");
   });
 
+  it("keeps direct public readiness up during a proxy outage and reports the paid failure", async () => {
+    const down = async () => ({ status: "down" as const });
+    const healthy = async () => ({ status: "ok" as const });
+    const probe = { egress: healthy, proxy_egress: down };
+    const report = await buildHealthReporter({ probes: probe })();
+    expect(report).toMatchObject({ ok: true, status: "degraded", checks: { proxy_egress: { status: "down" } } });
+    const unavailable = await buildHealthReporter({ probes: { ...probe, egress: down } })();
+    expect(unavailable).toMatchObject({ ok: false, status: "down" });
+  });
+
   it("caches so a polling monitor cannot become a CONNECT storm", async () => {
     let calls = 0;
     const health = buildHealthReporter({

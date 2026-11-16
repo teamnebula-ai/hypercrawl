@@ -18,6 +18,7 @@
  */
 
 import { robotsCrawlDelaySeconds } from "./robots.js";
+import { admitIpRoyalProxy } from "./iproyal-budget.js";
 import { envProxyPoolUrls, parseProxyUrl, resolveProxyUrl } from "./proxy.js";
 
 /** Token matched against robots.txt `User-agent` groups. Same token as `parseRobots` callers use. */
@@ -105,8 +106,9 @@ export function robotsTextFetchFromEnv(
     let proxyUrl: string | undefined;
     try {
       proxyUrl = resolveProxy(env);
+      await admitIpRoyalProxy(proxyUrl, env);
     } catch {
-      return null; // every exit is cooling down
+      return null; // no exit currently accepts new requests
     }
     return proxyUrl ? viaProxy(url, proxyUrl) : null;
   };
