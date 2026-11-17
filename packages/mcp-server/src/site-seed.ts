@@ -12,7 +12,7 @@
 
 import type { Cookie } from "@hypercrawl/bridge";
 import { isLoginWall, normalizeHost, sessionAccount } from "@hypercrawl/registry";
-import { assignAccountProxy, LoginAttemptLimiter } from "./account-proxy.js";
+import { assignAccountProxy } from "./account-proxy.js";
 import { ProfileSeedError, siteProfileRoot, SiteProfiles, type ProfileKey } from "./site-profiles.js";
 
 type Env = Record<string, string | undefined>;
@@ -109,9 +109,8 @@ const STATUS: Record<ProfileSeedError["phase"], number> = { busy: 409, open: 503
 export function buildSiteSessionSeeder(
   profiles: Pick<SiteProfiles, "seed">,
   tenantId: () => string,
-  opts: { navTimeoutMs?: number; limiter?: LoginAttemptLimiter; now?: () => number } = {},
+  opts: { navTimeoutMs?: number } = {},
 ): SiteSessionSeeder {
-  const limiter = opts.limiter ?? new LoginAttemptLimiter(6);
   return {
     async seed(rawDomain, cookies, extras) {
       const domain = normalizeHost(rawDomain);
@@ -119,11 +118,9 @@ export function buildSiteSessionSeeder(
       const who = sessionAccount(domain, cookies);
       if (who.known && !who.signedIn) throw new SiteSeedError(400, `${domain} looks signed out in this browser; sign in, then save again`);
       const account = who.known ? who.account : "";
-      try {
-        limiter.take(`${tenant}:${domain}:seed`, (opts.now ?? Date.now)());
-      } catch (err) {
-        throw new SiteSeedError(429, (err as Error).message);
-      }
+      // Importing an already authenticated browser session submits no login.
+      // Do not charge Collector saves (or profile-open failures) to the guided
+      // login budget. SiteProfiles still serializes writes and verifies cookies.
       const verify = siteRootVerify(domain, opts.navTimeoutMs);
       const key: ProfileKey = { tenantId: tenant, domain, account: profileAccount(account) };
       try {
