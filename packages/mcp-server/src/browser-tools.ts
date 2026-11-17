@@ -1,4 +1,7 @@
 import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
+import { createLinkedInVmProfiles } from "./guided-login.js";
+import { createDriver, createPlaywrightDriverPage } from "@hypercrawl/agent";
+import type { DrivablePage } from "@hypercrawl/core";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
@@ -53,7 +56,7 @@ export function registerBrowserTools(
           `list live sessions with hypercrawl_browser_list.`,
       );
     }
-    if (isLinkedInUrl(s.driver.currentUrl())) return text(LINKEDIN_PROFILE_REQUIRED);
+    if (isLinkedInUrl(s.driver.currentUrl()) && !s.linkedInProfile) return text(LINKEDIN_PROFILE_REQUIRED);
     return fn(s.driver);
   };
 
@@ -81,7 +84,18 @@ export function registerBrowserTools(
       let id: string | undefined;
       const owner = tenantId();
       try {
-        if ((url && isLinkedInUrl(url)) || (authDomain && isLinkedInDomain(authDomain))) return text(LINKEDIN_PROFILE_REQUIRED);
+        if ((url && isLinkedInUrl(url)) || (authDomain && isLinkedInDomain(authDomain))) {
+          if (inline || proxy) throw new Error("LinkedIn uses the tenant server profile and its pinned proxy");
+          const profiles = createLinkedInVmProfiles(process.env);
+          if (!profiles) throw new Error("LinkedIn server profiles are not configured");
+          id = await store.open({}, owner, async () => {
+            const profile = await profiles.open(owner, { mode: "read", headless: false, wait: false });
+            const drivable: DrivablePage = { page: profile.browser.page as DrivablePage["page"], close: () => profile.close() };
+            return { drivable, driver: createDriver(createPlaywrightDriverPage(drivable.page)) };
+          });
+          await store.get(id, owner)!.driver.navigate({ url: url ?? "https://www.linkedin.com/feed/", waitUntil: "domcontentloaded" });
+          return text(JSON.stringify({ sessionId: id, url: url ?? "https://www.linkedin.com/feed/", auth: "linkedin-vm-profile" }));
+        }
         assertNoLinkedInStorageState(inline);
         let storageState: StorageState | undefined = inline;
         let auth = inline ? "inline" : "none";
@@ -140,7 +154,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, url, waitUntil }) =>
-      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await navigateWithTunnelRetry(url, () => d.navigate({ url, waitUntil }))))),
+      isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await navigateWithTunnelRetry(url, () => d.navigate({ url, waitUntil }))))),
   );
 
   server.registerTool(
@@ -305,7 +319,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, url: z.string().url(), filename: z.string().optional() },
     },
     async ({ sessionId: id, url, filename }) =>
-      isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
+      isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
   );
 
   server.registerTool(
@@ -315,7 +329,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, url: z.string().url().optional() },
     },
     async ({ sessionId: id, url }) =>
-      url && isLinkedInUrl(url) ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),
+      url && isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),
   );
 
   server.registerTool(

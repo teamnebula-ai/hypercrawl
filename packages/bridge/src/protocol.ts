@@ -62,7 +62,7 @@ export function normalizeLinkedInReadUrl(value: string): string {
     throw new Error("collector_url_not_allowed");
   }
   if (PEOPLE_SEARCH_PATH.test(url.pathname)) return canonicalPeopleSearch(url);
-  if (url.search || !/^\/(?:feed|in\/[\w-]+|company\/[\w-]+|school\/[\w-]+|mynetwork(?:\/grow)?)\/?$/.test(url.pathname)) {
+  if (url.search || !/^\/(?:feed|in\/[\w-]+|company\/[\w-]+|school\/[\w-]+|mynetwork(?:\/(?:grow|invitation-manager)(?:\/[\w-]+)*)?|feed\/update\/urn:li:(?:activity|share|ugcPost):[0-9]+|posts\/[\w%-]+|company\/[\w-]+\/admin(?:\/[\w-]+)*)\/?$/.test(url.pathname)) {
     throw new Error("collector_url_not_allowed");
   }
   url.hostname = "www.linkedin.com";
