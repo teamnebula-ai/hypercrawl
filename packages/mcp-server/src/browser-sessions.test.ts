@@ -158,3 +158,15 @@ it.each([0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects inval
   expect(() => new BrowserSessionStore({ open, maxSessions: value })).toThrow("capacity");
   expect(() => new BrowserSessionStore({ open, ttlMs: value })).toThrow("TTL");
 });
+
+it("owns a persistent profile session by tenant and releases its handle on close", async () => {
+  const ordinary = fakeOpener();
+  const profile = fakeOpener();
+  const store = new BrowserSessionStore({ open: ordinary.open });
+  const id = await store.open({}, "tenant-a", profile.open);
+  expect(store.get(id, "tenant-b")).toBeNull();
+  expect(store.get(id, "tenant-a")?.linkedInProfile).toBe(true);
+  await store.close(id, "tenant-a");
+  expect(profile.closed).toEqual(["p1"]);
+  expect(ordinary.closed).toEqual([]);
+});

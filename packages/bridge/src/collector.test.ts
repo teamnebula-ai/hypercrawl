@@ -160,3 +160,11 @@ describe("Collector local configuration", () => {
     await expect(readCollectorConfig(path)).rejects.toThrow("Invalid Collector config JSON");
   });
 });
+
+it.each([
+  "https://www.linkedin.com/feed/update/urn:li:activity:123456789/",
+  "https://www.linkedin.com/mynetwork/invitation-manager/received/",
+  "https://www.linkedin.com/company/team-nebula/admin/dashboard/",
+])("allows LinkedIn operational page reads %s", (url) => {
+  expect(normalizeLinkedInReadUrl(url)).toBe(url);
+});

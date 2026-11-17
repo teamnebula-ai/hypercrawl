@@ -4277,3 +4277,5 @@ Prepare a private, schema-only MCP catalog for the current-profile Collector wit
 With a prepared catalog, the Collector also serves authenticated MCP at its loopback `/mcp` endpoint. Multiple chats can initialize and read approved LinkedIn pages without VM engines; generic tools acquire isolated remote sessions only when used. Existing `/page` reads remain available if the catalog is missing.
 
 Collector cookie saves for X and other non-LinkedIn sites reuse an existing sign-in and do not consume the guided-login attempt budget. Repeated saves and switching between saved accounts therefore do not trigger an hourly login cooldown; profile locking and server-side session verification still apply. Guided login retains its separate attempt limit.
+
+LinkedIn browser control uses the calling tenant’s saved server profile. Open `hypercrawl_browser_open` with a LinkedIn URL or `authDomain: "linkedin.com"`, then use the returned session ID for browser interactions and close it when finished. The profile retains its sticky exit and exclusive lock. LinkedIn page reads support individual posts, invitation-manager pages, and company admin views.

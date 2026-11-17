@@ -5,6 +5,7 @@ import type { PageDriver } from "@hypercrawl/agent";
 /** A live session: the owned page handle plus the driver bound to it. */
 export interface SessionEntry {
   tenantId: string;
+  linkedInProfile?: boolean;
   drivable: DrivablePage;
   driver: PageDriver;
   openedAt: number;
@@ -82,7 +83,7 @@ export class BrowserSessionStore {
   }
 
   /** Open a session. Throws `max_sessions` when the cap is already met. */
-  async open(opts: DrivablePageOptions, tenantId = "local"): Promise<string> {
+  async open(opts: DrivablePageOptions, tenantId = "local", profileOpener?: () => Promise<{ drivable: DrivablePage; driver: PageDriver }>): Promise<string> {
     if (this.disposed) throw new Error("browser session store is disposed");
     if (this.owned.size + this.pendingOpens >= this.maxSessions) {
       throw new Error(
@@ -91,10 +92,10 @@ export class BrowserSessionStore {
       );
     }
     this.pendingOpens++;
-    const opening = Promise.resolve().then(() => this.opener(opts)).then((opened) => {
+    const opening = Promise.resolve().then(() => (profileOpener ? profileOpener() : this.opener(opts))).then((opened) => {
       this.pendingOpens--;
       const id = randomUUID();
-      const entry = { tenantId, drivable: opened.drivable, driver: opened.driver, openedAt: 0, lastUsedAt: 0 };
+      const entry = { tenantId, linkedInProfile: !!profileOpener, drivable: opened.drivable, driver: opened.driver, openedAt: 0, lastUsedAt: 0 };
       this.owned.set(id, entry);
       const t = this.now();
       entry.openedAt = t; entry.lastUsedAt = t;
