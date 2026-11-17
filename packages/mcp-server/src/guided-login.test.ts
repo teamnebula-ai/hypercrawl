@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { runInNewContext } from "node:vm";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
@@ -273,5 +274,29 @@ describe("guided login for LinkedIn into the tenant's server profile", () => {
     const { store, profileOpen } = linkedInSetup();
     await expect(store.start({ platform: "linkedin", label: "x", tenantId: "A", accountId: "acc-1" })).rejects.toThrow(/not enabled/);
     expect(profileOpen).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("guided viewer keyboard navigation", () => {
+  it("types the entry before forwarding Enter to the remote page", async () => {
+    const handlers: Record<string, (event: unknown) => void> = {};
+    const elements = new Map<string, any>();
+    const get = (id: string): any => {
+      if (!elements.has(id)) elements.set(id, { value: "", addEventListener: (name: string, fn: any) => { handlers[id + ":" + name] = fn; } });
+      return elements.get(id);
+    };
+    const events: unknown[] = [];
+    runInNewContext(viewerHtml("x").match(/<script>([\s\S]*?)<\/script>/)![1]!, {
+      document: { getElementById: get, querySelectorAll: () => [] },
+      location: { pathname: "/live/test" },
+      setInterval: () => {},
+      Image: class {},
+      fetch: async (_url: string, options: any) => { events.push(JSON.parse(options.body)); return { ok: true }; },
+    });
+    get("t").value = "example-user";
+    handlers["t:keydown"]!({ key: "Enter", preventDefault() {} });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(events).toEqual([{ type: "type", text: "example-user" }, { type: "key", key: "Enter" }]);
   });
 });

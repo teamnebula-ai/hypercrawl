@@ -4144,3 +4144,7 @@ and selected provider through the caller's connection after deployment.
 Prepare a private, schema-only MCP catalog for the current-profile Collector with `node --import tsx packages/bridge/src/cache-catalog.ts`. This discovers the live server's tools over the existing SSH connection and writes an owned mode-0600 file beside the Collector config; it never stores account/page data.
 
 With a prepared catalog, the Collector also serves authenticated MCP at its loopback `/mcp` endpoint. Multiple chats can initialize and read approved LinkedIn pages without VM engines; generic tools acquire isolated remote sessions only when used. Existing `/page` reads remain available if the catalog is missing.
+
+In the guided login live view, **Send** fills the selected remote field. Pressing
+Enter in the top text box fills it and then presses Enter on the remote page,
+so X can advance to its next login step and forms can submit.

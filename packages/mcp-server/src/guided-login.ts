@@ -339,7 +339,7 @@ button{padding:9px 14px;font-size:14px;border-radius:6px;border:1px solid #555;b
 </style></head><body>
 <header><b>Log in to ${platform}</b><span id="s">waiting for login…</span></header>
 <div id="bar">
-<span>1. Click a field in the page below. 2. Type or paste here, then Send.</span>
+<span>1. Click a field in the page below. 2. Type or paste here, then Send to fill it. Press Enter to fill and continue.</span>
 <input id="t" autocomplete="on" autocapitalize="none" spellcheck="false" placeholder="Type or paste, then press Send">
 <button id="send">Send</button><button data-k="Enter">Enter ⏎</button><button data-k="Tab">Tab</button><button data-k="Backspace">⌫</button>
 <label><input type="checkbox" id="hide"> hide what I type</label>
@@ -355,7 +355,7 @@ v.addEventListener('click',e=>{const r=v.getBoundingClientRect();post({type:'cli
 v.addEventListener('wheel',e=>{e.preventDefault();post({type:'scroll',dy:Math.round(e.deltaY)})},{passive:false});
 const send=()=>{const text=t.value;if(!text)return;t.value='';for(let i=0;i<text.length;i+=400)post({type:'type',text:text.slice(i,i+400)})};
 document.getElementById('send').onclick=send;
-t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send()}});
+t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send();post({type:'key',key:'Enter'})}});
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{send();post({type:'key',key:b.dataset.k})});
 document.getElementById('hide').onchange=e=>{t.type=e.target.checked?'password':'text';t.focus()};
 setInterval(async()=>{const r=await fetch(base+'/state').then(r=>r.json()).catch(()=>({}));if(r.state&&r.state!=='waiting'){s.textContent=r.state==='saved'?'Logged in and saved. You can close this tab.':(r.detail||r.state);v.remove();document.getElementById('bar').remove()}},2000);
