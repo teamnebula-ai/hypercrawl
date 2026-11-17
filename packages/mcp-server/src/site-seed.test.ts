@@ -89,6 +89,24 @@ describe("POST /v1/sessions seeds a server profile for every site", () => {
     expect(h.marked).toEqual([["x.com", "42"]]);
   });
 
+  it("can repeatedly save an existing X session and save a second account without a login cooldown", async () => {
+    const h = await harness();
+    for (let i = 0; i < 7; i++) {
+      const res = await h.post("hc_A", { domain: "x.com", cookies: x("42") });
+      expect(res.status).toBe(200);
+    }
+    expect((await h.post("hc_A", { domain: "x.com", cookies: x("43") })).status).toBe(200);
+    expect(h.marked).toContainEqual(["x.com", "43"]);
+  });
+
+  it("failed profile opens do not exhaust a cookie-save login budget", async () => {
+    const h = await harness({ exits: {} });
+    for (let i = 0; i < 7; i++) {
+      expect((await h.post("hc_A", { domain: "x.com", cookies: x("42") })).status).toBe(503);
+    }
+    expect(h.saved).toEqual([]);
+  });
+
   it("keys each account of a site to its own profile (x, instagram, facebook, tiktok)", async () => {
     const h = await harness();
     const cases: Array<[string, Cookie[], string]> = [
