@@ -1,8 +1,35 @@
 import { describe, expect, it, vi } from "vitest";
-import { createIpRoyalBudget, isIpRoyalProxy, admitIpRoyalProxy, runWithIpRoyalJob } from "./iproyal-budget.js";
-import { withDrivablePage } from "./browser.js";
+import {
+  createIpRoyalBudget,
+  isIpRoyalProxy,
+  admitIpRoyalProxy,
+  runWithIpRoyalJob,
+  requiresIpRoyalProxy,
+  mayRouteAroundIpRoyal,
+} from "./iproyal-budget.js";
+import { withDrivablePage, fetchRenderedHtml } from "./browser.js";
+import { __resetEnvProxyPool } from "./proxy.js";
 
 const proxy = "http://user:password@geo.iproyal.com:12321";
+
+describe("IPRoyal required hosts", () => {
+  it("keeps Instagram, X, Reddit, and LinkedIn on the metered exit", () => {
+    expect(requiresIpRoyalProxy("https://www.instagram.com/ada/")).toBe(true);
+    expect(requiresIpRoyalProxy("https://x.com/ada")).toBe(true);
+    expect(requiresIpRoyalProxy("https://twitter.com/ada")).toBe(true);
+    expect(requiresIpRoyalProxy("https://www.reddit.com/r/test")).toBe(true);
+    expect(requiresIpRoyalProxy("https://www.linkedin.com/in/ada")).toBe(true);
+    expect(requiresIpRoyalProxy("https://example.com/")).toBe(false);
+    expect(requiresIpRoyalProxy("https://instagram.com.evil.test/")).toBe(false);
+  });
+
+  it("never routes around a pinned exit, and keeps social hosts on IPRoyal", () => {
+    expect(mayRouteAroundIpRoyal({ explicitProxy: proxy })).toBe(false);
+    expect(mayRouteAroundIpRoyal({ url: "https://www.instagram.com/ada/" })).toBe(false);
+    expect(mayRouteAroundIpRoyal({ url: "https://example.com/" })).toBe(true);
+    expect(mayRouteAroundIpRoyal({})).toBe(true);
+  });
+});
 
 describe("IPRoyal admission", () => {
   it("detects the IPRoyal gateway without matching credentials or lookalike hosts", () => {
@@ -22,6 +49,49 @@ describe("IPRoyal admission", () => {
       expect(newContext).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("routes an ordinary host around a paused IPRoyal env proxy", async () => {
+    vi.stubEnv("HYPERCRAWL_IPROYAL_PAUSED", "1");
+    vi.stubEnv("HYPERCRAWL_PROXY", proxy);
+    __resetEnvProxyPool();
+    const goto = vi.fn(async () => {});
+    const content = vi.fn(async () => "<html><body><h1>ok</h1></body></html>");
+    const close = vi.fn(async () => {});
+    const newContext = vi.fn(async (opts: { proxy?: unknown }) => {
+      expect(opts.proxy).toBeUndefined();
+      return {
+        addInitScript: async () => {},
+        newPage: async () => ({ goto, content, url: () => "https://example.com/" }),
+        close,
+      };
+    });
+    const browser = { newContext } as never;
+    try {
+      const html = await fetchRenderedHtml("https://example.com/", { browser, solveChallenge: false });
+      expect(html).toContain("<h1>ok</h1>");
+      expect(newContext).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      __resetEnvProxyPool();
+    }
+  });
+
+  it("still refuses Instagram when the env IPRoyal exit is paused", async () => {
+    vi.stubEnv("HYPERCRAWL_IPROYAL_PAUSED", "1");
+    vi.stubEnv("HYPERCRAWL_PROXY", proxy);
+    __resetEnvProxyPool();
+    const newContext = vi.fn();
+    const browser = { newContext } as never;
+    try {
+      await expect(
+        fetchRenderedHtml("https://www.instagram.com/ada/", { browser, solveChallenge: false }),
+      ).rejects.toThrow(/IPRoyal.*paused/);
+      expect(newContext).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      __resetEnvProxyPool();
     }
   });
 

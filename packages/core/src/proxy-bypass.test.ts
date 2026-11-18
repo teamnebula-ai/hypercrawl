@@ -115,6 +115,15 @@ describe("classifyTunnelFailure", () => {
     ).toBe("single_exit");
   });
 
+  it("lets ordinary hosts climb past a single dead IPRoyal exit", () => {
+    const iproyal = { HYPERCRAWL_PROXY: "http://user:pass@geo.iproyal.com:12321" };
+    expect(classifyTunnelFailure("https://www.dice.com/jobs", iproyal)).toBe("rotatable");
+    expect(classifyTunnelFailure("https://www.instagram.com/ada/", iproyal)).toBe("single_exit");
+    expect(classifyTunnelFailure("https://x.com/ada", iproyal)).toBe("single_exit");
+    expect(classifyTunnelFailure("https://www.reddit.com/r/test", iproyal)).toBe("single_exit");
+    expect(classifyTunnelFailure("https://www.linkedin.com/in/ada", iproyal)).toBe("single_exit");
+  });
+
   it("stops treating .gov as terminal once bypassing is disabled", () => {
     expect(
       classifyTunnelFailure("https://www.sbir.gov/awards", { ...pool, HYPERCRAWL_PROXY_BYPASS: "" }),

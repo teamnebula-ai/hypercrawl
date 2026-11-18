@@ -36,6 +36,58 @@ describe("X pages on the crawl ladder", () => {
     const deps = buildServerDeps(env, { version: "test", renderHtml });
     expect((await deps.fetchPage!("https://example.com/")).html).toContain("content");
   });
+
+  it("routes ordinary hosts through the unblocker when IPRoyal is paused", async () => {
+    const blocked = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+    const renderHtml = vi.fn(async () => blocked);
+    const unblocker = vi.fn(async () =>
+      new Response(`<html><body><h1>Company</h1><p>${"words ".repeat(40)}</p></body></html>`),
+    );
+    vi.stubGlobal("fetch", unblocker);
+    try {
+      const deps = buildServerDeps(
+        {
+          HYPERCRAWL_CRAWL_DELAY_MS: "0",
+          HYPERCRAWL_IPROYAL_PAUSED: "1",
+          HYPERCRAWL_UNBLOCKER_PROVIDER: "scrapingbee",
+          HYPERCRAWL_UNBLOCKER_API_KEY: "k",
+        },
+        { version: "test", renderHtml, robotsFetch: async () => null },
+      );
+      const page = await deps.fetchPage!("https://www.lincolnelectric.com/en");
+      expect(page).toMatchObject({ blocked: false, via: "unblocker" });
+      expect(page.html).toContain("Company");
+      expect(unblocker).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not spend the unblocker on Instagram while IPRoyal is paused", async () => {
+    const blocked = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+    const renderHtml = vi.fn(async () => blocked);
+    const unblocker = vi.fn(async () => new Response("<html><body><h1>paid</h1></body></html>"));
+    vi.stubGlobal("fetch", unblocker);
+    try {
+      const deps = buildServerDeps(
+        {
+          HYPERCRAWL_CRAWL_DELAY_MS: "0",
+          HYPERCRAWL_IPROYAL_PAUSED: "1",
+          HYPERCRAWL_UNBLOCKER_PROVIDER: "scrapingbee",
+          HYPERCRAWL_UNBLOCKER_API_KEY: "k",
+        },
+        { version: "test", renderHtml, robotsFetch: async () => null },
+      );
+      const page = await deps.fetchPage!("https://www.instagram.com/ada/");
+      expect(page.blocked).toBe(true);
+      expect(page.via).not.toBe("unblocker");
+      expect(
+        unblocker.mock.calls.filter((c) => !String((c as unknown[])[0]).endsWith("/robots.txt")),
+      ).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("buildServerDeps", () => {
