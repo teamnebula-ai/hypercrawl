@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
+import { isIpRoyalProxy, mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
 
 export interface ProxyPoolOptions {
   failureThreshold?: number;
@@ -386,8 +387,19 @@ export function classifyTunnelFailure(
 ): TunnelFailureScope {
   if (shouldBypassProxy(url, env)) return "bypass_listed";
   // A single HYPERCRAWL_PROXY wins over any pool in nextEnvProxy, so no rotation happens.
-  if (env.HYPERCRAWL_PROXY?.trim()) return "single_exit";
-  return envProxyPoolUrls(env).length > 1 ? "rotatable" : "single_exit";
+  const single = env.HYPERCRAWL_PROXY?.trim();
+  if (single) {
+    // One dead IPRoyal exit still leaves direct + managed unblocker for ordinary
+    // hosts. Instagram / X / Reddit / LinkedIn must keep failing loudly.
+    if (isIpRoyalProxy(single) && mayRouteAroundIpRoyal({ url })) return "rotatable";
+    return "single_exit";
+  }
+  const pool = envProxyPoolUrls(env);
+  if (pool.length > 1) return "rotatable";
+  if (pool.length === 1 && isIpRoyalProxy(pool[0]) && mayRouteAroundIpRoyal({ url })) {
+    return "rotatable";
+  }
+  return "single_exit";
 }
 
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */

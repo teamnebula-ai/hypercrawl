@@ -16,6 +16,7 @@ import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
   isIpRoyalPaused,
+  requiresIpRoyalProxy,
   crawlThrottleFromEnv,
   DEFAULT_CRAWL_DELAY_MS,
   RobotsDelayCache,
@@ -208,20 +209,27 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
               }),
           }
         : {}),
-      unblockerFetch: async (uu) => routedOnly || isIpRoyalPaused(env) ? null :
-        runUnblocker(uu, {
-          provider: unblockerProvider,
-          apiKey: unblockerApiKey,
-          endpoint: unblockerEndpoint,
-          zone: unblockerZone,
-        }),
+      // When IPRoyal is paused, ordinary hosts may still use the managed
+      // unblocker. Instagram / X / Reddit / LinkedIn stay refused — a Bright
+      // Data page is not a substitute for their residential / signed-in path.
+      unblockerFetch: async (uu) =>
+        routedOnly || (isIpRoyalPaused(env) && requiresIpRoyalProxy(uu))
+          ? null
+          : runUnblocker(uu, {
+              provider: unblockerProvider,
+              apiKey: unblockerApiKey,
+              endpoint: unblockerEndpoint,
+              zone: unblockerZone,
+            }),
       ...(captchaSolverConfigured
         ? {
             // No .catch here: fetchWithEscalation's rung wrapper reports the
             // failure through onRungError and then falls through, so a dead
             // solver is visible instead of silent.
-            captchaFetch: (uu: string) => isIpRoyalPaused(env) ? Promise.resolve(null) :
-              renderHtml(uu, { ...fopts, solveCaptcha: true }),
+            captchaFetch: (uu: string) =>
+              isIpRoyalPaused(env) && requiresIpRoyalProxy(uu)
+                ? Promise.resolve(null)
+                : renderHtml(uu, { ...fopts, solveCaptcha: true }),
           }
         : {}),
     });

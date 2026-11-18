@@ -1,14 +1,56 @@
-import { admitIpRoyalProxy } from "./iproyal-budget.js";
+import { admitIpRoyalProxy, IpRoyalAdmissionError, isIpRoyalProxy } from "./iproyal-budget.js";
+import { mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
 import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { isIP } from "node:net";
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
-import { parseProxyUrl, resolveProxyUrl, reportEnvProxyResult, isProxyTunnelFailure, shouldBypassProxy } from "./proxy.js";
+import {
+  parseProxyUrl,
+  resolveProxyUrl,
+  reportEnvProxyResult,
+  isProxyTunnelFailure,
+  shouldBypassProxy,
+  envProxyPoolUrls,
+} from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
 import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
+
+/**
+ * Resolve a proxy the same way as today, but when IPRoyal cannot take the job
+ * (paused, reserve, or a cooled-down IPRoyal-only pool) fall back to direct for
+ * ordinary hosts. Pinned exits and Instagram / X / Reddit / LinkedIn still fail.
+ */
+async function resolveAdmittedProxy(
+  explicit: string | undefined,
+  opts: { url?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<string | undefined> {
+  const env = opts.env ?? process.env;
+  const routeAround = mayRouteAroundIpRoyal({ url: opts.url, explicitProxy: explicit });
+  let proxyUrl: string | undefined;
+  try {
+    proxyUrl = resolveProxyUrl(explicit, env);
+  } catch (err) {
+    if (!routeAround || !configuredEgressIsIpRoyal(env)) throw err;
+    return undefined;
+  }
+  try {
+    await admitIpRoyalProxy(proxyUrl, env);
+    return proxyUrl === "" ? undefined : proxyUrl;
+  } catch (err) {
+    if (!(err instanceof IpRoyalAdmissionError) || !routeAround) throw err;
+    return undefined;
+  }
+}
+
+function configuredEgressIsIpRoyal(env: NodeJS.ProcessEnv): boolean {
+  const single = env.HYPERCRAWL_PROXY?.trim();
+  if (single) return isIpRoyalProxy(single);
+  const pool = envProxyPoolUrls(env);
+  return pool.length > 0 && pool.every(isIpRoyalProxy);
+}
 
 /** Re-export so existing `@hypercrawl/core` importers keep working. */
 export type { StorageState };
@@ -419,8 +461,7 @@ async function withContextPage<T>(
 
   // Resolve the proxy ONCE (rotating the env pool a single step per fetch) so we can
   // both seed the context with it and report its outcome back to the circuit-breaker.
-  const proxyUrl = resolveProxyUrl(opts.proxy);
-  await admitIpRoyalProxy(proxyUrl);
+  const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
 
   const contextOpts = buildContextOptions({
     userAgent: opts.userAgent,
@@ -475,8 +516,7 @@ async function withBackendPage<T>(
     waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
     timeout: opts.timeoutMs ?? 30000,
   };
-  const proxyUrl = resolveProxyUrl(opts.proxy);
-  await admitIpRoyalProxy(proxyUrl);
+  const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
   const abort = () => { void close().catch(() => {}); };
@@ -881,8 +921,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // is never closed out from under its owner.
   if (opts.browser) {
     const browser = opts.browser;
-    const proxyUrl = resolveProxyUrl(opts.proxy);
-    await admitIpRoyalProxy(proxyUrl);
+    const proxyUrl = await resolveAdmittedProxy(opts.proxy);
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: opts.userAgent,
@@ -915,8 +954,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   // path is built around launch()+newContext(), which by construction cannot
   // reuse a profile.
   if (opts.userDataDir) {
-    const proxyUrl = resolveProxyUrl(opts.proxy);
-    await admitIpRoyalProxy(proxyUrl);
+    const proxyUrl = await resolveAdmittedProxy(opts.proxy);
     const persistentProxy = parseProxyUrl(proxyUrl);
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
@@ -957,8 +995,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
 
   // No injected browser: route through the resolved backend's drivable opener. The backend
   // owns the browser it launches, so its `close()` tears down the page/context AND browser.
-  const proxyUrl = resolveProxyUrl(opts.proxy);
-  await admitIpRoyalProxy(proxyUrl);
+  const proxyUrl = await resolveAdmittedProxy(opts.proxy);
   const spec: OpenPageSpec = {
     headless: opts.headless ?? true,
     ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
