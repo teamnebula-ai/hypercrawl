@@ -54,7 +54,7 @@ describe("OAuth endpoints without a database", () => {
     for (const ok of [[CLAUDE], ["https://claude.com/api/mcp/auth_callback"], ["http://localhost:53682/callback", "http://127.0.0.1/cb"]]) {
       expect((await register(base, ok)).status).toBe(201);
     }
-    for (const bad of [[], ["https://evil.test/cb"], ["https://claude.ai/other"], ["http://localhost.evil.test/cb"], ["https://localhost/cb"], [`${CLAUDE}#x`]]) {
+    for (const bad of [[], ["https://evil.test/cb"], ["https://claude.ai/other"], ["http://localhost.evil.test/cb"], ["https://localhost/cb"], [`${CLAUDE}#x`], ["https://www.cursor.com.evil.test/agents/mcp/oauth/callback"], ["https://cursor.com/other"], ["http://cursor.com/agents/mcp/oauth/callback"], ["https://cursor.com/agents/mcp/oauth/callback?next=https://evil.test"]]) {
       expect(await (await register(base, bad)).json()).toMatchObject({ error: "invalid_redirect_uri" });
     }
   });
@@ -90,6 +90,31 @@ describe.skipIf(!RUN)("OAuth authorization code flow", () => {
     return { page, html, request, res: await fetch(`${base}/oauth/authorize`, { ...form({ request, api_key: key }), redirect: "manual" }) };
   }
   const token = async (o: Record<string, string>) => fetch(`${base}/oauth/token`, form(o));
+
+  it.each([
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+    "https://cursor.com/agents/mcp/oauth/callback",
+  ])("connects Cursor through its exact callback %s without losing tenant binding", async (redirectUri) => {
+    const registration = await register(base, [redirectUri]);
+    expect(registration.status).toBe(201);
+    const { client_id } = await registration.json() as { client_id: string };
+    const page = await fetch(`${base}/oauth/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: "S256", resource: `${PUBLIC}/mcp` })}`);
+    const html = await page.text();
+    const sources = /form-action\s+([^;]+)/.exec(page.headers.get("content-security-policy")!)![1]!.trim().split(/\s+/);
+    expect(sources).toContain("https://cursor.com/agents/mcp/oauth/callback");
+    expect(sources).toContain("https://grok.com/dashboard/plugins/mcp");
+    expect(sources).not.toContain("*");
+    const request = /name="request" value="([^"]+)"/.exec(html)![1]!;
+    const consent = await fetch(`${base}/oauth/authorize`, { ...form({ request, api_key: apiKey }), redirect: "manual" });
+    const location = new URL(consent.headers.get("location")!);
+    expect(location.origin + location.pathname).toBe(redirectUri);
+    const exchange = { grant_type: "authorization_code", code: location.searchParams.get("code")!, client_id, redirect_uri: redirectUri, code_verifier: verifier };
+    expect((await token({ ...exchange, redirect_uri: CLAUDE })).status).toBe(400);
+    const response = await token(exchange);
+    expect(response.status).toBe(200);
+    const pair = await response.json() as { access_token: string };
+    expect((await new OAuthTokenStore(env.db).resolveAccess(pair.access_token, `${PUBLIC}/mcp`))?.tenantId).toBe("A");
+  });
 
   it("renders an escaped, unframeable, uncached consent page", async () => {
     const { page, html } = await consent(apiKey);

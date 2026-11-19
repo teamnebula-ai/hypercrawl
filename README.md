@@ -3026,7 +3026,7 @@ results.
 Client disconnects cancel queued search and source work. Browser capture closes a context that
 finishes opening after cancellation, and request cancellation does not count against the proxy
 circuit breaker.
-### Connecting claude.ai or Claude Code with OAuth
+### Connecting Claude or Cursor/Grok with OAuth
 
 The HTTP MCP server speaks the standard MCP OAuth sign-in, so a claude.ai custom
 connector can point straight at `https://<host>/mcp` with no Hermes bridge. It is
@@ -3058,13 +3058,17 @@ What the server does:
   unauthenticated `/mcp` call gets `401` with
   `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`.
 - `POST /oauth/register` accepts only `https://claude.ai/api/mcp/auth_callback`,
-  `https://claude.com/api/mcp/auth_callback` and `http://localhost` /
+  `https://claude.com/api/mcp/auth_callback`,
+  `https://www.cursor.com/agents/mcp/oauth/callback`,
+  `https://cursor.com/agents/mcp/oauth/callback` and `http://localhost` /
   `http://127.0.0.1` callbacks on any port. The client id is an HMAC-signed copy of
   those redirect URIs, so registrations survive restarts; rotating
   `HYPERCRAWL_OAUTH_SECRET` forces every client to register again.
 - `/oauth/authorize` requires PKCE S256. The consent page sends `no-store`,
   `X-Frame-Options: DENY` and a strict CSP. Each pending sign-in lives in process
   memory for 10 minutes and works once.
+  Cursor consent also permits the exact canonical callback and shared Grok MCP
+  dashboard return paths in `form-action`, so Chrome can follow the redirects.
 - `/oauth/token` issues `hco_` access tokens (1 hour) and rotating `hcr_` refresh
   tokens (30 days). A code works once. Reusing a code or an already-rotated
   refresh token revokes every token from that sign-in. `POST /oauth/revoke`
