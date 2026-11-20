@@ -41,13 +41,17 @@ export const oauthResource = (cfg: OAuthConfig): string => `${cfg.publicUrl}/mcp
 export const resourceMetadataUrl = (cfg: OAuthConfig): string => `${cfg.publicUrl}/.well-known/oauth-protected-resource/mcp`;
 
 const CLAUDE_CALLBACKS = new Set(["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]);
+const CURSOR_CALLBACKS = new Set([
+  "https://www.cursor.com/agents/mcp/oauth/callback",
+  "https://cursor.com/agents/mcp/oauth/callback",
+]);
 const PENDING_TTL_MS = 10 * 60_000;
 const MAX_PENDING = 1000;
 
-/** Claude's hosted callbacks exactly, or a plain-http loopback callback on any port (Claude Code). */
+/** Exact hosted client callbacks, or a plain-http loopback callback on any port. */
 export function allowedRedirect(uri: unknown): uri is string {
   if (typeof uri !== "string" || uri.length > 512) return false;
-  if (CLAUDE_CALLBACKS.has(uri)) return true;
+  if (CLAUDE_CALLBACKS.has(uri) || CURSOR_CALLBACKS.has(uri)) return true;
   let u: URL;
   try { u = new URL(uri); } catch { return false; }
   return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1") && !u.username && !u.password && !u.hash;
@@ -83,6 +87,13 @@ export function createOAuthHandler(cfg: OAuthConfig, deps: OAuthDeps): (req: Inc
     res.end(JSON.stringify(body));
   };
   const html = (res: ServerResponse, status: number, body: string, formTarget = "") => {
+    // Cursor canonicalizes www, then returns to its shared Grok MCP dashboard.
+    // Chrome applies form-action to every redirect after the consent POST.
+    const returnTargets = CURSOR_CALLBACKS.has(formTarget)
+      ? ["https://cursor.com/agents/mcp/oauth/callback", "https://grok.com/dashboard/plugins/mcp"]
+      : [];
+    const formSource = formTarget ? new URL(formTarget).origin : "";
+    const formAction = [...new Set(["'self'", formSource, ...returnTargets].filter(Boolean))].join(" ");
     res.statusCode = status;
     res.setHeader("content-type", "text/html; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -90,7 +101,7 @@ export function createOAuthHandler(cfg: OAuthConfig, deps: OAuthDeps): (req: Inc
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("referrer-policy", "no-referrer");
     // Chrome applies form-action to the redirect that follows the POST.
-    res.setHeader("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${formTarget}; frame-ancestors 'none'`);
+    res.setHeader("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`);
     res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Connect to HyperCrawl</title>
 <style>body{font:16px system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem}input{width:100%;padding:.5rem;margin:.5rem 0}button{padding:.5rem 1rem}</style>
 </head><body>${body}</body></html>`);
@@ -115,7 +126,7 @@ export function createOAuthHandler(cfg: OAuthConfig, deps: OAuthDeps): (req: Inc
 ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
 <form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="${id}">
 <label>HyperCrawl API key with the mcp permission<input name="api_key" type="password" autocomplete="off" required></label>
-<button name="action" value="approve">Approve</button> <button name="action" value="deny" formnovalidate>Deny</button></form>`, new URL(p.redirectUri).origin);
+<button name="action" value="approve">Approve</button> <button name="action" value="deny" formnovalidate>Deny</button></form>`, p.redirectUri);
   };
 
   async function authorizeGet(req: IncomingMessage, res: ServerResponse, q: URLSearchParams) {
@@ -173,7 +184,7 @@ ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
     try { body = JSON.parse(await deps.readBody(req)); } catch { return json(res, 400, { error: "invalid_client_metadata" }); }
     const uris = body.redirect_uris;
     if (!Array.isArray(uris) || uris.length === 0 || uris.length > 5 || !uris.every(allowedRedirect)) {
-      return json(res, 400, { error: "invalid_redirect_uri", error_description: "Only Claude callbacks and http loopback redirects are allowed." });
+      return json(res, 400, { error: "invalid_redirect_uri", error_description: "Only supported Claude/Cursor callbacks and http loopback redirects are allowed." });
     }
     const name = typeof body.client_name === "string" && body.client_name.trim() ? body.client_name.trim().slice(0, 100) : "MCP client";
     const client: Client = { redirectUris: uris, name };
