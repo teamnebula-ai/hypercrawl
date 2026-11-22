@@ -1,10 +1,9 @@
-# Crow CI quality gate (mirrors .github/workflows/ci.yml).
-# Pin to GCP amd64. Mount the agent Docker socket so testcontainers
-# (provision-db) can start Postgres the same way GitHub-hosted runners do.
-# Repo needs trusted volumes on Crow (already set). CodeQL stays on GitHub.
-# Keep GitHub `CI` enabled until Crow posts green on the same SHA.
-labels:
-  platform: linux/amd64
+# Crow CI quality gate (mirrors .github/workflows/ci.yml, which runs only as the fallback).
+# Crow runs on Shawn's Mac (linux/arm64 agent) since 2026-11-21, so the
+# pipeline is not pinned to an architecture. Mount the agent Docker socket so
+# testcontainers (provision-db) can start Postgres the same way GitHub-hosted
+# runners do. Repo needs trusted volumes on Crow (already set).
+# Crow posts ci/crow/... within seconds, and ci.yml's crow-gate then skips GitHub CI.
 
 when:
   - event: pull_request
