@@ -670,7 +670,7 @@ filtering on the target host matched nothing.
 ### Continuous integration
 
 CodeQL (`.github/workflows/codeql.yml`) runs the `security-extended` query suite on every PR and push
-to `main`. This repo is **private** and does not have GitHub Advanced Security enabled, so uploading
+to `main` when enabled. As of 2026-11-21 the workflow is disabled in the Actions tab, so no CodeQL scan runs. This repo is **private** and does not have GitHub Advanced Security enabled, so uploading
 results to the code-scanning API is not available — the upload step used to fail at the very end of
 every run and leave every open PR red on a check that could not pass. The workflow now runs the full
 analysis but skips that upload (`upload: never`) and publishes the SARIF as a build artifact
@@ -2893,13 +2893,23 @@ newer, as a single failing registry test that looked like a code fault and was n
 
 ### CI
 
-`.github/workflows/ci.yml` has two jobs. `typecheck` compiles the project. `test` runs the full
-vitest suite, the Python operator checks and the SearXNG checks. Both run on every PR that is not
-a draft, on every push to `main` and on every manual run (**Run workflow** in the Actions tab).
+CI is Crow (`.woodpecker.yaml`). It has two steps. `typecheck` compiles the project. `test` runs
+the full vitest suite, the Python operator checks and the SearXNG checks. Both run on every PR that
+is not a draft, on every push to `main` and on every manual run, and Crow posts
+`ci/crow/pr/woodpecker` or `ci/crow/push/woodpecker` on the commit. The GitHub `CI` workflow
+(`.github/workflows/ci.yml`) is disabled: a green Crow status on the exact PR head is the merge
+check, and you do not wait for or re-run GitHub CI. No status means Crow did not run, not that it
+passed.
 
-Draft PRs skip both jobs on purpose, whatever their base branch. Each stacked draft used to rerun
-the whole suite on every upward merge, and together they filled the shared self-hosted runner
-pool. Both jobs run once you mark the PR ready, so nothing reaches `main` without them.
+Crow runs on Shawn's Mac since 2026-11-21 (one linux/arm64 agent, server at
+`https://screddys-macbook-pro.tailb5dd6c.ts.net`); the GCP agent is retired, so the pipeline has no
+architecture pin. A push made while the Mac is asleep or offline gets no run, because GitHub does
+not retry the webhook. Push again, or start one with
+`crow pipeline create teamnebula-ai/hypercrawl --branch <branch>`.
+
+Draft PRs skip both steps on purpose, whatever their base branch. Each stacked draft used to rerun
+the whole suite on every upward merge. Both run once you mark the PR ready, so nothing reaches
+`main` without them.
 
 Until the workflow was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
 and the suite's state depended on whoever last ran it locally.
