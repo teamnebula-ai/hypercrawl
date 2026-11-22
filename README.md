@@ -2897,15 +2897,16 @@ CI is Crow (`.woodpecker.yaml`). It has two steps. `typecheck` compiles the proj
 the full vitest suite, the Python operator checks and the SearXNG checks. Both run on every PR that
 is not a draft, on every push to `main` and on every manual run, and Crow posts
 `ci/crow/pr/woodpecker` or `ci/crow/push/woodpecker` on the commit. The GitHub `CI` workflow
-(`.github/workflows/ci.yml`) is disabled: a green Crow status on the exact PR head is the merge
-check, and you do not wait for or re-run GitHub CI. No status means Crow did not run, not that it
-passed.
+(`.github/workflows/ci.yml`) is the fallback. Its first job, `crow-gate`, waits up to 3 minutes
+for a `ci/crow/...` status on the commit. If Crow picked the push up, the GitHub jobs are skipped
+and Crow's result is the merge check, so don't wait for or re-run GitHub CI. If Crow didn't, the
+GitHub jobs run as usual and their result is the merge check. A manual **Run workflow** always
+runs the GitHub jobs.
 
 Crow runs on Shawn's Mac since 2026-11-21 (one linux/arm64 agent, server at
 `https://screddys-macbook-pro.tailb5dd6c.ts.net`); the GCP agent is retired, so the pipeline has no
-architecture pin. A push made while the Mac is asleep or offline gets no run, because GitHub does
-not retry the webhook. Push again, or start one with
-`crow pipeline create teamnebula-ai/hypercrawl --branch <branch>`.
+architecture pin. A push made while the Mac is asleep or offline gets no Crow run, because GitHub
+does not retry the webhook, and the GitHub `CI` fallback covers it.
 
 Draft PRs skip both steps on purpose, whatever their base branch. Each stacked draft used to rerun
 the whole suite on every upward merge. Both run once you mark the PR ready, so nothing reaches
