@@ -14,7 +14,7 @@
  * JS-challenge) sites like IMDb — those need a managed unblocker, a separate concern.
  */
 
-import { admitIpRoyalProxy } from "./iproyal-budget.js";
+import { admitIpRoyalProxy, requiresIpRoyalProxy } from "./iproyal-budget.js";
 import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
 
@@ -65,6 +65,12 @@ export function isWafAccessDenied(html: string): boolean {
     lower.includes("access denied") ||
     lower.includes("you don't have permission to access")
   );
+}
+
+/** The known challenge markers present in a page, for explaining a block to a router. */
+export function blockMarkersIn(html: string): string[] {
+  const lower = html.toLowerCase();
+  return BLOCK_MARKERS.filter((m) => lower.includes(m));
 }
 
 export function looksBlocked(html: string, status?: number): boolean {
@@ -155,12 +161,31 @@ export interface EscalateDeps {
    */
   unblockerFetch?: (url: string) => Promise<string | null>;
   /**
+   * Decides whether a blocked page is worth the metered residential retry. Asked
+   * only after the direct fetch failed or looked blocked, and only when a proxy is
+   * configured. Return false to skip residential and go to the next tier. Hosts
+   * that must stay on the residential exit (see requiresIpRoyalProxy) never ask.
+   * A gate that throws keeps the residential retry, so a router outage cannot
+   * take away a working tier. Omit to always retry through residential.
+   */
+  residentialGate?: (ctx: ResidentialGateContext) => Promise<boolean>;
+  /**
    * Tier-3 per-domain specialist (e.g. LinkedIn -> Apify). Returns HTML, or null
    * when no specialist handles this domain or it's unavailable. When it returns
    * HTML it SHORT-CIRCUITS the browser entirely (those domains wall every direct
    * crawl). Omit to disable the tier.
    */
   specialistFetch?: (url: string) => Promise<string | null>;
+}
+
+export interface ResidentialGateContext {
+  url: string;
+  /** The direct result, when the direct fetch returned HTML. */
+  directHtml?: string;
+  /** Why the direct fetch threw, when it did. */
+  directError?: string;
+  /** Whether a managed unblocker tier will run after residential. */
+  unblockerAvailable: boolean;
 }
 
 /** Which tier produced the returned html. */
@@ -264,12 +289,31 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // Bright Data markdown is the tier that actually wins on those hosts (#230).
   // Empty SPA shells (Kennametal/SAIA) are NOT Access Denied: they still take
   // the residential rung, which is where IProyal does clear soft walls.
+  // With a residentialGate (JEV) configured, the gate makes this call instead: the
+  // residential proxy is meant for bot protection, and Access Denied is bot protection.
   const skipResidentialForWaf =
+    !deps.residentialGate &&
     Boolean(deps.unblockerFetch) && direct !== undefined && isWafAccessDenied(direct);
   const proxy = shouldBypassProxy(url, env) || skipResidentialForWaf
     ? undefined
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
-  if (proxy) {
+  let useResidential = Boolean(proxy);
+  if (proxy && deps.residentialGate && !requiresIpRoyalProxy(url)) {
+    try {
+      useResidential = await deps.residentialGate({
+        url,
+        ...(direct !== undefined ? { directHtml: direct } : {}),
+        ...(direct === undefined && lastError !== undefined
+          ? { directError: lastError instanceof Error ? lastError.message : String(lastError) }
+          : {}),
+        unblockerAvailable: Boolean(deps.unblockerFetch),
+      });
+    } catch (error) {
+      deps.onRungError?.("residential", error);
+      useResidential = true;
+    }
+  }
+  if (proxy && useResidential) {
     escalated = true;
     // Through `rung` like the others, so the retry is paced and a proxy timeout or
     // auth failure is reported before the ladder falls through to the unblocker.
