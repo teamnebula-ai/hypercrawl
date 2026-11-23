@@ -136,7 +136,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // JEV decides whether a blocked page gets the metered IPRoyal retry or stays on
   // regular routing. Absent without JEV_OPENROUTER_API_KEY (the ladder then always
   // retries through residential, as before).
-  const residentialGate = residentialGateFromEnv(env, () => currentTenant() ?? defaultTenant);
+  const residentialRouter = residentialGateFromEnv(env, () => currentTenant() ?? defaultTenant);
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -169,76 +169,87 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   );
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const routedOnly = staysOnRoutedRead(u, fopts);
-    const r = await fetchWithEscalation(u, {
-      ...ladderOverrides(u),
-      ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
-      ...(residentialGate ? { residentialGate } : {}),
-      onRungError: (rung, error) => {
-        // A failing rung is otherwise indistinguishable from an absent one: a
-        // wrong solver key makes every blocked page try, fail and fall through
-        // in silence, so the rung is dead and nothing says so.
-        console.warn(
-          `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
-            (error instanceof Error ? error.message : String(error)),
-        );
-      },
-      // Residential is a best-effort IP retry before the managed unblocker.
-      // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
-      // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
-      fetchHtml: async (uu, proxy) => {
-        if (routedOnly) throw new Error(X_PAGE_REFUSED);
-        return renderHtml(
-          uu,
-          proxy
-            ? {
-                ...fopts,
-                proxy,
-                // SAIA-class SPAs need ~45s through IProyal before readable copy
-                // appears; 30s cut the residential rung off mid-navigation (#230).
-                timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
-              }
-            : fopts,
-        );
-      },
-      env,
-      // Wired only for a domain a platform provider handles. For any other domain the
-      // specialist returns null without a request, and its paced rung would still take
-      // a throttle slot, doubling the spacing of every ordinary page.
-      ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
-        ? {
-            specialistFetch: (uu: string) =>
-              platformFetchHtml(uu, {
-                ...(browserCapture ? { browserCapture } : {}),
-                ...(browserCaptureAll ? { browserCaptureAll } : {}),
-                browserRenderHtml,
-                ...readRouting,
+    // Tell the JEV router how each fetch went, so its next decision for this host
+    // can tell a slow page (direct usually works) from a block.
+    let triedResidential = false;
+    let r: Awaited<ReturnType<typeof fetchWithEscalation>>;
+    try {
+      r = await fetchWithEscalation(u, {
+        ...ladderOverrides(u),
+        ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
+        ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
+        onRungError: (rung, error) => {
+          // A failing rung is otherwise indistinguishable from an absent one: a
+          // wrong solver key makes every blocked page try, fail and fall through
+          // in silence, so the rung is dead and nothing says so.
+          console.warn(
+            `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        },
+        // Residential is a best-effort IP retry before the managed unblocker.
+        // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
+        // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
+        fetchHtml: async (uu, proxy) => {
+          if (routedOnly) throw new Error(X_PAGE_REFUSED);
+          if (proxy) triedResidential = true;
+          return renderHtml(
+            uu,
+            proxy
+              ? {
+                  ...fopts,
+                  proxy,
+                  // SAIA-class SPAs need ~45s through IProyal before readable copy
+                  // appears; 30s cut the residential rung off mid-navigation (#230).
+                  timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
+                }
+              : fopts,
+          );
+        },
+        env,
+        // Wired only for a domain a platform provider handles. For any other domain the
+        // specialist returns null without a request, and its paced rung would still take
+        // a throttle slot, doubling the spacing of every ordinary page.
+        ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
+          ? {
+              specialistFetch: (uu: string) =>
+                platformFetchHtml(uu, {
+                  ...(browserCapture ? { browserCapture } : {}),
+                  ...(browserCaptureAll ? { browserCaptureAll } : {}),
+                  browserRenderHtml,
+                  ...readRouting,
+                }),
+            }
+          : {}),
+        // When IPRoyal is paused, ordinary hosts may still use the managed
+        // unblocker. Instagram / X / Reddit / LinkedIn stay refused — a Bright
+        // Data page is not a substitute for their residential / signed-in path.
+        unblockerFetch: async (uu) =>
+          routedOnly || (isIpRoyalPaused(env) && requiresIpRoyalProxy(uu))
+            ? null
+            : runUnblocker(uu, {
+                provider: unblockerProvider,
+                apiKey: unblockerApiKey,
+                endpoint: unblockerEndpoint,
+                zone: unblockerZone,
               }),
-          }
-        : {}),
-      // When IPRoyal is paused, ordinary hosts may still use the managed
-      // unblocker. Instagram / X / Reddit / LinkedIn stay refused — a Bright
-      // Data page is not a substitute for their residential / signed-in path.
-      unblockerFetch: async (uu) =>
-        routedOnly || (isIpRoyalPaused(env) && requiresIpRoyalProxy(uu))
-          ? null
-          : runUnblocker(uu, {
-              provider: unblockerProvider,
-              apiKey: unblockerApiKey,
-              endpoint: unblockerEndpoint,
-              zone: unblockerZone,
-            }),
-      ...(captchaSolverConfigured
-        ? {
-            // No .catch here: fetchWithEscalation's rung wrapper reports the
-            // failure through onRungError and then falls through, so a dead
-            // solver is visible instead of silent.
-            captchaFetch: (uu: string) =>
-              isIpRoyalPaused(env) && requiresIpRoyalProxy(uu)
-                ? Promise.resolve(null)
-                : renderHtml(uu, { ...fopts, solveCaptcha: true }),
-          }
-        : {}),
-    });
+        ...(captchaSolverConfigured
+          ? {
+              // No .catch here: fetchWithEscalation's rung wrapper reports the
+              // failure through onRungError and then falls through, so a dead
+              // solver is visible instead of silent.
+              captchaFetch: (uu: string) =>
+                isIpRoyalPaused(env) && requiresIpRoyalProxy(uu)
+                  ? Promise.resolve(null)
+                  : renderHtml(uu, { ...fopts, solveCaptcha: true }),
+            }
+          : {}),
+      });
+    } catch (error) {
+      residentialRouter?.record({ url: u, blocked: true, triedResidential });
+      throw error;
+    }
+    residentialRouter?.record({ url: u, ...(r.via ? { via: r.via } : {}), blocked: r.blocked, triedResidential });
     return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
   };
 
