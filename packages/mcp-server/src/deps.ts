@@ -41,6 +41,7 @@ import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
 import { buildReadRouting, ladderOverrides, staysOnRoutedRead, X_PAGE_REFUSED } from "./read-route.js";
+import { residentialGateFromEnv } from "./proxy-route.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -132,6 +133,10 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   const browserRenderHtml = async (url: string) => isLinkedInUrl(url)
     ? (await collectorRead(url)).html : regularRender ? regularRender(url) : null;
   const readRouting = buildReadRouting(env, () => currentTenant() ?? defaultTenant);
+  // JEV decides whether a blocked page gets the metered IPRoyal retry or stays on
+  // regular routing. Absent without JEV_OPENROUTER_API_KEY (the ladder then always
+  // retries through residential, as before).
+  const residentialGate = residentialGateFromEnv(env, () => currentTenant() ?? defaultTenant);
   // One escalation pass, exposed two ways. `fetchPage` keeps the escalation verdict
   // (blocked / which tier answered); `fetchHtml` is the lossy convenience wrapper the
   // rest of the server already uses. Callers that must distinguish "the engine blocked
@@ -167,6 +172,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     const r = await fetchWithEscalation(u, {
       ...ladderOverrides(u),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
+      ...(residentialGate ? { residentialGate } : {}),
       onRungError: (rung, error) => {
         // A failing rung is otherwise indistinguishable from an absent one: a
         // wrong solver key makes every blocked page try, fail and fall through

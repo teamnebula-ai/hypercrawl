@@ -1,0 +1,199 @@
+import { describe, it, expect, vi } from "vitest";
+import { fetchWithEscalation } from "@hypercrawl/core";
+import {
+  buildResidentialGate,
+  createProxyRouteJudge,
+  proxyRouteEvidence,
+  residentialGateFromEnv,
+} from "./proxy-route.js";
+
+const PROXY = "http://user:pw@geo.iproyal.com:12321";
+const BLOCKED = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+const REAL = "<html><body><h1>Real page</h1><p>" + "x".repeat(300) + "</p></body></html>";
+const ENV = { HYPERCRAWL_IPROYAL_PAUSED: "0" } as NodeJS.ProcessEnv;
+
+/** OpenRouter's JEV endpoint is the outside world, so it is the only judge input faked. */
+function jev(reply: { choice: string; probabilities: Record<string, number>; confidence?: number } | { status: number }) {
+  const bodies: Array<{ state: { text: string } }> = [];
+  const fetchImpl = (async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    if ("status" in reply) return new Response("upstream down", { status: reply.status });
+    return new Response(
+      JSON.stringify({
+        id: "dec-1",
+        model: "typesafe/jev-1.13",
+        answers: {
+          proxy_route: {
+            type: "choice",
+            choice: reply.choice,
+            confidence: reply.confidence ?? 0.95,
+            probabilities: reply.probabilities,
+          },
+        },
+        usage: { cost: 0.0003 },
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  return { judge: createProxyRouteJudge({ apiKey: "k", fetchImpl }), bodies };
+}
+
+/** The browser is the other outside dependency: direct is blocked, residential returns the real page. */
+function browser() {
+  return vi.fn(async (_url: string, proxy?: string) => (proxy ? REAL : BLOCKED));
+}
+
+async function crawl(url: string, gate: ReturnType<typeof buildResidentialGate>, unblocker = true) {
+  const fetchHtml = browser();
+  const unblockerFetch = vi.fn(async () => REAL);
+  const result = await fetchWithEscalation(url, {
+    fetchHtml,
+    residentialProxy: PROXY,
+    env: ENV,
+    ...(unblocker ? { unblockerFetch } : {}),
+    ...(gate ? { residentialGate: gate } : {}),
+  });
+  const usedResidential = fetchHtml.mock.calls.some(([, proxy]) => proxy === PROXY);
+  return { result, usedResidential, unblockerFetch };
+}
+
+const quiet = { tenant: () => "t1", log: () => {} };
+
+describe("JEV proxy routing on the escalation ladder", () => {
+  it("skips IPRoyal when JEV is confident the block is not bot protection", async () => {
+    const { judge } = jev({ choice: "regular", probabilities: { regular: 0.92, protected: 0.05, needs_review: 0.03 } });
+    const lines: Array<Record<string, unknown>> = [];
+    const gate = buildResidentialGate({ judge, tenant: () => "t1", log: (l) => void lines.push(l) });
+    const { result, usedResidential, unblockerFetch } = await crawl("https://shop.example.com/p/1", gate);
+    expect(usedResidential).toBe(false);
+    expect(unblockerFetch).toHaveBeenCalledOnce();
+    expect(result.via).toBe("unblocker");
+    expect(lines[0]).toMatchObject({ event: "route", tenant: "t1", host: "shop.example.com", route: "regular", decidedBy: "llm", costUsd: 0.0003 });
+  });
+
+  it("uses IPRoyal when JEV is confident the site is blocking bot traffic", async () => {
+    const { judge } = jev({ choice: "protected", probabilities: { regular: 0.04, protected: 0.94, needs_review: 0.02 } });
+    const { result, usedResidential } = await crawl("https://shop.example.com/p/1", buildResidentialGate({ judge, ...quiet }));
+    expect(usedResidential).toBe(true);
+    expect(result.via).toBe("residential");
+  });
+
+  it("keeps IPRoyal when JEV picks regular without enough confidence", async () => {
+    const { judge } = jev({ choice: "regular", probabilities: { regular: 0.55, protected: 0.4, needs_review: 0.05 }, confidence: 0.55 });
+    const { usedResidential } = await crawl("https://shop.example.com/p/1", buildResidentialGate({ judge, ...quiet }));
+    expect(usedResidential).toBe(true);
+  });
+
+  it("keeps IPRoyal when JEV is down, so an outage never removes a working tier", async () => {
+    const { judge } = jev({ status: 503 });
+    const lines: Array<Record<string, unknown>> = [];
+    const gate = buildResidentialGate({ judge, tenant: () => "t1", log: (l) => void lines.push(l) });
+    const { usedResidential } = await crawl("https://shop.example.com/p/1", gate);
+    expect(usedResidential).toBe(true);
+    expect(lines[0]).toMatchObject({ route: "residential", decidedBy: "default" });
+  });
+
+  it("never asks JEV for hosts that must stay on IPRoyal", async () => {
+    const { judge, bodies } = jev({ choice: "regular", probabilities: { regular: 0.99, protected: 0.005, needs_review: 0.005 } });
+    const { usedResidential } = await crawl("https://www.instagram.com/nasa/", buildResidentialGate({ judge, ...quiet }));
+    expect(bodies).toHaveLength(0);
+    expect(usedResidential).toBe(true);
+  });
+
+  it("does not ask JEV for a page the direct fetch already got", async () => {
+    const { judge, bodies } = jev({ choice: "regular", probabilities: { regular: 0.99, protected: 0.005, needs_review: 0.005 } });
+    const fetchHtml = vi.fn(async () => REAL);
+    await fetchWithEscalation("https://shop.example.com/", {
+      fetchHtml,
+      residentialProxy: PROXY,
+      env: ENV,
+      residentialGate: buildResidentialGate({ judge, ...quiet }),
+    });
+    expect(bodies).toHaveLength(0);
+  });
+
+  it("has no gate without a JEV key, leaving the ladder as it was", () => {
+    expect(residentialGateFromEnv({}, () => "t1")).toBeUndefined();
+    expect(residentialGateFromEnv({ JEV_OPENROUTER_API_KEY: "  " }, () => "t1")).toBeUndefined();
+    expect(residentialGateFromEnv({ JEV_OPENROUTER_API_KEY: "k" }, () => "t1")).toBeTypeOf("function");
+  });
+
+  it("sends JEV a short summary, never the page body or query string", async () => {
+    const { judge, bodies } = jev({ choice: "protected", probabilities: { regular: 0.04, protected: 0.94, needs_review: 0.02 } });
+    const secretBody = BLOCKED.replace("checking your browser", "checking your browser SECRET-BODY-TEXT");
+    await fetchWithEscalation("https://shop.example.com/p/1?token=abc", {
+      fetchHtml: async (_u, proxy) => (proxy ? REAL : secretBody),
+      residentialProxy: PROXY,
+      env: ENV,
+      residentialGate: buildResidentialGate({ judge, ...quiet }),
+    });
+    const sent = bodies[0]!.state.text;
+    expect(sent).not.toContain("SECRET-BODY-TEXT");
+    expect(sent).not.toContain("token=abc");
+    expect(JSON.parse(sent)).toMatchObject({
+      host: "shop.example.com",
+      path: "/p/1",
+      unblockerAvailable: false,
+      directTitle: "Just a moment...",
+      blockMarkers: expect.arrayContaining(["just a moment", "checking your browser"]),
+    });
+  });
+
+  it("passes the direct navigation error when the direct fetch threw", () => {
+    expect(proxyRouteEvidence({ url: "https://a.example/x", directError: "net::ERR_TIMED_OUT", unblockerAvailable: true })).toEqual({
+      host: "a.example",
+      path: "/x",
+      unblockerAvailable: true,
+      directError: "net::ERR_TIMED_OUT",
+    });
+  });
+
+  it("asks JEV once per host and block, not once per page", async () => {
+    const { judge, bodies } = jev({ choice: "regular", probabilities: { regular: 0.92, protected: 0.05, needs_review: 0.03 } });
+    let t = 0;
+    const gate = buildResidentialGate({ judge, ...quiet, now: () => t });
+    for (const p of ["/a", "/b", "/c"]) await crawl(`https://shop.example.com${p}`, gate);
+    expect(bodies).toHaveLength(1);
+    t += 11 * 60_000;
+    await crawl("https://shop.example.com/d", gate);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("re-asks after an unsure answer instead of caching it", async () => {
+    const { judge, bodies } = jev({ choice: "needs_review", probabilities: { regular: 0.3, protected: 0.3, needs_review: 0.4 }, confidence: 0.4 });
+    const gate = buildResidentialGate({ judge, ...quiet });
+    await crawl("https://shop.example.com/a", gate);
+    await crawl("https://shop.example.com/b", gate);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("keeps IPRoyal without asking when the direct fetch threw and no unblocker follows", async () => {
+    const { judge, bodies } = jev({ choice: "regular", probabilities: { regular: 0.99, protected: 0.005, needs_review: 0.005 } });
+    const fetchHtml = vi.fn(async (_u: string, proxy?: string) => {
+      if (!proxy) throw new Error("net::ERR_TIMED_OUT");
+      return REAL;
+    });
+    const r = await fetchWithEscalation("https://shop.example.com/", {
+      fetchHtml,
+      residentialProxy: PROXY,
+      env: ENV,
+      residentialGate: buildResidentialGate({ judge, ...quiet }),
+    });
+    expect(bodies).toHaveLength(0);
+    expect(r.via).toBe("residential");
+  });
+
+  it("lets JEV send an Akamai Access Denied page to IPRoyal even when an unblocker exists", async () => {
+    const { judge, bodies } = jev({ choice: "protected", probabilities: { regular: 0.03, protected: 0.95, needs_review: 0.02 } });
+    const fetchHtml = vi.fn(async (_u: string, proxy?: string) => (proxy ? REAL : "<html>Access Denied</html>"));
+    const r = await fetchWithEscalation("https://www.store.example/item", {
+      fetchHtml,
+      residentialProxy: PROXY,
+      env: ENV,
+      unblockerFetch: async () => REAL,
+      residentialGate: buildResidentialGate({ judge, ...quiet }),
+    });
+    expect(bodies).toHaveLength(1);
+    expect(r.via).toBe("residential");
+  });
+});

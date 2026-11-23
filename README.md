@@ -77,7 +77,7 @@ escalation. The intended split:
 | LinkedIn server profile | sticky exit via `HYPERCRAWL_PROXIES` / account-proxy assignment |
 | X public reads | direct (no proxy); JEV only escalates to protected when needed |
 | LinkedIn day-to-day | Collector Chrome first; VM profile only as fallback |
-| General crawl / WAF | direct → `HYPERCRAWL_UNBLOCKER_*`, not the X/LinkedIn IProyal bucket |
+| General crawl / WAF | direct → JEV decides on IPRoyal (`HYPERCRAWL_RESIDENTIAL_PROXY`) → `HYPERCRAWL_UNBLOCKER_*` |
 
 Path-B social captures (and headless LinkedIn server-profile reads) abort `image`,
 `font` and `media` before they load — Playwright via `page.route`, Puppeteer via CDP
@@ -583,6 +583,32 @@ be the same silent failure wearing a different hat.
 The SearXNG rung also gets a timeout. Its `fetch()` had none, and it runs first,
 so a node that accepted the connection and then hung would have hung the whole
 request with no ceiling at all.
+
+### JEV decides when a blocked crawl uses IPRoyal
+
+Every crawl starts on regular routing. When the direct fetch fails or looks blocked and
+`HYPERCRAWL_RESIDENTIAL_PROXY` is set, HyperCrawl asks JEV whether a residential IP is
+is needed:
+
+- **protected**: the site is blocking or banning the request as bot traffic, such as a
+  Cloudflare, Akamai, DataDome or PerimeterX challenge, a captcha, a WAF Access Denied
+  page, a 403 or 429 rate limit, a datacenter-IP refusal, or a reset after repeated
+  requests. HyperCrawl retries through IPRoyal.
+- **regular**: the page is refused for a reason a new IP will not fix, such as a login
+  wall, a paywall, a real not-found or error page, or an empty page. HyperCrawl skips
+  IPRoyal and goes to the managed unblocker, if one is configured.
+
+Only a confident answer (confidence at least 0.8, with a gap of at least 0.2 over the
+next choice) changes the route. With no `JEV_OPENROUTER_API_KEY`, a failed JEV call or
+an unsure answer, the IPRoyal retry runs, as it did before JEV was asked. Instagram, X,
+Reddit and LinkedIn never ask, because they must stay on IPRoyal. When the direct fetch
+returned nothing and no unblocker is configured, IPRoyal is the only remaining tier, so
+JEV is not asked then either. One confident answer covers the same host showing the same
+block for 10 minutes, so a multi-page crawl asks once. JEV receives the host, path, page
+title, page size and the list of matched block markers. It never receives the page body
+or the query string. Each decision is logged as a `[hypercrawl:proxy-route]` line with
+the route, the answer, its confidence and its cost. The IPRoyal budget pause and reserve
+checks still apply after JEV says protected.
 
 ### Optional JEV relevance review
 
