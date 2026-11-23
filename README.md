@@ -2901,7 +2901,7 @@ is not a draft, on every push to `main` and on every manual run, and Crow posts
 for a `ci/crow/...` status on the commit. If Crow picked the push up, the GitHub jobs are skipped
 and Crow's result is the merge check, so don't wait for or re-run GitHub CI. If Crow didn't, the
 GitHub jobs run as usual and their result is the merge check. A manual **Run workflow** always
-runs the GitHub jobs.
+runs the GitHub jobs. If Crow fails for its own reasons rather than a failing check (the clone drops, the run is killed or times out, or Crow can't be reached), the `Crow fallback` workflow (`.github/workflows/crow-fallback.yml`) reads the run from Crow's API and starts `ci.yml` on the PR head, so the PR still gets a real result; a failed check step does not trigger it. It needs a `CROW_TOKEN` repository secret, and it runs from the default branch.
 
 Crow runs on Shawn's Mac since 2026-11-21 (one linux/arm64 agent, server at
 `https://screddys-macbook-pro.tailb5dd6c.ts.net`); the GCP agent is retired, so the pipeline has no
