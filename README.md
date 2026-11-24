@@ -605,8 +605,14 @@ Reddit and LinkedIn never ask, because they must stay on IPRoyal. When the direc
 returned nothing and no unblocker is configured, IPRoyal is the only remaining tier, so
 JEV is not asked then either. One confident answer covers the same host showing the same
 block for 10 minutes, so a multi-page crawl asks once. JEV receives the host, path, page
-title, page size and the list of matched block markers. It never receives the page body
-or the query string. Each decision is logged as a `[hypercrawl:proxy-route]` line with
+title, page size and the list of matched block markers. When the direct fetch failed
+before any page loaded, it receives the kind of failure (timeout, connection reset or
+refused, DNS, TLS or aborted) instead. It also receives this host's recent history on
+this server: how many direct and IPRoyal fetches worked or failed. That is what lets JEV
+tell a slow page (a timeout on a host whose direct fetches usually work, so IPRoyal is
+skipped) from a block (direct keeps failing, or IPRoyal recently got through, so IPRoyal
+is used). The history lives in memory and starts empty after a restart. JEV never
+receives the page body or the query string. Each decision is logged as a `[hypercrawl:proxy-route]` line with
 the route, the answer, its confidence and its cost. The IPRoyal budget pause and reserve
 checks still apply after JEV says protected.
 
