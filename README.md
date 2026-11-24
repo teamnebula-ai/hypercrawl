@@ -2925,27 +2925,32 @@ newer, as a single failing registry test that looked like a code fault and was n
 
 ### CI
 
-CI is Crow (`.woodpecker.yaml`). It has two steps. `typecheck` compiles the project. `test` runs
-the full vitest suite, the Python operator checks and the SearXNG checks. Both run on every PR that
-is not a draft, on every push to `main` and on every manual run, and Crow posts
-`ci/crow/pr/woodpecker` or `ci/crow/push/woodpecker` on the commit. The GitHub `CI` workflow
-(`.github/workflows/ci.yml`) is the fallback. Its first job, `crow-gate`, waits up to 3 minutes
-for a `ci/crow/...` status on the commit. If Crow picked the push up, the GitHub jobs are skipped
-and Crow's result is the merge check, so don't wait for or re-run GitHub CI. If Crow didn't, the
-GitHub jobs run as usual and their result is the merge check. A manual **Run workflow** always
-runs the GitHub jobs.
+CI is [Vercel CI](https://vercel.com/docs/ci) (beta), replacing Crow and the GitHub `CI` workflow
+on 2026-11-23, with no fallback. Team Nebula repos use Vercel CI; Crow stays for personal and
+Reddy2Help repos. On every `git push`, Vercel CI runs the three tasks tagged `ci` in `turbo.json`,
+each on its own machine, and posts its check on the commit. That check is the merge check. If
+Vercel CI does not run on a commit, nothing has checked it: run the three `npm run ci:*` scripts
+locally or wait for Vercel CI, and never treat a missing check as a pass.
 
-Crow runs on Shawn's Mac since 2026-11-21 (one linux/arm64 agent, server at
-`https://screddys-macbook-pro.tailb5dd6c.ts.net`); the GCP agent is retired, so the pipeline has no
-architecture pin. A push made while the Mac is asleep or offline gets no Crow run, because GitHub
-does not retry the webhook, and the GitHub `CI` fallback covers it.
+| Task | Script | What it runs |
+|---|---|---|
+| `//#ci:typecheck` | `npm run ci:typecheck` | `tsc` on Vercel's image (2 CPUs) |
+| `//#ci:test` | `scripts/ci/vercel-test.sh` | the vitest suite, the Python operator checks and the SearXNG checks, inside `node:22-bookworm` with Chromium and the Docker socket for testcontainers (8 CPUs) |
+| `//#ci:docker` | `scripts/ci/vercel-docker-build.sh` | the production `docker build`, which typechecks and bundles (4 CPUs) |
 
-Draft PRs skip both steps on purpose, whatever their base branch. Each stacked draft used to rerun
-the whole suite on every upward merge. Both run once you mark the PR ready, so nothing reaches
-`main` without them.
+All three set `cache: false`, so they run on every push rather than being skipped by Turborepo's
+input hashing; root-package tasks would otherwise miss changes under `packages/`. `vercel.json`
+installs dependencies with `npm ci --ignore-scripts` and turns off Vercel deployments for this repo:
+HyperCrawl deploys to the GCP VM and Cloud Run, and the Vercel project exists only for CI.
 
-Until the workflow was added, `codeql.yml` was the only workflow, so none of the 1,435 tests ran in CI
-and the suite's state depended on whoever last ran it locally.
+Vercel CI intercepts TLS with its own certificate authority. The test container trusts it through
+`vercel-ci-docker-run`. `docker build` does not, so the Docker task copies the CA bundle into the
+build context as `.ci-ca.pem` (git-ignored), and the Dockerfile's `npm ci` and Playwright steps use
+it only when it is there. A local or Cloud Run build has no such file and runs exactly as before.
+
+Find runs with `vc ci ls`, `vc ci inspect <run>` and `vc ci logs <run>`, or the CI tab in the Vercel
+dashboard. Vercel CI posts through its own GitHub app, so it does not use a personal GitHub API
+allowance. Usage is billed at $0.0035 per CPU minute on Pro.
 
 It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
 127; on Node 26 (ABI 147) the `importLegacy` test in `packages/registry` fails with a module-version
