@@ -46,3 +46,10 @@ __pycache__/
 
 # Installer-written hosted server and key (tmn-hypercrawl prepare_collector.py). Never commit.
 packages/extension/hosted.json
+
+# Vercel CI build-time CA bundle (scripts/ci/vercel-docker-build.sh)
+.ci-ca.pem
+
+# Vercel CLI link state and the OIDC token `vercel link` downloads. Never commit.
+.vercel
+.env.local

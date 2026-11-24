@@ -1,0 +1,9 @@
+{
+  "ci": {
+    "bootstrapping": {
+      "installCommand": "npm ci --ignore-scripts",
+      "installEnv": {}
+    }
+  },
+  "git": { "deploymentEnabled": false }
+}
