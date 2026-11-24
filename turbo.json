@@ -2,7 +2,7 @@
   "$schema": "https://turborepo.com/schema.json",
   "tasks": {
     "//#ci:typecheck": { "cache": false, "tags": ["ci"] },
-    "//#ci:test": { "cache": false, "tags": ["ci", "ci:os:ubuntu", "ci:cpus:8"] },
-    "//#ci:docker": { "cache": false, "tags": ["ci", "ci:os:ubuntu", "ci:cpus:4"] }
+    "//#ci:test": { "cache": false, "tags": ["ci", "ci:cpus:8"] },
+    "//#ci:docker": { "cache": false, "tags": ["ci", "ci:cpus:4"] }
   }
 }
