@@ -1134,6 +1134,15 @@ in the same browser. Clicks and submissions are not replayed. Target HTTP blocks
 authentication checkpoints, and configured direct routes do not count as tunnel
 failures. A repeated tunnel error still reaches the caller.
 
+When the default egress is IPRoyal and `hypercrawl_browser_open`'s first
+navigation fails on a proxy error (a refused tunnel, a `407`, or a goto timeout),
+the session reopens without a proxy and the result carries `egress: "direct"` and
+a `note` naming the failure. This matches the fetch path. An explicit `proxy`
+argument and Instagram, X, Reddit and LinkedIn never fall back. `/v1/health`
+probes IPRoyal with the same `HYPERCRAWL_PROXY_SESSION`-pinned credentials the
+browser sends, so a password suffix the gateway rejects shows up as a `407`
+there instead of only in browser timeouts.
+
 For an IPRoyal failure, inspect the CONNECT response through the actual caller's
 route before changing credentials. A `407` with an authentication challenge
 indicates proxy authentication; an upstream CONNECT `403` indicates a refused

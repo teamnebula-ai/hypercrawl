@@ -31,7 +31,7 @@
 
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { envProxyPoolUrls } from "./proxy.js";
+import { envProxyPoolUrls, withProxySession } from "./proxy.js";
 
 /**
  * How a subsystem is doing.
@@ -269,6 +269,15 @@ export async function probeProxyEgress(
     return { status: "unknown", detail: `cannot probe a ${parsed.protocol.replace(":", "")} proxy` };
   }
   const where = parsed.host;
+  // Probe with the credentials real traffic sends. Browsers get the
+  // HYPERCRAWL_PROXY_SESSION-pinned form (parseProxyUrl); probing the raw
+  // password left /v1/health green on 2026-11-25 while every session got 407.
+  const raw = {
+    server: `${parsed.protocol}//${parsed.host}`,
+    ...(parsed.username ? { username: decodeURIComponent(parsed.username) } : {}),
+    ...(parsed.password ? { password: decodeURIComponent(parsed.password) } : {}),
+  };
+  const creds = withProxySession(raw, (opts.env ?? process.env).HYPERCRAWL_PROXY_SESSION) ?? raw;
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const started = now();
   try {
@@ -276,8 +285,8 @@ export async function probeProxyEgress(
       protocol: parsed.protocol,
       host: parsed.hostname,
       port: Number(parsed.port) || (parsed.protocol === "https:" ? 443 : 80),
-      ...(parsed.username ? { username: decodeURIComponent(parsed.username) } : {}),
-      ...(parsed.password ? { password: decodeURIComponent(parsed.password) } : {}),
+      ...(creds.username !== undefined ? { username: creds.username } : {}),
+      ...(creds.password !== undefined ? { password: creds.password } : {}),
       target: opts.target ?? DEFAULT_PROBE_TARGET,
       timeoutMs,
     });
