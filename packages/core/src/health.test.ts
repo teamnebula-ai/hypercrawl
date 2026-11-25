@@ -97,6 +97,22 @@ describe("probeProxyEgress", () => {
     expect(out.detail).not.toContain("secretpass");
   });
 
+  it("probes with the session-pinned credentials browsers actually send", async () => {
+    // Measured 2026-11-25: /v1/health reported IPRoyal tunnelling while every
+    // browser session got 407. The probe sent the raw password; Chromium sent the
+    // HYPERCRAWL_PROXY_SESSION-pinned one. A probe that tests different
+    // credentials from real traffic cannot catch a credential failure.
+    const seen: Array<{ username?: string; password?: string }> = [];
+    await probeProxyEgress("http://user:pass_country-us@geo.iproyal.com:12321", {
+      env: { HYPERCRAWL_PROXY_SESSION: "abcd1234" },
+      connect: async (req) => {
+        seen.push({ username: req.username, password: req.password });
+        return { statusCode: 200 };
+      },
+    });
+    expect(seen).toEqual([{ username: "user", password: "pass_country-us_session-abcd1234_lifetime-10m" }]);
+  });
+
   it("is ok when the tunnel opens", async () => {
     const out = await probeProxyEgress("http://u:p@proxy.test:8080", { connect: connect(200) });
     expect(out.status).toBe("ok");

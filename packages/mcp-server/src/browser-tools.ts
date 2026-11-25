@@ -5,7 +5,13 @@ import type { DrivablePage } from "@hypercrawl/core";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
-import { isProxyTunnelFailure, shouldBypassProxy, type StorageState } from "@hypercrawl/core";
+import {
+  configuredEgressIsIpRoyal,
+  isProxyTunnelFailure,
+  mayRouteAroundIpRoyal,
+  shouldBypassProxy,
+  type StorageState,
+} from "@hypercrawl/core";
 import type { BrowserSessionStore } from "./browser-sessions.js";
 
 type TextResult = { content: Array<{ type: "text"; text: string }> };
@@ -18,6 +24,21 @@ async function navigateWithTunnelRetry<T>(url: string, navigate: () => Promise<T
     await new Promise((resolve) => setTimeout(resolve, 500));
     return navigate();
   }
+}
+
+/**
+ * Did a first navigation fail because the default IPRoyal exit failed, on a host
+ * allowed to leave it? Measured 2026-11-25: IPRoyal answered every browser
+ * session with 407, which Chromium shows as a 30s goto timeout on HTTPS, while
+ * direct egress from the VM loaded the same pages at once. Fetches have routed
+ * around IPRoyal since #607; browser sessions now do the same. An explicit proxy
+ * and the social hosts that need the residential IP keep failing loudly.
+ */
+function shouldOpenDirect(url: string, explicitProxy: string | undefined, err: unknown): boolean {
+  if (explicitProxy !== undefined) return false;
+  if (!configuredEgressIsIpRoyal() || !mayRouteAroundIpRoyal({ url })) return false;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return isProxyTunnelFailure(err) || /timeout \d+ms exceeded|ERR_PROXY_|ERR_TIMED_OUT|\b407\b/i.test(msg);
 }
 
 export type StorageStateLike = { cookies?: unknown[]; origins?: unknown[] };
@@ -110,11 +131,25 @@ export function registerBrowserTools(
           if (storageState) auth = `session:${new URL(url).hostname}`;
         }
         assertNoLinkedInStorageState(storageState);
-        id = await store.open({ headless, proxy, ...(storageState ? { storageState } : {}) }, owner);
-        if (url) {
+        const openAndNavigate = async (egress: string | undefined): Promise<void> => {
+          const openedId = await store.open({ headless, proxy: egress, ...(storageState ? { storageState } : {}) }, owner);
+          id = openedId;
+          if (!url) return;
           const target = url;
-          const openedId = id;
           await navigateWithTunnelRetry(target, () => store.get(openedId, owner)!.driver.navigate({ url: target, waitUntil: "domcontentloaded" }));
+        };
+        try {
+          await openAndNavigate(proxy);
+        } catch (err) {
+          if (!url || !shouldOpenDirect(url, proxy, err)) throw err;
+          if (id) await store.close(id, owner);
+          id = undefined;
+          await openAndNavigate("");
+          const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0];
+          return text(JSON.stringify({
+            sessionId: id, url, auth, egress: "direct",
+            note: `IPRoyal exit failed (${reason}); reopened without a proxy`,
+          }, null, 2));
         }
         return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
       } catch (err) {

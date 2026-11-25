@@ -1,4 +1,4 @@
-import { admitIpRoyalProxy, IpRoyalAdmissionError, isIpRoyalProxy } from "./iproyal-budget.js";
+import { admitIpRoyalProxy, IpRoyalAdmissionError } from "./iproyal-budget.js";
 import { mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
 import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
@@ -11,7 +11,7 @@ import {
   reportEnvProxyResult,
   isProxyTunnelFailure,
   shouldBypassProxy,
-  envProxyPoolUrls,
+  configuredEgressIsIpRoyal,
 } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
@@ -43,13 +43,6 @@ async function resolveAdmittedProxy(
     if (!(err instanceof IpRoyalAdmissionError) || !routeAround) throw err;
     return undefined;
   }
-}
-
-function configuredEgressIsIpRoyal(env: NodeJS.ProcessEnv): boolean {
-  const single = env.HYPERCRAWL_PROXY?.trim();
-  if (single) return isIpRoyalProxy(single);
-  const pool = envProxyPoolUrls(env);
-  return pool.length > 0 && pool.every(isIpRoyalProxy);
 }
 
 /** Re-export so existing `@hypercrawl/core` importers keep working. */

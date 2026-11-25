@@ -402,6 +402,17 @@ export function classifyTunnelFailure(
   return "single_exit";
 }
 
+/**
+ * Is the default egress (what a call without an explicit proxy uses) IPRoyal?
+ * A single HYPERCRAWL_PROXY wins over any pool, matching {@link nextEnvProxy}.
+ */
+export function configuredEgressIsIpRoyal(env: NodeJS.ProcessEnv = process.env): boolean {
+  const single = env.HYPERCRAWL_PROXY?.trim();
+  if (single) return isIpRoyalProxy(single);
+  const pool = envProxyPoolUrls(env);
+  return pool.length > 0 && pool.every(isIpRoyalProxy);
+}
+
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */
 export function resolveProxyUrl(
   explicit: string | undefined,
