@@ -358,3 +358,36 @@ describe("default HTTP transport shapes", () => {
     await expect(oneStep(m)).rejects.not.toThrow(/HERMES_LLM_API=openai/);
   });
 });
+
+/**
+ * Grok (the shim's primary since 2026-11) puts prose before its tool call:
+ * "I'll read the page.{"tool":"read_page","input":{}}". The whole-reply parse
+ * failed, the call was never executed, and acquire returned the prose as data.
+ */
+describe("parseHermesAction with prose around the tool call", () => {
+  it("runs a tool call that follows a sentence", () => {
+    expect(
+      parseHermesAction('I\'ll look up the browser tools and read the Hacker News page.{"tool":"read_page","input":{}}'),
+    ).toEqual({ kind: "tool", name: "read_page", input: {} });
+  });
+
+  it("runs a fenced tool call inside prose, with braces in string values", () => {
+    const raw = 'Done reading.\n```json\n{"tool":"finish","input":{"data":{"title":"a {curly} \\"quoted\\" title"}}}\n```\nThat is all.';
+    expect(parseHermesAction(raw)).toEqual({
+      kind: "tool",
+      name: "finish",
+      input: { data: { title: 'a {curly} "quoted" title' } },
+    });
+  });
+
+  it("takes the last valid call when the prose quotes an earlier example", () => {
+    const raw = 'The format is {"tool":"<name>"}. Now: {"tool":"navigate","input":{"url":"https://x.test"}}';
+    expect(parseHermesAction(raw)).toEqual({ kind: "tool", name: "navigate", input: { url: "https://x.test" } });
+  });
+
+  it("keeps plain prose and unknown tools as text", () => {
+    expect(parseHermesAction("The page lists 30 stories.")).toEqual({ kind: "text", text: "The page lists 30 stories." });
+    const unknown = 'Trying {"tool":"rm_rf","input":{}}';
+    expect(parseHermesAction(unknown)).toEqual({ kind: "text", text: unknown });
+  });
+});

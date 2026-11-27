@@ -821,6 +821,16 @@ selects it, and the two Hermes values differ only in what happens when Hermes is
 | `auto`                        | Shim chain primary, then the local Cursor ask client.                                                     |
 | `cursor`                      | Local Cursor agent. Needs `HYPERCRAWL_CURSOR_BIN` and `CURSOR_API_KEY`.                                   |
 
+### Tool calls wrapped in prose
+
+Hermes models answer in text, and the agent reads a JSON tool call out of each
+reply. Some models, Grok among them, put a sentence before or after the call
+(`I'll read the page.{"tool":"read_page","input":{}}`). The parser now finds the
+last valid tool call in the reply instead of requiring the whole reply to be JSON.
+A run that still ends on prose, with no `finish` call, is marked `prose`, and
+`acquire` does not count it as extracted data for the `data` or `extract` goals.
+Before this change, such a run returned the model's sentence as `data`.
+
 ### Transport resilience
 
 The Hermes HTTP transport retries **transient** failures (thrown fetch — DNS,

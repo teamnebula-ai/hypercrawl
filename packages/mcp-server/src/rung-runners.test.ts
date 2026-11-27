@@ -181,3 +181,18 @@ describe("classifyOutcome (F3 flake + F5 success)", () => {
     expect(classifyOutcome({ kind: "interact", goal: "x" }, r)).toEqual({ kind: "failure", costUsd: 0 });
   });
 });
+
+describe("normalizeAgent prose-only answers", () => {
+  const base = { finalUrl: "u", finalMarkdown: "m", usdSpent: 0, transcript: [], steps: 1 } as unknown as AgentResult;
+
+  it("marks a run that ended on prose instead of a finish call", () => {
+    const text = "I'll look up the browser tools and read the page.";
+    const r = { ...base, data: text, finalText: text, stoppedReason: "finished" } as AgentResult;
+    expect(normalizeAgent(r).prose).toBe(true);
+  });
+
+  it("does not mark a real finish call", () => {
+    const r = { ...base, data: { titles: ["a"] }, stoppedReason: "finished" } as AgentResult;
+    expect(normalizeAgent(r).prose).toBeUndefined();
+  });
+});
