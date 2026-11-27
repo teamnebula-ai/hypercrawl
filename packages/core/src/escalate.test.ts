@@ -392,6 +392,22 @@ describe("a rung that throws is reported, not swallowed", () => {
     expect(r.blocked).toBe(true);
   });
 
+  it("reports a direct navigation failure instead of discarding it", async () => {
+    // A 30s direct-navigation timeout on Cloud Run left no trace: only the later
+    // residential failure was logged, so the slow step was invisible.
+    const seen: Array<[string, string]> = [];
+    await fetchWithEscalation("https://x.test/p", {
+      fetchHtml: async (_u, proxy) => {
+        if (!proxy) throw new Error("page.goto: Timeout 30000ms exceeded");
+        return "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";
+      },
+      residentialProxy: "http://proxy.test:1",
+      onRungError: (rung, err) => seen.push([rung, (err as Error).message]),
+      env: {},
+    });
+    expect(seen).toContainEqual(["direct", "page.goto: Timeout 30000ms exceeded"]);
+  });
+
   it("reports a throwing residential proxy and still reaches the unblocker", async () => {
     const seen: Array<[string, string]> = [];
     const OK = "<html><h1>a real page with enough words to not look like a stub at all</h1></html>";

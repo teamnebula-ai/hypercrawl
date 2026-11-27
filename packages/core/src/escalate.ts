@@ -247,6 +247,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     direct = await deps.fetchHtml(url, undefined);
   } catch (err) {
     lastError = err;
+    deps.onRungError?.("direct", err);
   }
   if (direct !== undefined && !looksBlocked(direct)) {
     return { html: direct, escalated: false, blocked: false, via: "direct" };
