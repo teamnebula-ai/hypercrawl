@@ -162,3 +162,31 @@ describe("IPRoyal admission", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });
+
+/**
+ * Cloud Run's pool held one IPRoyal ISP exit written as a bare IP. It did not
+ * match *.iproyal.com, so the pause check never applied and every "direct"
+ * browser load sat on the dead exit for 30s (2026-11-26).
+ */
+describe("IPRoyal exits written as an IP or custom host", () => {
+  const ipExit = "http://user:password@86.109.84.32:12323";
+
+  it("are not IPRoyal unless listed in HYPERCRAWL_IPROYAL_HOSTS", () => {
+    expect(isIpRoyalProxy(ipExit, {})).toBe(false);
+    expect(isIpRoyalProxy(ipExit, { HYPERCRAWL_IPROYAL_HOSTS: "10.0.0.1, 86.109.84.32" })).toBe(true);
+    expect(isIpRoyalProxy("http://u:p@86.109.84.320:1", { HYPERCRAWL_IPROYAL_HOSTS: "86.109.84.32" })).toBe(false);
+    expect(isIpRoyalProxy(proxy, { HYPERCRAWL_IPROYAL_HOSTS: "86.109.84.32" })).toBe(true);
+  });
+
+  it("a listed exit is refused while IPRoyal is paused", async () => {
+    const env = { HYPERCRAWL_IPROYAL_PAUSED: "1", HYPERCRAWL_IPROYAL_HOSTS: "86.109.84.32" };
+    await expect(admitIpRoyalProxy(ipExit, env)).rejects.toThrow(/paused/);
+    await expect(admitIpRoyalProxy(ipExit, { HYPERCRAWL_IPROYAL_PAUSED: "1" })).resolves.toBeUndefined();
+  });
+
+  it("a pool of listed exits counts as IPRoyal egress, so ordinary reads route around it", async () => {
+    const { configuredEgressIsIpRoyal } = await import("./proxy.js");
+    expect(configuredEgressIsIpRoyal({ HYPERCRAWL_PROXIES: ipExit })).toBe(false);
+    expect(configuredEgressIsIpRoyal({ HYPERCRAWL_PROXIES: ipExit, HYPERCRAWL_IPROYAL_HOSTS: "86.109.84.32" })).toBe(true);
+  });
+});

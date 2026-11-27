@@ -12,11 +12,27 @@ const IPROYAL_REQUIRED_SUFFIXES = [
   "linkedin.com",
 ] as const;
 
-export function isIpRoyalProxy(proxy: string | undefined): boolean {
+/**
+ * Is this proxy an IPRoyal exit? `*.iproyal.com` always is. IPRoyal ISP and
+ * static exits are often handed out as a bare IP, which no hostname rule can
+ * recognise; list those in `HYPERCRAWL_IPROYAL_HOSTS` (comma-separated hosts or
+ * IPs) so the pause and reserve checks apply to them too.
+ */
+export function isIpRoyalProxy(
+  proxy: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   if (!proxy) return false;
   try {
-    const host = new URL(proxy.includes("://") ? proxy : `http://${proxy}`).hostname.replace(/\.$/, "");
-    return host === "iproyal.com" || host.endsWith(".iproyal.com");
+    const host = new URL(proxy.includes("://") ? proxy : `http://${proxy}`).hostname
+      .replace(/\.$/, "")
+      .toLowerCase();
+    if (host === "iproyal.com" || host.endsWith(".iproyal.com")) return true;
+    const listed = (env.HYPERCRAWL_IPROYAL_HOSTS ?? "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase().replace(/\.$/, ""))
+      .filter(Boolean);
+    return listed.includes(host);
   } catch {
     return false;
   }

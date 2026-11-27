@@ -639,11 +639,11 @@ function configuredProxy(env: NodeJS.ProcessEnv): string | undefined {
     ...Object.entries(env).filter(([key]) => /^HYPERCRAWL_NATIVE_PROXY(?:_|$)/.test(key))
       .map(([, value]) => value?.trim()),
   ].filter((url): url is string => Boolean(url));
-  return urls.find(isIpRoyalProxy) ?? urls[0];
+  return urls.find((url) => isIpRoyalProxy(url, env)) ?? urls[0];
 }
 
 async function probeConfiguredProxy(proxy: string | undefined, env: NodeJS.ProcessEnv): Promise<SubsystemHealth> {
-  if (isIpRoyalProxy(proxy)) {
+  if (isIpRoyalProxy(proxy, env)) {
     const budget = await ipRoyalBudgetHealth(env);
     if (budget.status === "degraded") return budget;
   }

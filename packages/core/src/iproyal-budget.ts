@@ -83,7 +83,7 @@ export async function admitIpRoyalProxy(
   env: NodeJS.ProcessEnv = process.env,
   budget = ipRoyalBudgetHealth,
 ): Promise<void> {
-  if (!isIpRoyalProxy(proxy)) return;
+  if (!isIpRoyalProxy(proxy, env)) return;
   const job = runningJob.getStore();
   if (job?.admitted) return;
   const health = await budget(env);
