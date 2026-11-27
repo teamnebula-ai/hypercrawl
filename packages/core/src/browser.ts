@@ -173,6 +173,12 @@ export interface FetchOptions {
   headless?: boolean;
   /** Cancel navigation/capture and close the owned page context. */
   signal?: AbortSignal;
+  /**
+   * Drop images, fonts, media and known tracker/chat/consent hosts before they load
+   * (see {@link leanLoadBlocks}). For metered proxy loads that only need the HTML:
+   * never set it on a load whose screenshot or visuals matter.
+   */
+  leanLoad?: boolean;
 }
 
 /** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
@@ -495,6 +501,7 @@ async function withContextPage<T>(
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
     finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
+    if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
     await gotoWithFallback(page as unknown as NavigablePage, url, goto);
     const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
@@ -542,6 +549,7 @@ async function withBackendPage<T>(
   try {
     // backend.open() may complete after the caller has already disconnected.
     opts.signal?.throwIfAborted();
+    if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
     await gotoWithFallback(page, url, goto);
     const result = await runCapturePipeline(page, opts, capture);
     const html = capturedHtml(result);
@@ -666,6 +674,115 @@ export async function applyResourceBlocking(
     await session.send("Network.setBlockedURLs", { urls });
   } catch {
     // Metering / blocking must never fail a read; leave traffic unblocked.
+  }
+}
+
+/**
+ * Hosts whose scripts and beacons a captured page does not need: tag managers,
+ * analytics, ad and social pixels, chat widgets, consent banners and social-proof
+ * popups. On a metered proxy they were a large share of a heavy page
+ * (2026-11-27: about 2.3 of 8.1 MB on one event page). Matched on a dot boundary,
+ * so a subdomain counts and a look-alike host does not.
+ */
+export const LEAN_LOAD_BLOCKED_HOSTS = [
+  "googletagmanager.com", "google-analytics.com", "analytics.google.com",
+  "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+  "connect.facebook.net", "facebook.com/tr", "bat.bing.com", "clarity.ms",
+  "hotjar.com", "hotjar.io", "segment.com", "segment.io", "mixpanel.com",
+  "amplitude.com", "heap.io", "fullstory.com", "mouseflow.com", "newrelic.com",
+  "nr-data.net", "intercom.io", "intercomcdn.com", "tidio.co", "drift.com",
+  "crisp.chat", "zdassets.com", "hs-scripts.com", "hs-analytics.net",
+  "hsforms.net", "useproof.com", "axept.io", "cookielaw.org", "onetrust.com",
+  "cookiebot.com", "usercentrics.eu", "analytics.tiktok.com", "px.ads.linkedin.com",
+  "snap.licdn.com", "ads-twitter.com", "static.ads-twitter.com",
+] as const;
+
+/**
+ * Hosts that serve captcha and bot-challenge widgets. A lean load never touches
+ * them, whatever the resource type, so a challenge page can still render.
+ */
+export const LEAN_LOAD_EXEMPT_HOSTS = [
+  "gstatic.com", "recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com",
+  "arkoselabs.com", "funcaptcha.com", "perimeterx.net", "px-cdn.net",
+  "px-cloud.net", "captcha-delivery.com", "geo.captcha-delivery.com",
+] as const;
+
+const LEAN_LOAD_BLOCKED_TYPES = new Set(["image", "font", "media"]);
+
+function hostMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+/** The last two labels of a page's host ("www.segment.com" -> "segment.com"). */
+function siteOf(pageUrl: string): string | undefined {
+  try {
+    return new URL(pageUrl).hostname.toLowerCase().split(".").slice(-2).join(".");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a lean load drops this request. Captcha and challenge hosts always pass
+ * (checked first); then images, fonts and media, and tracker hosts, are dropped.
+ * A tracker host is kept on its own site (`pageUrl`), so crawling segment.com
+ * still loads segment.com's scripts.
+ */
+export function leanLoadBlocks(url: string, resourceType: string, pageUrl?: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (LEAN_LOAD_EXEMPT_HOSTS.some((d) => hostMatches(host, d))) return false;
+  if (host === "www.google.com" && parsed.pathname.startsWith("/recaptcha")) return false;
+  if (LEAN_LOAD_BLOCKED_TYPES.has(resourceType)) return true;
+  const site = pageUrl ? siteOf(pageUrl) : undefined;
+  if (site && hostMatches(host, site)) return false;
+  return LEAN_LOAD_BLOCKED_HOSTS.some((entry) => {
+    const [domain, ...path] = entry.split("/");
+    if (!hostMatches(host, domain!)) return false;
+    return path.length === 0 || parsed.pathname.startsWith(`/${path.join("/")}`);
+  });
+}
+
+type LeanLoadPage = {
+  route?: (url: string, handler: (route: {
+    request(): { url(): string; resourceType(): string };
+    abort(): Promise<void>;
+    continue(): Promise<void>;
+  }) => unknown) => Promise<unknown>;
+  createCDPSession?: () => Promise<{ send: (method: string, params?: unknown) => Promise<unknown> }>;
+};
+
+/**
+ * Install the lean-load filter. Playwright gets the full rule through `page.route`.
+ * Puppeteer pages get only the tracker hosts through CDP blocked URLs: URL patterns
+ * cannot tell an image from a challenge script, so types stay unfiltered there.
+ * A filter that cannot be installed leaves the load unfiltered; it never fails it.
+ */
+async function applyLeanLoad(page: LeanLoadPage, pageUrl: string): Promise<void> {
+  try {
+    if (typeof page.route === "function") {
+      await page.route("**/*", (route) => {
+        const req = route.request();
+        return (leanLoadBlocks(req.url(), req.resourceType(), pageUrl) ? route.abort() : route.continue()).catch(() => {});
+      });
+      return;
+    }
+    if (typeof page.createCDPSession !== "function") return;
+    const session = await page.createCDPSession();
+    await session.send("Network.enable");
+    const site = siteOf(pageUrl);
+    await session.send("Network.setBlockedURLs", {
+      urls: LEAN_LOAD_BLOCKED_HOSTS
+        .filter((d) => !d.includes("/") && !(site && hostMatches(d, site)))
+        .flatMap((d) => [`*://${d}/*`, `*://*.${d}/*`]),
+    });
+  } catch {
+    // Filtering is a saving, not a requirement.
   }
 }
 

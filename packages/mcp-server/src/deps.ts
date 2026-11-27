@@ -192,19 +192,22 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
         fetchHtml: async (uu, proxy) => {
           if (routedOnly) throw new Error(X_PAGE_REFUSED);
-          if (proxy) triedResidential = true;
-          return renderHtml(
-            uu,
-            proxy
-              ? {
-                  ...fopts,
-                  proxy,
-                  // SAIA-class SPAs need ~45s through IProyal before readable copy
-                  // appears; 30s cut the residential rung off mid-navigation (#230).
-                  timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
-                }
-              : fopts,
-          );
+          if (!proxy) return renderHtml(uu, fopts);
+          triedResidential = true;
+          const proxied = {
+            ...fopts,
+            proxy,
+            // SAIA-class SPAs need ~45s through IProyal before readable copy
+            // appears; 30s cut the residential rung off mid-navigation (#230).
+            timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
+          };
+          // Metered bytes: drop images, fonts, media and tracker hosts. A page whose
+          // visuals the caller needs (actions drive it) loads in full.
+          if (fopts?.actions?.length) return renderHtml(uu, proxied);
+          const lean = await renderHtml(uu, { ...proxied, leanLoad: true });
+          // A filter can break a challenge that needs a blocked request. Retry once
+          // unfiltered when the lean page still looks blocked.
+          return looksBlocked(lean) ? renderHtml(uu, proxied) : lean;
         },
         env,
         // Wired only for a domain a platform provider handles. For any other domain the
