@@ -6,8 +6,10 @@
  * rate limit or ban gets a confident `protected` and keeps the residential retry.
  * A confident `regular` (login wall, paywall, real 404, empty page) skips it and
  * lets the next tier (the managed unblocker, if any) run.
- * No key, a failed call or an unsure answer keeps the residential retry, which is
- * what the ladder did before JEV was asked, so a JEV outage never removes a tier.
+ * An unsure answer also skips it: IPRoyal is metered and auto-tops-up, so only a
+ * confident `protected` spends bandwidth (Shawn, 2026-11-26).
+ * No key or a failed call keeps the residential retry, which is what the ladder
+ * did before JEV was asked, so a JEV outage never removes a tier.
  */
 
 import {
@@ -221,20 +223,24 @@ export function buildResidentialGate(deps: {
       const past = historyOf(host);
       const result = await judge.assess({ ...ctx, ...(past ? { history: past } : {}) });
       const answered = result.choice !== "unavailable";
-      const skip = answered && confidently("regular", result);
+      const confidentRegular = answered && confidently("regular", result);
+      const confidentProtected = answered && confidently("protected", result);
+      // Only a confident "protected" spends IPRoyal. Unsure answers skip it; an
+      // unavailable JEV keeps it so an outage never removes a tier.
+      const skip = answered && !confidentProtected;
       log({
         event: "route",
         tenant: deps.tenant(),
         host,
         route: skip ? "regular" : "residential",
-        decidedBy: !answered ? "default" : skip || confidently("protected", result) ? "llm" : "default_unsure",
+        decidedBy: !answered ? "default" : confidentRegular || confidentProtected ? "llm" : "default_unsure",
         ...(ctx.directError !== undefined ? { directErrorKind: classifyDirectError(ctx.directError) } : {}),
         ...(past ? { hostHistory: past } : {}),
         ...(answered
           ? { choice: result.choice, confidence: result.confidence, costUsd: result.costUsd, decisionId: result.decisionId }
           : {}),
       });
-      if (skip || (answered && confidently("protected", result))) {
+      if (confidentRegular || confidentProtected) {
         if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
         cache.set(key, { at: now(), useResidential: !skip });
       }
