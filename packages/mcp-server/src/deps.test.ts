@@ -181,7 +181,7 @@ describe("buildServerDeps", () => {
     expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", { backend: "puppeteer", headless: true });
     expect(renderHtml).toHaveBeenNthCalledWith(2, "https://example.com", {
       backend: "puppeteer", headless: true, proxy: "http://proxy.example:8080",
-      timeoutMs: 55_000,
+      timeoutMs: 55_000, leanLoad: true,
     });
   });
   it("resolves the request tenant from the ALS context, else the process default", async () => {
@@ -243,5 +243,36 @@ describe("buildServerDeps", () => {
     const deps = buildServerDeps({}, { version: "1.0.0" });
     expect("getCookies" in deps).toBe(false);
     expect("runAgent" in deps).toBe(false);
+  });
+});
+
+describe("lean loads on the residential rung", () => {
+  const env = {
+    HYPERCRAWL_CRAWL_DELAY_MS: "0",
+    HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1",
+  };
+  const blockedPage = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+  const goodPage = `<html><body><h1>Company</h1><p>${"words ".repeat(400)}</p></body></html>`;
+
+  it("filters heavy and tracker requests on the proxied load only", async () => {
+    const renderHtml = vi.fn(async (_u: string, o?: { proxy?: string }) => (o?.proxy ? goodPage : blockedPage));
+    const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+    const page = await deps.fetchPage!("https://www.example-company.com/");
+    expect(page).toMatchObject({ via: "residential" });
+    const calls = renderHtml.mock.calls.map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean });
+    expect(calls.find((o) => !o?.proxy)?.leanLoad).toBeUndefined();
+    expect(calls.find((o) => o?.proxy)?.leanLoad).toBe(true);
+  });
+
+  it("retries the proxied load unfiltered once when the filtered page still looks blocked", async () => {
+    const renderHtml = vi.fn(async (_u: string, o?: { proxy?: string; leanLoad?: boolean }) =>
+      o?.proxy && !o.leanLoad ? goodPage : blockedPage);
+    const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+    const page = await deps.fetchPage!("https://www.example-company.com/");
+    expect(page).toMatchObject({ via: "residential", blocked: false });
+    const proxied = renderHtml.mock.calls
+      .map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean })
+      .filter((o) => o?.proxy);
+    expect(proxied.map((o) => o.leanLoad === true)).toEqual([true, false]);
   });
 });

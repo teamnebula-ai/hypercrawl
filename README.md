@@ -115,7 +115,16 @@ Path-B social captures (and headless LinkedIn server-profile reads) abort `image
 `font` and `media` before they load — Playwright via `page.route`, Puppeteer via CDP
 `Network.setBlockedURLs` — so metered sessions keep the GraphQL/HTML bytes and drop
 CDN weight. Optional `HYPERCRAWL_BLOCK_RESOURCES` does the same for other Playwright/
-Puppeteer opens. Prefer a dedicated ISP IP for sticky accounts over rotating
+Puppeteer opens.
+
+The IPRoyal (residential) rung of the crawl ladder loads pages lean: it drops images,
+fonts, media and known tracker, chat and consent hosts (`LEAN_LOAD_BLOCKED_HOSTS` in
+`packages/core/src/browser.ts`), and never touches captcha or challenge hosts. A
+tracker host is kept on its own site. If the lean page still looks blocked, the rung
+retries once unfiltered; a call that passes `actions` loads in full. Measured direct on
+2026-11-27, this cut a heavy event page from 8.6 to 5.3 MB and a Wix site from 3.7 to
+2.9 MB with the same visible text; pages whose weight is their own code (Brave Search)
+barely change. On Puppeteer only the tracker hosts are filtered. Prefer a dedicated ISP IP for sticky accounts over rotating
 residential GB when the platform accepts it.
 
 ## Profile and browser self-cleaning
