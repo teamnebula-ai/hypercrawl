@@ -834,6 +834,11 @@ https://neb-ops-gcp.tailb5dd6c.ts.net/llm/llm/generate: fetch failed (ENOTFOUND)
 An `acquire` attempt with that detail means the shim host is down or its Tailscale
 Funnel is off. Restart the host. Do not change HyperCrawl.
 
+The crawl ladder now logs a failed direct navigation too, as
+`[hypercrawl] escalation rung "direct" failed for <url>: <error>`. Before this,
+only the later residential and unblocker steps logged anything, so a direct step
+that stalled for 30 seconds left nothing in the logs.
+
 It deliberately does **not** retry other `4xx`. A `401` from a bad bearer token
 or a `400` from a malformed body will not fix itself; retrying would turn a
 clear immediate error into a slow one _and_ delay the failover that should
