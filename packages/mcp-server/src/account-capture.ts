@@ -13,7 +13,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, withDrivablePage } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, runWithProxyWorkload, withDrivablePage } from "@hypercrawl/core";
 import { isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
@@ -143,13 +143,14 @@ async function runOnAccountPage<T>(
   if (!session) return { used: false };
 
   const proxy = proxyFor(session, opts.env);
-  const { page, close } = await withDrivablePage({
-    proxy,
-    backend: "puppeteer",
-    headless: true,
-    blockResources: [...PATH_B_BLOCK_RESOURCES],
-    storageState: session.storageState,
-  });
+  const { page, close } = await runWithProxyWorkload({ feature: "account_capture", reason: "signed_in_account" }, () =>
+    withDrivablePage({
+      proxy,
+      backend: "puppeteer",
+      headless: true,
+      blockResources: [...PATH_B_BLOCK_RESOURCES],
+      storageState: session.storageState,
+    }));
   const report = await meterPage(page, "protected", navigateUrl);
   try {
     const result = await op(page);

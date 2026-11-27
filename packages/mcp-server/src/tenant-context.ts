@@ -11,13 +11,17 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { runWithIpRoyalJob } from "@hypercrawl/core";
+import { runWithIpRoyalJob, runWithProxyWorkload } from "@hypercrawl/core";
 
 const storage = new AsyncLocalStorage<string>();
 
-/** Run fn with `tenantId` as the ambient request tenant. */
-export function runWithTenant<T>(tenantId: string, fn: () => T): T {
-  return storage.run(tenantId, () => runWithIpRoyalJob(fn));
+/**
+ * Run fn with `tenantId` as the ambient request tenant. `tool` (MCP tool, REST path
+ * or run kind) labels any IPRoyal bytes the request spends ([hypercrawl:proxy-bytes]).
+ */
+export function runWithTenant<T>(tenantId: string, fn: () => T, tool?: string): T {
+  return storage.run(tenantId, () =>
+    runWithProxyWorkload({ tenant: tenantId, ...(tool ? { tool } : {}) }, () => runWithIpRoyalJob(fn)));
 }
 
 /** The ambient request tenant, or undefined outside a run. */

@@ -65,6 +65,38 @@ A crawl or acquire of an X page uses the same two routes and nothing else: no re
 
 Every browser page opened for a platform read logs a `[hypercrawl:read]` line with its route, URL, bytes downloaded and time taken. The route is `protected` for a signed-in account, `proxied` for a logged-out page on a proxy, and `direct` for a logged-out page with no proxy. Search the logs for that tag to see what is using metered proxy data.
 
+### Every IPRoyal page logs who used it and how many bytes
+
+IPRoyal auto top-up buys 1 GB whenever the balance drops below 1 GB, so every byte
+through it costs money. Any page or fetch that goes through an IPRoyal exit now logs
+one `[hypercrawl:proxy-bytes]` line, whatever opened it: a crawl's residential retry, a
+native capture, a signed-in account capture, a browser session, or a robots.txt fetch.
+The line names:
+
+- **who**: `tenant`, and `tool` (the MCP tool, the REST `METHOD /path`, or `run:<kind>`);
+- **what**: `feature` (`residential_rung`, `native_capture`, `account_capture`,
+  `browser_page`, `page_fetch`, `robots`) and `route` (`residential`, `pinned`, `pool`);
+- **why**: `reason` (`jev_protected`, `jev_unavailable`, `no_other_tier`,
+  `required_social_host` for Instagram, X, Reddit and LinkedIn, `no_gate`, `gate_error`,
+  `native_proxy`, `signed_in_account`);
+- **how much**: `host`, `bytesDown`, `bytesUpEstimate`, `requests` and `measured`.
+
+`measured: "cdp"` means Chrome counted every response the page received (headers and
+compressed bodies, redirects included). It does not see TLS overhead, service workers
+or out-of-process iframes, so IPRoyal's own total runs a little higher. `body_estimate`
+(robots.txt) counts the body only. `none` means the page could not be metered (no
+Chrome DevTools session), so the line records the page but no bytes. Upload is always
+an estimate: URL, request headers and post body.
+
+To add the lines up per day and workload:
+
+```bash
+gcloud logging read 'textPayload:"[hypercrawl:proxy-bytes]"' --project teamnebula-ai --freshness 7d --format='value(textPayload)' | npx tsx scripts/proxy-bytes-rollup.ts
+```
+
+On the VM, pipe `journalctl -u hypercrawl.service --since "7 days ago"` into the same
+script. Compare the total with IPRoyal's dashboard (Residential, My Statistics).
+
 ## Keeping IProyal GB low (X + LinkedIn)
 
 Pay-per-GB residential burns fastest when Chromium downloads images, fonts and video

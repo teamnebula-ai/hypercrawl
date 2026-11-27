@@ -15,6 +15,7 @@
  */
 
 import { admitIpRoyalProxy, requiresIpRoyalProxy } from "./iproyal-budget.js";
+import { runWithProxyWorkload, setProxyReason } from "./proxy-usage.js";
 import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
 
@@ -298,37 +299,48 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   const proxy = shouldBypassProxy(url, env) || skipResidentialForWaf
     ? undefined
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
-  let useResidential = Boolean(proxy);
-  if (proxy && deps.residentialGate && !requiresIpRoyalProxy(url)) {
-    try {
-      useResidential = await deps.residentialGate({
-        url,
-        ...(direct !== undefined ? { directHtml: direct } : {}),
-        ...(direct === undefined && lastError !== undefined
-          ? { directError: lastError instanceof Error ? lastError.message : String(lastError) }
-          : {}),
-        unblockerAvailable: Boolean(deps.unblockerFetch),
-      });
-    } catch (error) {
-      deps.onRungError?.("residential", error);
-      useResidential = true;
-    }
-  }
-  if (proxy && useResidential) {
-    escalated = true;
-    // Through `rung` like the others, so the retry is paced and a proxy timeout or
-    // auth failure is reported before the ladder falls through to the unblocker.
-    // The error is also kept as `lastError`, so a run where no tier returns HTML
-    // still throws the most recent transport failure.
-    const viaResidential = await rung("residential", async () => {
-      try {
-        await admitIpRoyalProxy(proxy, env);
-        return await deps.fetchHtml(url, proxy);
-      } catch (err) {
-        lastError = err;
-        throw err;
+  // One workload scope per rung, so the gate's reason and the page meter belong to
+  // this fetch alone ([hypercrawl:proxy-bytes]).
+  const residential = proxy
+    ? await runWithProxyWorkload({ feature: "residential_rung", route: "residential" }, async () => {
+      let useResidential = true;
+      if (requiresIpRoyalProxy(url)) setProxyReason("required_social_host");
+      else if (!deps.residentialGate) setProxyReason("no_gate");
+      else {
+        try {
+          useResidential = await deps.residentialGate({
+            url,
+            ...(direct !== undefined ? { directHtml: direct } : {}),
+            ...(direct === undefined && lastError !== undefined
+              ? { directError: lastError instanceof Error ? lastError.message : String(lastError) }
+              : {}),
+            unblockerAvailable: Boolean(deps.unblockerFetch),
+          });
+        } catch (error) {
+          deps.onRungError?.("residential", error);
+          setProxyReason("gate_error");
+          useResidential = true;
+        }
       }
-    });
+      if (!useResidential) return undefined;
+      // Through `rung` like the others, so the retry is paced and a proxy timeout or
+      // auth failure is reported before the ladder falls through to the unblocker.
+      // The error is also kept as `lastError`, so a run where no tier returns HTML
+      // still throws the most recent transport failure.
+      return { html: await rung("residential", async () => {
+        try {
+          await admitIpRoyalProxy(proxy, env);
+          return await deps.fetchHtml(url, proxy);
+        } catch (err) {
+          lastError = err;
+          throw err;
+        }
+      }) };
+    })
+    : undefined;
+  if (residential) {
+    escalated = true;
+    const viaResidential = residential.html;
     if (viaResidential !== null) {
       hasResult = true;
       via = "residential";
