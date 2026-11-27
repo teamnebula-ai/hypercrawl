@@ -19,6 +19,7 @@
 
 import { robotsCrawlDelaySeconds } from "./robots.js";
 import { admitIpRoyalProxy } from "./iproyal-budget.js";
+import { logProxyBodyUsage, runWithProxyWorkload } from "./proxy-usage.js";
 import { envProxyPoolUrls, parseProxyUrl, resolveProxyUrl } from "./proxy.js";
 
 /** Token matched against robots.txt `User-agent` groups. Same token as `parseRobots` callers use. */
@@ -110,7 +111,18 @@ export function robotsTextFetchFromEnv(
     } catch {
       return null; // no exit currently accepts new requests
     }
-    return proxyUrl ? viaProxy(url, proxyUrl) : null;
+    if (!proxyUrl) return null;
+    const record = (body: string | null) =>
+      runWithProxyWorkload({ feature: "robots", route: "pool" }, () => logProxyBodyUsage({ proxyUrl, url, body, env }));
+    let body: string | null;
+    try {
+      body = await viaProxy(url, proxyUrl);
+    } catch (err) {
+      record(null); // a failed attempt still went through IPRoyal: count the request
+      throw err;
+    }
+    record(body);
+    return body;
   };
 }
 

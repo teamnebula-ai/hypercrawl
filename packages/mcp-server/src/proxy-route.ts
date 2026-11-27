@@ -15,6 +15,7 @@
 import {
   blockMarkersIn,
   createJevChoiceJudge,
+  setProxyReason,
   type JevChoiceJudge,
   type ResidentialGateContext,
 } from "@hypercrawl/core";
@@ -215,10 +216,16 @@ export function buildResidentialGate(deps: {
       // The direct fetch returned nothing and no unblocker follows: residential is
       // the only remaining way to get any page, so skipping it would turn a
       // recoverable failure into a hard one. Do not ask.
-      if (ctx.directHtml === undefined && !ctx.unblockerAvailable) return true;
+      if (ctx.directHtml === undefined && !ctx.unblockerAvailable) {
+        setProxyReason("no_other_tier");
+        return true;
+      }
       const key = cacheKey(ctx);
       const hit = cache.get(key);
-      if (hit && now() - hit.at < CACHE_TTL_MS) return hit.useResidential;
+      if (hit && now() - hit.at < CACHE_TTL_MS) {
+        if (hit.useResidential) setProxyReason("jev_protected");
+        return hit.useResidential;
+      }
       const host = hostOf(ctx.url);
       const past = historyOf(host);
       const result = await judge.assess({ ...ctx, ...(past ? { history: past } : {}) });
@@ -240,6 +247,8 @@ export function buildResidentialGate(deps: {
           ? { choice: result.choice, confidence: result.confidence, costUsd: result.costUsd, decisionId: result.decisionId }
           : {}),
       });
+      // Shown on this fetch's [hypercrawl:proxy-bytes] line.
+      if (!skip) setProxyReason(answered ? "jev_protected" : "jev_unavailable");
       if (confidentRegular || confidentProtected) {
         if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
         cache.set(key, { at: now(), useResidential: !skip });

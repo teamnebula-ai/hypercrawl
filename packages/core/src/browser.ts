@@ -1,5 +1,6 @@
 import { admitIpRoyalProxy, IpRoyalAdmissionError } from "./iproyal-budget.js";
 import { mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
+import { meterProxiedPage } from "./proxy-usage.js";
 import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
@@ -43,6 +44,26 @@ async function resolveAdmittedProxy(
     if (!(err instanceof IpRoyalAdmissionError) || !routeAround) throw err;
     return undefined;
   }
+}
+
+/**
+ * Count an IPRoyal page's bytes ([hypercrawl:proxy-bytes]). `route` says which door:
+ * a caller-pinned exit or the shared pool. No-op off IPRoyal.
+ */
+function meterPage(page: unknown, proxyUrl: string | undefined, explicit: string | undefined, url: string, feature: string) {
+  return meterProxiedPage(page, {
+    proxyUrl,
+    url,
+    defaults: { feature, route: explicit?.trim() ? "pinned" : "pool" },
+  });
+}
+
+/** Run the meter's finish when a drivable page closes, before the browser goes away. */
+function closeWithMeter(close: () => Promise<void>, finish: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    await finish();
+    await close();
+  };
 }
 
 /** Re-export so existing `@hypercrawl/core` importers keep working. */
@@ -462,6 +483,7 @@ async function withContextPage<T>(
     proxyUrl,
   });
   const context = await browser.newContext(contextOpts);
+  let finishMeter: (() => Promise<void>) | undefined;
   const abort = () => { void context.close().catch(() => {}); };
   opts.signal?.addEventListener("abort", abort, { once: true });
   try {
@@ -472,6 +494,7 @@ async function withContextPage<T>(
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
+    finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
     await gotoWithFallback(page as unknown as NavigablePage, url, goto);
     const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
@@ -489,6 +512,7 @@ async function withContextPage<T>(
     throw err;
   } finally {
     opts.signal?.removeEventListener("abort", abort);
+    await finishMeter?.();
     await context.close();
   }
 }
@@ -512,6 +536,7 @@ async function withBackendPage<T>(
   const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
+  const finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
   const abort = () => { void close().catch(() => {}); };
   opts.signal?.addEventListener("abort", abort, { once: true });
   try {
@@ -528,6 +553,7 @@ async function withBackendPage<T>(
     throw err;
   } finally {
     opts.signal?.removeEventListener("abort", abort);
+    await finishMeter();
     await close();
   }
 }
@@ -930,10 +956,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
-      const close = async (): Promise<void> => {
-        // Only the context is torn down; the injected browser is the caller's to close.
-        await context.close();
-      };
+      const finish = await meterPage(page, proxyUrl, opts.proxy, "", "browser_page");
+      // Only the context is torn down; the injected browser is the caller's to close.
+      const close = closeWithMeter(() => context.close(), finish);
       return { page, close };
     } catch (err) {
       await context.close();
@@ -974,12 +999,8 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       const page = context.pages()[0] ?? (await context.newPage());
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
-      return {
-        page,
-        close: async (): Promise<void> => {
-          await context.close();
-        },
-      };
+      const finish = await meterPage(page, proxyUrl, opts.proxy, "", "browser_page");
+      return { page, close: closeWithMeter(() => context.close(), finish) };
     } catch (err) {
       await context.close();
       throw err;
@@ -1017,7 +1038,8 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   };
   observeDrivableProxy(feedbackPage, proxyUrl,
     backendId === "playwright" ? feedbackPage.context?.() : feedbackPage.browserContext?.(), backendId);
-  return { page, close };
+  const finish = await meterPage(rawPage, proxyUrl, opts.proxy, "", "browser_page");
+  return { page, close: closeWithMeter(close, finish) };
 }
 
 /** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */

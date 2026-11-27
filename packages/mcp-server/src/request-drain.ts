@@ -15,7 +15,8 @@ export function installRequestDrain(server: McpServer, tenantId?: () => string):
       if (!tenant.trim()) throw new Error("HyperCrawl request tenant is required");
       // SDK callbacks may run after the auth gate returns or in another context.
       // Restore the HTTP server's captured tenant for injected legacy adapters.
-      return runWithTenant(tenant, () => handler(request, extra));
+      const tool = (request as { params?: { name?: unknown } }).params?.name;
+      return runWithTenant(tenant, () => handler(request, extra), typeof tool === "string" ? tool : request.method);
     });
     active.add(task);
     void task.then(() => active.delete(task), () => active.delete(task));

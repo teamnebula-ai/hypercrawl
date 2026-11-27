@@ -26,6 +26,7 @@ import {
   PATH_B_BLOCK_RESOURCES,
   envProxyPoolUrls,
   nextEnvProxy,
+  runWithProxyWorkload,
   withDrivablePage,
 } from "@hypercrawl/core";
 import { isProxyTunnelFailure } from "@hypercrawl/core";
@@ -95,6 +96,12 @@ export const HEAVY_CONTENT = [
   "*.mp4*", "*.m3u8*", "*.webm*", "*.woff*", "*.woff2*",
   "*pbs.twimg.com*", "*video.twimg.com*", "*media.licdn.com*",
 ];
+
+/** Open a native-capture page labelled for the [hypercrawl:proxy-bytes] log. */
+function openNativePage(proxy: string) {
+  return runWithProxyWorkload({ feature: "native_capture", reason: "native_proxy" }, () =>
+    withDrivablePage({ proxy, ...PATH_B_BROWSER }));
+}
 
 /** Shared Path-B browser options: stealth puppeteer, no images/fonts/media. */
 const PATH_B_BROWSER = {
@@ -171,7 +178,7 @@ export function buildBrowserCapture(env: Env): BrowserCapture | undefined {
     // Logged out, a proxy shows X nothing the free direct route cannot.
     if (isLinkedInUrl(navigateUrl) || xProvider.matches(navigateUrl)) return null;
     const proxy = requireNativeProxy(env, navigateUrl);
-    const { page, close } = await withDrivablePage({ proxy, ...PATH_B_BROWSER });
+    const { page, close } = await openNativePage(proxy);
     const report = await meterPage(page, "proxied", navigateUrl);
     try {
       return await captureJsonAfterNavigate(
@@ -214,7 +221,7 @@ export function buildBrowserCaptureAll(env: Env): BrowserCaptureAll | undefined 
   return async (navigateUrl, matchUrlSubstring, maxPages = 10) => {
     if (isLinkedInUrl(navigateUrl) || xProvider.matches(navigateUrl)) return [];
     const proxy = requireNativeProxy(env, navigateUrl);
-    const { page, close } = await withDrivablePage({ proxy, ...PATH_B_BROWSER });
+    const { page, close } = await openNativePage(proxy);
     const report = await meterPage(page, "proxied", navigateUrl);
     try {
       return await captureAllJsonAfterNavigate(
@@ -255,7 +262,7 @@ export function buildBrowserRenderHtml(env: Env): BrowserRenderHtml | undefined 
   return async (navigateUrl) => {
     if (isLinkedInUrl(navigateUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
     const proxy = requireNativeProxy(env, navigateUrl);
-    const { page, close } = await withDrivablePage({ proxy, ...PATH_B_BROWSER });
+    const { page, close } = await openNativePage(proxy);
     const report = await meterPage(page, "proxied", navigateUrl);
     try {
       const p = page as unknown as {

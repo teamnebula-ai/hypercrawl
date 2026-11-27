@@ -350,7 +350,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
 
   // Run the matched operation under the resolved tenant.
   const run = <T>(fn: () => Promise<T>): Promise<T> =>
-    tenantId ? runWithTenant(tenantId, fn) : fn();
+    tenantId ? runWithTenant(tenantId, fn, `${method} ${path}`) : fn();
   const signal = req.signal;
 
   if (isInstagramAccountsPath(path)) {
