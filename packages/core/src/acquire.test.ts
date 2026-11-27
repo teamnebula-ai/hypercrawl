@@ -520,3 +520,21 @@ describe("acquire: attempt detail", () => {
     expect(out.attempts[0]).toMatchObject({ reason: "error", detail: "The operation was aborted due to timeout" });
   });
 });
+
+describe("succeeded rejects prose-only agent answers for data goals", () => {
+  const prose: RungResult = {
+    via: "agent",
+    data: "I'll read the Hacker News page.",
+    costUsd: 0,
+    prose: true,
+  };
+
+  it("data and extract intents need structured output, not narration", () => {
+    expect(succeeded({ kind: "data", needle: "Hacker News" } as Intent, prose)).toBe(false);
+    expect(succeeded({ kind: "extract" } as Intent, prose)).toBe(false);
+  });
+
+  it("interact still accepts a text answer", () => {
+    expect(succeeded({ kind: "interact", goal: "say hi" } as Intent, prose)).toBe(true);
+  });
+});

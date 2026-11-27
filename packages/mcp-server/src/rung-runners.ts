@@ -56,8 +56,12 @@ export function normalizeAgent(
   opts: { slotSeconds?: number; via?: "agent" | "som" } = {},
 ): RungResult {
   const blocked = r.stoppedReason !== "finished";
+  // The loop records finalText only when the run ended on a prose turn; a real
+  // finish call carries data without it.
+  const prose = !blocked && r.finalText !== undefined && r.data === r.finalText;
   return {
     via: opts.via ?? "agent",
+    ...(prose ? { prose: true } : {}),
     data: r.data,
     markdown: r.finalMarkdown,
     costUsd: r.usdSpent,

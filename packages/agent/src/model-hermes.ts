@@ -328,28 +328,71 @@ export function parseHermesAction(
 ):
   | { kind: "tool"; name: ToolType; input: unknown }
   | { kind: "text"; text: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripFences(raw));
-  } catch {
-    return { kind: "text", text: raw };
+  const whole = toAction(tryParse(stripFences(raw)));
+  if (whole) return whole;
+  // Some models (Grok, since the shim made it primary) write a sentence before
+  // or after the JSON call. Take the LAST embedded object that is a valid
+  // action, so prose quoting the format earlier does not win.
+  const candidates = jsonObjectSpans(raw);
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const action = toAction(tryParse(candidates[i]!));
+    if (action) return action;
   }
-
-  if (parsed !== null && typeof parsed === "object") {
-    const obj = parsed as Record<string, unknown>;
-    // Canonical shape: {"tool":"<name>","input":{...}} — also {"tool":"finish",…}.
-    if (typeof obj.tool === "string" && isToolType(obj.tool)) {
-      return { kind: "tool", name: obj.tool, input: obj.input ?? {} };
-    }
-    // Legacy finish shape: {"finish":true,"answer":<any>} → remap to a real
-    // finish tool call. A bare {finish:true} used to emit no tool call, so the
-    // loop never finalized and spun to max_steps with no data (F6).
-    if (obj.finish === true) {
-      return { kind: "tool", name: "finish", input: { data: obj.answer ?? null } };
-    }
-  }
-
   return { kind: "text", text: raw };
+}
+
+function tryParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function toAction(parsed: unknown): { kind: "tool"; name: ToolType; input: unknown } | null {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  // Canonical shape: {"tool":"<name>","input":{...}} — also {"tool":"finish",…}.
+  if (typeof obj.tool === "string" && isToolType(obj.tool)) {
+    return { kind: "tool", name: obj.tool, input: obj.input ?? {} };
+  }
+  // Legacy finish shape: {"finish":true,"answer":<any>} → remap to a real
+  // finish tool call. A bare {finish:true} used to emit no tool call, so the
+  // loop never finalized and spun to max_steps with no data (F6).
+  if (obj.finish === true) {
+    return { kind: "tool", name: "finish", input: { data: obj.answer ?? null } };
+  }
+  return null;
+}
+
+/**
+ * Every top-level balanced `{...}` span in `text`, in order. Braces inside JSON
+ * strings (with escapes) do not count, so a value like "a {b}" stays intact.
+ */
+function jsonObjectSpans(text: string): string[] {
+  const spans: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && depth > 0) inString = true;
+    else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0) spans.push(text.slice(start, i + 1));
+    }
+  }
+  return spans;
 }
 
 /**

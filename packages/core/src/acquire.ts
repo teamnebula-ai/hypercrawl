@@ -83,6 +83,12 @@ export interface RungResult {
   reason?: string;
   /** The underlying error message behind `reason`, when the rung has one. */
   detail?: string;
+  /**
+   * An agent run that ended on a prose turn instead of a finish call. Its `data`
+   * is the model's own sentence, not extracted data, so data/extract goals
+   * reject it. Interact goals may still accept a text answer.
+   */
+  prose?: boolean;
 }
 
 /**
@@ -217,6 +223,8 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
       // cleanly produce its result — reject it even if it left behind data-shaped
       // chatter (e.g. a blocked vision rung whose finalText holds model narration).
       if (r.blocked) return false;
+      // An agent's narration ("I'll read the page…") is not extracted data.
+      if (r.prose) return false;
       // The markdown floor is NOT structured data — keep climbing.
       if (r.via === "markdown") return false;
       if (isEmptyData(r.data)) return false;
