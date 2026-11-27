@@ -79,10 +79,28 @@ describe("JEV proxy routing on the escalation ladder", () => {
     expect(result.via).toBe("residential");
   });
 
-  it("keeps IPRoyal when JEV picks regular without enough confidence", async () => {
+  // IPRoyal is metered: an unsure JEV answer skips it and lets the unblocker try
+  // (Shawn, 2026-11-26). Only a confident "protected" spends residential bandwidth.
+  it("skips IPRoyal when JEV picks regular without enough confidence", async () => {
     const { judge } = jev({ choice: "regular", probabilities: { regular: 0.55, protected: 0.4, needs_review: 0.05 }, confidence: 0.55 });
+    const lines: Array<Record<string, unknown>> = [];
+    const gate = buildResidentialGate({ judge, tenant: () => "t1", log: (l) => void lines.push(l) })!.gate;
+    const { usedResidential, unblockerFetch } = await crawl("https://shop.example.com/p/1", gate);
+    expect(usedResidential).toBe(false);
+    expect(unblockerFetch).toHaveBeenCalledOnce();
+    expect(lines[0]).toMatchObject({ route: "regular", decidedBy: "default_unsure" });
+  });
+
+  it("skips IPRoyal when JEV leans protected without enough confidence", async () => {
+    const { judge } = jev({ choice: "protected", probabilities: { regular: 0.35, protected: 0.6, needs_review: 0.05 }, confidence: 0.6 });
     const { usedResidential } = await crawl("https://shop.example.com/p/1", buildResidentialGate({ judge, ...quiet })!.gate);
-    expect(usedResidential).toBe(true);
+    expect(usedResidential).toBe(false);
+  });
+
+  it("skips IPRoyal when JEV says the evidence needs review", async () => {
+    const { judge } = jev({ choice: "needs_review", probabilities: { regular: 0.3, protected: 0.3, needs_review: 0.4 }, confidence: 0.4 });
+    const { usedResidential } = await crawl("https://shop.example.com/p/1", buildResidentialGate({ judge, ...quiet })!.gate);
+    expect(usedResidential).toBe(false);
   });
 
   it("keeps IPRoyal when JEV is down, so an outage never removes a working tier", async () => {

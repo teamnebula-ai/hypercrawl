@@ -598,9 +598,13 @@ is needed:
   wall, a paywall, a real not-found or error page, or an empty page. HyperCrawl skips
   IPRoyal and goes to the managed unblocker, if one is configured.
 
-Only a confident answer (confidence at least 0.8, with a gap of at least 0.2 over the
-next choice) changes the route. With no `JEV_OPENROUTER_API_KEY`, a failed JEV call or
-an unsure answer, the IPRoyal retry runs, as it did before JEV was asked. Instagram, X,
+IPRoyal runs only on a confident `protected` (confidence at least 0.8, with a gap of at
+least 0.2 over the next choice). An unsure answer (a weak `protected`, a weak `regular`
+or `needs_review`) skips IPRoyal and goes to the managed unblocker, because IPRoyal is
+metered and the account auto-tops-up (decided 2026-11-26). Those requests log
+`decidedBy: "default_unsure"` with `route: "regular"`. With no `JEV_OPENROUTER_API_KEY`
+or a failed JEV call, the IPRoyal retry still runs, as it did before JEV was asked, so
+a JEV outage never removes a tier. Instagram, X,
 Reddit and LinkedIn never ask, because they must stay on IPRoyal. When the direct fetch
 returned nothing and no unblocker is configured, IPRoyal is the only remaining tier, so
 JEV is not asked then either. One confident answer covers the same host showing the same
