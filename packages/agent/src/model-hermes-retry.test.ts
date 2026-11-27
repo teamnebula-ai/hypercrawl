@@ -52,6 +52,17 @@ describe("hermes transport retry", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
+  it("names the unreachable shim URL and the network cause when every attempt throws", async () => {
+    // A dead Funnel host surfaced as a bare "fetch failed" in acquire attempts,
+    // which hid which shim was down. The final error must say where and why.
+    const cause = Object.assign(new Error("getaddrinfo ENOTFOUND h"), { code: "ENOTFOUND" });
+    const f = vi.fn().mockRejectedValue(Object.assign(new TypeError("fetch failed"), { cause }));
+    vi.stubGlobal("fetch", f);
+    await expect(ask({ baseUrl: "http://h", retries: 1, timeoutMs: 500 })).rejects.toThrow(
+      /hermes unreachable at http:\/\/h\/llm\/generate: fetch failed \(ENOTFOUND\)/,
+    );
+  });
+
   it("gives up after the configured number of retries", async () => {
     const f = vi.fn().mockRejectedValue(new Error("ENOTFOUND"));
     vi.stubGlobal("fetch", f);

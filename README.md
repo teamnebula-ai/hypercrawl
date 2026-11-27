@@ -828,6 +828,12 @@ reset, timeout — plus `429` and `5xx`) with exponential backoff and jitter,
 default 2 retries, and applies a per-attempt `AbortSignal.timeout` (default 60s)
 because `fetch` has no timeout of its own.
 
+When every attempt fails before any HTTP response, the error names the URL and
+the network cause, for example `hermes unreachable at
+https://neb-ops-gcp.tailb5dd6c.ts.net/llm/llm/generate: fetch failed (ENOTFOUND)`.
+An `acquire` attempt with that detail means the shim host is down or its Tailscale
+Funnel is off. Restart the host. Do not change HyperCrawl.
+
 It deliberately does **not** retry other `4xx`. A `401` from a bad bearer token
 or a `400` from a malformed body will not fix itself; retrying would turn a
 clear immediate error into a slow one _and_ delay the failover that should

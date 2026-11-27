@@ -140,6 +140,12 @@ function stripTrailingSlashes(url: string): string {
  * not a blip — so the shape hint below fires immediately instead of after the
  * backoff budget.
  */
+function unreachableError(url: string, err: Error): Error {
+  const cause = (err as { cause?: { code?: unknown } }).cause;
+  const code = typeof cause?.code === "string" ? ` (${cause.code})` : "";
+  return new Error(`hermes unreachable at ${url}: ${err.message}${code}`, { cause: err });
+}
+
 function makeHttpTransport(
   baseUrl: string,
   token: string | undefined,
@@ -201,6 +207,9 @@ function makeHttpTransport(
         return typeof json.text === "string" ? json.text : "";
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
+        // fetch itself threw (DNS, refused, TLS, timeout): no HTTP status. Name the
+        // URL and the network cause so a dead shim isn't a bare "fetch failed".
+        if (status === null) lastErr = unreachableError(url, lastErr);
         // A non-retryable status, or the last attempt: give up now so the caller
         // (and the failover wrapper) sees the real error without further delay.
         if (!isRetryable(status) || attempt === retries) throw lastErr;
