@@ -391,12 +391,12 @@ export function classifyTunnelFailure(
   if (single) {
     // One dead IPRoyal exit still leaves direct + managed unblocker for ordinary
     // hosts. Instagram / X / Reddit / LinkedIn must keep failing loudly.
-    if (isIpRoyalProxy(single) && mayRouteAroundIpRoyal({ url })) return "rotatable";
+    if (isIpRoyalProxy(single, env) && mayRouteAroundIpRoyal({ url })) return "rotatable";
     return "single_exit";
   }
   const pool = envProxyPoolUrls(env);
   if (pool.length > 1) return "rotatable";
-  if (pool.length === 1 && isIpRoyalProxy(pool[0]) && mayRouteAroundIpRoyal({ url })) {
+  if (pool.length === 1 && isIpRoyalProxy(pool[0], env) && mayRouteAroundIpRoyal({ url })) {
     return "rotatable";
   }
   return "single_exit";
@@ -408,9 +408,9 @@ export function classifyTunnelFailure(
  */
 export function configuredEgressIsIpRoyal(env: NodeJS.ProcessEnv = process.env): boolean {
   const single = env.HYPERCRAWL_PROXY?.trim();
-  if (single) return isIpRoyalProxy(single);
+  if (single) return isIpRoyalProxy(single, env);
   const pool = envProxyPoolUrls(env);
-  return pool.length > 0 && pool.every(isIpRoyalProxy);
+  return pool.length > 0 && pool.every((p) => isIpRoyalProxy(p, env));
 }
 
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */

@@ -1114,6 +1114,15 @@ to rotate across the purchased IPs. Use one supplied URL in `HYPERCRAWL_NATIVE_P
 for a stable native-browser exit. Dedicated IP endpoints keep their credentials
 unchanged even when `HYPERCRAWL_PROXY_SESSION` is set.
 
+Dedicated ISP exits are usually bare IPs, so HyperCrawl cannot tell from the
+address that they are IPRoyal. List them in `HYPERCRAWL_IPROYAL_HOSTS`
+(comma-separated hosts or IPs, for example `HYPERCRAWL_IPROYAL_HOSTS=86.109.84.32`).
+Listed exits get the same pause and reserve checks as `*.iproyal.com`. While
+IPRoyal is paused, ordinary pages then go direct, and Instagram, X, Reddit and
+LinkedIn fail with a clear error. Without the setting, a paused or empty ISP exit
+looks like an ordinary proxy. On 2026-11-26 that made every page load on Cloud
+Run wait out a 30-second browser timeout, longer than NEBOS's 25-second call limit.
+
 For IPRoyal's rotating residential gateway (`geo.iproyal.com`), session pinning adds
 `_session-<id>` to the **password**, preserving country and lifetime parameters.
 An eight-character alphanumeric session ID passes through; other names map to a
