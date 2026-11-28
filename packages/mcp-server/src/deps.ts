@@ -167,6 +167,35 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     DEFAULT_CRAWL_DELAY_MS,
     (u) => robotsDelays.delayMs(u),
   );
+  // What a blocked lean IPRoyal load taught us about a host:
+  // "full" (6 hours): the full reload worked (Zillow once, 2026-11-27), so load in full.
+  // "lean" (1 hour): the full reload was blocked too (Zillow on most exits), so the
+  // filter was not the cause and a second paid load would be wasted; load lean, no
+  // retry. That verdict came from one exit, so it expires sooner and the next blocked
+  // lean load gets one full retry again on whatever exit it has then.
+  type HostLoadMode = "full" | "lean";
+  const hostLoadModes = new Map<string, { mode: HostLoadMode; until: number }>();
+  const HOST_LOAD_MODE_TTL_MS: Record<HostLoadMode, number> = {
+    full: 6 * 60 * 60 * 1000,
+    lean: 60 * 60 * 1000,
+  };
+  const hostLoadMode = (host: string): HostLoadMode | undefined => {
+    const entry = hostLoadModes.get(host);
+    if (!entry) return undefined;
+    if (Date.now() < entry.until) return entry.mode;
+    hostLoadModes.delete(host);
+    return undefined;
+  };
+  const rememberHostLoadMode = (host: string, mode: HostLoadMode): void => {
+    if (!host) return;
+    // Concurrent reads of one host can both retry; a blocked retry that finishes
+    // after a working one must not erase the "full" result that worked.
+    if (mode === "lean" && hostLoadMode(host) === "full") return;
+    if (!hostLoadModes.has(host) && hostLoadModes.size >= 500) {
+      hostLoadModes.delete(hostLoadModes.keys().next().value!);
+    }
+    hostLoadModes.set(host, { mode, until: Date.now() + HOST_LOAD_MODE_TTL_MS[mode] });
+  };
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const routedOnly = staysOnRoutedRead(u, fopts);
     // Tell the JEV router how each fetch went, so its next decision for this host
@@ -203,11 +232,17 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
           };
           // Metered bytes: drop images, fonts, media and tracker hosts. A page whose
           // visuals the caller needs (actions drive it) loads in full.
-          if (fopts?.actions?.length) return renderHtml(uu, proxied);
+          const host = hostOf(uu);
+          const known = hostLoadMode(host);
+          if (fopts?.actions?.length || known === "full") return renderHtml(uu, proxied);
           const lean = await renderHtml(uu, { ...proxied, leanLoad: true });
           // A filter can break a challenge that needs a blocked request. Retry once
-          // unfiltered when the lean page still looks blocked.
-          return looksBlocked(lean) ? renderHtml(uu, proxied) : lean;
+          // unfiltered when the lean page still looks blocked, unless this host's
+          // last retry was blocked too, and remember what the retry showed.
+          if (!looksBlocked(lean) || known === "lean") return lean;
+          const full = await renderHtml(uu, proxied);
+          rememberHostLoadMode(host, looksBlocked(full) ? "lean" : "full");
+          return full;
         },
         env,
         // Wired only for a domain a platform provider handles. For any other domain the
@@ -332,4 +367,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.doctor ? { doctor: opts.doctor } : {}),
     ...(opts.runAgent ? { runAgent: opts.runAgent } : {}),
   };
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
 }
