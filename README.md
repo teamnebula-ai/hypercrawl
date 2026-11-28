@@ -121,7 +121,10 @@ The IPRoyal (residential) rung of the crawl ladder loads pages lean: it drops im
 fonts, media and known tracker, chat and consent hosts (`LEAN_LOAD_BLOCKED_HOSTS` in
 `packages/core/src/browser.ts`), and never touches captcha or challenge hosts. A
 tracker host is kept on its own site. If the lean page still looks blocked, the rung
-retries once unfiltered; a call that passes `actions` loads in full. Measured direct on
+retries once unfiltered. The rung remembers what that retry showed: a host where only the full load
+worked loads in full for 6 hours, and a host where the full reload was blocked too (Zillow on most IPRoyal exits, about 770 KB per load either way) skips the
+retry for 1 hour, since a second paid load would be blocked the same way. A call that passes
+`actions` loads in full. Measured direct on
 2026-11-27, this cut a heavy event page from 8.6 to 5.3 MB and a Wix site from 3.7 to
 2.9 MB with the same visible text; pages whose weight is their own code (Brave Search)
 barely change. On Puppeteer only the tracker hosts are filtered. Prefer a dedicated ISP IP for sticky accounts over rotating

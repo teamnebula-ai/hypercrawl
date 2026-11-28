@@ -276,3 +276,106 @@ describe("lean loads on the residential rung", () => {
     expect(proxied.map((o) => o.leanLoad === true)).toEqual([true, false]);
   });
 });
+
+describe("sites that need a full load", () => {
+  it("loads a site in full after one lean load was blocked and the full load worked", async () => {
+    const env = { HYPERCRAWL_CRAWL_DELAY_MS: "0", HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1" };
+    const blockedPage = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+    const goodPage = `<html><body><h1>Listing</h1><p>${"words ".repeat(400)}</p></body></html>`;
+    const renderHtml = vi.fn(async (_u: string, o?: { proxy?: string; leanLoad?: boolean }) =>
+      o?.proxy && !o.leanLoad ? goodPage : blockedPage);
+    const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+    await deps.fetchPage!("https://www.needs-full.example/a");
+    await deps.fetchPage!("https://www.needs-full.example/b");
+    const proxied = renderHtml.mock.calls
+      .map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean })
+      .filter((o) => o?.proxy)
+      .map((o) => o.leanLoad === true);
+    expect(proxied).toEqual([true, false, false]);
+  });
+
+  it("tries a lean load again once the 6-hour memory expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const env = { HYPERCRAWL_CRAWL_DELAY_MS: "0", HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1" };
+      const blockedPage = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+      const goodPage = `<html><body><h1>Listing</h1><p>${"words ".repeat(400)}</p></body></html>`;
+      const renderHtml = vi.fn(async (_u: string, o?: { proxy?: string; leanLoad?: boolean }) =>
+        o?.proxy && !o.leanLoad ? goodPage : blockedPage);
+      const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+      await deps.fetchPage!("https://www.expires.example/a");
+      vi.setSystemTime(Date.now() + 6 * 60 * 60 * 1000 + 1);
+      await deps.fetchPage!("https://www.expires.example/b");
+      const proxied = renderHtml.mock.calls
+        .map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean })
+        .filter((o) => o?.proxy)
+        .map((o) => o.leanLoad === true);
+      expect(proxied).toEqual([true, false, true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips the full retry for a host whose last retry was blocked too", async () => {
+    const env = { HYPERCRAWL_CRAWL_DELAY_MS: "0", HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1" };
+    const blockedPage = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+    const renderHtml = vi.fn(async () => blockedPage);
+    const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+    await deps.fetchPage!("https://www.always-blocked.example/a");
+    await deps.fetchPage!("https://www.always-blocked.example/b");
+    const proxied = renderHtml.mock.calls
+      .map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean })
+      .filter((o) => o?.proxy)
+      .map((o) => o.leanLoad === true);
+    expect(proxied).toEqual([true, false, true]);
+  });
+
+  it("retries in full again once a blocked-retry memory expires after 1 hour", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const env = { HYPERCRAWL_CRAWL_DELAY_MS: "0", HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1" };
+      const blockedPage = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+      const renderHtml = vi.fn(async () => blockedPage);
+      const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+      await deps.fetchPage!("https://www.lean-expires.example/a");
+      vi.setSystemTime(Date.now() + 30 * 60 * 1000);
+      await deps.fetchPage!("https://www.lean-expires.example/b");
+      vi.setSystemTime(Date.now() + 31 * 60 * 1000);
+      await deps.fetchPage!("https://www.lean-expires.example/c");
+      const proxied = renderHtml.mock.calls
+        .map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean })
+        .filter((o) => o?.proxy)
+        .map((o) => o.leanLoad === true);
+      expect(proxied).toEqual([true, false, true, true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a working full result when a concurrent retry finishes blocked after it", async () => {
+    const env = { HYPERCRAWL_CRAWL_DELAY_MS: "0", HYPERCRAWL_RESIDENTIAL_PROXY: "http://u:p@metered.example:1" };
+    const blockedPage = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
+    const goodPage = `<html><body><h1>Listing</h1><p>${"words ".repeat(400)}</p></body></html>`;
+    let fullCalls = 0;
+    const renderHtml = vi.fn(async (_u: string, o?: { proxy?: string; leanLoad?: boolean }) => {
+      if (!o?.proxy || o.leanLoad) return blockedPage;
+      fullCalls += 1;
+      if (fullCalls === 1) return goodPage; // first retry works and finishes first
+      await new Promise((r) => setTimeout(r, 20));
+      return blockedPage; // second retry finishes later, blocked
+    });
+    const deps = buildServerDeps(env, { version: "test", renderHtml, robotsFetch: async () => null });
+    await Promise.all([
+      deps.fetchPage!("https://www.race.example/a"),
+      deps.fetchPage!("https://www.race.example/b"),
+    ]);
+    renderHtml.mockClear();
+    await deps.fetchPage!("https://www.race.example/c");
+    const proxied = renderHtml.mock.calls
+      .map((c) => (c as unknown[])[1] as { proxy?: string; leanLoad?: boolean })
+      .filter((o) => o?.proxy)
+      .map((o) => o.leanLoad === true);
+    expect(fullCalls).toBe(3);
+    expect(proxied).toEqual([false]);
+  });
+});
