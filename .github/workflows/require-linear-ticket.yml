@@ -1,0 +1,20 @@
+# Every PR must be tied to a Linear issue. Passes when a Linear key (ENG-123) or a
+# linear.app link is in the title, body or branch name. Bots and the `no-ticket`
+# label pass. Never creates tickets. Docs: teamnebula-ai/.github/docs/require-linear-ticket.md
+#
+# After adding this file, add the "Linear ticket" check to the branch ruleset so a
+# PR without a ticket cannot merge. To restrict the accepted teams, pass prefixes:
+#   with:
+#     prefixes: "TMNM,ENG"
+name: Require Linear ticket
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+jobs:
+  linear-ticket:
+    uses: teamnebula-ai/.github/.github/workflows/require-linear-ticket.yml@main
+    permissions:
+      contents: read
+      pull-requests: write
