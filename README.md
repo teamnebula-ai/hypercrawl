@@ -4418,3 +4418,7 @@ With a prepared catalog, the Collector also serves authenticated MCP at its loop
 Collector cookie saves for X and other non-LinkedIn sites reuse an existing sign-in and do not consume the guided-login attempt budget. Repeated saves and switching between saved accounts therefore do not trigger an hourly login cooldown; profile locking and server-side session verification still apply. Guided login retains its separate attempt limit.
 
 LinkedIn browser control uses the calling tenant’s saved server profile. Open `hypercrawl_browser_open` with a LinkedIn URL or `authDomain: "linkedin.com"`, then use the returned session ID for browser interactions and close it when finished. The profile retains its sticky exit and exclusive lock. LinkedIn page reads support individual posts, invitation-manager pages, and company admin views.
+
+## Linear ticket check
+
+Every pull request needs a Linear issue. Put `Refs ENG-123` on its own line in the PR description, or `Closes ENG-123` if the issue should move to Done when the PR merges. A key in the PR title or branch name also counts. The **Linear ticket** check (`.github/workflows/require-linear-ticket.yml`) fails a PR that has none and comments with how to fix it. For a deliberate exception, add the `no-ticket` label and say why in the description.
