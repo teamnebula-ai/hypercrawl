@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "preToolUse": [
+      {
+        "matcher": "Shell|MCP:.*(create_pull_request|create_a_pull_request|CREATE_PULL_REQUEST|CREATE_A_PULL_REQUEST)",
+        "command": "[ -f .agents/hooks/linear-pr.py ] || { echo '{\"permission\":\"allow\"}'; exit 0; }; python3 .agents/hooks/linear-pr.py cursor",
+        "timeout": 15
+      }
+    ]
+  },
+  "version": 1
+}

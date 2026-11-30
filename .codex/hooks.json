@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|.*(create_pull_request|create_a_pull_request|CREATE_PULL_REQUEST|CREATE_A_PULL_REQUEST)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$(git rev-parse --show-toplevel)/.agents/hooks/linear-pr.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
