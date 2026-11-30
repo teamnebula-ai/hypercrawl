@@ -1,0 +1,22 @@
+# Every PR must be tied to a Linear issue. Passes when a Linear key (ENG-123) or a
+# linear.app link is in the title, body or branch name. Bot authors (for example
+# Dependabot) pass; there is no label bypass. Never creates tickets.
+# Docs: teamnebula-ai/.github/docs/require-linear-ticket.md
+#
+# The org ruleset requires the check "linear-ticket / Linear ticket" on the default branch.
+name: Require Linear ticket
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+jobs:
+  linear-ticket:
+    uses: teamnebula-ai/.github/.github/workflows/require-linear-ticket.yml@main
+    permissions:
+      contents: read
+      pull-requests: write
+    # >>> exemptions (apply_variant.sh) >>>
+    with:
+      skip-label: ""
+    # <<< exemptions <<<
