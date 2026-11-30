@@ -1,0 +1,6 @@
+{
+  "only_github_logins": [
+    "screddyice"
+  ],
+  "verify": "when-configured"
+}

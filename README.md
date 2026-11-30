@@ -4418,3 +4418,7 @@ With a prepared catalog, the Collector also serves authenticated MCP at its loop
 Collector cookie saves for X and other non-LinkedIn sites reuse an existing sign-in and do not consume the guided-login attempt budget. Repeated saves and switching between saved accounts therefore do not trigger an hourly login cooldown; profile locking and server-side session verification still apply. Guided login retains its separate attempt limit.
 
 LinkedIn browser control uses the calling tenant’s saved server profile. Open `hypercrawl_browser_open` with a LinkedIn URL or `authDomain: "linkedin.com"`, then use the returned session ID for browser interactions and close it when finished. The profile retains its sticky exit and exclusive lock. LinkedIn page reads support individual posts, invitation-manager pages, and company admin views.
+
+## Linear ticket guard for agents
+
+The files under `.agents/hooks/`, with `.cursor/hooks.json`, `.claude/settings.json` and `.codex/hooks.json`, run a check before an AI agent opens a pull request in this repo. It applies only to the GitHub login listed in `.agents/hooks/linear-guard.json`; everyone else's sessions are unaffected. For that person, the PR description needs `Refs ENG-123` (or `Closes ENG-123`) on its own line. Where a Linear key is set up the issue is also looked up in Linear; elsewhere the line alone is enough. The files are copied from `teamnebula-ai/tmn-skills` (`hooks/install-linear-pr.py --vendor`): change them there, then copy again.
