@@ -30,6 +30,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      - name: Docker shim for the Vercel CI scripts
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\nexec docker run "$@"\n' > "$HOME/.local/bin/vercel-ci-docker-run"
+          chmod +x "$HOME/.local/bin/vercel-ci-docker-run"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Install
         run: npm ci --ignore-scripts
       - name: Run ci:* tasks
