@@ -23,6 +23,7 @@ import {
   robotsTextFetchFromEnv,
   type RobotsTextFetch,
   fetchWithEscalation,
+  crawlBudgetMs,
   looksBlocked,
   solverFromEnv,
   unblockerFetch as runUnblocker,
@@ -205,6 +206,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     try {
       r = await fetchWithEscalation(u, {
         ...ladderOverrides(u),
+        // One deadline for every rung of this page (#230 AC5): without it direct +
+        // residential + unblocker each spend their own full timeout in series.
+        deadlineAt: fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
         ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
         ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
         onRungError: (rung, error) => {
@@ -219,16 +223,20 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         // Residential is a best-effort IP retry before the managed unblocker.
         // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
         // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
-        fetchHtml: async (uu, proxy) => {
+        fetchHtml: async (uu, proxy, timeLeft) => {
           if (routedOnly) throw new Error(X_PAGE_REFUSED);
-          if (!proxy) return renderHtml(uu, fopts);
+          if (!proxy) {
+            return timeLeft === undefined
+              ? renderHtml(uu, fopts)
+              : renderHtml(uu, { ...fopts, timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) });
+          }
           triedResidential = true;
           const proxied = {
             ...fopts,
             proxy,
             // SAIA-class SPAs need ~45s through IProyal before readable copy
             // appears; 30s cut the residential rung off mid-navigation (#230).
-            timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000),
+            timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000, timeLeft ?? Infinity),
           };
           // Metered bytes: drop images, fonts, media and tracker hosts. A page whose
           // visuals the caller needs (actions drive it) loads in full.
@@ -262,7 +270,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         // When IPRoyal is paused, ordinary hosts may still use the managed
         // unblocker. Instagram / X / Reddit / LinkedIn stay refused — a Bright
         // Data page is not a substitute for their residential / signed-in path.
-        unblockerFetch: async (uu) =>
+        unblockerFetch: async (uu, timeLeft) =>
           routedOnly || (isIpRoyalPaused(env) && requiresIpRoyalProxy(uu))
             ? null
             : runUnblocker(uu, {
@@ -270,16 +278,25 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
                 apiKey: unblockerApiKey,
                 endpoint: unblockerEndpoint,
                 zone: unblockerZone,
+                ...(timeLeft !== undefined ? { timeoutMs: timeLeft } : {}),
+                // The unblocker never throws, so without this a dead provider
+                // (bad zone, 502s, timeouts) is indistinguishable from an absent one.
+                onError: (error) =>
+                  console.warn(`[hypercrawl] escalation rung "unblocker" failed for ${uu}: ${error.message}`),
               }),
         ...(captchaSolverConfigured
           ? {
               // No .catch here: fetchWithEscalation's rung wrapper reports the
               // failure through onRungError and then falls through, so a dead
               // solver is visible instead of silent.
-              captchaFetch: (uu: string) =>
+              captchaFetch: (uu: string, timeLeft?: number) =>
                 isIpRoyalPaused(env) && requiresIpRoyalProxy(uu)
                   ? Promise.resolve(null)
-                  : renderHtml(uu, { ...fopts, solveCaptcha: true }),
+                  : renderHtml(uu, {
+                      ...fopts,
+                      solveCaptcha: true,
+                      ...(timeLeft !== undefined ? { timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) } : {}),
+                    }),
             }
           : {}),
       });

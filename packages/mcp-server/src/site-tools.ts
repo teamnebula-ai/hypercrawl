@@ -5,7 +5,7 @@ import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
-import { looksBlocked, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
+import { crawlBudgetMs, looksBlocked, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
@@ -221,7 +221,24 @@ const SOFT_404_MARKERS = [
   "404 | page not found",
 ];
 
+/**
+ * A <title> that says the page is a 404 or missing. The marker list above only
+ * catches each site's exact wording after it has been seen once; J.B. Hunt's
+ * "404: Page Not Found | J.B. Hunt" (2026-12-02, #230) matched none of them and
+ * came back as a silent success. Matching the title's shape covers the long tail.
+ * Requires 404 next to error wording, or a page/document "not found / does not
+ * exist" phrase, so a product number or a "Lost & Found" title does not trip it.
+ */
+const TITLE_404 =
+  /(^|[^\d])404([^\d]|$)[^<]{0,40}(not found|error|missing|does ?n[o']t exist)|(not found|error)[^<]{0,20}(^|[^\d])404([^\d]|$)|\b(page|document|file|resource)s?\b[^<|]{0,30}?\b(not found|cannot be found|could not be found|does ?n[o']t exist|no longer exists)\b/;
+
+function titleLooks404(lower: string): boolean {
+  const title = /<title[^>]*>([^<]*)<\/title>/.exec(lower)?.[1]?.trim();
+  return Boolean(title && TITLE_404.test(title));
+}
+
 function looksSoft404(lower: string): boolean {
+  if (titleLooks404(lower)) return true;
   if (SOFT_404_MARKERS.some((m) => lower.includes(m))) {
     // "most likely causes:" alone is too broad; require the Sitecore/IIS companion.
     if (lower.includes("most likely causes:") && !lower.includes("requested url")) {
@@ -304,20 +321,31 @@ export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
  * as EMPTY but must not trigger a second full escalation ladder.
  * Explicit `waitUntil` is honored as-is (no second navigation).
  */
+/** Least time worth starting the EMPTY-shell `load` retry with: a second ladder. */
+export const CRAWL_EMPTY_RETRY_MIN_MS = 10_000;
+
 export async function fetchCrawlHtml(
-  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil }) => Promise<string>,
+  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil; deadlineAt?: number }) => Promise<string>,
   url: string,
-  opts: { waitUntil?: CrawlWaitUntil } = {},
+  opts: { waitUntil?: CrawlWaitUntil; deadlineAt?: number; now?: () => number } = {},
 ): Promise<string> {
-  const first = await fetchHtml(
-    url,
-    opts.waitUntil ? { waitUntil: opts.waitUntil } : undefined,
-  );
+  // One page budget for the first fetch AND the retry. Before #230 AC5 the retry ran
+  // a second full escalation ladder on a fresh clock, so an empty shell behind a
+  // WAF (lincoln /en/company) cost two ladders, ~77s, before answering EMPTY.
+  const now = opts.now ?? Date.now;
+  const deadlineAt = opts.deadlineAt ?? now() + crawlBudgetMs();
+  const first = await fetchHtml(url, {
+    ...(opts.waitUntil ? { waitUntil: opts.waitUntil } : {}),
+    deadlineAt,
+  });
   if (opts.waitUntil) return first;
   // Boilerplate soft-404 / WAF pages already have markdown — do not re-fetch.
   if (htmlToMarkdown(first).trim()) return first;
   if (classifyCrawlBody(first)?.code !== "EMPTY") return first;
-  return fetchHtml(url, { waitUntil: "load" });
+  // Too little budget left for a second ladder: the EMPTY first body stands, and
+  // the caller reports it as EMPTY rather than hanging past the deadline.
+  if (deadlineAt - now() < CRAWL_EMPTY_RETRY_MIN_MS) return first;
+  return fetchHtml(url, { waitUntil: "load", deadlineAt });
 }
 
 async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {

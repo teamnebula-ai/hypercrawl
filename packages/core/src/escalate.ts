@@ -124,8 +124,12 @@ export function looksBlocked(html: string, status?: number): boolean {
 }
 
 export interface EscalateDeps {
-  /** Fetch rendered HTML, optionally through the given proxy URL. */
-  fetchHtml: (url: string, proxy?: string) => Promise<string>;
+  /**
+   * Fetch rendered HTML, optionally through the given proxy URL. `timeoutMs` is the
+   * time left before the ladder's deadline (absent when no deadline is set); an
+   * implementation should cap its own navigation to it.
+   */
+  fetchHtml: (url: string, proxy?: string, timeoutMs?: number) => Promise<string>;
   /** Residential proxy URL to escalate to. Defaults to HYPERCRAWL_RESIDENTIAL_PROXY env. */
   residentialProxy?: string;
   /** Environment lookup (injectable for tests). */
@@ -139,7 +143,7 @@ export interface EscalateDeps {
    * Tried on the current IP before residential, since rotating the exit does not
    * remove a captcha widget. Omit to disable the rung.
    */
-  captchaFetch?: (url: string) => Promise<string | null>;
+  captchaFetch?: (url: string, timeoutMs?: number) => Promise<string | null>;
   /**
    * Await politeness before EACH request the ladder sends: the direct fetch and every
    * escalation rung. The ladder can make up to four requests to the same host, and it
@@ -160,7 +164,7 @@ export interface EscalateDeps {
    * provider/key configured, or the request failed). Tried after the residential
    * retry, before giving up. Omit to disable the tier.
    */
-  unblockerFetch?: (url: string) => Promise<string | null>;
+  unblockerFetch?: (url: string, timeoutMs?: number) => Promise<string | null>;
   /**
    * Decides whether a blocked page is worth the metered residential retry. Asked
    * only after the direct fetch failed or looked blocked, and only when a proxy is
@@ -177,6 +181,50 @@ export interface EscalateDeps {
    * crawl). Omit to disable the tier.
    */
   specialistFetch?: (url: string) => Promise<string | null>;
+  /**
+   * Wall-clock deadline (epoch ms) for the WHOLE ladder. Without it each rung only
+   * has its own timeout, so direct + residential + unblocker stack up past any
+   * client's patience and the caller sees a bare hang (#230 AC5). With it, every
+   * rung is told the time left and is cut off when the deadline passes; a rung that
+   * would start with less than `minRungMs` left is skipped. When no tier returned
+   * HTML by the deadline the ladder throws an EscalationTimeoutError naming the
+   * rungs it tried and skipped.
+   */
+  deadlineAt?: number;
+  /** Smallest time slice worth starting a rung with. Default 5000ms. */
+  minRungMs?: number;
+  /** Clock (injectable for tests). Default Date.now. */
+  now?: () => number;
+}
+
+/** Default whole-ladder budget for one page: under the 60s ceiling #230 AC5 sets. */
+export const DEFAULT_CRAWL_BUDGET_MS = 55_000;
+
+/** Per-page ladder budget from HYPERCRAWL_CRAWL_BUDGET_MS, else the default. */
+export function crawlBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.HYPERCRAWL_CRAWL_BUDGET_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_CRAWL_BUDGET_MS;
+}
+
+/**
+ * The ladder ran out of time before any tier returned HTML. The message says
+ * "timeout" so classifyCrawlError maps it to the TIMEOUT envelope, and names
+ * which rungs ran and which were skipped so the failure is attributable.
+ */
+export class EscalationTimeoutError extends Error {
+  constructor(
+    readonly budgetMs: number,
+    readonly tried: EscalateVia[],
+    readonly skipped: EscalateVia[],
+    readonly lastError?: string,
+  ) {
+    super(
+      `crawl timeout: ${budgetMs}ms page budget spent with no usable HTML ` +
+        `(tried: ${tried.join(", ") || "none"}; skipped for time: ${skipped.join(", ") || "none"})` +
+        (lastError ? `; last error: ${lastError}` : ""),
+    );
+    this.name = "EscalationTimeoutError";
+  }
 }
 
 export interface ResidentialGateContext {
@@ -200,6 +248,8 @@ export interface EscalateResult {
   blocked: boolean;
   /** Which tier produced `html` (for logging/observability). */
   via?: EscalateVia;
+  /** Rungs not attempted because the ladder deadline left too little time. */
+  skipped?: EscalateVia[];
 }
 
 /**
@@ -217,16 +267,56 @@ export interface EscalateResult {
  * are exhausted the best (still-blocked) attempt is returned with blocked:true.
  */
 export async function fetchWithEscalation(url: string, deps: EscalateDeps): Promise<EscalateResult> {
-  // Pace, then run a rung, reporting rather than swallowing a failure.
-  const rung = async (name: EscalateVia, run: () => Promise<string | null>): Promise<string | null> => {
-    if (deps.throttle) await deps.throttle.wait(url);
+  const now = deps.now ?? Date.now;
+  const minRungMs = deps.minRungMs ?? 5_000;
+  const startedAt = now();
+  const tried: EscalateVia[] = [];
+  const skipped: EscalateVia[] = [];
+  /** Time left before the ladder deadline, or undefined when there is none. */
+  const remaining = (): number | undefined =>
+    deps.deadlineAt === undefined ? undefined : Math.max(0, deps.deadlineAt - now());
+  /** Whether a rung may start; records it as skipped when the deadline is too close. */
+  const canRun = (name: EscalateVia): boolean => {
+    const left = remaining();
+    if (left === undefined || left >= minRungMs) return true;
+    if (!skipped.includes(name)) skipped.push(name);
+    return false;
+  };
+  /**
+   * Pace, then run, cut off at the ladder deadline. The race does not stop the
+   * losing work (each rung is also handed the time left and caps itself with it);
+   * it guarantees the CALLER gets an answer by the deadline either way.
+   */
+  const timed = <T>(name: EscalateVia, run: (timeoutMs?: number) => Promise<T>): Promise<T> => {
+    tried.push(name);
+    const work = (async () => {
+      if (deps.throttle) await deps.throttle.wait(url);
+      return run(remaining());
+    })();
+    const left = remaining();
+    if (left === undefined) return work;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cutoff = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${name} rung timeout: page budget reached after ${now() - startedAt}ms`)),
+        left,
+      );
+    });
+    // The losing promise may still settle later; swallow that so it is not unhandled.
+    work.catch(() => {});
+    return Promise.race([work, cutoff]).finally(() => clearTimeout(timer));
+  };
+  // Run a rung, reporting rather than swallowing a failure.
+  const rung = async (name: EscalateVia, run: (timeoutMs?: number) => Promise<string | null>): Promise<string | null> => {
+    if (!canRun(name)) return null;
     try {
-      return await run();
+      return await timed(name, run);
     } catch (error) {
       deps.onRungError?.(name, error);
       return null;
     }
   };
+  const withSkipped = (r: EscalateResult): EscalateResult => (skipped.length ? { ...r, skipped: [...skipped] } : r);
 
   // Tier 3: specialist short-circuit (LinkedIn etc.) — no point trying the browser.
   if (deps.specialistFetch) {
@@ -243,12 +333,13 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   let lastError: unknown;
   // Paced like every other rung, so every request this ladder sends to a host shares
   // one per-host schedule, including the site's own robots.txt Crawl-delay.
-  if (deps.throttle) await deps.throttle.wait(url);
-  try {
-    direct = await deps.fetchHtml(url, undefined);
-  } catch (err) {
-    lastError = err;
-    deps.onRungError?.("direct", err);
+  if (canRun("direct")) {
+    try {
+      direct = await timed("direct", (t) => deps.fetchHtml(url, undefined, t));
+    } catch (err) {
+      lastError = err;
+      deps.onRungError?.("direct", err);
+    }
   }
   if (direct !== undefined && !looksBlocked(direct)) {
     return { html: direct, escalated: false, blocked: false, via: "direct" };
@@ -264,7 +355,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
   // fires on a plain IP-reputation or JS-challenge block.
   if (direct !== undefined && deps.captchaFetch && detectCaptcha(direct)) {
-    const viaCaptcha = await rung("captcha", () => deps.captchaFetch!(url));
+    const viaCaptcha = await rung("captcha", (t) => deps.captchaFetch!(url, t));
     if (viaCaptcha) {
       escalated = true;
       via = "captcha";
@@ -301,7 +392,8 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   // One workload scope per rung, so the gate's reason and the page meter belong to
   // this fetch alone ([hypercrawl:proxy-bytes]).
-  const residential = proxy
+  // Checked before the gate too: no point asking JEV about a rung with no time to run.
+  const residential = proxy && canRun("residential")
     ? await runWithProxyWorkload({ feature: "residential_rung", route: "residential" }, async () => {
       let useResidential = true;
       if (requiresIpRoyalProxy(url)) setProxyReason("required_social_host");
@@ -327,10 +419,10 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
       // auth failure is reported before the ladder falls through to the unblocker.
       // The error is also kept as `lastError`, so a run where no tier returns HTML
       // still throws the most recent transport failure.
-      return { html: await rung("residential", async () => {
+      return { html: await rung("residential", async (t) => {
         try {
           await admitIpRoyalProxy(proxy, env);
-          return await deps.fetchHtml(url, proxy);
+          return await deps.fetchHtml(url, proxy, t);
         } catch (err) {
           lastError = err;
           throw err;
@@ -359,7 +451,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // `via` must reflect that the unblocker actually ran. `null` means the tier was
   // unavailable (no provider/key or a failed request) — leave the prior best untouched.
   if (deps.unblockerFetch) {
-    const viaUnblocker = await rung("unblocker", () => deps.unblockerFetch!(url));
+    const viaUnblocker = await rung("unblocker", (t) => deps.unblockerFetch!(url, t));
     if (viaUnblocker) {
       escalated = true;
       via = "unblocker";
@@ -374,10 +466,17 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // Preserve the old failure contract when every configured transport failed to
   // return HTML. Callers still receive the underlying navigation/network exception.
   if (!hasResult) {
+    // Out of time rather than out of tiers: say so, with what ran and what did not.
+    const hitDeadline = deps.deadlineAt !== undefined && (skipped.length > 0 || remaining() === 0);
+    if (hitDeadline) {
+      const last = lastError instanceof Error ? lastError.message : lastError === undefined ? undefined : String(lastError);
+      throw new EscalationTimeoutError(deps.deadlineAt! - startedAt, tried, skipped, last);
+    }
     if (lastError !== undefined) throw lastError;
     throw new Error("all configured fetch tiers failed");
   }
 
-  // Exhausted every configured tier — return the best (still-blocked) attempt.
-  return { html: best, escalated, blocked: true, via };
+  // Exhausted every configured tier (or the time for them) — return the best
+  // (still-blocked) attempt.
+  return withSkipped({ html: best, escalated, blocked: true, via });
 }

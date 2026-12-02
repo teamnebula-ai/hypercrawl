@@ -34,6 +34,17 @@ export interface UnblockerOptions {
   zone?: string;
   /** Render JavaScript on the provider side (most fortresses need it). Default true. */
   renderJs?: boolean;
+  /**
+   * Abort the provider request after this many ms. Managed unblockers can sit on a
+   * hard host for minutes; without a cap the whole crawl hangs with them (#230).
+   * Default 90000.
+   */
+  timeoutMs?: number;
+  /**
+   * Told why the tier returned null (HTTP status, timeout, network error). The
+   * function still never throws; this only stops a failing tier from being silent.
+   */
+  onError?: (error: Error) => void;
   /** Injected fetch (tests). */
   fetch?: typeof fetch;
 }
@@ -93,13 +104,21 @@ export async function unblockerFetch(url: string, opts: UnblockerOptions): Promi
   const req = buildProviderRequest(provider, url, opts);
   if (!req) return null;
   const f = opts.fetch ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? 90_000;
   try {
-    const res = await f(req.url, req.init);
-    if (!res.ok) return null;
+    const res = await f(req.url, { ...req.init, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) {
+      opts.onError?.(new Error(`${provider} unblocker returned HTTP ${res.status}`));
+      return null;
+    }
     const body = await res.text();
     const html = req.unwrap ? req.unwrap(body) : body;
+    if (!html) opts.onError?.(new Error(`${provider} unblocker returned an empty body`));
     return html && html.length > 0 ? html : null;
-  } catch {
+  } catch (err) {
+    const e = err instanceof Error ? err : new Error(String(err));
+    const timedOut = e.name === "TimeoutError" || e.name === "AbortError";
+    opts.onError?.(timedOut ? new Error(`${provider} unblocker timeout after ${timeoutMs}ms`) : e);
     return null;
   }
 }

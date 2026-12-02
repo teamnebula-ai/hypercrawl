@@ -993,6 +993,48 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
     expect(html).toContain("Dominate your market");
   });
 
+  it("classifies a 404 <title> as EMPTY even with a full site chrome body (#230 J.B. Hunt)", () => {
+    const body = "<p>" + "Freight, intermodal and final-mile services across North America. ".repeat(20) + "</p>";
+    for (const title of [
+      "404: Page Not Found | J.B. Hunt",
+      "Page not found – Acme Industrial",
+      "Error 404 | Example",
+      "The page you requested does not exist",
+    ]) {
+      expect(classifyCrawlBody(`<html><head><title>${title}</title></head><body><h1>Oops</h1>${body}</body></html>`)?.code).toBe("EMPTY");
+    }
+  });
+
+  it("does not mistake ordinary titles for a soft-404", () => {
+    const body = "<p>" + "Real company copy about products and history. ".repeat(20) + "</p>";
+    for (const title of ["About Us | Ryder", "Model 404 Pump | Graco", "Lost & Found Department", "Error-proofing in lean manufacturing"]) {
+      expect(classifyCrawlBody(`<html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`)).toBeUndefined();
+    }
+  });
+
+  it("fetchCrawlHtml gives the EMPTY retry the same deadline as the first fetch (#230 AC5)", async () => {
+    const deadlines: Array<number | undefined> = [];
+    await fetchCrawlHtml(async (_url, opts) => {
+      deadlines.push(opts?.deadlineAt);
+      return opts?.waitUntil === "load"
+        ? "<h1>Rendered</h1><p>Copy after load.</p>"
+        : "<html><body><div id='__next'></div></body></html>";
+    }, "https://spa.test", { deadlineAt: 60_000, now: () => 0 });
+    expect(deadlines).toEqual([60_000, 60_000]);
+  });
+
+  it("fetchCrawlHtml skips the EMPTY retry when too little budget is left", async () => {
+    const waits: Array<string | undefined> = [];
+    let t = 0;
+    const html = await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      t = 52_000; // the first ladder used most of a 55s budget
+      return "<html><body><div id='__next'></div></body></html>";
+    }, "https://spa.test", { deadlineAt: 55_000, now: () => t });
+    expect(waits).toEqual([undefined]);
+    expect(classifyCrawlBody(html)?.code).toBe("EMPTY");
+  });
+
   it("fetchCrawlHtml does not retry when waitUntil is explicit", async () => {
     const waits: Array<string | undefined> = [];
     const html = await fetchCrawlHtml(
