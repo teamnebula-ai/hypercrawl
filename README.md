@@ -3012,37 +3012,17 @@ newer, as a single failing registry test that looked like a code fault and was n
 
 ### CI
 
-CI is [Vercel CI](https://vercel.com/docs/ci) (beta), replacing Crow and the GitHub `CI` workflow
-on 2026-11-23, with no fallback. Team Nebula repos use Vercel CI; Crow stays for personal and
-Reddy2Help repos. On every `git push`, Vercel CI runs the three tasks tagged `ci` in `turbo.json`,
-each on its own machine, and posts its check on the commit. That check is the merge check. If
-Vercel CI does not run on a commit, nothing has checked it: run the three `npm run ci:*` scripts
-locally or wait for Vercel CI, and never treat a missing check as a pass.
+CI is the GitHub Actions workflow `.github/workflows/ci.yml` on the NEBOS runner pool (`vars.CI_RUNNER_LABEL`). On every push and pull request it runs each `ci:*` script in `package.json`; its check on the exact head commit is the merge check, and a commit with no check has not been checked.
 
-| Task | Script | What it runs |
-|---|---|---|
-| `//#ci:typecheck` | `npm run ci:typecheck` | `tsc` on Vercel's image (2 CPUs) |
-| `//#ci:test` | `scripts/ci/vercel-test.sh` | the vitest suite, the Python operator checks and the SearXNG checks, inside `node:22-bookworm` with Chromium and the Docker socket for testcontainers (8 CPUs) |
-| `//#ci:docker` | `scripts/ci/vercel-docker-build.sh` | the production `docker build`, which typechecks and bundles (4 CPUs) |
+| Script | Runs |
+|---|---|
+| `ci:typecheck` | `tsc -p tsconfig.json` |
+| `ci:test` | `sh scripts/ci/test.sh` |
+| `ci:docker` | `sh scripts/ci/docker-build.sh` |
 
-All three set `cache: false`, so they run on every push rather than being skipped by Turborepo's
-input hashing; root-package tasks would otherwise miss changes under `packages/`. `vercel.json`
-installs dependencies with `npm ci --ignore-scripts` and turns off Vercel deployments for this repo:
-HyperCrawl deploys to the GCP VM and Cloud Run, and the Vercel project exists only for CI.
-
-Vercel CI intercepts TLS with its own certificate authority. The test container trusts it through
-`vercel-ci-docker-run`. `docker build` does not, so the Docker task copies the CA bundle into the
-build context as `.ci-ca.pem` (git-ignored), and the Dockerfile's `npm ci` and Playwright steps use
-it only when it is there. A local or Cloud Run build has no such file and runs exactly as before.
-
-Find runs with `vc ci ls`, `vc ci inspect <run>` and `vc ci logs <run>`, or the CI tab in the Vercel
-dashboard. Vercel CI posts through its own GitHub app, so it does not use a personal GitHub API
-allowance. Usage is billed at $0.0035 per CPU minute on Pro.
-
-It pins **Node 22** deliberately. `better-sqlite3` ships a prebuilt binary for `NODE_MODULE_VERSION`
-127; on Node 26 (ABI 147) the `importLegacy` test in `packages/registry` fails with a module-version
-mismatch that looks like a code defect but is only ABI skew. If you hit that locally, you are on a
-newer Node than the prebuild, not looking at a bug.
+The scripts live in `scripts/ci/`. Those that start a container use the `vercel-ci-docker-run` shim the CI
+workflow installs, or plain `docker run` without it. Vercel CI, which ran these from 2026-11-23, is retired;
+its `vercel.json` and `turbo.json` were removed on 2026-12-07 and the scripts dropped their `vercel-` prefix.
 
 ### This repo builds with npm
 

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Vercel CI test task. Runs the same checks Crow ran, inside node:22-bookworm:
+# CI test task. Runs the same checks Crow ran, inside node:22-bookworm:
 # Node 22 because better-sqlite3's prebuilt binary targets its ABI, and Debian
 # because Playwright installs Chromium's system libraries with apt. The Docker
 # socket is mounted so testcontainers can start Postgres. vercel-ci-docker-run
-# makes the container trust Vercel CI's certificate authority.
+# makes the container trust the CI runner's certificate authority, if it sets one.
 set -eu
 repo=$(git rev-parse --show-toplevel)
 exec vercel-ci-docker-run --rm --init --ipc=host \

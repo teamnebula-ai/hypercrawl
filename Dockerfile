@@ -49,7 +49,7 @@ COPY packages/toolgen/package.json    packages/toolgen/
 
 # Build tools (typescript, esbuild via tsx) live in devDependencies. Production
 # serves the compiled CLI bundle, but the image build still needs those tools.
-# A CI that intercepts TLS (Vercel CI) drops its public CA bundle into the build
+# A CI that intercepts TLS drops its public CA bundle into the build
 # context as .ci-ca.pem so npm and Playwright can download. The `[m]` pattern lets
 # the COPY succeed when the file is absent, and then these steps run as before.
 COPY package.json .ci-ca.pe[m] /tmp/ci/
