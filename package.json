@@ -9,8 +9,8 @@
   "scripts": {
     "test": "vitest run",
     "ci:typecheck": "tsc -p tsconfig.json",
-    "ci:test": "sh scripts/ci/vercel-test.sh",
-    "ci:docker": "sh scripts/ci/vercel-docker-build.sh",
+    "ci:test": "sh scripts/ci/test.sh",
+    "ci:docker": "sh scripts/ci/docker-build.sh",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json",
     "build:serve": "node deploy/build-serve.mjs",

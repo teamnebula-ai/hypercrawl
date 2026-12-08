@@ -1,6 +1,6 @@
 name: CI
 
-# Runs the repo's `ci:*` npm scripts (what Vercel CI's turbo `ci` tasks ran) on the
+# Runs the repo's `ci:*` npm scripts on the
 # NebOS ephemeral pool: one VM per job, label nebos-spot, gone when the job ends.
 # Self-hosted minutes are free on GitHub.
 #
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      - name: Docker shim for the Vercel CI scripts
+      - name: Docker shim for the CI scripts
         run: |
           mkdir -p "$HOME/.local/bin"
           printf '#!/bin/sh\nexec docker run "$@"\n' > "$HOME/.local/bin/vercel-ci-docker-run"
