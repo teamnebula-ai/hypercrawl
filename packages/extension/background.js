@@ -6,13 +6,13 @@ import { createLinkedInRefresher, saveLinkedInLogin } from "./src/linkedin-save.
 import { applyHostedDefaults } from "./src/hosted-defaults.js";
 
 const BRIDGE_URL = "ws://127.0.0.1:9867";
-// Chrome stops an idle MV3 worker and drops its setTimeout retries with it.
-// This alarm wakes the worker every 30 s (Chrome's minimum) to reconnect.
-const RECONNECT_ALARM = "collector-reconnect";
+// The local bridge is reached on events only: browser start, install or update,
+// and the popup opening. Nothing polls 127.0.0.1 on a timer. Saved logins go to
+// the hosted server over HTTPS, so a closed local bridge costs nothing.
+// 0.8.x registered this as a 30-second repeating alarm; it is cleared at load.
+const RETIRED_RECONNECT_ALARM = "collector-reconnect";
 const LINKEDIN_REFRESH_ALARM = "linkedin-refresh";
 let ws = null;
-let reconnectMs = 1000;
-let reconnectTimer = null;
 const linkedInReader = createLinkedInReader(chrome);
 chrome.storage.onChanged?.addListener(changes => {
   if (changes.linkedinConnected && changes.linkedinConnected.newValue !== true) linkedInReader.cancel();
@@ -49,30 +49,23 @@ function socketActive() {
 }
 
 function connect() {
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
   if (socketActive()) return;
   try {
     ws = new WebSocket(BRIDGE_URL);
-  } catch (err) {
-    scheduleReconnect();
+  } catch {
+    setStatus(false);
     return;
   }
   const socket = ws;
-  socket.onopen = () => {
-    reconnectMs = 1000;
-    setStatus(true);
-  };
+  socket.onopen = () => setStatus(true);
+  // No retry timer: the next browser start, install or popup open reconnects.
   socket.onclose = () => {
     if (ws !== socket) return;
     linkedInReader.cancel();
     setStatus(false);
-    scheduleReconnect();
   };
   socket.onerror = () => {
-    // close handler will run and reconnect; nothing more to do here
+    // The close handler runs next and records the bridge as not running.
   };
   socket.onmessage = async (ev) => {
     if (ws !== socket || typeof ev.data !== "string" || ev.data.length > 8192) return;
@@ -95,24 +88,19 @@ function connect() {
   };
 }
 
-function scheduleReconnect() {
-  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connect();
-  }, reconnectMs);
-  reconnectMs = Math.min(reconnectMs * 2, 15000);
-}
-
-async function ensureReconnectAlarm() {
-  if (!chrome.alarms) return;
-  if (await chrome.alarms.get(RECONNECT_ALARM)) return;
-  await chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
+async function clearRetiredReconnectAlarm() {
+  if (!chrome.alarms?.clear) return;
+  await chrome.alarms.clear(RETIRED_RECONNECT_ALARM);
 }
 
 // "Scrape this page" runs here, so the upload finishes if the popup closes.
 const handleScrape = createScrapeHandler(chrome);
 chrome.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "bridge.connect") {
+    connect();
+    sendResponse({ ok: true });
+    return false;
+  }
   if (!msg || msg.type !== "scrape.page") return false;
   handleScrape(msg, sender).then(sendResponse);
   return true;
@@ -132,13 +120,12 @@ chrome.cookies?.onChanged?.addListener(change => {
   linkedInRefresher.onChanged(change).catch(err => console.error("LinkedIn login refresh failed", err));
 });
 chrome.alarms?.onAlarm.addListener(alarm => {
-  if (alarm.name === RECONNECT_ALARM) connect();
   if (alarm.name === LINKEDIN_REFRESH_ALARM) linkedInRefresher.flush().catch(err => console.error("LinkedIn login refresh failed", err));
 });
 chrome.runtime?.onStartup?.addListener(() => connect());
 chrome.runtime?.onInstalled?.addListener(() => connect());
 
-ensureReconnectAlarm().catch(err => console.error("Collector reconnect alarm was not registered", err));
+clearRetiredReconnectAlarm().catch(err => console.error("Collector could not clear the retired reconnect alarm", err));
 connect();
 // Installer-provided hosted server and key, used only while the popup Settings are empty.
 void applyHostedDefaults({ storage: chrome.storage.local, getURL: p => chrome.runtime.getURL(p) }).catch(() => {});

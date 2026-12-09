@@ -152,3 +152,28 @@ describe("createStatelessHttpMcpHandler", () => {
     expect(server.close).toHaveBeenCalledOnce();
   });
 });
+
+describe("createStatelessHttpMcpHandler standing streams", () => {
+  // A stateless server has no session to push into, so a held-open GET /mcp
+  // stream only keeps the host billed. The MCP spec lets the server answer 405,
+  // and the SDK client then stops opening the stream.
+  for (const method of ["GET", "DELETE"]) {
+    it(`answers ${method} /mcp with 405 without building a server`, async () => {
+      const createServer = vi.fn();
+      const createTransport = vi.fn();
+      const handler = createStatelessHttpMcpHandler(createServer as never, createTransport as never);
+      const headers: Record<string, string> = {};
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        setHeader: (name: string, value: string) => { headers[name.toLowerCase()] = value; },
+        end: vi.fn(),
+      });
+      await handler({ method, headers: {} } as never, res as never, undefined);
+      expect(res.statusCode).toBe(405);
+      expect(headers.allow).toBe("POST");
+      expect(res.end).toHaveBeenCalledOnce();
+      expect(createServer).not.toHaveBeenCalled();
+      expect(createTransport).not.toHaveBeenCalled();
+    });
+  }
+});

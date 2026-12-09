@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// MV3 stops an idle service worker, which drops any pending setTimeout retry.
-// These tests check the wake-up paths that bring the bridge connection back.
+// The local bridge is reached on events only: browser start, install or update,
+// and the popup opening. Nothing polls 127.0.0.1 on a timer. Saved logins go to
+// the hosted server over HTTPS, so a closed local bridge costs nothing.
 type Listener = (...args: unknown[]) => unknown;
 
 class FakeSocket {
@@ -22,11 +23,12 @@ class FakeSocket {
   fail() { this.readyState = FakeSocket.CLOSED; this.onclose?.(); }
 }
 
-describe("Collector bridge reconnect", () => {
+describe("Collector bridge connects on events, never on a timer", () => {
   let alarmListeners: Listener[];
   let startupListeners: Listener[];
   let installedListeners: Listener[];
-  let alarms: Map<string, { name: string; periodInMinutes?: number }>;
+  let messageListeners: Listener[];
+  let alarms: Map<string, { name: string; periodInMinutes?: number; when?: number }>;
   const fire = async (listeners: Listener[], ...args: unknown[]) => {
     for (const listener of listeners) await listener(...args);
   };
@@ -38,18 +40,22 @@ describe("Collector bridge reconnect", () => {
     alarmListeners = [];
     startupListeners = [];
     installedListeners = [];
-    alarms = new Map();
+    messageListeners = [];
+    // A 0.8.x install left its 30-second alarm behind; the new worker must clear it.
+    alarms = new Map([["collector-reconnect", { name: "collector-reconnect", periodInMinutes: 0.5 }]]);
     vi.stubGlobal("chrome", {
       storage: { local: { get: async () => ({}), set: vi.fn() } },
       cookies: { getAll: vi.fn(async () => []) },
       alarms: {
         get: vi.fn(async (name: string) => alarms.get(name)),
-        create: vi.fn(async (name: string, info: { periodInMinutes?: number }) => { alarms.set(name, { name, ...info }); }),
+        create: vi.fn(async (name: string, info: { periodInMinutes?: number; when?: number }) => { alarms.set(name, { name, ...info }); }),
+        clear: vi.fn(async (name: string) => alarms.delete(name)),
         onAlarm: { addListener: (fn: Listener) => alarmListeners.push(fn) },
       },
       runtime: {
         onStartup: { addListener: (fn: Listener) => startupListeners.push(fn) },
         onInstalled: { addListener: (fn: Listener) => installedListeners.push(fn) },
+        onMessage: { addListener: (fn: Listener) => messageListeners.push(fn) },
       },
     });
     vi.stubGlobal("WebSocket", FakeSocket);
@@ -62,58 +68,61 @@ describe("Collector bridge reconnect", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps a 30 second wake-up alarm registered", () => {
-    expect(alarms.get("collector-reconnect")).toMatchObject({ periodInMinutes: 0.5 });
-    expect(alarmListeners).toHaveLength(1);
+  const bridgeConnect = async () => {
+    let reply: unknown;
+    for (const listener of messageListeners) {
+      listener({ type: "bridge.connect" }, {}, (value: unknown) => { reply = value; });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    return reply;
+  };
+
+  it("registers no repeating alarm and clears the one older versions left", () => {
+    expect(alarms.has("collector-reconnect")).toBe(false);
+    for (const alarm of alarms.values()) expect(alarm.periodInMinutes).toBeUndefined();
   });
 
-  it("reconnects on the alarm after the worker lost its retry timer", async () => {
+  it("does not retry on a timer after the bridge closes", async () => {
     expect(FakeSocket.instances).toHaveLength(1);
     FakeSocket.instances[0]!.fail();
-    // Chrome terminated the worker: the pending setTimeout never fires.
-    vi.clearAllTimers();
-    await fire(alarmListeners, { name: "collector-reconnect" });
-    expect(FakeSocket.instances).toHaveLength(2);
-    FakeSocket.instances[1]!.open();
-    expect(FakeSocket.instances[1]!.readyState).toBe(FakeSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("does not open a second socket while one is connecting or open", async () => {
-    await fire(alarmListeners, { name: "collector-reconnect" });
-    await fire(startupListeners);
-    expect(FakeSocket.instances).toHaveLength(1);
-    FakeSocket.instances[0]!.open();
-    await fire(alarmListeners, { name: "collector-reconnect" });
-    await fire(installedListeners, { reason: "update" });
-    expect(FakeSocket.instances).toHaveLength(1);
-  });
-
-  it("does not let a pending retry open a duplicate after the alarm reconnected", async () => {
+  it("connects when the popup opens and the socket is closed", async () => {
     FakeSocket.instances[0]!.fail();
-    await fire(alarmListeners, { name: "collector-reconnect" });
-    await vi.advanceTimersByTimeAsync(20_000);
+    const reply = await bridgeConnect();
     expect(FakeSocket.instances).toHaveLength(2);
+    expect(reply).toEqual({ ok: true });
   });
 
   it("connects on browser startup and on install when the socket is closed", async () => {
     FakeSocket.instances[0]!.fail();
-    vi.clearAllTimers();
     await fire(startupListeners);
     expect(FakeSocket.instances).toHaveLength(2);
     FakeSocket.instances[1]!.fail();
-    vi.clearAllTimers();
     await fire(installedListeners, { reason: "install" });
     expect(FakeSocket.instances).toHaveLength(3);
   });
 
-  it("ignores unrelated alarms", async () => {
-    FakeSocket.instances[0]!.fail();
-    vi.clearAllTimers();
-    await fire(alarmListeners, { name: "something-else" });
+  it("does not open a second socket while one is connecting or open", async () => {
+    await bridgeConnect();
+    await fire(startupListeners);
+    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0]!.open();
+    await bridgeConnect();
+    await fire(installedListeners, { reason: "update" });
     expect(FakeSocket.instances).toHaveLength(1);
   });
 
-  it("declares the alarms permission", () => {
+  it("ignores the retired reconnect alarm if Chrome still delivers it", async () => {
+    FakeSocket.instances[0]!.fail();
+    await fire(alarmListeners, { name: "collector-reconnect" });
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("keeps the alarms permission for the one-shot LinkedIn refresh", () => {
     const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
     expect(manifest.permissions).toContain("alarms");
   });
