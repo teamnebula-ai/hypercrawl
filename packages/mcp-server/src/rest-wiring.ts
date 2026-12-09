@@ -10,6 +10,7 @@ import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN
 import { assignAccountProxy } from "./account-proxy.js";
 import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
 import { buildSiteSessionSeeder, createSiteProfiles } from "./site-seed.js";
+import { processSessionNoticeStore } from "./ops-tools.js";
 import type { CleanupStatus } from "./profile-cleanup.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
@@ -301,7 +302,9 @@ export const REST_OPENAPI_SPEC = {
           "has a profile directory, every other site's save also goes into this tenant's " +
           "persistent (domain, account) server profile with `userAgent` and optional " +
           "`localStorage`, confirmed by opening the site's root through the profile's sticky " +
-          "exit; a sign-in page there is a 422 and nothing is kept.",
+          "exit; a sign-in page there is a 422 and nothing is kept. Without a profile directory " +
+          "the same sign-in check runs before the row is written. A verified save emits a " +
+          "session.saved notice (domain, cookie count, time) on hypercrawl_events.",
         requestBody: {
           required: true,
           content: {
@@ -325,7 +328,7 @@ export const REST_OPENAPI_SPEC = {
           "401": { description: "bad API key" },
           "403": { description: "key lacks the sessions scope" },
           "409": { description: "this tenant's server profile for the site is busy" },
-          "422": { description: "the server profile was not signed in with these cookies" },
+          "422": { description: "the live sign-in check showed a sign-in page, or the check itself failed; nothing was stored" },
           "503": { description: "no session store, LinkedIn profile directory or residential exit is configured" },
         },
       },
@@ -877,6 +880,16 @@ export function buildRestFacadeDeps(
         }, list: deps.authList, remove: deps.authDelete,
         ...(deps.authMarkProfile ? { markProfile: deps.authMarkProfile } : {}) } }
       : {}),
+    ...(deps.verifySession ? { verifySession: deps.verifySession } : {}),
+    onSessionSaved: (notice) => {
+      processSessionNoticeStore().for(deps.tenantId).push({
+        kind: "session.saved",
+        domain: notice.domain,
+        cookieCount: notice.cookieCount,
+        savedAt: notice.savedAt,
+        verified: true,
+      });
+    },
     // "Save <site> login" for every other site also seeds the tenant's
     // (domain, account) server profile. Off unless a profile directory is set.
     ...(siteProfiles ? { siteSession: buildSiteSessionSeeder(siteProfiles, () => deps.tenantId) } : {}),

@@ -1398,7 +1398,10 @@ hosted server's LinkedIn profile, with **Connect LinkedIn** (page reads) as a se
 after that save, Chrome's `li_at`/`li_a` changes are re-sent at most every 10 minutes. For
 other sites, Save adds the site to the local bridge allowlist,
 so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
-and also posts to `/v1/sessions` when a server URL and key are set under Settings. Since
+and posts it to `/v1/sessions`. Collector 0.8.3 refuses the save when no server URL and
+key are set (that used to look like a successful local save and never reached the cloud).
+The server checks the login is signed in before keeping it, and the popup says
+"Synced and verified" or the failure reason. Since
 Collector 0.8.2 that post carries Chrome's user agent and the tab's localStorage (read only
 after the click, through Chrome's scripting permission, capped at 200 keys and 256 KB), so
 the server's site profile starts as this browser.
@@ -3848,10 +3851,16 @@ an invalid API key returns `401`.
 ### Stored cookies through MCP
 
 `hypercrawl_cookie_sync` reports the cookie source and count without returning
-cookie values. It prefers a connected Collector, then uses the caller's saved
-session when the Collector is unavailable or has no cookies. A missing live
-extension therefore does not imply that the server has no saved login.
-Permission refusals and session-store failures remain errors.
+cookie values. It prefers a connected Collector. When the Collector is
+unavailable, not connected, or returned nothing, the result says so, includes
+the stored session's saved time and age, and marks a session older than 14 days
+`stale: true`. A stored session that previously landed on a sign-in page, or
+whose authentication cookie is past its expiry, is an error rather than a
+success. Permission refusals and session-store failures remain errors.
+
+A verified Collector save also appends a `session.saved` notice to
+`hypercrawl_events` (domain, cookie count, saved time, `verified: true`). That
+notice never includes cookie values.
 
 Use `hypercrawl_auth_list` to inspect saved domains, and `hypercrawl_crawl` or
 `hypercrawl_browser_open` with `authDomain` to use the login on the server.

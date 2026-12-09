@@ -31,8 +31,15 @@ function fakeChrome(cookies: unknown[], stored: Record<string, unknown> = {}) {
 }
 
 describe("siteView", () => {
-  it("names the open site on the Save button", () => {
-    expect(siteView("x.com")).toMatchObject({ mode: "site", button: "Save x.com login", enabled: true });
+  it("names the open site on the Save button once a server is set", () => {
+    expect(siteView("x.com", { hasServer: true })).toMatchObject({ mode: "site", button: "Save x.com login", enabled: true });
+  });
+
+  it("disables Save and says why when the extension is not paired to a server", () => {
+    expect(siteView("facebook.com")).toMatchObject({
+      enabled: false,
+      hint: expect.stringMatching(/Not paired/),
+    });
   });
 
   it("keeps Save as the main button on LinkedIn, with Connect LinkedIn second and a shared-session note", () => {
@@ -51,7 +58,7 @@ describe("siteView", () => {
 
   it("shows when the site was last saved", () => {
     const now = Date.parse("2026-10-13T22:30:00Z");
-    const view = siteView("x.com", { savedAt: { "x.com": now - 5 * 60_000 }, now });
+    const view = siteView("x.com", { hasServer: true, savedAt: { "x.com": now - 5 * 60_000 }, now });
     expect(view.hint).toMatch(/Last saved 5 min ago/);
   });
 });
@@ -65,25 +72,38 @@ describe("allowSite", () => {
   });
 });
 
+const verified = (saved: Record<string, unknown>) => ({ saved, verify: { ok: true, method: "live" } });
+
 describe("saveSite", () => {
-  it("allows the site for the local bridge when no server is set", async () => {
+  it("does not save locally or upload when no server is paired", async () => {
     const c = fakeChrome([cookie()], { allow: ["github.com"] });
     const fetchFn = vi.fn();
-    const out = await saveSite({ cookiesApi: c.cookies, storage: c.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn, now: 1 });
-    expect(c.state.allow).toEqual(["github.com", "x.com"]);
-    expect((c.state.savedAt as Record<string, number>)["x.com"]).toBe(1);
+    await expect(saveSite({ cookiesApi: c.cookies, storage: c.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn, now: 1 }))
+      .rejects.toThrow(/Not paired/);
     expect(fetchFn).not.toHaveBeenCalled();
-    expect(out.message).toMatch(/x\.com/);
-    expect(out.message).toMatch(/local/i);
+    expect(c.state.allow).toEqual(["github.com"]);
+    expect(c.state.savedAt).toBeUndefined();
   });
 
-  it("also sends the login to the configured server", async () => {
+  it("uploads the login and shows that the server verified it", async () => {
     const c = fakeChrome([cookie()], { serverUrl: "https://crawl.example.com", apiKey: "hc_test" });
-    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ saved: { domain: "x.com", cookieCount: 1, droppedOversized: [] } }), { status: 200 }));
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify(verified({ domain: "x.com", cookieCount: 1, droppedOversized: [] })), { status: 200 }));
     const out = await saveSite({ cookiesApi: c.cookies, storage: c.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn });
     expect(fetchFn).toHaveBeenCalledWith("https://crawl.example.com/v1/sessions", expect.objectContaining({ method: "POST" }));
-    expect(out.message).toMatch(/Saved 1 cookie for x\.com/);
+    expect(out.message).toMatch(/Synced and verified: 1 cookie for x\.com/);
     expect(c.state.allow).toEqual(["x.com"]);
+  });
+
+  it("shows a verify failure and records nothing when the server did not confirm the login", async () => {
+    const c = fakeChrome([cookie()], { serverUrl: "https://crawl.example.com", apiKey: "hc_test" });
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({
+      saved: { domain: "x.com", cookieCount: 1, droppedOversized: [] },
+      verify: { ok: false, reason: "the server did not confirm the login" },
+    }), { status: 200 }));
+    await expect(saveSite({ cookiesApi: c.cookies, storage: c.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn }))
+      .rejects.toThrow(/Verify failed/);
+    expect(c.state.savedAt).toBeUndefined();
+    expect(c.state.allow).toBeUndefined();
   });
 
   it("fails loudly and changes nothing when the site has no cookies", async () => {
@@ -97,7 +117,7 @@ describe("saveSite", () => {
     const c = fakeChrome([cookie()], { serverUrl: "https://crawl.example.com", apiKey: "bad" });
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ error: "invalid key" }), { status: 401 }));
     await expect(saveSite({ cookiesApi: c.cookies, storage: c.storage, tabUrl: "https://x.com/", domain: "x.com", fetchFn }))
-      .rejects.toThrow(/401/);
+      .rejects.toThrow(/Wrong account or API key/);
     expect(c.state.savedAt).toBeUndefined();
   });
 
@@ -110,7 +130,7 @@ describe("saveSite", () => {
 });
 
 describe("saveSite: what goes to the server's browser profile", () => {
-  const ok = (saved: Record<string, unknown>) => vi.fn(async () => new Response(JSON.stringify({ saved }), { status: 200 }));
+  const ok = (saved: Record<string, unknown>) => vi.fn(async () => new Response(JSON.stringify(verified(saved)), { status: 200 }));
 
   it("sends Chrome's user agent and the site's localStorage with the cookies, and names the profile", async () => {
     const c = fakeChrome([cookie()], { serverUrl: "https://crawl.example.com", apiKey: "hc_test" });
@@ -119,6 +139,7 @@ describe("saveSite: what goes to the server's browser profile", () => {
     const out = await saveSite({ cookiesApi: c.cookies, storage: c.storage, tabUrl: "https://x.com/home", domain: "x.com", fetchFn, userAgent: "UA/1.0 test agent", localStorage: storage });
     const body = JSON.parse((fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
     expect(body).toMatchObject({ domain: "x.com", userAgent: "UA/1.0 test agent", localStorage: storage });
+    expect(out.message).toMatch(/Synced and verified/);
     expect(out.message).toMatch(/its own browser profile/);
   });
 
@@ -163,7 +184,7 @@ describe("Save with the account pool option", () => {
   const okFetch = (pool?: unknown) => vi.fn(async (_url: string, _init: RequestInit) => ({
     ok: true,
     status: 200,
-    json: async () => ({ saved: { domain: "x.com", cookieCount: 1, droppedOversized: [] }, ...(pool ? { pool } : {}) }),
+    json: async () => ({ saved: { domain: "x.com", cookieCount: 1, droppedOversized: [] }, verify: { ok: true, method: "live" }, ...(pool ? { pool } : {}) }),
     text: async () => "",
   }));
 

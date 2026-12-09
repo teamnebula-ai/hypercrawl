@@ -176,6 +176,29 @@ describe("registerBrowserTools", () => {
     );
   });
 
+  it("marks a stored session expired when the site shows a sign-in page", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    driver.currentUrl = () => "https://www.facebook.com/login.php";
+    const markFailed = vi.fn(async () => 1);
+    registerBrowserTools(s as never, store, undefined, () => "local", {
+      resolveSession: async () => ({
+        cookies: [
+          { name: "c_user", value: "fixture-user", domain: ".facebook.com", path: "/" },
+          { name: "xs", value: "fixture-secret", domain: ".facebook.com", path: "/" },
+        ],
+        origins: [],
+      }),
+      markFailed,
+    });
+    const text = textOf(await s.call("hypercrawl_browser_open", { url: "https://www.facebook.com/", authDomain: "facebook.com" }) as never);
+    expect(JSON.parse(text)).toMatchObject({ expired: true, auth: "session:facebook.com" });
+    expect(text).toMatch(/sign-in page/);
+    expect(text).not.toContain("fixture-secret");
+    expect(text).not.toContain("fixture-user");
+    expect(markFailed).toHaveBeenCalledWith("facebook.com", "fixture-user");
+  });
+
   it("closes a seeded session when its first navigation throws", async () => {
     const s = fakeServer();
     const { store, driver } = storeWithFakeDriver();

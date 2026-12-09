@@ -96,7 +96,7 @@ describe("pushSession", () => {
     const fetchFn = async () => new Response(JSON.stringify({ error: "invalid API key" }), { status: 401 });
     await expect(
       pushSession({ serverUrl: "https://crawl.example.com", apiKey: "bad", domain: "x.com", cookies: [], fetchFn }),
-    ).rejects.toThrow("HyperCrawl answered 401: invalid API key");
+    ).rejects.toThrow("Wrong account or API key: invalid API key");
   });
 
   it("refuses to send without an API key", async () => {

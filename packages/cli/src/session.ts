@@ -1,6 +1,6 @@
 import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { loadConfig, type StorageState, type StorageStateCookie } from "@hypercrawl/shared";
-import { deleteSession, getSession, getSessions, markProfileSeeded, putSession, listSessions, signedOutError, sessionAccount } from "@hypercrawl/registry";
+import { deleteSession, getSessions, markProfileSeeded, putSession, listSessions, signedOutError, sessionAccount } from "@hypercrawl/registry";
 import { startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 
 type Env = Record<string, string | undefined>;
@@ -209,10 +209,23 @@ export function markSessionProfile(env: Env, domain: string, account: string): P
   return markProfileSeeded(tenantOf(env), domain, account);
 }
 
-/** Load a stored host session under the caller's tenant; absence returns null. */
-export async function authLoad(env: Env, domain: string): Promise<StorageState | null> {
+/**
+ * Load the best stored host session under the caller's tenant, with the row's
+ * saved and failed times attached. Cookie values stay inside the state object;
+ * callers that only need to report age read `savedAt` and `failedAt`.
+ */
+export async function authLoad(
+  env: Env,
+  domain: string,
+): Promise<(StorageState & { savedAt: string; failedAt?: string }) | null> {
   if (isLinkedInDomain(domain)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
-  return getSession(tenantOf(env), domain);
+  const best = (await getSessions(tenantOf(env), domain))[0];
+  if (!best) return null;
+  return {
+    ...best.state,
+    savedAt: best.updatedAt.toISOString(),
+    ...(best.failedAt ? { failedAt: best.failedAt.toISOString() } : {}),
+  };
 }
 
 /**

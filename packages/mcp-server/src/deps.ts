@@ -77,6 +77,8 @@ export interface BuildServerDepsOptions {
   accountRemove?: ServerDeps["accountRemove"];
   accountList?: ServerDeps["accountList"];
   accountVerify?: ServerDeps["accountVerify"];
+  authMarkFailed?: ServerDeps["authMarkFailed"];
+  verifySession?: ServerDeps["verifySession"];
   doctor?: ServerDeps["doctor"];
   /** Inject a runAgent (tests); omitted -> createServer's real default. */
   runAgent?: ServerDeps["runAgent"];
@@ -364,6 +366,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     ...(opts.accountRemove ? { accountRemove: opts.accountRemove } : {}),
     ...(opts.accountList ? { accountList: opts.accountList } : {}),
     ...(opts.accountVerify ? { accountVerify: opts.accountVerify } : {}),
+    ...(opts.authMarkFailed ? { authMarkFailed: opts.authMarkFailed } : {}),
+    ...(opts.verifySession ? { verifySession: opts.verifySession } : {}),
     ...(opts.doctor ? { doctor: opts.doctor } : {}),
     ...(opts.runAgent ? { runAgent: opts.runAgent } : {}),
   };

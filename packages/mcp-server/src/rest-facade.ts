@@ -125,6 +125,15 @@ export interface RestFacadeDeps {
     markProfile?: (domain: string, account: string) => Promise<number>;
   };
   /**
+   * Live sign-in check for a Collector push when this server has no site
+   * profile to open. A sign-in page refuses the save before anything is stored.
+   * Absent, and with no site profile either, the save is stored and reported
+   * unverified so an older server does not pretend it checked.
+   */
+  verifySession?: (input: { domain: string; cookies: Cookie[] }) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** Fired after a verified save. Domain, count, and time only. */
+  onSessionSaved?: (notice: { domain: string; cookieCount: number; savedAt: string }) => void | Promise<void>;
+  /**
    * "Save <site> login" for every other site: the login also goes into the
    * tenant's persistent (domain, account) server profile (site-seed.ts) before
    * the sessions row is written. Absent (no profile directory) -> sessions only.
@@ -457,6 +466,19 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
       // Diagnostic: domain and flags only, never cookies or keys.
       console.error(`hypercrawl: session save for ${parsed.domain}: enrollPool=${enrollRequested} hook=${Boolean(deps.enrollPool)}`);
       if (enrollRequested && !deps.enrollPool) return fail(503, "account pool enrollment is not enabled on this server");
+      // A profile seed opens the site and refuses a sign-in page. Without one,
+      // the injected checker does the same job before any row is written.
+      let verify: { ok: true; method: "live" | "profile" } | { ok: false; reason: string };
+      if (deps.siteSession) {
+        verify = { ok: true, method: "profile" };
+      } else if (deps.verifySession) {
+        const check = deps.verifySession;
+        const verdict = await run(() => check({ domain: parsed.domain, cookies: parsed.cookies }));
+        if (!verdict.ok) return fail(422, verdict.reason || "verify failed");
+        verify = { ok: true, method: "live" };
+      } else {
+        verify = { ok: false, reason: "live verification is not enabled on this server" };
+      }
       // The profile first: a login the server cannot use is refused before any row changes.
       let profile: Awaited<ReturnType<SiteSessionSeeder["seed"]>> | undefined;
       if (deps.siteSession) {
@@ -474,6 +496,16 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
         const mark = sessions.markProfile;
         await run(() => mark(parsed.domain, profile!.account));
       }
+      if (verify.ok && deps.onSessionSaved) {
+        const notify = deps.onSessionSaved;
+        const savedAt = new Date().toISOString();
+        try {
+          await run(async () => { await notify({ domain: saved.domain, cookieCount: saved.cookieCount, savedAt }); });
+          console.error(`hypercrawl: session.saved domain=${saved.domain} cookies=${saved.cookieCount} verified=true`);
+        } catch (err) {
+          console.error(`hypercrawl: session.saved notice failed for ${saved.domain}: ${err instanceof Error ? err.message : "unknown"}`);
+        }
+      }
       // The login is saved above; a refused enrollment reports why and leaves it saved.
       let pool: { platform: string; label: string } | undefined;
       if (enrollRequested && deps.enrollPool) {
@@ -485,7 +517,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
           return fail(typeof status === "number" ? status : 502, err instanceof Error ? err.message : "account pool enrollment failed");
         }
       }
-      return ok({ saved: { ...saved, ...(profile ? { profile } : {}) }, ...(pool ? { pool } : {}) });
+      return ok({ saved: { ...saved, ...(profile ? { profile } : {}) }, verify, ...(pool ? { pool } : {}) });
     }
     const domain = (req.body as { domain?: unknown } | undefined)?.domain;
     if (typeof domain !== "string" || domain.length === 0) return fail(400, "body requires a 'domain' string");

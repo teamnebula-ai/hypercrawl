@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { verifyImportedLogin } from "./verify-import.js";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
@@ -515,6 +516,8 @@ async function main(): Promise<void> {
         authSave: (domain: string) => authSave(requestTenantEnv(process.env), domain),
         authList: () => authList(requestTenantEnv(process.env)),
         authLoad: (domain: string) => authLoad(requestTenantEnv(process.env), domain),
+        authMarkFailed: (domain: string, account: string) => markSessionFailed(serveTenant(), domain, account),
+        verifySession: ({ domain, cookies }) => verifyImportedLogin(domain, cookies),
         authImport: (domain: string, cookies: Cookie[]) =>
           storeSessionCookies(requestTenantEnv(process.env), domain, cookies),
         authDelete: (domain: string) => authDelete(requestTenantEnv(process.env), domain),
