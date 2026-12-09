@@ -67,6 +67,15 @@ export function createStatelessHttpMcpHandler<TTransport extends RequestTranspor
   const handler: DrainingHttpMcpHandler = Object.assign(
     (req: IncomingMessage, res: ServerResponse, parsedBody: unknown): Promise<void> => {
       if (closing) return Promise.reject(new Error("HTTP MCP is shutting down"));
+      // Stateless: no session exists to push into or delete. A held-open
+      // GET stream only kept the host billed (ENG-2096), so refuse it as the
+      // MCP spec allows; SDK clients then stop opening it.
+      if (req.method === "GET" || req.method === "DELETE") {
+        res.statusCode = 405;
+        res.setHeader("Allow", "POST");
+        res.end();
+        return Promise.resolve();
+      }
       const task = serve(req, res, parsedBody);
       active.add(task);
       void task.then(() => active.delete(task), () => active.delete(task));
