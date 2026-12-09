@@ -20,17 +20,24 @@ const TAG_LEN = 16; // GCM auth tag length
  * at import, so packages that merely re-export this module stay importable.
  */
 export function loadKey(): Buffer {
-  const raw = process.env.SESSION_ENC_KEY;
+  return parseKey(process.env.SESSION_ENC_KEY, "SESSION_ENC_KEY");
+}
+
+/**
+ * Decode a 256-bit key given as 64-char hex or base64. `name` labels the error,
+ * so a tool holding two keys (the Cloud Run merge) says which one is wrong.
+ */
+export function parseKey(raw: string | undefined, name: string): Buffer {
   if (!raw) {
     throw new Error(
-      "SESSION_ENC_KEY environment variable is required to read/write encrypted sessions",
+      `${name} environment variable is required to read/write encrypted sessions`,
     );
   }
   // Prefer hex (64 chars) when it parses cleanly; otherwise fall back to base64.
   const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
   if (key.length !== 32) {
     throw new Error(
-      `SESSION_ENC_KEY must decode to 32 bytes (got ${key.length}); ` +
+      `${name} must decode to 32 bytes (got ${key.length}); ` +
         "provide a 64-char hex or base64 string for a 256-bit key",
     );
   }
