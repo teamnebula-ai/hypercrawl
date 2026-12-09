@@ -13,6 +13,8 @@ Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools.
 
 The repository includes HTTP and stdio MCP entrypoints, a `/v1` REST facade, site discovery, change tracking, search and proxy-aware recovery. LinkedIn uses the current Chrome profile through Collector; other native social routes depend on provider credentials, proxy configuration and account/session state. See [usage](docs/USAGE.md) and the [GCP deployment guide](deploy/gcp/README.md).
 
+Cloud Run `hypercrawl` is being folded into the VM (ENG-2096). `scripts/merge-cloudrun-into-vm.ts` copies its tenants, users, API keys and accounts into the VM database with ids kept and credentials re-encrypted for the VM's key; it is a dry run unless given `--apply`. The VM settings to add and the cutover order are in [deploy/README.md](deploy/README.md#merging-cloud-run-into-the-vm-eng-2096).
+
 The service-role database client detects Neon pooler URLs and uses the matching
 direct endpoint because Neon rejects startup `options` on pooled connections.
 The app client remains pooled and applies its tenant role inside each request
