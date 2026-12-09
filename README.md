@@ -1398,7 +1398,7 @@ hosted server's LinkedIn profile, with **Connect LinkedIn** (page reads) as a se
 after that save, Chrome's `li_at`/`li_a` changes are re-sent at most every 10 minutes. For
 other sites, Save adds the site to the local bridge allowlist,
 so `hypercrawl auth save <site>` on this machine succeeds without editing the list,
-and posts it to `/v1/sessions`. Collector 0.8.3 refuses the save when no server URL and
+and posts it to `/v1/sessions`. Collector 0.9.1 refuses the save when no server URL and
 key are set (that used to look like a successful local save and never reached the cloud).
 The server checks the login is signed in before keeping it, and the popup says
 "Synced and verified" or the failure reason. Since
@@ -3879,6 +3879,17 @@ External gate (out of this repo — required to close Linear ENG-1540):
 
 4. Screddyice/backdoor `products_mcp` gateway must expose session list + cookie-backed URL-only crawl in its **read** policy for Muse (catalog is otherwise public search/crawl only).
 5. After that gateway release: Muse session-list / cookie-backed read and Hermes direct MCP cookie access must pass with native receipts. HyperCrawl alone does not close ENG-1540.
+
+### `GET /mcp` answers 405: no standing streams
+
+The HTTP transport is stateless (a server per request), so it has no session to push notifications
+into. It answers `GET /mcp` and `DELETE /mcp` with `405 Method Not Allowed` and `Allow: POST`, as the
+MCP spec permits; every tool call is a `POST`. Before this, the MCP SDK client opened a `GET /mcp`
+event stream after connecting and held it until the 300-second Cloud Run timeout, then reopened it.
+NEBOS's long-lived client did that about 290 times a day, so the Cloud Run service was billed about
+23.9 hours a day for roughly 800 real requests (ENG-2096). The SDK client treats 405 as "no stream
+offered" and carries on. Check: `curl -s -o /dev/null -w '%{http_code}' https://<host>/mcp` prints
+`405` (or `401` before authentication).
 
 ### HTTP MCP account credentials
 

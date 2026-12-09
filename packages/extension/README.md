@@ -156,13 +156,14 @@ For other allowlisted domains, `cookies.pull` returns matching cookies from
 `chrome.cookies.getAll({domain})`. The protocol is the same symmetric WebSocket
 RPC implemented by `@hypercrawl/bridge`.
 
-Collector reconnects on its own. Chrome stops an idle extension worker, and a
-pending retry timer stops with it, so the worker also wakes on three events:
-a 30-second `chrome.alarms` alarm (`collector-reconnect`, Chrome's shortest
-period), Chrome startup, and install or update. Each wake-up opens a socket only
-when none is open or connecting. If Chrome starts before the broker is
-listening, Collector connects within about 30 seconds of the broker coming up.
-The `alarms` permission, added in 0.7.0, allows this.
+Collector reaches the bridge on events only, never on a timer (0.9.0): when Chrome
+starts, when the extension is installed or updated, and when you open the popup.
+If the broker is not running at that moment, the popup says "Local HyperCrawl not
+running"; start the broker and open the popup again. Saved logins do not need the
+bridge at all: Save pushes them to the hosted server over HTTPS. Versions 0.7.0 to
+0.8.x polled the bridge every 30 seconds with a `collector-reconnect` alarm; 0.9.0
+clears that alarm on load. The `alarms` permission stays for the one-shot LinkedIn
+login refresh.
 
 ## Load it (Chrome / Chromium)
 

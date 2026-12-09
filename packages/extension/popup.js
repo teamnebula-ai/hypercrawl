@@ -139,3 +139,5 @@ chrome.storage.onChanged.addListener(changes => {
 });
 
 loadTab();
+// Opening the popup is the event that reaches the local bridge; nothing polls it.
+chrome.runtime.sendMessage({ type: "bridge.connect" }).catch(() => {});
