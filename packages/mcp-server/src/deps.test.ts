@@ -178,11 +178,16 @@ describe("buildServerDeps", () => {
     });
     const result = await deps.fetchPage!("https://example.com", { backend: "puppeteer", headless: true });
     expect(result).toEqual({ html: "<html><h1>Company</h1></html>", blocked: false, via: "residential" });
-    expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", { backend: "puppeteer", headless: true });
+    // Each rung is capped by the page budget (#230 AC5): direct keeps its 30s
+    // default, residential gets at most 55s and never more than the time left.
+    expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", {
+      backend: "puppeteer", headless: true, timeoutMs: 30_000,
+    });
     expect(renderHtml).toHaveBeenNthCalledWith(2, "https://example.com", {
       backend: "puppeteer", headless: true, proxy: "http://proxy.example:8080",
-      timeoutMs: 55_000, leanLoad: true,
+      timeoutMs: expect.any(Number), leanLoad: true,
     });
+    expect(renderHtml.mock.calls[1]![1].timeoutMs).toBeLessThanOrEqual(55_000);
   });
   it("resolves the request tenant from the ALS context, else the process default", async () => {
     const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "default-t" }, { version: "1" });

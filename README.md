@@ -3254,7 +3254,16 @@ by the longer of HyperCrawl's delay and the site's robots.txt `Crawl-delay`, cap
 ```bash
 HYPERCRAWL_CRAWL_DELAY_MS=250    # HyperCrawl's min ms between requests to a host (server default 250; 0 = off)
 HYPERCRAWL_CRAWL_JITTER_MS=63    # extra random spacing; defaults to a quarter of the delay
+HYPERCRAWL_CRAWL_BUDGET_MS=55000 # whole escalation ladder per page (direct -> residential -> unblocker); default 55000
 ```
+
+The page budget is one deadline for every rung of a page fetch, including the
+waits between them and the crawl tool's EMPTY-shell `load` retry. Each rung is
+handed the time left and caps its own navigation with it, a rung that would start
+with under 5s left is skipped, and the managed unblocker request is aborted at the
+deadline. A page that has no usable HTML by then fails with a `TIMEOUT` envelope
+naming the rungs it tried and skipped, instead of running past the MCP client's
+60s limit and coming back as a reply-less timeout (#230 AC5).
 
 The primitives are `HostThrottle` in `packages/core/src/throttle.ts` (per-host,
 concurrency-safe, injectable clock) and `RobotsDelayCache` in

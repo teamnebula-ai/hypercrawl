@@ -144,3 +144,39 @@ describe("unblockerFetch", () => {
     expect(r).toBeNull();
   });
 });
+
+describe("unblockerFetch timeout and error reporting (#230)", () => {
+  it("aborts a provider request that outlives timeoutMs and reports it", async () => {
+    const errors: string[] = [];
+    const fetchImpl = vi.fn(
+      (_u: string, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        }),
+    );
+    const started = Date.now();
+    const r = await unblockerFetch("https://slow.test", {
+      provider: "scrapingbee",
+      apiKey: "k",
+      fetch: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 30,
+      onError: (e) => errors.push(e.message),
+    });
+    expect(r).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(errors).toEqual(["scrapingbee unblocker timeout after 30ms"]);
+  });
+
+  it("reports a non-2xx provider answer instead of failing silently", async () => {
+    const errors: string[] = [];
+    const fetchImpl = vi.fn(async () => ({ ok: false, status: 502, text: async () => "" }) as unknown as Response);
+    const r = await unblockerFetch("https://x.com", {
+      provider: "scrapingbee",
+      apiKey: "k",
+      fetch: fetchImpl,
+      onError: (e) => errors.push(e.message),
+    });
+    expect(r).toBeNull();
+    expect(errors).toEqual(["scrapingbee unblocker returned HTTP 502"]);
+  });
+});

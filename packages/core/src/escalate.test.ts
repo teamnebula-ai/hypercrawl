@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { looksBlocked, fetchWithEscalation } from "./escalate.js";
+import { looksBlocked, fetchWithEscalation, EscalationTimeoutError, crawlBudgetMs, DEFAULT_CRAWL_BUDGET_MS } from "./escalate.js";
 
 describe("looksBlocked", () => {
   it("flags anti-bot challenge markers", () => {
@@ -73,7 +73,7 @@ describe("fetchWithEscalation", () => {
     const r = await fetchWithEscalation("https://x.com", { fetchHtml, residentialProxy: "http://resi" });
     expect(r).toEqual({ html: "<html><h1>ok</h1></html>", escalated: false, blocked: false, via: "direct" });
     expect(fetchHtml).toHaveBeenCalledTimes(1);
-    expect(fetchHtml).toHaveBeenCalledWith("https://x.com", undefined);
+    expect(fetchHtml).toHaveBeenCalledWith("https://x.com", undefined, undefined);
   });
 
   it("retries through the residential proxy when the direct fetch looks blocked", async () => {
@@ -85,8 +85,8 @@ describe("fetchWithEscalation", () => {
     expect(r.escalated).toBe(true);
     expect(r.blocked).toBe(false);
     expect(r.html).toContain("real content");
-    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://x.com", undefined);
-    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://x.com", "http://resi:1");
+    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://x.com", undefined, undefined);
+    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://x.com", "http://resi:1", undefined);
   });
 
   it("retries through the residential proxy when the direct navigation times out", async () => {
@@ -108,8 +108,8 @@ describe("fetchWithEscalation", () => {
       blocked: false,
       via: "residential",
     });
-    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://slow.test", undefined);
-    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://slow.test", "http://resi:1");
+    expect(fetchHtml).toHaveBeenNthCalledWith(1, "https://slow.test", undefined, undefined);
+    expect(fetchHtml).toHaveBeenNthCalledWith(2, "https://slow.test", "http://resi:1", undefined);
   });
 
   it("propagates a direct navigation failure when no transport fallback is configured", async () => {
@@ -555,5 +555,97 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
     expect(fetchHtml.mock.calls.some((c) => c[1] === "http://resi:1")).toBe(true);
     expect(r.via).toBe("residential");
     expect(r.blocked).toBe(false);
+  });
+});
+
+describe("fetchWithEscalation page budget (#230 AC5)", () => {
+  const blocked = "<html><title>Just a moment...</title><body>cf-chl</body></html>";
+  const never = () => new Promise<never>(() => {});
+
+  it("reads the per-page budget from env, defaulting under 60s", () => {
+    expect(crawlBudgetMs({})).toBe(DEFAULT_CRAWL_BUDGET_MS);
+    expect(DEFAULT_CRAWL_BUDGET_MS).toBeLessThan(60_000);
+    expect(crawlBudgetMs({ HYPERCRAWL_CRAWL_BUDGET_MS: "20000" })).toBe(20_000);
+    expect(crawlBudgetMs({ HYPERCRAWL_CRAWL_BUDGET_MS: "nope" })).toBe(DEFAULT_CRAWL_BUDGET_MS);
+  });
+
+  it("answers with a TIMEOUT error naming the rungs when a hanging direct fetch eats the budget", async () => {
+    const started = Date.now();
+    const err = await fetchWithEscalation("https://slow.test", {
+      fetchHtml: never,
+      env: { HYPERCRAWL_RESIDENTIAL_PROXY: "http://resi:1" },
+      unblockerFetch: vi.fn(async () => "<html><h1>never reached</h1></html>"),
+      deadlineAt: started + 60,
+      minRungMs: 20,
+    }).catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(err).toBeInstanceOf(EscalationTimeoutError);
+    const e = err as EscalationTimeoutError;
+    expect(e.message).toMatch(/timeout/i);
+    expect(e.tried).toEqual(["direct"]);
+    expect(e.skipped).toEqual(["residential", "unblocker"]);
+    expect(e.message).toContain("direct rung timeout");
+  });
+
+  it("returns the blocked best attempt and lists the skipped rungs when time runs out mid-ladder", async () => {
+    const unblockerFetch = vi.fn(async () => "<html><h1>never reached</h1></html>");
+    const fetchHtml = vi.fn(async (_u: string, proxy?: string) => (proxy ? never() : blocked));
+    const r = await fetchWithEscalation("https://walled.test", {
+      fetchHtml,
+      env: { HYPERCRAWL_RESIDENTIAL_PROXY: "http://resi:1" },
+      unblockerFetch,
+      deadlineAt: Date.now() + 80,
+      minRungMs: 20,
+    });
+    expect(r.blocked).toBe(true);
+    expect(r.html).toBe(blocked);
+    expect(r.skipped).toEqual(["unblocker"]);
+    expect(unblockerFetch).not.toHaveBeenCalled();
+  });
+
+  it("does not ask the residential gate when there is no time to run the rung", async () => {
+    let t = 0;
+    const residentialGate = vi.fn(async () => true);
+    const r = await fetchWithEscalation("https://walled.test", {
+      fetchHtml: vi.fn(async () => {
+        t = 99; // the direct fetch used almost the whole budget
+        return blocked;
+      }),
+      env: { HYPERCRAWL_RESIDENTIAL_PROXY: "http://resi:1" },
+      residentialGate,
+      deadlineAt: 100,
+      minRungMs: 10,
+      now: () => t,
+    });
+    expect(residentialGate).not.toHaveBeenCalled();
+    expect(r.skipped).toEqual(["residential"]);
+  });
+
+  it("hands each rung the time left so it can cap its own navigation", async () => {
+    let t = 0;
+    const seen: Array<[string | undefined, number | undefined]> = [];
+    const unblockerFetch = vi.fn(async (_u: string, left?: number) => {
+      seen.push(["unblocker", left]);
+      return "<html><h1>Company</h1><p>Real body copy from the unblocker.</p></html>";
+    });
+    await fetchWithEscalation("https://walled.test", {
+      fetchHtml: async (_u, proxy, left) => {
+        seen.push([proxy, left]);
+        t += 10_000;
+        return blocked;
+      },
+      env: { HYPERCRAWL_RESIDENTIAL_PROXY: "http://resi:1" },
+      unblockerFetch,
+      deadlineAt: 50_000,
+      now: () => t,
+    });
+    expect(seen).toEqual([[undefined, 50_000], ["http://resi:1", 40_000], ["unblocker", 30_000]]);
+  });
+
+  it("is unchanged when no deadline is set (no time argument, no skips)", async () => {
+    const fetchHtml = vi.fn(async (_u: string, _p?: string, _t?: number) => blocked);
+    const r = await fetchWithEscalation("https://walled.test", { fetchHtml, env: {} });
+    expect(fetchHtml).toHaveBeenCalledWith("https://walled.test", undefined, undefined);
+    expect(r.skipped).toBeUndefined();
   });
 });

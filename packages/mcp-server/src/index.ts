@@ -184,6 +184,13 @@ export interface FetchOpts {
    * single page load instead of racing it and leaving the browser running.
    */
   timeoutMs?: number;
+  /**
+   * Wall-clock deadline (epoch ms) for the whole escalation ladder behind this fetch.
+   * Omitted => now + HYPERCRAWL_CRAWL_BUDGET_MS (default 55s). Passed explicitly when
+   * one caller makes several fetches that must share one budget (the crawl tool's
+   * EMPTY-shell retry), so the retry cannot start a fresh clock (#230 AC5).
+   */
+  deadlineAt?: number;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
