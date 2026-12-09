@@ -60,15 +60,19 @@ if needed, and press **Save LinkedIn login** again.
 3. Press it.
 
 Save reads the site's cookies (the domain, its subdomains, and parent-domain
-cookies Chrome sends to the page) and then:
+cookies Chrome sends to the page) and then posts them to `<server>/v1/sessions`
+with your API key. Settings must already have the server URL and key. If they
+do not, Save fails with "Not paired" and sends nothing. The URL must be https,
+except `http://localhost`. See "Signed-in crawls" in the repo README for the
+key's tenant and what the server refuses.
 
-- adds the site to the local bridge allowlist, so a HyperCrawl process on this
-  machine can pull it with `hypercrawl auth save <site>`;
-- posts the cookies to `<server>/v1/sessions` with your API key, when a server
-  URL and key are set under **Settings**. The URL must be https, except
-  `http://localhost`. See "Signed-in crawls" in the repo README for the key's
-  tenant and what the server refuses.
-- with that post, sends Chrome's user agent and the open tab's localStorage
+The server checks that the site accepts the login. The popup then says
+**Synced and verified**, or the reason it failed (not paired, wrong account or
+API key, upload error, verify failed). Only a verified save adds the site to
+the local bridge allowlist, so a HyperCrawl process on this machine can pull it
+with `hypercrawl auth save <site>`.
+
+The same post sends Chrome's user agent and the open tab's localStorage
   (top frame, the site's own https origin, at most 200 keys and 256 KB), so the
   server can sign in its own browser profile for that site and account and
   crawl as one steady device. The popup asks once for Chrome's scripting
@@ -173,7 +177,7 @@ login refresh.
 
 ## Allowlist
 
-Pressing Save on a site adds it here. To edit the list by hand, open
+A verified Save adds the site here. To edit the list by hand, open
 **Settings** in the popup, enter one domain per line, and click **Save list**. The Collector refuses
 `cookies.pull` requests for any domain not explicitly listed. An empty or missing
 allowlist blocks all cookie pulls, including on first install. Existing listed

@@ -157,7 +157,7 @@ import { BrowserSessionStore } from "./browser-sessions.js";
 import { cookieAccess } from "./cookie-access.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
-import { TenantEventRings, registerOpsTools } from "./ops-tools.js";
+import { TenantEventRings, TenantSessionNotices, processSessionNoticeStore, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
@@ -227,6 +227,12 @@ export interface ServerDeps {
    * uses one process-wide store, so records survive the per-request HTTP server.
    */
   eventRings?: TenantEventRings;
+  /** Verified Collector saves. Omitted, createServer uses one process-wide store. */
+  sessionNotices?: TenantSessionNotices;
+  /** Mark the tenant's stored login for (domain, account) as expired. */
+  authMarkFailed?: (domain: string, account: string) => Promise<number>;
+  /** Live sign-in check for POST /v1/sessions when no site profile is configured. */
+  verifySession?: (input: { domain: string; cookies: Cookie[] }) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Load a caller-scoped session before browser_open navigates to its URL. */
   resolveStorageState?: (url: string) => Promise<import("@hypercrawl/core").StorageState | undefined>;
   /** Stored host lookup for explicit browser authDomain requests. */
@@ -443,6 +449,7 @@ export {
   type BrowserRenderHtml,
 } from "./browser-capture.js";
 export { probeAccount } from "./account-probe.js";
+export { verifyStoredLogin, type LoginCheckPage, type SessionVerifyResult } from "./session-verify.js";
 export { buildReadRouting, type ReadRouting } from "./read-route.js";
 export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
@@ -975,7 +982,10 @@ export function createServer(deps: ServerDeps): McpServer {
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
-  registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, { resolveSession: deps.authLoad });
+  registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, {
+    resolveSession: deps.authLoad,
+    ...(deps.authMarkFailed ? { markFailed: deps.authMarkFailed } : {}),
+  });
 
   const readLinkedIn = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
   server.registerTool("hypercrawl_linkedin_read", {
@@ -1275,6 +1285,7 @@ export function createServer(deps: ServerDeps): McpServer {
   // per tenant: a ring built here died with each per-request HTTP server.
   const eventRings = deps.eventRings ?? processEventRingStore();
   const eventRing = () => eventRings.for(deps.tenantId);
+  const sessionNotices = deps.sessionNotices ?? processSessionNoticeStore();
   const baseEmit =
     deps.emitAcquireMetric ??
     ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
@@ -1292,6 +1303,9 @@ export function createServer(deps: ServerDeps): McpServer {
   registerOpsTools(server, {
     get ring() {
       return eventRing();
+    },
+    get sessionNotices() {
+      return sessionNotices.for(deps.tenantId);
     },
     version: deps.version,
     ...(deps.doctor ? { doctor: deps.doctor } : {}),
@@ -1799,22 +1813,26 @@ export function createServer(deps: ServerDeps): McpServer {
   server.registerTool(
     "hypercrawl_cookie_sync",
     {
-      description: "Check cookie access for a domain. Prefer the connected Collector; if unavailable or empty, use the caller's saved session. Returns source and count, never cookie values. Stored sessions are used automatically by authenticated crawls and browser_open.",
+      description: "Check cookie access for a domain. Prefer the connected Collector. When the Collector is unavailable, not connected, or returned nothing, say so and include the stored session's age. A known-expired stored session is an error. Returns source and count, never cookie values.",
       inputSchema: { domain: z.string().min(1) },
     },
     async ({ domain }) => {
-      const access = await cookieAccess(domain, deps);
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify({ domain, ...access,
-              usage: access.source === "stored"
-                ? "Use hypercrawl_crawl or hypercrawl_browser_open with authDomain; the saved cookies are applied on the server."
-                : "Live Collector cookies are available. Use hypercrawl_auth_save to persist this login for later crawls." }),
-          },
-        ],
-      };
+      try {
+        const access = await cookieAccess(domain, deps);
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ domain, ...access,
+                usage: access.source === "stored"
+                  ? `${access.warning} Use hypercrawl_crawl or hypercrawl_browser_open with authDomain only if this stored session is still signed in.`
+                  : "Live Collector cookies are available. Use hypercrawl_auth_save to persist this login for later crawls." }),
+            },
+          ],
+        };
+      } catch (error) {
+        return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : "cookie sync failed" }] };
+      }
     },
   );
 

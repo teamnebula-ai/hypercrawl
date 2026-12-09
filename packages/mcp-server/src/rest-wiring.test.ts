@@ -8,6 +8,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, profileStorageHealth, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
+import { processSessionNoticeStore } from "./ops-tools.js";
 import type { ServerDeps } from "./index.js";
 import { mapProfile } from "@hypercrawl/platforms";
 
@@ -990,6 +991,37 @@ it("serves /v1/sessions from the injected session store, and documents the route
     expect(res.status).toBe(200);
     expect(saved).toEqual([["example.com", 1]]);
     expect(Object.keys((REST_OPENAPI_SPEC as { paths: object }).paths)).toContain("/v1/sessions");
+  });
+
+  it("records a verified save on the process session notice ring", async () => {
+    const tenant = `session-notice-${crypto.randomUUID()}`;
+    const rest = buildRestFacadeDeps(
+      {
+        ...fakeDeps(""),
+        get tenantId() { return tenant; },
+        authImport: async (domain, cookies) => ({ domain, cookieCount: cookies.length, droppedOversized: [] }),
+        authList: async () => [],
+        authDelete: async () => 1,
+        verifySession: async () => ({ ok: true }),
+      },
+      { authDisabled: true },
+    );
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/sessions",
+        headers: {},
+        remoteAddress: "127.0.0.1",
+        body: { domain: "example.com", cookies: [{ name: "sid", value: "fixture-secret", domain: ".example.com", path: "/" }] },
+      },
+      rest,
+    );
+    expect(res.status).toBe(200);
+    const notices = processSessionNoticeStore().for(tenant).recent(5);
+    expect(notices).toEqual([expect.objectContaining({
+      kind: "session.saved", domain: "example.com", cookieCount: 1, verified: true,
+    })]);
+    expect(JSON.stringify(notices)).not.toContain("fixture-secret");
   });
 
   it("leaves sessions unwired when the server has no session store", () => {

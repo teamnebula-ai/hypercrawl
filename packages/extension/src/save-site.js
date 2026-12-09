@@ -38,8 +38,17 @@ export function siteView(domain, { linkedinConnected = false, hasServer = false,
         : "Add a hosted server under Settings to save your LinkedIn login. Chrome and the server share this LinkedIn session.",
     };
   }
+  if (!hasServer) {
+    return {
+      mode: "site",
+      button: `Save ${domain} login`,
+      enabled: false,
+      poolOption: false,
+      hint: "Not paired. Add the hosted server URL and API key under Settings. Save sends nothing until then.",
+    };
+  }
   const last = savedAt && typeof savedAt[domain] === "number" ? `Last saved ${ago(now - savedAt[domain])}.` : "Sign in here first, then save.";
-  return { mode: "site", button: `Save ${domain} login`, enabled: true, hint: last, poolOption: hasServer && poolEnrollable(domain) };
+  return { mode: "site", button: `Save ${domain} login`, enabled: true, hint: last, poolOption: poolEnrollable(domain) };
 }
 
 /** The allowlist with domain added once. LinkedIn is never allowed. */
@@ -104,34 +113,47 @@ export async function collectSiteStorage({ scripting, tabId, domain }) {
 }
 
 /**
- * Capture the open site's login. It always allows the site for the local
- * bridge, and also sends it to the hosted server when one is configured.
- * Nothing is recorded unless every step succeeds.
+ * Capture the open site's login and upload it. A missing server or key is
+ * "not paired" and changes nothing. The server must verify the login; only
+ * then is the site allowlisted and the save time recorded.
  */
 /**
  * @param {{ cookiesApi: object, storage: object, tabUrl: string, domain: string, fetchFn?: Function, userAgent?: string, localStorage?: unknown[], enrollPool?: boolean, now?: number }} opts
  *   enrollPool: also enroll this login in the server's account pool (sent only when true).
  */
+function uploadFailure(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/^(Not paired|Wrong account|Verify failed|Upload error)/.test(message)) throw err instanceof Error ? err : new Error(message);
+  throw new Error(`Upload error: ${message}`);
+}
+
 export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, userAgent, localStorage, enrollPool = false, now = Date.now() }) {
   const cookies = await collectSiteCookies(cookiesApi, tabUrl, domain);
   if (cookies.length === 0) throw new Error(`No cookies for ${domain}. Sign in to ${domain} first.`);
 
   const s = await storage.get(["allow", "serverUrl", "apiKey", "savedAt"]);
-  let message;
-  if (s.serverUrl || s.apiKey) {
-    const saved = await pushSession({
+  if (!s.serverUrl || !s.apiKey) {
+    throw new Error("Not paired: add the hosted server URL and API key under Settings. Nothing was sent to the cloud.");
+  }
+  let saved;
+  try {
+    saved = await pushSession({
       serverUrl: s.serverUrl, apiKey: s.apiKey, domain, cookies,
       ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}), ...(fetchFn ? { fetchFn } : {}),
       ...(enrollPool ? { enrollPool: true } : {}),
     });
-    const noun = saved.cookieCount === 1 ? "cookie" : "cookies";
-    const dropped = saved.droppedOversized.length ? `\nLeft out (over 4 KB): ${saved.droppedOversized.join(", ")}` : "";
-    const profile = saved.profile ? " The server signed in its own browser profile with it, and crawls reuse that." : "";
-    const pool = saved.pool ? ` Also enrolled in the account pool as ${saved.pool.label}.` : "";
-    message = `Saved ${saved.cookieCount} ${noun} for ${saved.domain}.${profile}${pool}${dropped}`;
-  } else {
-    message = `Saved ${domain} for local HyperCrawl (${cookies.length} ${cookies.length === 1 ? "cookie" : "cookies"}). Add a server under Settings to send it to a hosted server.`;
+  } catch (err) {
+    uploadFailure(err);
   }
+  if (!saved.verify || saved.verify.ok !== true) {
+    const reason = saved.verify && saved.verify.reason ? saved.verify.reason : "the server did not confirm the login";
+    throw new Error(`Verify failed: ${reason}`);
+  }
+  const noun = saved.cookieCount === 1 ? "cookie" : "cookies";
+  const dropped = saved.droppedOversized.length ? `\nLeft out (over 4 KB): ${saved.droppedOversized.join(", ")}` : "";
+  const profile = saved.profile ? " The server signed in its own browser profile with it, and crawls reuse that." : "";
+  const pool = saved.pool ? ` Also enrolled in the account pool as ${saved.pool.label}.` : "";
+  const message = `Synced and verified: ${saved.cookieCount} ${noun} for ${saved.domain}.${profile}${pool}${dropped}`;
 
   await storage.set({
     allow: allowSite(s.allow, domain),

@@ -761,6 +761,78 @@ describe("/v1/sessions (the Collector extension's push target)", () => {
     expect((await del("x.com")).status).toBe(404);
   });
 
+  it("verifies a save before storing it and emits a session notice without cookie values", async () => {
+    const d = sessionsDep();
+    const notices: Array<{ domain: string; cookieCount: number }> = [];
+    const verifySession = vi.fn(async () => ({ ok: true as const }));
+    const res = await handleRest(
+      post({ domain: "facebook.com", cookies: [
+        { name: "c_user", value: "fixture-user", domain: ".facebook.com", path: "/" },
+        { name: "xs", value: "fixture-secret", domain: ".facebook.com", path: "/" },
+      ] }),
+      deps({
+        sessions: d.sessions,
+        verifySession,
+        onSessionSaved: (notice) => { notices.push({ domain: notice.domain, cookieCount: notice.cookieCount }); },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ verify: { ok: true, method: "live" }, saved: { domain: "facebook.com", cookieCount: 2 } });
+    expect(notices).toEqual([{ domain: "facebook.com", cookieCount: 2 }]);
+    expect(JSON.stringify(res.json)).not.toContain("fixture-secret");
+    expect(JSON.stringify(res.json)).not.toContain("fixture-user");
+    expect(verifySession).toHaveBeenCalledOnce();
+    expect(d.seen).toEqual([{ tenant: "acme", domain: "facebook.com", count: 2 }]);
+  });
+
+  it("refuses an unverified login before saving or notifying", async () => {
+    const d = sessionsDep();
+    const notices: unknown[] = [];
+    const res = await handleRest(
+      post({ domain: "facebook.com", cookies: [
+        { name: "c_user", value: "fixture-user", domain: ".facebook.com", path: "/" },
+        { name: "xs", value: "fixture-secret", domain: ".facebook.com", path: "/" },
+      ] }),
+      deps({
+        sessions: d.sessions,
+        verifySession: async () => ({ ok: false, reason: "facebook.com is not signed in (the server opened a sign-in page). Nothing was saved." }),
+        onSessionSaved: (notice) => { notices.push(notice); },
+      }),
+    );
+    expect(res.status).toBe(422);
+    expect((res.json as { error: string }).error).toMatch(/not signed in/);
+    expect(d.seen).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
+  it("treats a successful profile seed as the live check and still notifies", async () => {
+    const d = sessionsDep();
+    const notices: string[] = [];
+    const res = await handleRest(
+      post({ domain: "example.com", cookies: [{ name: "sid", value: "fixture-secret", domain: ".example.com", path: "/" }] }),
+      deps({
+        sessions: d.sessions,
+        siteSession: { seed: async () => ({ account: "acct", storedIn: "server-site-profile" as const }) },
+        onSessionSaved: (notice) => { notices.push(notice.domain); },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ verify: { ok: true, method: "profile" } });
+    expect(notices).toEqual(["example.com"]);
+  });
+
+  it("reports that verification is off when the server has no checker, and does not notify", async () => {
+    const d = sessionsDep();
+    const notices: unknown[] = [];
+    const res = await handleRest(
+      post({ domain: "example.com", cookies: [{ name: "sid", value: "fixture-secret", domain: ".example.com", path: "/" }] }),
+      deps({ sessions: d.sessions, onSessionSaved: (notice) => { notices.push(notice); } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ verify: { ok: false, reason: expect.stringMatching(/not enabled/) } });
+    expect(notices).toEqual([]);
+  });
+
   it("answers 503 when no session store is wired", async () => {
     const res = await handleRest(post({ domain: "linkedin.com", cookies: [cookie] }), deps());
     expect(res.status).toBe(503);

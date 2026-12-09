@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { EventRing } from "./ops-tools.js";
+import { EventRing, SessionNoticeRing, registerOpsTools } from "./ops-tools.js";
 import type { AcquireRecord } from "@hypercrawl/core";
 
 const rec = (url: string, tier: number): AcquireRecord =>
@@ -38,5 +38,33 @@ describe("EventRing", () => {
 
   it("is empty before anything is pushed", () => {
     expect(new EventRing(5).all()).toEqual([]);
+  });
+});
+
+describe("hypercrawl_events session notices", () => {
+  it("appends a verified save after acquisitions and includes no cookie values", async () => {
+    const tools = new Map<string, (args: { limit?: number }) => Promise<{ content: Array<{ text: string }> }>>();
+    registerOpsTools({
+      registerTool: (name: string, _config: unknown, handler: (args: { limit?: number }) => Promise<{ content: Array<{ text: string }> }>) => {
+        if (name === "hypercrawl_events") tools.set(name, handler);
+      },
+    } as never, {
+      ring: new EventRing(10),
+      sessionNotices: (() => {
+        const notices = new SessionNoticeRing(10);
+        notices.push({
+          kind: "session.saved", domain: "facebook.com", cookieCount: 9,
+          savedAt: "2026-12-09T00:00:00.000Z", verified: true,
+        });
+        return notices;
+      })(),
+      version: "test",
+    });
+    const text = (await tools.get("hypercrawl_events")!({})).content[0]!.text;
+    expect(JSON.parse(text)).toEqual([{
+      kind: "session.saved", domain: "facebook.com", cookieCount: 9,
+      savedAt: "2026-12-09T00:00:00.000Z", verified: true,
+    }]);
+    expect(text).not.toContain("fixture-secret");
   });
 });

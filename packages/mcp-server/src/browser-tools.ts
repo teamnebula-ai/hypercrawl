@@ -13,6 +13,8 @@ import {
   type StorageState,
 } from "@hypercrawl/core";
 import type { BrowserSessionStore } from "./browser-sessions.js";
+import { looksLikeLoginPage } from "./site-seed.js";
+import { sessionAccount } from "@hypercrawl/registry";
 
 type TextResult = { content: Array<{ type: "text"; text: string }> };
 const text = (t: string): TextResult => ({ content: [{ type: "text" as const, text: t }] });
@@ -45,6 +47,8 @@ export type StorageStateLike = { cookies?: unknown[]; origins?: unknown[] };
 export type SessionResolver = (domain: string) => Promise<StorageStateLike | null>;
 export interface BrowserToolsOptions {
   resolveSession?: SessionResolver;
+  /** Record that this stored login landed on a sign-in page. */
+  markFailed?: (domain: string, account: string) => Promise<unknown>;
 }
 
 /**
@@ -138,6 +142,29 @@ export function registerBrowserTools(
           const target = url;
           await navigateWithTunnelRetry(target, () => store.get(openedId, owner)!.driver.navigate({ url: target, waitUntil: "domcontentloaded" }));
         };
+        const finish = async (extra?: Record<string, unknown>) => {
+          const landed = id ? (store.get(id, owner)?.driver.currentUrl() ?? "") : "";
+          const askedForLogin = Boolean(url && looksLikeLoginPage(url));
+          if (storageState && !askedForLogin && looksLikeLoginPage(landed)) {
+            const host = authDomain || (url ? new URL(url).hostname : "");
+            const cookies = Array.isArray(storageState.cookies) ? storageState.cookies : [];
+            const who = host ? sessionAccount(host, cookies) : undefined;
+            const account = who && who.known && who.signedIn ? who.account : "";
+            if (host && opts.markFailed) {
+              try { await opts.markFailed(host, account); }
+              catch (err) {
+                console.error(`hypercrawl: could not mark ${host} session expired: ${err instanceof Error ? err.message : "unknown"}`);
+              }
+            }
+            const expiry = "Stored session is expired: the site showed a sign-in page. Save a fresh login in the Collector.";
+            const prior = typeof extra?.note === "string" ? `${extra.note} ` : "";
+            return text(JSON.stringify({
+              sessionId: id, url: url ?? null, auth, expired: true, ...extra,
+              note: `${prior}${expiry}`,
+            }, null, 2));
+          }
+          return text(JSON.stringify({ sessionId: id, url: url ?? null, auth, ...extra }, null, 2));
+        };
         try {
           await openAndNavigate(proxy);
         } catch (err) {
@@ -146,12 +173,9 @@ export function registerBrowserTools(
           id = undefined;
           await openAndNavigate("");
           const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0];
-          return text(JSON.stringify({
-            sessionId: id, url, auth, egress: "direct",
-            note: `IPRoyal exit failed (${reason}); reopened without a proxy`,
-          }, null, 2));
+          return finish({ egress: "direct", note: `IPRoyal exit failed (${reason}); reopened without a proxy` });
         }
-        return text(JSON.stringify({ sessionId: id, url: url ?? null, auth }, null, 2));
+        return finish();
       } catch (err) {
         if (id) await store.close(id, owner);
         return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);

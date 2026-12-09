@@ -116,8 +116,12 @@ export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgen
     // A proxy error page is not JSON; the status below still says what happened.
   }
   if (!res.ok) {
-    throw new Error(`HyperCrawl answered ${res.status}: ${(body && body.error) || res.statusText || "no reason given"}`);
+    const detail = (body && body.error) || res.statusText || "no reason given";
+    if (res.status === 401) throw new Error(`Wrong account or API key: ${detail}`);
+    if (res.status === 422) throw new Error(`Verify failed: ${detail}`);
+    throw new Error(`Upload error: HyperCrawl answered ${res.status}: ${detail}`);
   }
   // The server's pool entry (platform and label) comes back only when it was enrolled.
-  return { ...body.saved, ...(body.pool ? { pool: body.pool } : {}) };
+  // verify is the live sign-in result. It is not inside saved, and it carries no cookies.
+  return { ...body.saved, ...(body.verify ? { verify: body.verify } : {}), ...(body.pool ? { pool: body.pool } : {}) };
 }

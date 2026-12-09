@@ -52,6 +52,55 @@ export class TenantEventRings {
   }
 }
 
+/**
+ * A Collector save the server accepted and verified. Domain, count, and time
+ * only — never cookie values. `hypercrawl_events` appends these after the
+ * acquisition rows so an agent can see that a fresh login is available.
+ */
+export interface SessionNotice {
+  kind: "session.saved";
+  domain: string;
+  cookieCount: number;
+  savedAt: string;
+  verified: true;
+}
+
+export class SessionNoticeRing {
+  private readonly buf: SessionNotice[] = [];
+  constructor(private readonly capacity = 500) {}
+
+  push(notice: SessionNotice): void {
+    this.buf.push(notice);
+    if (this.buf.length > this.capacity) this.buf.splice(0, this.buf.length - this.capacity);
+  }
+
+  recent(n: number): SessionNotice[] {
+    return this.buf.slice(Math.max(0, this.buf.length - n));
+  }
+}
+
+export class TenantSessionNotices {
+  private readonly rings = new Map<string, SessionNoticeRing>();
+  constructor(private readonly capacity = 500) {}
+
+  for(tenantId: string): SessionNoticeRing {
+    let ring = this.rings.get(tenantId);
+    if (!ring) {
+      ring = new SessionNoticeRing(this.capacity);
+      this.rings.set(tenantId, ring);
+    }
+    return ring;
+  }
+}
+
+let processSessionNotices: TenantSessionNotices | undefined;
+
+/** One notice ring per tenant, shared by the REST save path and hypercrawl_events. */
+export function processSessionNoticeStore(): TenantSessionNotices {
+  processSessionNotices ??= new TenantSessionNotices(Number(process.env.HYPERCRAWL_EVENT_RING ?? 500));
+  return processSessionNotices;
+}
+
 /** p-th percentile of a numeric sample; 0 for an empty sample. */
 function percentile(xs: number[], p: number): number {
   if (xs.length === 0) return 0;
@@ -62,6 +111,8 @@ function percentile(xs: number[], p: number): number {
 
 export interface OpsDeps {
   ring: EventRing;
+  /** Verified Collector saves for this tenant. Omitted, events stay acquisition-only. */
+  sessionNotices?: { recent(n: number): SessionNotice[] };
   version: string;
   /**
    * One line per configured/missing capability. INJECTED: the capability report
@@ -89,13 +140,23 @@ export function registerOpsTools(server: McpServer, deps: OpsDeps): void {
     "hypercrawl_events",
     {
       description:
-        "The most recent individual acquisition records (URL, rung, outcome, cost, duration). " +
-        "Use this when a rollup looks wrong and you need the raw attempts behind it.",
+        "The most recent individual acquisition records (URL, rung, outcome, cost, duration), " +
+        "followed by any session.saved notices (domain, cookie count, saved time, verified). " +
+        "A session.saved notice means a Collector login was stored and confirmed signed in. " +
+        "Notices never include cookie values. Use this when a rollup looks wrong and you need " +
+        "the raw attempts behind it, or to see that a fresh login is available.",
       inputSchema: { limit: z.number().int().positive().max(500).optional() },
     },
     async ({ limit }) => ({
       content: [
-        { type: "text" as const, text: JSON.stringify(deps.ring.recent(limit ?? 50), null, 2) },
+        {
+          type: "text" as const,
+          text: JSON.stringify(
+            [...deps.ring.recent(limit ?? 50), ...(deps.sessionNotices?.recent(limit ?? 50) ?? [])],
+            null,
+            2,
+          ),
+        },
       ],
     }),
   );
