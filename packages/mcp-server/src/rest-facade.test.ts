@@ -63,6 +63,39 @@ describe("handleRest", () => {
     expect(received?.waitUntil).toBe("load");
   });
 
+  it("forwards budgetMs into crawl", async () => {
+    let received: { budgetMs?: number } | undefined;
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://example.com", budgetMs: 170_000 },
+      },
+      deps({
+        crawl: async (_url, opts) => {
+          received = opts;
+          return { ok: true };
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(received?.budgetMs).toBe(170_000);
+  });
+
+  it("rejects a crawl budget outside 5s..170s", async () => {
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://example.com", budgetMs: 180_000 },
+      },
+      deps(),
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("rejects invalid waitUntil on /v1/crawl", async () => {
     const res = await handleRest(
       {

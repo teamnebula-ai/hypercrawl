@@ -30,7 +30,9 @@ latencies = []
 
 for e in entries:
     url = e["url"]
-    body = json.dumps({"url": url, "format": "markdown"}).encode()
+    # 170s is the server cap. The client waits 200s so a TIMEOUT envelope
+    # comes back before this request is abandoned.
+    body = json.dumps({"url": url, "format": "markdown", "budgetMs": 170000}).encode()
     req = urllib.request.Request(
         base + "/v1/crawl",
         data=body,
@@ -42,12 +44,9 @@ for e in entries:
     )
     t0 = time.time()
     try:
-        # Escalate (direct → residential → unlocker) routinely exceeds 60–90s on
-        # Akamai/AEM hosts; Lincoln unlocker alone can land ~120–130s. 180s stays
-        # under Cloud Run's 300s request budget while avoiding false client
-        # timeouts; the service still returns its own TIMEOUT envelope rather
-        # than hanging forever (#230 hang budget).
-        with urllib.request.urlopen(req, timeout=180) as res:
+        # The server spends up to budgetMs (170s) on the ladder. 200s leaves
+        # the TIMEOUT envelope time to arrive (#230).
+        with urllib.request.urlopen(req, timeout=200) as res:
             payload = json.loads(res.read().decode())
             ms = (time.time() - t0) * 1000
             latencies.append(ms)

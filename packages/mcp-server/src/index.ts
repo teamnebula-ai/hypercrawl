@@ -186,9 +186,9 @@ export interface FetchOpts {
   timeoutMs?: number;
   /**
    * Wall-clock deadline (epoch ms) for the whole escalation ladder behind this fetch.
-   * Omitted => now + HYPERCRAWL_CRAWL_BUDGET_MS (default 55s). Passed explicitly when
-   * one caller makes several fetches that must share one budget (the crawl tool's
-   * EMPTY-shell retry), so the retry cannot start a fresh clock (#230 AC5).
+   * Omitted => now + HYPERCRAWL_CRAWL_BUDGET_MS (default 55s). REST /v1/crawl sets
+   * this from `budgetMs` (5s through 170s). The crawl tool's EMPTY-shell retry
+   * passes the same deadline so it cannot start a fresh clock (#230 AC5).
    */
   deadlineAt?: number;
 }

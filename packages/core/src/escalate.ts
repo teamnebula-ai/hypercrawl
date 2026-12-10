@@ -200,10 +200,35 @@ export interface EscalateDeps {
 /** Default whole-ladder budget for one page: under the 60s ceiling #230 AC5 sets. */
 export const DEFAULT_CRAWL_BUDGET_MS = 55_000;
 
+/**
+ * Smallest REST `budgetMs` worth accepting. Below this the ladder would skip
+ * every rung (`minRungMs` is 5s) and the call could only time out.
+ */
+export const MIN_CRAWL_BUDGET_MS = 5_000;
+
+/**
+ * Largest REST `budgetMs`. The nightly corpus waits 200s, so 170s leaves room
+ * for the TIMEOUT envelope to reach the client. A measured unblocker on
+ * Lincoln Electric took about 120–130s after the direct rung.
+ */
+export const MAX_CRAWL_BUDGET_MS = 170_000;
+
 /** Per-page ladder budget from HYPERCRAWL_CRAWL_BUDGET_MS, else the default. */
 export function crawlBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env.HYPERCRAWL_CRAWL_BUDGET_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_CRAWL_BUDGET_MS;
+}
+
+/**
+ * A caller-supplied page budget. `undefined` means the caller omitted it and
+ * the server default applies. Any other shape, including a number outside
+ * {@link MIN_CRAWL_BUDGET_MS}..{@link MAX_CRAWL_BUDGET_MS}, is invalid.
+ */
+export function parseCrawlBudgetMs(value: unknown): number | undefined | "invalid" {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value)) return "invalid";
+  if (value < MIN_CRAWL_BUDGET_MS || value > MAX_CRAWL_BUDGET_MS) return "invalid";
+  return value;
 }
 
 /**

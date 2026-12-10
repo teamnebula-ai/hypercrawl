@@ -390,6 +390,13 @@ export const REST_OPENAPI_SPEC = {
                     description:
                       "Playwright navigation wait. Default domcontentloaded; EMPTY SPA shells automatically retry once with load (#230).",
                   },
+                  budgetMs: {
+                    type: "integer",
+                    minimum: 5000,
+                    maximum: 170000,
+                    description:
+                      "Whole escalation ladder for this page, in ms. Omitted uses HYPERCRAWL_CRAWL_BUDGET_MS (default 55000), which stays under the MCP client's 60s limit. A longer caller, such as the nightly corpus, may set up to 170000.",
+                  },
                 },
               },
             },
@@ -904,7 +911,7 @@ export function buildRestFacadeDeps(
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
-    crawl: async (url, { format, waitUntil }) => {
+    crawl: async (url, { format, waitUntil, budgetMs }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
       // failure looked the same downstream and the audit could not tell them
@@ -923,6 +930,9 @@ export function buildRestFacadeDeps(
         const fetchStarted = performance.now();
         html = await fetchCrawlHtml(deps.fetchHtml, url, {
           ...(waitUntil ? { waitUntil } : {}),
+          // One deadline for this request. Omitted keeps the 55s server default
+          // inside fetchCrawlHtml, which is what MCP uses.
+          ...(budgetMs !== undefined ? { deadlineAt: Date.now() + budgetMs } : {}),
         });
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {

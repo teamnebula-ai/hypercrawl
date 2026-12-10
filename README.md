@@ -3265,6 +3265,11 @@ deadline. A page that has no usable HTML by then fails with a `TIMEOUT` envelope
 naming the rungs it tried and skipped, instead of running past the MCP client's
 60s limit and coming back as a reply-less timeout (#230 AC5).
 
+MCP `hypercrawl_crawl` keeps that 55s default. `POST /v1/crawl` may set `budgetMs`
+to an integer from 5000 through 170000 for that one page. The nightly corpus sends
+170000 and waits 200s for the envelope. Omitting `budgetMs` uses the server default
+above. Any other value is a 400.
+
 The primitives are `HostThrottle` in `packages/core/src/throttle.ts` (per-host,
 concurrency-safe, injectable clock) and `RobotsDelayCache` in
 `packages/core/src/robots-delay.ts`. See "Politeness covers every request the fetch
