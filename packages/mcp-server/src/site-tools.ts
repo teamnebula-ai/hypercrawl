@@ -325,15 +325,16 @@ export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
 export const CRAWL_EMPTY_RETRY_MIN_MS = 10_000;
 
 export async function fetchCrawlHtml(
-  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil; deadlineAt?: number }) => Promise<string>,
+  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null }) => Promise<string>,
   url: string,
-  opts: { waitUntil?: CrawlWaitUntil; deadlineAt?: number; now?: () => number } = {},
+  opts: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null; now?: () => number } = {},
 ): Promise<string> {
   // One page budget for the first fetch AND the retry. Before #230 AC5 the retry ran
   // a second full escalation ladder on a fresh clock, so an empty shell behind a
   // WAF (lincoln /en/company) cost two ladders, ~77s, before answering EMPTY.
+  // null means the caller set no page clock.
   const now = opts.now ?? Date.now;
-  const deadlineAt = opts.deadlineAt ?? now() + crawlBudgetMs();
+  const deadlineAt = opts.deadlineAt === null ? null : opts.deadlineAt ?? now() + crawlBudgetMs();
   const first = await fetchHtml(url, {
     ...(opts.waitUntil ? { waitUntil: opts.waitUntil } : {}),
     deadlineAt,
@@ -344,7 +345,7 @@ export async function fetchCrawlHtml(
   if (classifyCrawlBody(first)?.code !== "EMPTY") return first;
   // Too little budget left for a second ladder: the EMPTY first body stands, and
   // the caller reports it as EMPTY rather than hanging past the deadline.
-  if (deadlineAt - now() < CRAWL_EMPTY_RETRY_MIN_MS) return first;
+  if (deadlineAt !== null && deadlineAt - now() < CRAWL_EMPTY_RETRY_MIN_MS) return first;
   return fetchHtml(url, { waitUntil: "load", deadlineAt });
 }
 

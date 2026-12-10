@@ -3265,6 +3265,11 @@ deadline. A page that has no usable HTML by then fails with a `TIMEOUT` envelope
 naming the rungs it tried and skipped, instead of running past the MCP client's
 60s limit and coming back as a reply-less timeout (#230 AC5).
 
+`hypercrawl_crawl` does not advertise a page clock. A crawl with no `budgetMs`
+lets each rung keep its own timeout. A positive `budgetMs` is still accepted:
+anything under 45 seconds is raised to 45 seconds, and a longer one is kept, up
+to 300 seconds. `POST /v1/crawl` does the same and does not list the field.
+
 The primitives are `HostThrottle` in `packages/core/src/throttle.ts` (per-host,
 concurrency-safe, injectable clock) and `RobotsDelayCache` in
 `packages/core/src/robots-delay.ts`. See "Politeness covers every request the fetch

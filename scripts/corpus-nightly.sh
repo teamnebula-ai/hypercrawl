@@ -42,12 +42,9 @@ for e in entries:
     )
     t0 = time.time()
     try:
-        # Escalate (direct → residential → unlocker) routinely exceeds 60–90s on
-        # Akamai/AEM hosts; Lincoln unlocker alone can land ~120–130s. 180s stays
-        # under Cloud Run's 300s request budget while avoiding false client
-        # timeouts; the service still returns its own TIMEOUT envelope rather
-        # than hanging forever (#230 hang budget).
-        with urllib.request.urlopen(req, timeout=180) as res:
+        # No page clock on the server. Direct, residential and the unblocker
+        # each use their own timeout, so this waits long enough for that sum.
+        with urllib.request.urlopen(req, timeout=200) as res:
             payload = json.loads(res.read().decode())
             ms = (time.time() - t0) * 1000
             latencies.append(ms)

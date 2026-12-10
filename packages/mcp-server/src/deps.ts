@@ -210,7 +210,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         ...ladderOverrides(u),
         // One deadline for every rung of this page (#230 AC5): without it direct +
         // residential + unblocker each spend their own full timeout in series.
-        deadlineAt: fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
+        // null means this crawl set no page clock: each rung keeps its own
+        // timeout. undefined still uses the 55s default (#230 AC5).
+        deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
         ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
         ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
         onRungError: (rung, error) => {

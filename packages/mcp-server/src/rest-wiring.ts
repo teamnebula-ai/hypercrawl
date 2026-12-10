@@ -904,7 +904,7 @@ export function buildRestFacadeDeps(
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
-    crawl: async (url, { format, waitUntil }) => {
+    crawl: async (url, { format, waitUntil, budgetMs }) => {
       // TMN-1813: distinguishable failure modes. A raw throw here used to give
       // the caller a 500 with a stringy body, so a challenge page and a DNS
       // failure looked the same downstream and the audit could not tell them
@@ -923,6 +923,8 @@ export function buildRestFacadeDeps(
         const fetchStarted = performance.now();
         html = await fetchCrawlHtml(deps.fetchHtml, url, {
           ...(waitUntil ? { waitUntil } : {}),
+          // null: no page clock. A number: one deadline for this page.
+          deadlineAt: budgetMs === null || budgetMs === undefined ? null : Date.now() + budgetMs,
         });
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {

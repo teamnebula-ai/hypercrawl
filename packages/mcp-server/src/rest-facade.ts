@@ -16,7 +16,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { Cookie } from "@hypercrawl/bridge";
-import { isLinkedInDomain, type HealthReport } from "@hypercrawl/core";
+import { isLinkedInDomain, scrapeTimeoutMs, type HealthReport } from "@hypercrawl/core";
 import { normalizeHost } from "@hypercrawl/registry";
 import { parseSessionImport } from "./session-import.js";
 import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
@@ -165,6 +165,8 @@ export interface RestFacadeDeps {
     opts: {
       format?: "markdown" | "html";
       waitUntil?: "load" | "domcontentloaded" | "networkidle";
+      /** Caller timeout in ms. Omitted means no page clock. Short values are raised. */
+      budgetMs?: number | null;
       signal?: AbortSignal;
     },
   ) => Promise<unknown>;
@@ -575,6 +577,7 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const body = req.body as {
       format?: "markdown" | "html";
       waitUntil?: "load" | "domcontentloaded" | "networkidle";
+      budgetMs?: unknown;
     };
     const format = body.format;
     const waitUntil = body.waitUntil;
@@ -582,11 +585,16 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (waitUntil !== undefined && !allowedWait) {
       return fail(400, "waitUntil must be load, domcontentloaded, or networkidle");
     }
+    const budgetMs = scrapeTimeoutMs(body.budgetMs);
+    if (budgetMs === "invalid") {
+      return fail(400, "budgetMs must be a positive integer");
+    }
     return ok(
       await run(() =>
         deps.crawl(url, {
           ...(format ? { format } : {}),
           ...(allowedWait ? { waitUntil } : {}),
+          budgetMs,
           ...(signal ? { signal } : {}),
         }),
       ),

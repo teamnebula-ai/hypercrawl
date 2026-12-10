@@ -1013,7 +1013,7 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
   });
 
   it("fetchCrawlHtml gives the EMPTY retry the same deadline as the first fetch (#230 AC5)", async () => {
-    const deadlines: Array<number | undefined> = [];
+    const deadlines: Array<number | null | undefined> = [];
     await fetchCrawlHtml(async (_url, opts) => {
       deadlines.push(opts?.deadlineAt);
       return opts?.waitUntil === "load"

@@ -200,10 +200,34 @@ export interface EscalateDeps {
 /** Default whole-ladder budget for one page: under the 60s ceiling #230 AC5 sets. */
 export const DEFAULT_CRAWL_BUDGET_MS = 55_000;
 
+/**
+ * Shortest wait for a URL scrape. A client timeout under this fails pages that
+ * load given a little more time, so it is raised. Matches Firecrawl's floor.
+ */
+export const MIN_URL_SCRAPE_TIMEOUT_MS = 45_000;
+
+/**
+ * Longest caller timeout we will run. Codex's current MCP tool timeout is
+ * 300s; past that the client is gone and the VM is still working.
+ */
+export const MAX_URL_SCRAPE_TIMEOUT_MS = 300_000;
+
 /** Per-page ladder budget from HYPERCRAWL_CRAWL_BUDGET_MS, else the default. */
 export function crawlBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env.HYPERCRAWL_CRAWL_BUDGET_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_CRAWL_BUDGET_MS;
+}
+
+/**
+ * A caller timeout for one URL scrape.
+ * `null` means the caller set none: the ladder keeps each rung's own timeout.
+ * A positive integer below the floor is raised to the floor. A longer one is
+ * kept, up to {@link MAX_URL_SCRAPE_TIMEOUT_MS}. Anything else is invalid.
+ */
+export function scrapeTimeoutMs(value: unknown): number | null | "invalid" {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return "invalid";
+  return Math.min(MAX_URL_SCRAPE_TIMEOUT_MS, Math.max(value, MIN_URL_SCRAPE_TIMEOUT_MS));
 }
 
 /**

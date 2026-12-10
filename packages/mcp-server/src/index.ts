@@ -1,5 +1,5 @@
 import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState, scrapeTimeoutMs } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
@@ -186,11 +186,11 @@ export interface FetchOpts {
   timeoutMs?: number;
   /**
    * Wall-clock deadline (epoch ms) for the whole escalation ladder behind this fetch.
-   * Omitted => now + HYPERCRAWL_CRAWL_BUDGET_MS (default 55s). Passed explicitly when
-   * one caller makes several fetches that must share one budget (the crawl tool's
-   * EMPTY-shell retry), so the retry cannot start a fresh clock (#230 AC5).
+   * Omitted => now + HYPERCRAWL_CRAWL_BUDGET_MS (default 55s). `null` means this
+   * crawl set no page clock, so each rung keeps its own timeout. A caller
+   * `budgetMs` sets one deadline for the page, including the EMPTY-shell retry.
    */
-  deadlineAt?: number;
+  deadlineAt?: number | null;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -1479,7 +1479,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "and detected frameworks — as a structured JSON block (ignored when format='html'). " +
         "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
         "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
-      inputSchema: {
+      inputSchema: z.object({
         url: z.string().url(),
         format: z.enum(["markdown", "html"]).optional(),
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
@@ -1487,18 +1487,37 @@ export function createServer(deps: ServerDeps): McpServer {
         includeData: z.boolean().optional(),
         backend: backendSchema,
         headless: headlessSchema,
-      },
+      }).catchall(z.unknown()),
     },
-    async ({ url, format, waitUntil, actions, includeData, backend, headless }) => {
+    async (args) => {
       // Match REST /v1/crawl: fetch failures become structured envelopes
       // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
+      const { url, format, waitUntil, actions, includeData, backend, headless } = args;
       const { classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } = await import("./site-tools.js");
+      const budget = scrapeTimeoutMs(args.budgetMs);
+      if (budget === "invalid") {
+        return {
+          isError: true,
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+              url,
+              blocked: true,
+              code: "INVALID",
+              error: "budgetMs must be a positive integer",
+            }),
+          }],
+        };
+      }
+      // null: no page clock. A number: one deadline, short values already raised.
+      const deadlineAt = budget === null ? null : Date.now() + budget;
       let html: string;
       try {
         const captureOpts = {
           actions: actions as CrawlAction[] | undefined,
           ...(backend ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
+          deadlineAt,
         };
         // When waitUntil is omitted, fetchCrawlHtml retries EMPTY SPA shells
         // once with `load` (prospeo #230). Explicit waitUntil is honored as-is.
@@ -1507,6 +1526,7 @@ export function createServer(deps: ServerDeps): McpServer {
           : await fetchCrawlHtml(
               (u, o) => deps.fetchHtml(u, { ...captureOpts, ...o }),
               url,
+              { deadlineAt },
             );
       } catch (err) {
         const envelope = classifyCrawlError(err);

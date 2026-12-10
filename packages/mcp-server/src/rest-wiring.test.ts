@@ -41,6 +41,32 @@ describe("buildRestFacadeDeps", () => {
     expect(out.markdown).toContain("Body");
   });
 
+  it("crawl uses a caller budget as the page deadline", async () => {
+    let deadlineAt: number | null | undefined;
+    const started = Date.now();
+    const deps = fakeDeps("<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>");
+    deps.fetchHtml = async (_url, opts) => {
+      deadlineAt = opts?.deadlineAt;
+      return "<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>";
+    };
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.crawl("https://x.test/", { budgetMs: 170_000 });
+    expect(deadlineAt).toBeGreaterThanOrEqual(started + 170_000);
+    expect(deadlineAt!).toBeLessThanOrEqual(Date.now() + 170_000);
+  });
+
+  it("crawl sets no page deadline when the caller omits budgetMs", async () => {
+    let deadlineAt: number | null | undefined;
+    const deps = fakeDeps("<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>");
+    deps.fetchHtml = async (_url, opts) => {
+      deadlineAt = opts?.deadlineAt;
+      return "<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>";
+    };
+    const rest = buildRestFacadeDeps(deps, {});
+    await rest.crawl("https://x.test/", { budgetMs: null });
+    expect(deadlineAt).toBeNull();
+  });
+
   it("crawl returns raw html when format=html", async () => {
     const rest = buildRestFacadeDeps(fakeDeps("<h1>Raw</h1>"), {});
     const out = (await rest.crawl("https://x.test/", { format: "html" })) as { html: string };

@@ -63,6 +63,43 @@ describe("handleRest", () => {
     expect(received?.waitUntil).toBe("load");
   });
 
+  it("raises a short budgetMs to 45s and keeps a longer one", async () => {
+    const seen: Array<number | null | undefined> = [];
+    const crawl = async (_url: string, opts: { budgetMs?: number | null }) => {
+      seen.push(opts.budgetMs);
+      return { ok: true };
+    };
+    const short = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com", budgetMs: 15_000 } },
+      deps({ crawl }),
+    );
+    const long = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com", budgetMs: 120_000 } },
+      deps({ crawl }),
+    );
+    const none = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com" } },
+      deps({ crawl }),
+    );
+    expect(short.status).toBe(200);
+    expect(long.status).toBe(200);
+    expect(none.status).toBe(200);
+    expect(seen).toEqual([45_000, 120_000, null]);
+  });
+
+  it("rejects a non-positive budgetMs", async () => {
+    const res = await handleRest(
+      {
+        method: "POST",
+        path: "/v1/crawl",
+        headers: auth("hc_good"),
+        body: { url: "https://example.com", budgetMs: 0 },
+      },
+      deps(),
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("rejects invalid waitUntil on /v1/crawl", async () => {
     const res = await handleRest(
       {
