@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "./index.js";
 
-async function crawlClient(fetchHtml: (url: string, opts?: { deadlineAt?: number; waitUntil?: string }) => Promise<string>) {
+async function crawlClient(fetchHtml: (url: string, opts?: { deadlineAt?: number | null; waitUntil?: string }) => Promise<string>) {
   const server = createServer({
     version: "test",
     tenantId: "t",

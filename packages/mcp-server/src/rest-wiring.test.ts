@@ -42,7 +42,7 @@ describe("buildRestFacadeDeps", () => {
   });
 
   it("crawl uses a caller budget as the page deadline", async () => {
-    let deadlineAt: number | undefined;
+    let deadlineAt: number | null | undefined;
     const started = Date.now();
     const deps = fakeDeps("<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>");
     deps.fetchHtml = async (_url, opts) => {
