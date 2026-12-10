@@ -201,17 +201,16 @@ export interface EscalateDeps {
 export const DEFAULT_CRAWL_BUDGET_MS = 55_000;
 
 /**
- * Smallest REST `budgetMs` worth accepting. Below this the ladder would skip
- * every rung (`minRungMs` is 5s) and the call could only time out.
+ * Shortest wait for a URL scrape. A client timeout under this fails pages that
+ * load given a little more time, so it is raised. Matches Firecrawl's floor.
  */
-export const MIN_CRAWL_BUDGET_MS = 5_000;
+export const MIN_URL_SCRAPE_TIMEOUT_MS = 45_000;
 
 /**
- * Largest REST `budgetMs`. The nightly corpus waits 200s, so 170s leaves room
- * for the TIMEOUT envelope to reach the client. A measured unblocker on
- * Lincoln Electric took about 120–130s after the direct rung.
+ * Longest caller timeout we will run. Codex's current MCP tool timeout is
+ * 300s; past that the client is gone and the VM is still working.
  */
-export const MAX_CRAWL_BUDGET_MS = 170_000;
+export const MAX_URL_SCRAPE_TIMEOUT_MS = 300_000;
 
 /** Per-page ladder budget from HYPERCRAWL_CRAWL_BUDGET_MS, else the default. */
 export function crawlBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -220,15 +219,15 @@ export function crawlBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /**
- * A caller-supplied page budget. `undefined` means the caller omitted it and
- * the server default applies. Any other shape, including a number outside
- * {@link MIN_CRAWL_BUDGET_MS}..{@link MAX_CRAWL_BUDGET_MS}, is invalid.
+ * A caller timeout for one URL scrape.
+ * `null` means the caller set none: the ladder keeps each rung's own timeout.
+ * A positive integer below the floor is raised to the floor. A longer one is
+ * kept, up to {@link MAX_URL_SCRAPE_TIMEOUT_MS}. Anything else is invalid.
  */
-export function parseCrawlBudgetMs(value: unknown): number | undefined | "invalid" {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value)) return "invalid";
-  if (value < MIN_CRAWL_BUDGET_MS || value > MAX_CRAWL_BUDGET_MS) return "invalid";
-  return value;
+export function scrapeTimeoutMs(value: unknown): number | null | "invalid" {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return "invalid";
+  return Math.min(MAX_URL_SCRAPE_TIMEOUT_MS, Math.max(value, MIN_URL_SCRAPE_TIMEOUT_MS));
 }
 
 /**

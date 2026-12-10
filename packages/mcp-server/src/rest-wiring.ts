@@ -390,13 +390,6 @@ export const REST_OPENAPI_SPEC = {
                     description:
                       "Playwright navigation wait. Default domcontentloaded; EMPTY SPA shells automatically retry once with load (#230).",
                   },
-                  budgetMs: {
-                    type: "integer",
-                    minimum: 5000,
-                    maximum: 170000,
-                    description:
-                      "Whole escalation ladder for this page, in ms. Omitted uses HYPERCRAWL_CRAWL_BUDGET_MS (default 55000), which stays under the MCP client's 60s limit. A longer caller, such as the nightly corpus, may set up to 170000.",
-                  },
                 },
               },
             },
@@ -930,9 +923,8 @@ export function buildRestFacadeDeps(
         const fetchStarted = performance.now();
         html = await fetchCrawlHtml(deps.fetchHtml, url, {
           ...(waitUntil ? { waitUntil } : {}),
-          // One deadline for this request. Omitted keeps the 55s server default
-          // inside fetchCrawlHtml, which is what MCP uses.
-          ...(budgetMs !== undefined ? { deadlineAt: Date.now() + budgetMs } : {}),
+          // null: no page clock. A number: one deadline for this page.
+          deadlineAt: budgetMs === null || budgetMs === undefined ? null : Date.now() + budgetMs,
         });
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {

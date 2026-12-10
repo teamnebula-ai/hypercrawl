@@ -55,19 +55,16 @@ describe("buildRestFacadeDeps", () => {
     expect(deadlineAt!).toBeLessThanOrEqual(Date.now() + 170_000);
   });
 
-  it("crawl keeps the 55s default when the caller omits budgetMs", async () => {
-    let deadlineAt: number | undefined;
-    const started = Date.now();
+  it("crawl sets no page deadline when the caller omits budgetMs", async () => {
+    let deadlineAt: number | null | undefined;
     const deps = fakeDeps("<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>");
     deps.fetchHtml = async (_url, opts) => {
       deadlineAt = opts?.deadlineAt;
       return "<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>";
     };
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.crawl("https://x.test/", {});
-    const spent = (deadlineAt ?? 0) - started;
-    expect(spent).toBeGreaterThanOrEqual(54_000);
-    expect(spent).toBeLessThanOrEqual(56_000);
+    await rest.crawl("https://x.test/", { budgetMs: null });
+    expect(deadlineAt).toBeNull();
   });
 
   it("crawl returns raw html when format=html", async () => {

@@ -63,33 +63,37 @@ describe("handleRest", () => {
     expect(received?.waitUntil).toBe("load");
   });
 
-  it("forwards budgetMs into crawl", async () => {
-    let received: { budgetMs?: number } | undefined;
-    const res = await handleRest(
-      {
-        method: "POST",
-        path: "/v1/crawl",
-        headers: auth("hc_good"),
-        body: { url: "https://example.com", budgetMs: 170_000 },
-      },
-      deps({
-        crawl: async (_url, opts) => {
-          received = opts;
-          return { ok: true };
-        },
-      }),
+  it("raises a short budgetMs to 45s and keeps a longer one", async () => {
+    const seen: Array<number | null | undefined> = [];
+    const crawl = async (_url: string, opts: { budgetMs?: number | null }) => {
+      seen.push(opts.budgetMs);
+      return { ok: true };
+    };
+    const short = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com", budgetMs: 15_000 } },
+      deps({ crawl }),
     );
-    expect(res.status).toBe(200);
-    expect(received?.budgetMs).toBe(170_000);
+    const long = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com", budgetMs: 120_000 } },
+      deps({ crawl }),
+    );
+    const none = await handleRest(
+      { method: "POST", path: "/v1/crawl", headers: auth("hc_good"), body: { url: "https://example.com" } },
+      deps({ crawl }),
+    );
+    expect(short.status).toBe(200);
+    expect(long.status).toBe(200);
+    expect(none.status).toBe(200);
+    expect(seen).toEqual([45_000, 120_000, null]);
   });
 
-  it("rejects a crawl budget outside 5s..170s", async () => {
+  it("rejects a non-positive budgetMs", async () => {
     const res = await handleRest(
       {
         method: "POST",
         path: "/v1/crawl",
         headers: auth("hc_good"),
-        body: { url: "https://example.com", budgetMs: 180_000 },
+        body: { url: "https://example.com", budgetMs: 0 },
       },
       deps(),
     );

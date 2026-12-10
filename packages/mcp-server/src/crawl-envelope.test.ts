@@ -40,65 +40,33 @@ describe("hypercrawl_crawl fetch-error envelopes (#230)", () => {
     await Promise.all([client.close(), server.close()]);
   });
 
-  it("passes budgetMs through as the page deadline", async () => {
-    let deadlineAt: number | undefined;
-    const started = Date.now();
+  it("does not list budgetMs, raises a short one, and keeps a longer one", async () => {
+    const seen: Array<number | null | undefined> = [];
     const { client, server } = await crawlClient(async (_url, opts) => {
-      deadlineAt = opts?.deadlineAt;
+      seen.push(opts?.deadlineAt);
       return "<main><h1>Doc</h1><p>enough body text</p></main>";
     });
-    const res = await client.callTool({
-      name: "hypercrawl_crawl",
-      arguments: { url: "https://x.test/", budgetMs: 170_000 },
-    });
-    expect(res.isError).not.toBe(true);
-    expect(deadlineAt).toBeGreaterThanOrEqual(started + 170_000);
-    expect(deadlineAt!).toBeLessThanOrEqual(Date.now() + 170_000);
-    await Promise.all([client.close(), server.close()]);
-  });
+    const listed = await client.listTools();
+    const crawl = listed.tools.find((tool) => tool.name === "hypercrawl_crawl");
+    expect(crawl?.inputSchema.properties).not.toHaveProperty("budgetMs");
 
-  it("passes budgetMs through when waitUntil is explicit", async () => {
-    let seen: { deadlineAt?: number; waitUntil?: string } | undefined;
     const started = Date.now();
-    const { client, server } = await crawlClient(async (_url, opts) => {
-      seen = opts;
-      return "<main><h1>Doc</h1><p>enough body text</p></main>";
-    });
-    const res = await client.callTool({
+    const plain = await client.callTool({ name: "hypercrawl_crawl", arguments: { url: "https://x.test/" } });
+    const short = await client.callTool({
       name: "hypercrawl_crawl",
-      arguments: { url: "https://x.test/", budgetMs: 20_000, waitUntil: "load" },
+      arguments: { url: "https://x.test/", budgetMs: 15_000 },
     });
-    expect(res.isError).not.toBe(true);
-    expect(seen?.waitUntil).toBe("load");
-    expect(seen?.deadlineAt).toBeGreaterThanOrEqual(started + 20_000);
-    await Promise.all([client.close(), server.close()]);
-  });
-
-  it("keeps the 55s deadline when budgetMs is omitted", async () => {
-    let deadlineAt: number | undefined;
-    const started = Date.now();
-    const { client, server } = await crawlClient(async (_url, opts) => {
-      deadlineAt = opts?.deadlineAt;
-      return "<main><h1>Doc</h1><p>enough body text</p></main>";
-    });
-    const res = await client.callTool({
+    const long = await client.callTool({
       name: "hypercrawl_crawl",
-      arguments: { url: "https://x.test/" },
+      arguments: { url: "https://x.test/", budgetMs: 120_000 },
     });
-    expect(res.isError).not.toBe(true);
-    const span = (deadlineAt ?? 0) - started;
-    expect(span).toBeGreaterThanOrEqual(54_000);
-    expect(span).toBeLessThanOrEqual(56_000);
-    await Promise.all([client.close(), server.close()]);
-  });
-
-  it("rejects a crawl budget above 170s", async () => {
-    const { client, server } = await crawlClient(async () => "<main><h1>Doc</h1></main>");
-    const res = await client.callTool({
-      name: "hypercrawl_crawl",
-      arguments: { url: "https://x.test/", budgetMs: 180_000 },
-    });
-    expect(res.isError).toBe(true);
+    expect(plain.isError).not.toBe(true);
+    expect(short.isError).not.toBe(true);
+    expect(long.isError).not.toBe(true);
+    expect(seen[0]).toBeNull();
+    expect(seen[1]).toBeGreaterThanOrEqual(started + 45_000);
+    expect(seen[1]!).toBeLessThanOrEqual(Date.now() + 45_000);
+    expect(seen[2]).toBeGreaterThanOrEqual(started + 120_000);
     await Promise.all([client.close(), server.close()]);
   });
 });

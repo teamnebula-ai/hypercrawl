@@ -30,9 +30,7 @@ latencies = []
 
 for e in entries:
     url = e["url"]
-    # 170s is the server cap. The client waits 200s so a TIMEOUT envelope
-    # comes back before this request is abandoned.
-    body = json.dumps({"url": url, "format": "markdown", "budgetMs": 170000}).encode()
+    body = json.dumps({"url": url, "format": "markdown"}).encode()
     req = urllib.request.Request(
         base + "/v1/crawl",
         data=body,
@@ -44,8 +42,8 @@ for e in entries:
     )
     t0 = time.time()
     try:
-        # The server spends up to budgetMs (170s) on the ladder. 200s leaves
-        # the TIMEOUT envelope time to arrive (#230).
+        # No page clock on the server. Direct, residential and the unblocker
+        # each use their own timeout, so this waits long enough for that sum.
         with urllib.request.urlopen(req, timeout=200) as res:
             payload = json.loads(res.read().decode())
             ms = (time.time() - t0) * 1000

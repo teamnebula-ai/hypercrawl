@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { looksBlocked, fetchWithEscalation, EscalationTimeoutError, crawlBudgetMs, parseCrawlBudgetMs, DEFAULT_CRAWL_BUDGET_MS, MIN_CRAWL_BUDGET_MS, MAX_CRAWL_BUDGET_MS } from "./escalate.js";
+import { looksBlocked, fetchWithEscalation, EscalationTimeoutError, crawlBudgetMs, scrapeTimeoutMs, DEFAULT_CRAWL_BUDGET_MS, MIN_URL_SCRAPE_TIMEOUT_MS, MAX_URL_SCRAPE_TIMEOUT_MS } from "./escalate.js";
 
 describe("looksBlocked", () => {
   it("flags anti-bot challenge markers", () => {
@@ -569,14 +569,15 @@ describe("fetchWithEscalation page budget (#230 AC5)", () => {
     expect(crawlBudgetMs({ HYPERCRAWL_CRAWL_BUDGET_MS: "nope" })).toBe(DEFAULT_CRAWL_BUDGET_MS);
   });
 
-  it("accepts a caller page budget only inside the REST range", () => {
-    expect(parseCrawlBudgetMs(undefined)).toBeUndefined();
-    expect(parseCrawlBudgetMs(MIN_CRAWL_BUDGET_MS)).toBe(MIN_CRAWL_BUDGET_MS);
-    expect(parseCrawlBudgetMs(MAX_CRAWL_BUDGET_MS)).toBe(MAX_CRAWL_BUDGET_MS);
-    expect(parseCrawlBudgetMs(MIN_CRAWL_BUDGET_MS - 1)).toBe("invalid");
-    expect(parseCrawlBudgetMs(MAX_CRAWL_BUDGET_MS + 1)).toBe("invalid");
-    expect(parseCrawlBudgetMs(55_000.5)).toBe("invalid");
-    expect(parseCrawlBudgetMs("170000")).toBe("invalid");
+  it("raises a short caller timeout to 45s and keeps a longer one", () => {
+    expect(scrapeTimeoutMs(undefined)).toBeNull();
+    expect(scrapeTimeoutMs(15_000)).toBe(MIN_URL_SCRAPE_TIMEOUT_MS);
+    expect(scrapeTimeoutMs(MIN_URL_SCRAPE_TIMEOUT_MS)).toBe(MIN_URL_SCRAPE_TIMEOUT_MS);
+    expect(scrapeTimeoutMs(120_000)).toBe(120_000);
+    expect(scrapeTimeoutMs(MAX_URL_SCRAPE_TIMEOUT_MS + 1)).toBe(MAX_URL_SCRAPE_TIMEOUT_MS);
+    expect(scrapeTimeoutMs(0)).toBe("invalid");
+    expect(scrapeTimeoutMs(55_000.5)).toBe("invalid");
+    expect(scrapeTimeoutMs("45000")).toBe("invalid");
   });
 
   it("answers with a TIMEOUT error naming the rungs when a hanging direct fetch eats the budget", async () => {
