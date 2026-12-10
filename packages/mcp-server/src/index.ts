@@ -1,5 +1,5 @@
 import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState, parseCrawlBudgetMs, MIN_CRAWL_BUDGET_MS, MAX_CRAWL_BUDGET_MS } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
@@ -1478,7 +1478,9 @@ export function createServer(deps: ServerDeps): McpServer {
         "Pass includeData=true to also surface the data BEHIND the page — embedded JSON payloads " +
         "and detected frameworks — as a structured JSON block (ignored when format='html'). " +
         "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
-        "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
+        "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells. " +
+        "budgetMs is the whole-page ladder in milliseconds, from 5000 to 170000. Omit it for the " +
+        "55s default, which still answers before a client that dies at 60s.",
       inputSchema: {
         url: z.string().url(),
         format: z.enum(["markdown", "html"]).optional(),
@@ -1487,18 +1489,36 @@ export function createServer(deps: ServerDeps): McpServer {
         includeData: z.boolean().optional(),
         backend: backendSchema,
         headless: headlessSchema,
+        budgetMs: z.number().int().min(MIN_CRAWL_BUDGET_MS).max(MAX_CRAWL_BUDGET_MS).optional(),
       },
     },
-    async ({ url, format, waitUntil, actions, includeData, backend, headless }) => {
+    async ({ url, format, waitUntil, actions, includeData, backend, headless, budgetMs }) => {
       // Match REST /v1/crawl: fetch failures become structured envelopes
       // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
       const { classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } = await import("./site-tools.js");
+      const budget = parseCrawlBudgetMs(budgetMs);
+      if (budget === "invalid") {
+        return {
+          isError: true,
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+              url,
+              blocked: true,
+              code: "INVALID",
+              error: `budgetMs must be an integer from ${MIN_CRAWL_BUDGET_MS} to ${MAX_CRAWL_BUDGET_MS}`,
+            }),
+          }],
+        };
+      }
+      const deadlineAt = budget === undefined ? undefined : Date.now() + budget;
       let html: string;
       try {
         const captureOpts = {
           actions: actions as CrawlAction[] | undefined,
           ...(backend ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
+          ...(deadlineAt !== undefined ? { deadlineAt } : {}),
         };
         // When waitUntil is omitted, fetchCrawlHtml retries EMPTY SPA shells
         // once with `load` (prospeo #230). Explicit waitUntil is honored as-is.
@@ -1507,6 +1527,7 @@ export function createServer(deps: ServerDeps): McpServer {
           : await fetchCrawlHtml(
               (u, o) => deps.fetchHtml(u, { ...captureOpts, ...o }),
               url,
+              deadlineAt !== undefined ? { deadlineAt } : {},
             );
       } catch (err) {
         const envelope = classifyCrawlError(err);
