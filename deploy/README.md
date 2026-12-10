@@ -2,27 +2,55 @@
 
 ## Where it runs
 
-HyperCrawl is a hosted service with two separate deployments. Both build from this repo, and
-merging to `main` updates neither.
+Production HyperCrawl is the GCP VM `hypercrawl-vm` (project `hypercrawl-neb`), public at
+`https://mcp.hypercrawl.teamnebula.ai/mcp`. Grok bots, Claude Code, HyperScale and NEBOS dev
+call that host. The VM holds the saved browser logins. Merging to `main` does not deploy the
+VM. Update steps are below. The same machine also runs `hypercrawl-staging.service`.
 
-| Deployment | Used by | Notes |
-|---|---|---|
-| GCP VM `hypercrawl-vm` (project `hypercrawl-neb`), public at `https://mcp.hypercrawl.teamnebula.ai/mcp` | Grok bots, Claude Code | Holds saved browser logins. Update steps are below. |
-| Cloud Run service `hypercrawl` (project `teamnebula-ai`) | HyperScale, NEBOS | Being retired into the VM; see Merging Cloud Run into the VM below. `/tmp` is held in memory, so it runs the browser temp sweep with a 1-hour limit. See `deploy/cloudrun-upgrade.md`. |
+Cloud Run service `hypercrawl` in project `teamnebula-ai` is deleted. ENG-2096, below, is the
+record of that move. `/tmp` on Cloud Run was memory, so that service used a 1-hour browser
+temp sweep (`deploy/cloudrun-upgrade.md`). That limit does not apply to the VM.
 
 `hypercrawl.teamnebula.ai` without the `mcp.` prefix redirects to the marketing site. Never use
 it as an MCP address.
 
 ## Merging Cloud Run into the VM (ENG-2096)
 
-Decision (Shawn): one production deployment, and the VM survives, because it holds the
-persistent browser profiles and is where Collector already pushes saved logins. Step 1 (GET
-`/mcp` answers 405, so Collector stops polling) shipped in #638. This section is the rest.
-Nothing here has been run against production yet.
+Shawn kept one production deployment, on the VM, because it holds the persistent browser
+profiles and Collector already pushes saved logins there. Step 1 (GET `/mcp` answers 405, so
+Collector stops polling) shipped in #638.
 
-### VM environment to add
+Checked 2026-12-10. The VM is running commit `9913e24`, built and restarted at 2026-12-09
+09:39 UTC. The cutover variables below are set in the VM env files. A dry run of
+`scripts/merge-cloudrun-into-vm.ts` against both production databases inserted nothing:
 
-Append to `/home/hypercrawl/hypercrawl-residential.env`. Keep the VM's own `DATABASE_URL`,
+    table                      source  already_in_target  to_insert  conflicts
+    tenants                    2       2                  0          0
+    users                      2       2                  0          0
+    api_keys                   14      14                 0          0
+    platform_accounts          3       3                  0          0
+    instagram_action_receipts  4       4                  0          0
+    re-encrypted blobs: 0
+
+HyperScale secret `hyperscale-hypercrawl-api-url` version 2, the version `hyperflow-one`
+mounts, and latest are `https://mcp.hypercrawl.teamnebula.ai`. NEBOS dev (`nebos-api` in
+project `nebos-dev`, revision `nebos-api-00876-hvw`) sets `HYPERCRAWL_MCP_URL` to
+`https://mcp.hypercrawl.teamnebula.ai/mcp`. `nebos-prod` revision `nebos-api-00109-qd7` does
+not set that variable. `deploy-prod.yml` never did, and `nebos-dev` is the environment that
+serves users. The Cloud Run uptime probe is gone from nebos-v2 `ops/product-uptime.py` and
+from the script installed on `neb-ops-gcp`.
+
+A shared `HYPERCRAWL_MCP_TOKEN` runs as the server default tenant. On the VM that tenant is
+`local`, so NEBOS crawls that use the shared token use the `local` tenant's saved logins. An
+`hc_` key bound to a tenant is a NEBOS secret change. Callers of `/crawl` and `/apply` use
+the VM's `HYPERCRAWL_REST_TOKEN`. Cloud Run's secret `hypercrawl-rest-token` is a different
+value. Cloud Run was deleted without the one-week rollback window in step 7, so pointing a
+caller back at that service is no longer a rollback. A live HyperScale Instagram action was
+not re-run on 2026-12-10.
+
+### VM environment
+
+These variables are already in the VM env files. Keep the VM's own `DATABASE_URL`,
 `SESSION_ENC_KEY`, `HYPERCRAWL_REST_TOKEN`, `HYPERCRAWL_TENANT_ID=local` and OAuth settings.
 
 | Variable | Value comes from | Why |
@@ -39,7 +67,7 @@ Already on the VM, nothing to do: unblocker, residential and native proxy, JEV
 over: `HYPERCRAWL_BROWSER_NOSANDBOX`, `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS`,
 `HYPERCRAWL_PROFILE_MIN_FREE_BYTES` (Cloud Run container settings) and `HYPERCRAWL_AUTH_DISABLED`.
 
-Two behavior changes to accept before cutover:
+Two behavior changes that are now in effect:
 
 - A caller using the shared `HYPERCRAWL_MCP_TOKEN` runs as the server's default tenant. That is
   `hyperscale` on Cloud Run and `local` on the VM, so NEBOS's crawls will use the `local`
@@ -65,7 +93,7 @@ copy and nothing is written. `request_log` and `capability_memory` are not copie
     npx tsx scripts/merge-cloudrun-into-vm.ts          # dry run, the default
     npx tsx scripts/merge-cloudrun-into-vm.ts --apply  # one transaction on the VM database
 
-Dry run on 2026-12-08 (read-only, both production databases):
+Dry run on 2026-12-08, before `--apply` (read-only, both production databases):
 
     table                      source  already_in_target  to_insert  conflicts
     tenants                    2       1                  1          0
@@ -80,6 +108,9 @@ accounts join it. HyperScale reads under that tenant will then also see the VM's
 accounts already in it.
 
 ### Cutover order
+
+This order already ran. Do not run it again. The 2026-12-10 check above is the current state.
+Cloud Run was deleted before the week of rollback in step 7.
 
 1. Merge the code that will run on the VM and deploy it (Update the VM, below).
 2. Add the variables above to the VM env file and restart. Check `/health`, then call `/mcp`
