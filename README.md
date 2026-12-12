@@ -219,6 +219,9 @@ Two kinds of check feed it, split by what they cost to run:
   would be worse than the outage. Instead each handler records how its real
   traffic went, and health reports the last 10 minutes of it. Every request
   failing reads `down`; a mix reads `degraded`; no traffic reads `unknown`.
+  A valid SearXNG answer whose rows are off-topic for the query stays `ok`.
+  An empty body the caller refused, invalid JSON, a transport failure, or
+  unresponsive engines with zero rows reads `down`.
 
 `unknown` is deliberate. An idle path has shown you nothing, and calling that
 `ok` is the exact bug this section exists to describe. `unconfigured` is likewise

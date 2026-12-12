@@ -117,8 +117,9 @@ describe("SearXNG health from actual REST and native MCP attempts", () => {
       });
       expect(await search(caller, fetcher, query)).toMatchObject({ provider: "searxng" });
       expect(fetcher).toHaveBeenCalledTimes(2);
-      expect(searxngUpstreamHealth(node).status).toBe(recovery === "accepted" ? "ok" : "degraded");
-      expect(searxngUpstreamHealth(node).detail).toContain(recovery === "accepted" ? "2 recent" : "1/2 recent");
+      const nodeHealthy = recovery === "accepted" || recovery === "off-topic";
+      expect(searxngUpstreamHealth(node).status).toBe(nodeHealthy ? "ok" : "degraded");
+      expect(searxngUpstreamHealth(node).detail).toContain(nodeHealthy ? "2 recent" : "1/2 recent");
       expect(JSON.stringify(searxngUpstreamHealth(node))).not.toContain("private");
     }
   });

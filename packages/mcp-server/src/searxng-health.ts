@@ -57,7 +57,12 @@ export function recordSearxngAttempt(input: {
     else {
       const data = JSON.parse(input.body) as { results: unknown[]; unresponsive_engines?: unknown[] };
       const unresponsive = Boolean(data.unresponsive_engines?.length);
-      ok = input.accepted !== false && (!unresponsive || data.results.length > 0);
+      // Rows mean the node answered. Rejecting them as off-topic is a search
+      // miss, not a dead node. accepted:false still fails an empty body, which
+      // is how a block or challenge with no rows is recorded.
+      const answered = !unresponsive || data.results.length > 0;
+      const refusedEmpty = data.results.length === 0 && input.accepted === false;
+      ok = answered && !refusedEmpty;
       partial = ok && unresponsive;
       detail = !ok ? (unresponsive ? "upstream unavailable" : "response rejected by search validation")
         : partial ? "some upstream engines unavailable" : "validated real search response";

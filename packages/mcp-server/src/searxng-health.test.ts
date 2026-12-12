@@ -51,7 +51,7 @@ describe("configured SearXNG real-work observations", () => {
     expect(JSON.stringify(searxngUpstreamHealth(node, 1_000))).not.toContain("secret reason");
   });
 
-  it("keeps honest empty distinct from blocked or rejected responses", () => {
+  it("keeps honest empty and off-topic rows distinct from a refused empty body", () => {
     record({ body: '{"results":[]}' });
     expect(searxngUpstreamHealth(node, 1_000).status).toBe("ok");
     __resetDataPathObservations();
@@ -60,6 +60,9 @@ describe("configured SearXNG real-work observations", () => {
     expect(JSON.stringify(searxngUpstreamHealth(node, 1_000))).not.toContain("private error");
     __resetDataPathObservations();
     record({ accepted: false });
+    expect(searxngUpstreamHealth(node, 1_000).status).toBe("ok");
+    __resetDataPathObservations();
+    record({ body: '{"results":[]}', accepted: false });
     expect(searxngUpstreamHealth(node, 1_000).status).toBe("down");
   });
 
