@@ -58,7 +58,10 @@ export function buildVmProfileReader(
         const title = await page.title();
         if (looksSignedOut(finalUrl, title)) throw new Error(RELOGIN);
         let landed: string | undefined;
-        try { landed = normalizeLinkedInReadUrl(finalUrl.replace(/\?isSelfProfile=(?:true|false)$/, "")); } catch { /* reported below */ }
+        // lenient drops tracking params LinkedIn appends (trk, trackingId) so a job
+        // page that lands on the requested id still counts. The path and the
+        // search identity (currentJobId and the rest of the allowlist) must match.
+        try { landed = normalizeLinkedInReadUrl(finalUrl.replace(/\?isSelfProfile=(?:true|false)$/, ""), { lenient: true }); } catch { /* reported below */ }
         // A Sales Navigator member ID (/in/AC...) redirects to the member's named profile; that one
         // redirect is the point of the read. Every other page must land where it was asked.
         const followsMemberId = MEMBER_ID_PROFILE.test(new URL(url).pathname) && !!landed && PROFILE_PATH.test(new URL(landed).pathname)
@@ -91,7 +94,9 @@ export function buildVmProfileReader(
         }
         const truncated = html.length > MAX_HTML || text.length > MAX_TEXT;
         if (truncated) { html = html.slice(0, MAX_HTML); text = text.slice(0, MAX_TEXT); }
-        return { url: resolved ?? finalUrl, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
+        // The requested canonical URL, not the tracking query LinkedIn appended.
+        // A member-id read returns the named profile it resolved to.
+        return { url: resolved ?? url, title, html, text, authenticated: true, source: "vm-profile", ...(truncated ? { truncated: true as const } : {}) };
       };
       const reading = read();
       reading.catch(() => {}); // a read still running at the deadline fails into the closed profile

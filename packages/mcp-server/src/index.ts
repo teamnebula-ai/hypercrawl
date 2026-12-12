@@ -162,7 +162,7 @@ import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@h
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
-import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl } from "@hypercrawl/bridge";
+import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl, linkedInJobFields } from "@hypercrawl/bridge";
 import { runDataAcquire } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
@@ -680,7 +680,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const read = deps.collectorRead ?? buildLinkedInReader(process.env, () => deps.tenantId);
       const { html, ...page } = await read(url);
       const matched = !opts.needle || page.text.toLowerCase().includes(opts.needle.toLowerCase());
-      return { data: page, markdown: htmlToMarkdown(html), tier: 0, costUsd: 0, slotSeconds: 0,
+      return { data: { ...page, ...linkedInJobFields(page.url, html) }, markdown: htmlToMarkdown(html), tier: 0, costUsd: 0, slotSeconds: 0,
         blocked: !matched, via: "markdown", attempts: [],
         ...(!matched ? { reason: "Requested content was not found in the current Chrome page; no browser fallback was attempted." } : {}) };
     }
@@ -1002,13 +1002,20 @@ export function createServer(deps: ServerDeps): McpServer {
       "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
       "When the Collector is not connected, reads the page in this tenant's LinkedIn profile on the server " +
       "(source: vm-profile), set up once with hypercrawl_auth_login_start platform linkedin. " +
-      "Supports feed, profile, company, school and network pages; no browser actions or cookie replay.",
+      "Supports feed, profile, company, school, network, and job pages " +
+      "(/jobs/view/<id>/, /jobs/search/ including currentJobId, and /jobs/collections/). " +
+      "A job page adds job with title, company, location, workplaceType, employmentType, pay, postedDate, description, easyApply, and applyUrl. " +
+      "No browser actions or cookie replay.",
     inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {
     try {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
-      const result = isLinkedInPeopleSearchUrl(page.url) ? { ...page, people: extractLinkedInPeople(html) }
-        : /\/in\/[\w-]+\/$/.test(page.url) ? { ...page, connectionsUrl: extractLinkedInConnectionsUrl(html) } : page;
+      const result = {
+        ...page,
+        ...(isLinkedInPeopleSearchUrl(page.url) ? { people: extractLinkedInPeople(html) } : {}),
+        ...(/\/in\/[\w-]+\/$/.test(page.url) ? { connectionsUrl: extractLinkedInConnectionsUrl(html) } : {}),
+        ...linkedInJobFields(page.url, html),
+      };
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text" as const, text: (error as Error).message }] };
@@ -1602,7 +1609,7 @@ export function createServer(deps: ServerDeps): McpServer {
       if (isLinkedInUrl(url)) {
         const { html, ...page } = await readLinkedIn(url);
         return { content: [{ type: "text" as const, text: JSON.stringify({
-          source: "markdown", markdown: htmlToMarkdown(html), page,
+          source: "markdown", markdown: htmlToMarkdown(html), page: { ...page, ...linkedInJobFields(page.url, html) },
         }) }] };
       }
       // Per-job capture options threaded into the browser tiers of the waterfall

@@ -3,10 +3,64 @@
 const MAX_BYTES = 1024 * 1024;
 const READ_PATH = /^\/(?:feed\/?|mynetwork(?:\/grow)?\/?|(?:in|company|school)\/[\w-]+\/?)$/;
 const PEOPLE_SEARCH_PATH = /^\/search\/results\/people\/?$/;
+const JOB_VIEW_PATH = /^\/jobs\/view\/(\d{1,20})\/?$/;
+const JOB_SEARCH_PATH = /^\/jobs\/search\/?$/;
+const JOB_COLLECTIONS_PATH = /^\/jobs\/collections(?:\/([A-Za-z0-9][\w-]{0,63}))?\/?$/;
+const JOB_QUERY_KEYS = new Set(["currentJobId", "keywords", "location", "geoId", "start", "origin"]);
+const JOB_TRACKING_KEYS = new Set(["trk", "trackingId", "refId", "eBP", "lipi", "trkEmail", "originalSubdomain", "position", "pageNum", "refresh", "sid"]);
 const SEARCH_KEYS = new Set(["connectionOf", "network", "page", "origin"]);
 const failure = (code, message) => Object.assign(new Error(message), { code });
 const notAllowed = () => failure("collector_url_not_allowed",
-  "Only LinkedIn feed, network, profile, company, and school pages, or one member's connections search, can be read.");
+  "Only LinkedIn feed, network, profile, company, school, and job pages, or one member's connections search, can be read.");
+
+// Mirrors canonicalJobReadUrl in @hypercrawl/bridge. Keep the query order and
+// encoding identical so a Collector tab and the server agree on the page.
+function jobText(value) {
+  return value.length >= 1 && value.length <= 200 && !/[\u0000-\u001f\u007f<>]/.test(value) && !/:\/\//.test(value);
+}
+function canonicalJobReadUrl(url, lenient) {
+  const view = JOB_VIEW_PATH.exec(url.pathname);
+  const collections = JOB_COLLECTIONS_PATH.exec(url.pathname);
+  const search = JOB_SEARCH_PATH.test(url.pathname);
+  if (!view && !search && !collections) throw notAllowed();
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length) throw notAllowed();
+  if (!lenient && keys.some(key => JOB_TRACKING_KEYS.has(key))) throw notAllowed();
+  const identity = keys.filter(key => !JOB_TRACKING_KEYS.has(key));
+  if (view) {
+    if (identity.length || (!lenient && keys.length)) throw notAllowed();
+    return `https://www.linkedin.com/jobs/view/${view[1]}/`;
+  }
+  if (identity.some(key => !JOB_QUERY_KEYS.has(key))) throw notAllowed();
+  const currentJobId = url.searchParams.get("currentJobId");
+  if (currentJobId !== null && !/^\d{1,20}$/.test(currentJobId)) throw notAllowed();
+  const keywords = url.searchParams.get("keywords");
+  if (keywords !== null && !jobText(keywords)) throw notAllowed();
+  const location = url.searchParams.get("location");
+  if (location !== null && !jobText(location)) throw notAllowed();
+  const geoId = url.searchParams.get("geoId");
+  if (geoId !== null && !/^\d{1,15}$/.test(geoId)) throw notAllowed();
+  const rawStart = url.searchParams.get("start");
+  const start = rawStart === null ? null : /^\d{1,4}$/.test(rawStart) ? Number(rawStart) : -1;
+  if (start !== null && (start < 0 || start > 1000)) throw notAllowed();
+  const origin = url.searchParams.get("origin");
+  if (origin !== null && !/^[A-Z0-9_]{1,64}$/.test(origin)) throw notAllowed();
+  const slug = collections?.[1];
+  const pathname = search ? "/jobs/search/" : slug ? `/jobs/collections/${slug}/` : "/jobs/collections/";
+  const pairs = [
+    ...(currentJobId ? [["currentJobId", currentJobId]] : []),
+    ...(keywords ? [["keywords", keywords]] : []),
+    ...(location ? [["location", location]] : []),
+    ...(geoId ? [["geoId", geoId]] : []),
+    ...(start ? [["start", String(start)]] : []),
+    ...(origin ? [["origin", origin]] : []),
+  ];
+  const query = pairs.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+  return `https://www.linkedin.com${pathname}${query ? `?${query}` : ""}`;
+}
+function isJobReadPath(pathname) {
+  return JOB_VIEW_PATH.test(pathname) || JOB_SEARCH_PATH.test(pathname) || JOB_COLLECTIONS_PATH.test(pathname);
+}
 
 // Mirrors normalizeLinkedInReadUrl in @hypercrawl/bridge. A requested URL must
 // be strict; `lenient` only lets the open tab carry extra parameters LinkedIn
@@ -38,9 +92,16 @@ export function linkedInReadUrl(raw, { lenient = false } = {}) {
   let url;
   try { url = new URL(raw); } catch { throw failure("collector_url_not_allowed", "LinkedIn read requires a valid URL."); }
   if (url.protocol !== "https:" || !["linkedin.com", "www.linkedin.com"].includes(url.hostname)
-      || url.port || url.username || url.password || url.hash) throw notAllowed();
-  if (PEOPLE_SEARCH_PATH.test(url.pathname)) return canonicalPeopleSearch(url, lenient);
-  if (url.search || !READ_PATH.test(url.pathname)) throw notAllowed();
+      || url.port || url.username || url.password) throw notAllowed();
+  if (PEOPLE_SEARCH_PATH.test(url.pathname)) {
+    if (url.hash) throw notAllowed();
+    return canonicalPeopleSearch(url, lenient);
+  }
+  if (isJobReadPath(url.pathname)) {
+    if (url.hash && !lenient) throw notAllowed();
+    return canonicalJobReadUrl(url, lenient);
+  }
+  if (url.hash || url.search || !READ_PATH.test(url.pathname)) throw notAllowed();
   url.hostname = "www.linkedin.com";
   url.pathname = url.pathname.replace(/\/?$/, "/");
   return url.href;
@@ -88,6 +149,16 @@ export function snapshotLinkedInPage() {
   function copy(node) {
     if (++visited > 50000) throw new Error("LinkedIn page exceeds the safe snapshot limit.");
     if (node.nodeType === 3) return document.createTextNode(node.textContent || "");
+    if (node.nodeType === 1 && node.tagName === "BUTTON") {
+      const jobPage = /^\/jobs\/(?:view\/\d+|search|collections)(?:\/|$)/.test(location.pathname);
+      const label = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (jobPage && (label === "Easy Apply" || label === "Apply")) {
+        const kept = document.createElement("span");
+        kept.textContent = label;
+        return kept;
+      }
+      return null;
+    }
     if (node.nodeType !== 1 || skip.has(node.tagName) || node.hidden || node.getAttribute("aria-hidden") === "true"
         || node.hasAttribute("contenteditable") || ["textbox", "dialog"].includes(node.getAttribute("role"))
         || node.getAttribute("aria-modal") === "true") return null;
@@ -100,11 +171,25 @@ export function snapshotLinkedInPage() {
     if (node.tagName === "A") {
       try {
         const href = new URL(node.getAttribute("href"), location.href);
+        const jobPage = /^\/jobs\/(?:view\/\d+|search|collections)(?:\/|$)/.test(location.pathname);
+        const label = `${node.textContent || ""} ${node.getAttribute("aria-label") || ""}`.replace(/\s+/g, " ").trim();
         if (href.protocol === "https:" && ["linkedin.com", "www.linkedin.com"].includes(href.hostname)
             && !href.username && !href.password && !href.port
-            && /^\/(?:(?:in|company|school)\/[\w-]+|feed|mynetwork(?:\/grow)?)\/?$/.test(href.pathname)) {
+            && /^\/(?:(?:in|company|school)\/[\w-]+|feed|mynetwork(?:\/grow)?|jobs\/view\/\d+|jobs\/search|jobs\/collections(?:\/[\w-]+)?)\/?$/.test(href.pathname)) {
           href.search = ""; href.hash = "";
           out.setAttribute("href", href.href);
+        } else if (jobPage && href.protocol === "https:" && !href.username && !href.password && !href.port && /\bapply\b/i.test(label)) {
+          // An external apply target. LinkedIn sometimes wraps it in its own
+          // redirect; keep the destination, not the tracking wrapper.
+          let dest = href;
+          if (["linkedin.com", "www.linkedin.com"].includes(href.hostname)) {
+            const embedded = href.searchParams.get("url");
+            try { dest = embedded ? new URL(embedded) : null; } catch { dest = null; }
+          }
+          if (dest && dest.protocol === "https:" && !dest.username && !dest.password
+              && !["linkedin.com", "www.linkedin.com"].includes(dest.hostname) && dest.href.length <= 2000) {
+            out.setAttribute("href", dest.href);
+          }
         } else if (href.protocol === "https:" && ["linkedin.com", "www.linkedin.com"].includes(href.hostname)
             && !href.username && !href.password && !href.port && /^\/search\/results\/people\/?$/.test(href.pathname)
             && href.searchParams.has("connectionOf")) {

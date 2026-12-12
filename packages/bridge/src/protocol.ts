@@ -19,6 +19,70 @@ export type Cookie = z.infer<typeof CookieSchema>;
 
 const PEOPLE_SEARCH_PATH = /^\/search\/results\/people\/?$/;
 const MEMBER_URN = /^[A-Za-z0-9_-]{10,64}$/;
+const JOB_VIEW_PATH = /^\/jobs\/view\/(\d{1,20})\/?$/;
+const JOB_SEARCH_PATH = /^\/jobs\/search\/?$/;
+const JOB_COLLECTIONS_PATH = /^\/jobs\/collections(?:\/([A-Za-z0-9][\w-]{0,63}))?\/?$/;
+const JOB_QUERY_KEYS = ["currentJobId", "keywords", "location", "geoId", "start", "origin"] as const;
+/** Params LinkedIn appends after navigation. They are not part of the requested page. */
+const JOB_TRACKING_KEYS = new Set(["trk", "trackingId", "refId", "eBP", "lipi", "trkEmail", "originalSubdomain", "position", "pageNum", "refresh", "sid"]);
+
+function jobText(value: string): boolean {
+  return value.length >= 1 && value.length <= 200 && !/[\u0000-\u001f\u007f<>]/.test(value) && !/:\/\//.test(value);
+}
+
+function canonicalQuery(pairs: Array<[string, string]>): string {
+  return pairs.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+}
+
+/**
+ * Job pages stay on the same allowlist as other LinkedIn reads. A view is one
+ * numeric id. Search and collections may name the open job and the search
+ * itself; anything else in the query is refused. `lenient` only drops tracking
+ * params LinkedIn adds after the navigation.
+ */
+function canonicalJobReadUrl(url: URL, lenient: boolean): string {
+  const view = JOB_VIEW_PATH.exec(url.pathname);
+  const collections = JOB_COLLECTIONS_PATH.exec(url.pathname);
+  const search = JOB_SEARCH_PATH.test(url.pathname);
+  if (!view && !search && !collections) throw new Error("collector_url_not_allowed");
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length) throw new Error("collector_url_not_allowed");
+  if (!lenient && keys.some(key => JOB_TRACKING_KEYS.has(key))) throw new Error("collector_url_not_allowed");
+  const identity = keys.filter(key => !JOB_TRACKING_KEYS.has(key));
+  if (view) {
+    if (identity.length || (!lenient && keys.length)) throw new Error("collector_url_not_allowed");
+    return `https://www.linkedin.com/jobs/view/${view[1]}/`;
+  }
+  if (identity.some(key => !(JOB_QUERY_KEYS as readonly string[]).includes(key))) throw new Error("collector_url_not_allowed");
+  const currentJobId = url.searchParams.get("currentJobId");
+  if (currentJobId !== null && !/^\d{1,20}$/.test(currentJobId)) throw new Error("collector_url_not_allowed");
+  const keywords = url.searchParams.get("keywords");
+  if (keywords !== null && !jobText(keywords)) throw new Error("collector_url_not_allowed");
+  const location = url.searchParams.get("location");
+  if (location !== null && !jobText(location)) throw new Error("collector_url_not_allowed");
+  const geoId = url.searchParams.get("geoId");
+  if (geoId !== null && !/^\d{1,15}$/.test(geoId)) throw new Error("collector_url_not_allowed");
+  const rawStart = url.searchParams.get("start");
+  const start = rawStart === null ? null : /^\d{1,4}$/.test(rawStart) ? Number(rawStart) : -1;
+  if (start !== null && (start < 0 || start > 1000)) throw new Error("collector_url_not_allowed");
+  const origin = url.searchParams.get("origin");
+  if (origin !== null && !/^[A-Z0-9_]{1,64}$/.test(origin)) throw new Error("collector_url_not_allowed");
+  const slug = collections?.[1];
+  const pathname = search ? "/jobs/search/" : slug ? `/jobs/collections/${slug}/` : "/jobs/collections/";
+  const query = canonicalQuery([
+    ...(currentJobId ? [["currentJobId", currentJobId] as [string, string]] : []),
+    ...(keywords ? [["keywords", keywords] as [string, string]] : []),
+    ...(location ? [["location", location] as [string, string]] : []),
+    ...(geoId ? [["geoId", geoId] as [string, string]] : []),
+    ...(start ? [["start", String(start)] as [string, string]] : []),
+    ...(origin ? [["origin", origin] as [string, string]] : []),
+  ]);
+  return `https://www.linkedin.com${pathname}${query ? `?${query}` : ""}`;
+}
+
+function isJobReadPath(pathname: string): boolean {
+  return JOB_VIEW_PATH.test(pathname) || JOB_SEARCH_PATH.test(pathname) || JOB_COLLECTIONS_PATH.test(pathname);
+}
 
 /**
  * One member's connections list is the only search page allowed: connectionOf
@@ -54,20 +118,34 @@ function canonicalPeopleSearch(url: URL): string {
 }
 
 /** Read-only navigation is deliberately narrower than the cookie domain allowlist. */
-export function normalizeLinkedInReadUrl(value: string): string {
+export function normalizeLinkedInReadUrl(value: string, opts: { lenient?: boolean } = {}): string {
   const url = new URL(value);
   if (!/^https:\/\/(?:www\.)?linkedin\.com\//i.test(value)
     || url.protocol !== "https:" || !["www.linkedin.com", "linkedin.com"].includes(url.hostname)
-    || url.port || url.username || url.password || url.hash) {
+    || url.port || url.username || url.password) {
     throw new Error("collector_url_not_allowed");
   }
-  if (PEOPLE_SEARCH_PATH.test(url.pathname)) return canonicalPeopleSearch(url);
-  if (url.search || !/^\/(?:feed|in\/[\w-]+|company\/[\w-]+|school\/[\w-]+|mynetwork(?:\/(?:grow|invitation-manager)(?:\/[\w-]+)*)?|feed\/update\/urn:li:(?:activity|share|ugcPost):[0-9]+|posts\/[\w%-]+|company\/[\w-]+\/admin(?:\/[\w-]+)*)\/?$/.test(url.pathname)) {
+  if (PEOPLE_SEARCH_PATH.test(url.pathname)) {
+    if (url.hash) throw new Error("collector_url_not_allowed");
+    return canonicalPeopleSearch(url);
+  }
+  if (isJobReadPath(url.pathname)) {
+    if (url.hash && !opts.lenient) throw new Error("collector_url_not_allowed");
+    return canonicalJobReadUrl(url, opts.lenient === true);
+  }
+  if (url.hash || url.search || !/^\/(?:feed|in\/[\w-]+|company\/[\w-]+|school\/[\w-]+|mynetwork(?:\/(?:grow|invitation-manager)(?:\/[\w-]+)*)?|feed\/update\/urn:li:(?:activity|share|ugcPost):[0-9]+|posts\/[\w%-]+|company\/[\w-]+\/admin(?:\/[\w-]+)*)\/?$/.test(url.pathname)) {
     throw new Error("collector_url_not_allowed");
   }
   url.hostname = "www.linkedin.com";
   url.pathname = url.pathname.replace(/\/$/, "") + "/";
   return url.href;
+}
+
+/** True when the URL is one of the job pages the read allowlist accepts. */
+export function isLinkedInJobUrl(value: string): boolean {
+  try {
+    return /^\/jobs\/(?:view\/\d{1,20}\/|search\/|collections(?:\/[A-Za-z0-9][\w-]{0,63})?\/)$/.test(new URL(normalizeLinkedInReadUrl(value)).pathname);
+  } catch { return false; }
 }
 
 export function isLinkedInPeopleSearchUrl(value: string): boolean {

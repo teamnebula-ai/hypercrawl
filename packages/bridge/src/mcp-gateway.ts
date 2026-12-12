@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { isLinkedInPeopleSearchUrl, normalizeLinkedInReadUrl, PageReadResultSchema, type PageReadResult } from "./protocol.js";
 import { extractLinkedInConnectionsUrl, extractLinkedInPeople } from "./linkedin-people.js";
+import { linkedInJobFields } from "./linkedin-job.js";
 import type { RemoteClient, ToolCatalog } from "./collector-mcp-remote.js";
 export type PageReader = (url: string, cancelled: () => boolean) => Promise<PageReadResult>;
 interface Peer {
@@ -87,7 +88,8 @@ export function createCollectorMcpGateway(catalog: ToolCatalog, readPage: PageRe
           if (normalizeLinkedInReadUrl(page.url) !== target) throw new Error("Collector navigation changed");
           const safe = { url: page.url, title: page.title, text: page.text, authenticated: page.authenticated, source: page.source,
             ...(isLinkedInPeopleSearchUrl(target) ? { people: extractLinkedInPeople(page.html) } : {}),
-            ...(/\/in\/[\w-]+\/$/.test(target) ? { connectionsUrl: extractLinkedInConnectionsUrl(page.html) } : {}) };
+            ...(/\/in\/[\w-]+\/$/.test(target) ? { connectionsUrl: extractLinkedInConnectionsUrl(page.html) } : {}),
+            ...linkedInJobFields(target, page.html) };
           return { content: [{ type: "text", text: JSON.stringify(safe) }], structuredContent: safe };
         } catch { return { isError: true, content: [{ type: "text", text: "LinkedIn read failed. Keep Chrome signed in and Collector connected with LinkedIn page reads enabled; cookies are never replayed." }] }; }
         finally { peer.active -= 1; peer.lastActivity = now(); }
