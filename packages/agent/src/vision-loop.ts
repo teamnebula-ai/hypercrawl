@@ -170,7 +170,7 @@ export interface VisionLoopConfig {
   // --- MANDATORY guards (spec: "A maxSteps / maxUsd guard is mandatory") ---
   /** Hard cap on model turns; the loop stops with `max_steps` when reached. */
   maxSteps: number;
-  /** Hard cap on combined visual-model and JEV advisory USD cost. */
+  /** Hard cap on combined visual-model and checkpoint advisory USD cost. */
   maxUsd: number;
 
   // --- Page opening (honored by withDrivablePage) ---
@@ -198,9 +198,9 @@ export interface VisionLoopConfig {
 
   /** Injectable timer for the dispatcher's `wait` action (tests pass a no-op). */
   sleep?: (ms: number) => Promise<void>;
-  /** Optional advisory JEV checkpoint. It never dispatches browser actions. */
+  /** Optional advisory browser checkpoint judge. It never dispatches browser actions. */
   browserCheckpoint?: BrowserCheckpointJudge;
-  /** Per-checkpoint timeout for the optional JEV advisory call. */
+  /** Per-checkpoint timeout for the optional checkpoint advisory call. */
   browserCheckpointTimeoutMs?: number;
 }
 
@@ -216,7 +216,7 @@ export interface VisionStep {
   stopReason: string;
   /** Self-reported USD cost of this turn. */
   usdCost: number;
-  /** Optional JEV browser checkpoint used to plan this turn. */
+  /** Optional browser checkpoint used to plan this turn. */
   browserCheckpoint?: BrowserCheckpointAssessment;
 }
 
@@ -227,8 +227,8 @@ export interface VisionLoopResult {
   steps: number;
   /** Visual-model USD spent. */
   usdSpent: number;
-  /** JEV advisory USD spent, kept separate for the caller's ledger. */
-  jevUsdSpent?: number;
+  /** Checkpoint advisory USD spent, kept separate for the caller's ledger. */
+  checkpointUsdSpent?: number;
   /** Final page URL when the loop ended. */
   finalUrl: string;
   /** Concatenated assistant text across all turns (the model's running narration/answer). */
@@ -566,7 +566,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
   const transcript: VisionStep[] = [];
   const finalTextParts: string[] = [];
   let usdSpent = 0;
-  let jevUsdSpent = 0;
+  let checkpointUsdSpent = 0;
   let steps = 0;
   let stoppedReason: VisionStoppedReason = "end_turn";
   let recentAction = "initial page load";
@@ -582,10 +582,10 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
         evidence,
         config.browserCheckpointTimeoutMs,
       );
-      jevUsdSpent += assessment.costUsd ?? 0;
+      checkpointUsdSpent += assessment.costUsd ?? 0;
       return assessment;
     } catch {
-      // JEV is advisory. A page that cannot be inspected or a provider failure must never
+      // The checkpoint is advisory. A page that cannot be inspected or a provider failure must never
       // change the deterministic visual-loop behavior.
       return { recommendation: "unavailable" };
     }
@@ -628,7 +628,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
         break;
       }
       // Guard: cost cap (checked BEFORE the next paid model call).
-      if (usdSpent + jevUsdSpent >= config.maxUsd) {
+      if (usdSpent + checkpointUsdSpent >= config.maxUsd) {
         stoppedReason = "max_usd";
         break;
       }
@@ -636,7 +636,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       if (initialCheckpointPending) {
         checkpointForTurn = await getCheckpoint();
         initialCheckpointPending = false;
-        if (usdSpent + jevUsdSpent >= config.maxUsd) {
+        if (usdSpent + checkpointUsdSpent >= config.maxUsd) {
           stoppedReason = "max_usd";
           break;
         }
@@ -722,7 +722,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
         }
       }
 
-      const canContinue = steps < config.maxSteps && usdSpent + jevUsdSpent < config.maxUsd;
+      const canContinue = steps < config.maxSteps && usdSpent + checkpointUsdSpent < config.maxUsd;
       checkpointForTurn = canContinue ? await getCheckpoint() : undefined;
       const advisory = checkpointForTurn
         ? browserCheckpointAdvisory(checkpointForTurn)
@@ -741,7 +741,7 @@ export async function runVisionLoop(config: VisionLoopConfig): Promise<VisionLoo
       stoppedReason,
       steps,
       usdSpent,
-      jevUsdSpent,
+      checkpointUsdSpent,
       finalUrl: url(),
       finalText: finalTextParts.join(""),
       transcript,

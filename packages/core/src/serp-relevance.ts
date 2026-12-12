@@ -79,7 +79,7 @@ function matchedTerms(terms: readonly string[], words: ReadonlySet<string>): str
 }
 
 /**
- * A throttled engine (Bing, seen on hypercrawl-vm on 2026-10-13) answers a
+ * A throttled engine (Bing, seen on a production host on 2026-10-13) answers a
  * multi-word query with results for its first word only: "Chris Cairns Skylight"
  * returns "Chris - Wikipedia". A row whose only evidence is that first word is
  * the degraded answer, not a weak match.

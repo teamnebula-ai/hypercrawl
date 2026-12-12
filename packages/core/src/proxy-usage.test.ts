@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   currentProxyWorkload,
   logProxyBodyUsage,
@@ -15,7 +15,15 @@ import { fetchWithEscalation } from "./escalate.js";
 import { robotsTextFetchFromEnv } from "./robots-delay.js";
 import { __resetEnvProxyPool } from "./proxy.js";
 
-const IPROYAL = "http://u:p@geo.iproyal.com:12321";
+const METERED = "http://u:p@geo.metered-proxy.test:12321";
+const METERED_HOSTS = "metered-proxy.test";
+
+beforeEach(() => {
+  vi.stubEnv("HYPERCRAWL_METERED_PROXY_HOSTS", METERED_HOSTS);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 type Listener = (e: Record<string, unknown>) => void;
 
@@ -42,14 +50,14 @@ function capture(): { lines: ProxyUsageLine[]; log: (l: ProxyUsageLine) => void 
 }
 
 describe("meterProxiedPage", () => {
-  it("logs one line with the workload, host and the bytes Chrome received through IPRoyal", async () => {
+  it("logs one line with the workload, host and the bytes Chrome received through the metered proxy", async () => {
     const cdp = fakeCdp();
     const page = { createCDPSession: async () => cdp.session };
     const { lines, log } = capture();
     const finish = await runWithProxyWorkload({ tenant: "hyperscale", tool: "hypercrawl_crawl" }, () =>
       runWithProxyWorkload({ feature: "residential_rung", route: "residential" }, async () => {
-        setProxyReason("jev_protected");
-        return meterProxiedPage(page, { proxyUrl: IPROYAL, url: "https://www.zillow.com/homes", log });
+        setProxyReason("gate_protected");
+        return meterProxiedPage(page, { proxyUrl: METERED, url: "https://www.zillow.com/homes", log });
       }));
     cdp.emit("Network.requestWillBeSent", { requestId: "1", request: { url: "https://www.zillow.com/homes", headers: { a: "b" } } });
     cdp.emit("Network.dataReceived", { requestId: "1", encodedDataLength: 400 });
@@ -68,7 +76,7 @@ describe("meterProxiedPage", () => {
       tool: "hypercrawl_crawl",
       feature: "residential_rung",
       route: "residential",
-      reason: "jev_protected",
+      reason: "gate_protected",
       host: "www.zillow.com",
       bytesDown: 1300,
       requests: 2,
@@ -82,7 +90,7 @@ describe("meterProxiedPage", () => {
   it("counts each redirect hop once", async () => {
     const cdp = fakeCdp();
     const { lines, log } = capture();
-    const finish = await meterProxiedPage({ createCDPSession: async () => cdp.session }, { proxyUrl: IPROYAL, url: "https://a.example/", log });
+    const finish = await meterProxiedPage({ createCDPSession: async () => cdp.session }, { proxyUrl: METERED, url: "https://a.example/", log });
     cdp.emit("Network.requestWillBeSent", { requestId: "1", request: { url: "https://a.example/", headers: {} } });
     cdp.emit("Network.dataReceived", { requestId: "1", encodedDataLength: 50 });
     cdp.emit("Network.requestWillBeSent", {
@@ -93,7 +101,7 @@ describe("meterProxiedPage", () => {
     expect(lines[0]).toMatchObject({ bytesDown: 900, requests: 2 });
   });
 
-  it("does nothing for a page that is not on IPRoyal", async () => {
+  it("does nothing for a page that is not on the metered proxy", async () => {
     const cdp = fakeCdp();
     const { lines, log } = capture();
     const finish = await meterProxiedPage({ createCDPSession: async () => cdp.session }, { proxyUrl: "http://u:p@other.proxy:8080", url: "https://a.example/", log });
@@ -105,7 +113,7 @@ describe("meterProxiedPage", () => {
   it("still logs the workload when the page cannot be metered (non-Chromium or no CDP)", async () => {
     const { lines, log } = capture();
     const finish = await runWithProxyWorkload({ tenant: "t1", tool: "hypercrawl_agent" }, () =>
-      meterProxiedPage({}, { proxyUrl: IPROYAL, url: "https://a.example/", log }));
+      meterProxiedPage({}, { proxyUrl: METERED, url: "https://a.example/", log }));
     await finish();
     expect(lines).toEqual([expect.objectContaining({ tenant: "t1", tool: "hypercrawl_agent", measured: "none", bytesDown: 0 })]);
   });
@@ -114,7 +122,7 @@ describe("meterProxiedPage", () => {
     const cdp = fakeCdp();
     const page = { context: () => ({ newCDPSession: async () => cdp.session }) };
     const { lines, log } = capture();
-    const finish = await meterProxiedPage(page, { proxyUrl: IPROYAL, url: "https://a.example/", log });
+    const finish = await meterProxiedPage(page, { proxyUrl: METERED, url: "https://a.example/", log });
     cdp.emit("Network.loadingFinished", { requestId: "9", encodedDataLength: 42 });
     await finish();
     expect(lines[0]).toMatchObject({ measured: "cdp", bytesDown: 42 });
@@ -137,14 +145,14 @@ describe("proxy workload context", () => {
 });
 
 describe("logProxyBodyUsage", () => {
-  it("logs a body-size estimate for plain HTTP fetches through IPRoyal", () => {
+  it("logs a body-size estimate for plain HTTP fetches through the metered proxy", () => {
     const { lines, log } = capture();
     runWithProxyWorkload({ tenant: "t", tool: "hypercrawl_crawl", feature: "robots" }, () =>
-      logProxyBodyUsage({ proxyUrl: IPROYAL, url: "https://a.example/robots.txt", body: "User-agent: *\n", log }));
+      logProxyBodyUsage({ proxyUrl: METERED, url: "https://a.example/robots.txt", body: "User-agent: *\n", log }));
     expect(lines[0]).toMatchObject({ feature: "robots", host: "a.example", bytesDown: 14, measured: "body_estimate" });
   });
 
-  it("skips non-IPRoyal exits", () => {
+  it("skips unmetered exits", () => {
     const { lines, log } = capture();
     logProxyBodyUsage({ proxyUrl: "http://other:1", url: "https://a.example/robots.txt", body: "x", log });
     expect(lines).toHaveLength(0);
@@ -166,7 +174,7 @@ describe("rollupProxyUsage", () => {
   });
 });
 
-const IPROYAL_EXIT = "http://user:password@geo.iproyal.com:12321";
+const METERED_EXIT = "http://user:password@geo.metered-proxy.test:12321";
 
 /** console.error lines tagged [hypercrawl:proxy-bytes], parsed. */
 function proxyLines(spy: { mock: { calls: unknown[][] } }): Array<Record<string, unknown>> {
@@ -206,12 +214,12 @@ afterEach(() => {
   __resetEnvProxyPool();
 });
 
-describe("IPRoyal pages log their bytes", () => {
-  it("a rendered fetch through IPRoyal logs the workload and the bytes", async () => {
+describe("metered pages log their bytes", () => {
+  it("a rendered fetch through the metered proxy logs the workload and the bytes", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const { browser } = meteredBrowser();
     await runWithProxyWorkload({ tenant: "hyperscale", tool: "hypercrawl_crawl" }, () =>
-      fetchRenderedHtml("https://shop.example/", { browser, proxy: IPROYAL_EXIT, solveChallenge: false }));
+      fetchRenderedHtml("https://shop.example/", { browser, proxy: METERED_EXIT, solveChallenge: false }));
     expect(proxyLines(err)).toEqual([
       expect.objectContaining({ tenant: "hyperscale", tool: "hypercrawl_crawl", route: "pinned", host: "shop.example", bytesDown: 2048, measured: "cdp" }),
     ]);
@@ -224,11 +232,11 @@ describe("IPRoyal pages log their bytes", () => {
     expect(proxyLines(err)).toEqual([]);
   });
 
-  it("a drivable page through IPRoyal logs when it closes", async () => {
+  it("a drivable page through the metered proxy logs when it closes", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const { browser, page } = meteredBrowser();
     const drivable = await runWithProxyWorkload({ tenant: "t", tool: "hypercrawl_browser_open" }, () =>
-      withDrivablePage({ proxy: IPROYAL_EXIT, browser, blockResources: [] }));
+      withDrivablePage({ proxy: METERED_EXIT, browser, blockResources: [] }));
     await (page.goto as () => Promise<void>)();
     expect(proxyLines(err)).toEqual([]);
     await drivable.close();
@@ -241,18 +249,18 @@ describe("IPRoyal pages log their bytes", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const { browser } = meteredBrowser();
     const drivable = await runWithProxyWorkload({ feature: "native_capture", reason: "native_proxy" }, () =>
-      withDrivablePage({ proxy: IPROYAL_EXIT, browser, blockResources: [] }));
+      withDrivablePage({ proxy: METERED_EXIT, browser, blockResources: [] }));
     await drivable.close();
     expect(proxyLines(err)[0]).toMatchObject({ feature: "native_capture", reason: "native_proxy", route: "pinned" });
   });
 });
 
-describe("the residential rung says why it spent IPRoyal", () => {
+describe("the residential rung says why it spent the metered proxy", () => {
   async function residentialWorkload(url: string, gate?: () => Promise<boolean>): Promise<ProxyWorkload | undefined> {
     let seen: ProxyWorkload | undefined;
     await fetchWithEscalation(url, {
-      env: {},
-      residentialProxy: IPROYAL_EXIT,
+      env: { HYPERCRAWL_METERED_PROXY_HOSTS: METERED_HOSTS },
+      residentialProxy: METERED_EXIT,
       ...(gate ? { residentialGate: gate } : {}),
       fetchHtml: async (_u, proxy) => {
         if (!proxy) return "<html><title>Access Denied</title>captcha</html>";
@@ -269,25 +277,25 @@ describe("the residential rung says why it spent IPRoyal", () => {
     });
   });
 
-  it("marks a rung with no JEV gate", async () => {
+  it("marks a rung with no residential gate", async () => {
     expect(await residentialWorkload("https://shop.example/")).toMatchObject({ reason: "no_gate" });
   });
 
   it("keeps the reason the gate recorded", async () => {
     const { setProxyReason } = await import("./proxy-usage.js");
     const workload = await residentialWorkload("https://shop.example/", async () => {
-      setProxyReason("jev_protected");
+      setProxyReason("gate_protected");
       return true;
     });
-    expect(workload).toMatchObject({ reason: "jev_protected" });
+    expect(workload).toMatchObject({ reason: "gate_protected" });
   });
 });
 
-describe("robots.txt through IPRoyal", () => {
-  it("still records a robots attempt that failed through IPRoyal", async () => {
+describe("robots.txt through the metered proxy", () => {
+  it("still records a robots attempt that failed through the metered proxy", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const fetchRobots = robotsTextFetchFromEnv({ HYPERCRAWL_PROXY: IPROYAL_EXIT }, {
-      resolveProxy: () => IPROYAL_EXIT,
+    const fetchRobots = robotsTextFetchFromEnv({ HYPERCRAWL_PROXY: METERED_EXIT, HYPERCRAWL_METERED_PROXY_HOSTS: METERED_HOSTS }, {
+      resolveProxy: () => METERED_EXIT,
       viaProxy: async () => { throw new Error("socket hang up"); },
     });
     await expect(fetchRobots("https://shop.example/robots.txt")).rejects.toThrow("socket hang up");
@@ -297,7 +305,7 @@ describe("robots.txt through IPRoyal", () => {
   it("names only the host when a page cannot be metered", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const finish = await meterProxiedPage({ createCDPSession: async () => { throw new Error("no cdp"); } },
-      { proxyUrl: IPROYAL_EXIT, url: "https://shop.example/p?token=secret", log: () => {} });
+      { proxyUrl: METERED_EXIT, url: "https://shop.example/p?token=secret", log: () => {} });
     await finish();
     expect(String(warn.mock.calls[0]?.[0])).toContain("shop.example");
     expect(String(warn.mock.calls[0]?.[0])).not.toContain("secret");
@@ -305,8 +313,8 @@ describe("robots.txt through IPRoyal", () => {
 
   it("logs the body size as a robots line", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const fetchRobots = robotsTextFetchFromEnv({ HYPERCRAWL_PROXY: IPROYAL_EXIT }, {
-      resolveProxy: () => IPROYAL_EXIT,
+    const fetchRobots = robotsTextFetchFromEnv({ HYPERCRAWL_PROXY: METERED_EXIT, HYPERCRAWL_METERED_PROXY_HOSTS: METERED_HOSTS }, {
+      resolveProxy: () => METERED_EXIT,
       viaProxy: async () => "User-agent: *\nCrawl-delay: 1\n",
     });
     await runWithProxyWorkload({ tenant: "t", tool: "hypercrawl_crawl_site" }, () => fetchRobots("https://shop.example/robots.txt"));

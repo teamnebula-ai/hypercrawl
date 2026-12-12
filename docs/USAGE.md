@@ -15,7 +15,7 @@
     npx tsx packages/cli/src/index.ts extract https://example.com --domain example.com --tool example_titles
     npx tsx packages/cli/src/index.ts cookies sync github.com   # requires Collector loaded in Chrome
     npx tsx packages/cli/src/index.ts auth save linkedin.com     # capture a logged-in session (per domain)
-    npx tsx packages/cli/src/index.ts account add --platform instagram --label burner-1 --proxy http://user:pass@geo.iproyal.com:12321
+    npx tsx packages/cli/src/index.ts account add --platform instagram --label burner-1 --proxy http://user:pass@proxy.example.com:12321
     npx tsx packages/cli/src/index.ts account verify --platform instagram --label burner-1   # live-probe the session
     npx tsx packages/cli/src/index.ts account list
     npx tsx packages/cli/src/index.ts account remove --platform instagram --label burner-1
@@ -28,8 +28,8 @@
 Add to your MCP config:
     { "command": "npx", "args": ["tsx", "<repo>/packages/cli/src/index.ts", "serve"] }
 
-## Wire openclaw / remote agents (HTTP)
-Point an HTTP MCP client at `http://<host>:9967/mcp`. Loopback by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` to listen on the Tailscale interface.
+## Remote agents (HTTP)
+Point an HTTP MCP client at `http://<host>:9967/mcp`. Loopback by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` to listen on another interface (put TLS and auth in front of it).
 
 Tools exposed:
 - `hypercrawl_status`
@@ -104,9 +104,9 @@ there is no element target and no horizontal axis.
 | `HYPERCRAWL_BROWSER_CDP` | *(unset)* | CDP endpoint (e.g. `http://localhost:9222`) of an already-running Chromium to attach to and drive, instead of launching one. Incompatible with a saved session/storageState — attach uses the running browser's own signed-in context |
 | `HYPERCRAWL_CB_FAILURE_THRESHOLD` | 3 | Proxy failures before the circuit breaker trips |
 | `HYPERCRAWL_CB_RESET_MS` | 60000 | How long a tripped proxy stays skipped |
-| `HYPERCRAWL_NATIVE_PROXY` | *(empty)* | Sticky residential endpoint for native Path-B capture (falls back to `HYPERCRAWL_PROXY`). A `{session}` placeholder is rotated per capture. Native social providers stay inert without it. Prefer a dedicated ISP / sticky IProyal exit for X + LinkedIn; keep pay-per-GB residential off the general crawl ladder |
+| `HYPERCRAWL_NATIVE_PROXY` | *(empty)* | Sticky residential endpoint for native Path-B capture (falls back to `HYPERCRAWL_PROXY`). A `{session}` placeholder is rotated per capture. Native social providers stay inert without it. Prefer a dedicated ISP / sticky exit for X + LinkedIn; keep pay-per-GB residential off the general crawl ladder |
 | `HYPERCRAWL_NATIVE_PROXY_X_COM` | *(empty)* | Per-site sticky exit for `x.com` protected reads and account logins |
-| `HYPERCRAWL_RESIDENTIAL_PROXY` | *(empty)* | Escalation exit for soft-blocked general sites. Keep this separate from the X/LinkedIn IProyal sticky credential |
+| `HYPERCRAWL_RESIDENTIAL_PROXY` | *(empty)* | Escalation exit for soft-blocked general sites. Keep this separate from the X/LinkedIn sticky credential |
 | `DATABASE_URL` | *(empty)* | Postgres for the registry + the `platform_accounts` account pool. Absent → the account pool is inert, so the login-walled platforms (IG/X/FB/LinkedIn) can't authenticate and return nothing |
 | `SESSION_ENC_KEY` | *(empty)* | AES-256-GCM key (hex-64 or base64→32B) encrypting stored sessions + pooled account state at rest |
 | `DATABASE_CONNECTION_TIMEOUT_MS` | 10000 | Maximum wait for a service-pool connection |
@@ -122,5 +122,5 @@ The MV3 Collector at `packages/extension/` pulls cookies from your logged-in Chr
 
 `hypercrawl_cookie_sync` (MCP) prefers a connected Collector. If the Collector is unavailable or sent nothing, the result says so and includes the stored session's age. A known-expired stored session is an error. Values are never returned. A verified Collector save shows up on `hypercrawl_events` as `session.saved`. See README § Stored cookies through MCP.
 
-## Deploy (neb-server)
-See `deploy/README.md` for the `systemd --user` install. tl;dr: clone, edit `~/.config/hypercrawl/env`, run `bash ~/hypercrawl/deploy/install.sh`, then point openclaw at `http://<neb-server>:9967/mcp`.
+## Deploy (self-hosted)
+See `deploy/README.md` for the `systemd --user` install. tl;dr: clone, edit `~/.config/hypercrawl/env`, run `bash ~/hypercrawl/deploy/install.sh`, then point your MCP client at `http://<host>:9967/mcp`.

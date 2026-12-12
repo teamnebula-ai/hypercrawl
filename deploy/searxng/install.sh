@@ -34,7 +34,7 @@ sudo -u searxng "$VENV/bin/pip" install -q granian
 # This is the whole reason the node stops working. SearXNG is a metasearch
 # front end: it asks Brave, DuckDuckGo, Google CSE and Startpage itself, from
 # THIS host's IP. HYPERCRAWL_PROXIES configures HyperCrawl's browser fetches and
-# never reaches those requests, so on hypercrawl-vm every engine had suspended
+# never reaches those requests, so on a production host every engine had suspended
 # the VM's datacenter exit at once:
 #   unresponsive_engines: [["brave","Suspended: too many requests"],
 #     ["duckduckgo","CAPTCHA"],["google cse","Suspended: too many requests"],

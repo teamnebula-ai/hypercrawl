@@ -6,7 +6,7 @@ import { isSupabaseConnectionString } from "../src/connection.js";
 
 export interface RuntimeSeedOptions {
   tenantId: string;
-  bootstrapFirebaseUid?: string;
+  bootstrapUserId?: string;
 }
 
 class RuntimeSeedError extends Error {}
@@ -27,12 +27,12 @@ export async function seedRuntime(
   options: RuntimeSeedOptions,
 ): Promise<void> {
   // Capture primitives before a pool wait can let the caller mutate its input.
-  const { tenantId, bootstrapFirebaseUid } = options;
+  const { tenantId, bootstrapUserId } = options;
   requireNonempty(tenantId, "HYPERCRAWL_TENANT_ID");
-  if (bootstrapFirebaseUid !== undefined) {
-    requireNonempty(bootstrapFirebaseUid, "HYPERCRAWL_BOOTSTRAP_FIREBASE_UID");
+  if (bootstrapUserId !== undefined) {
+    requireNonempty(bootstrapUserId, "HYPERCRAWL_BOOTSTRAP_USER_ID");
   }
-  const snapshot = { tenantId, bootstrapFirebaseUid };
+  const snapshot = { tenantId, bootstrapUserId };
   if (admin instanceof Pool) {
     const client = await admin.connect();
     try {
@@ -47,7 +47,7 @@ export async function seedRuntime(
 
 async function seedWithClient(
   client: Client | PoolClient,
-  { tenantId, bootstrapFirebaseUid }: RuntimeSeedOptions,
+  { tenantId, bootstrapUserId }: RuntimeSeedOptions,
 ): Promise<void> {
   await client.query("BEGIN");
   try {
@@ -63,18 +63,18 @@ async function seedWithClient(
     if (tenant.rows[0]!.deleted_at !== null) {
       throw new RuntimeSeedError("Target tenant is soft-deleted");
     }
-    if (bootstrapFirebaseUid !== undefined) {
+    if (bootstrapUserId !== undefined) {
       // A concurrent insert for this UID waits for the unique-index owner. The
       // following SELECT then checks that committed mapping without overwriting it.
       await client.query(
         `INSERT INTO hypercrawl.users (id, email, active_tenant_id)
-         VALUES ($1, 'bootstrap-' || md5($1) || '@firebase.invalid', $2)
+         VALUES ($1, 'bootstrap-' || md5($1) || '@bootstrap.invalid', $2)
          ON CONFLICT (id) DO NOTHING`,
-        [bootstrapFirebaseUid, tenantId],
+        [bootstrapUserId, tenantId],
       );
       const user = await client.query<{ active_tenant_id: string | null }>(
         "SELECT active_tenant_id FROM hypercrawl.users WHERE id = $1 FOR UPDATE",
-        [bootstrapFirebaseUid],
+        [bootstrapUserId],
       );
       if (user.rows.length !== 1 || user.rows[0]!.active_tenant_id !== tenantId) {
         throw new RuntimeSeedError("Bootstrap user already has a different active tenant");
@@ -92,13 +92,13 @@ async function main(): Promise<void> {
   const tenantId = process.env.HYPERCRAWL_TENANT_ID;
   requireNonempty(databaseUrl, "DATABASE_URL");
   requireNonempty(tenantId, "HYPERCRAWL_TENANT_ID");
-  const bootstrapFirebaseUid = process.env.HYPERCRAWL_BOOTSTRAP_FIREBASE_UID || undefined;
+  const bootstrapUserId = process.env.HYPERCRAWL_BOOTSTRAP_USER_ID || undefined;
   const pool = new Pool({
     connectionString: databaseUrl,
     ssl: isSupabaseConnectionString(databaseUrl) ? { rejectUnauthorized: false } : undefined,
   });
   try {
-    await seedRuntime(pool, { tenantId, bootstrapFirebaseUid });
+    await seedRuntime(pool, { tenantId, bootstrapUserId });
     console.log("Runtime database seed complete.");
   } finally {
     await pool.end();

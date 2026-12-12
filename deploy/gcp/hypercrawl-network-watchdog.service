@@ -1,8 +1,0 @@
-[Unit]
-Description=Recover HyperCrawl GCE guest networking after repeated failures
-After=systemd-networkd.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/libexec/hypercrawl-network-watchdog
-TimeoutStartSec=40

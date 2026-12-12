@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import { isIpRoyalProxy, mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
+import { isMeteredProxy, mayRouteAroundMeteredProxy } from "./metered-proxy.js";
 
 export interface ProxyPoolOptions {
   failureThreshold?: number;
@@ -99,10 +98,9 @@ export interface PlaywrightProxy {
  * normal 2FA prompt, the next was refused at the login form, with nothing
  * changed but the exit IP. Pinning fixed it.
  *
- * IPRoyal's geo gateway uses password parameters and an eight-character ID.
  * Dedicated IP endpoints retain their supplied credentials; a session suffix
- * would break authentication. Other gateways retain the legacy Apify-style
- * username suffix. Explicit sessions are preserved.
+ * would break authentication. Other gateways get the Apify-style username
+ * suffix. Explicit sessions are preserved.
  */
 export function withProxySession(
   proxy: PlaywrightProxy | undefined,
@@ -116,15 +114,6 @@ export function withProxySession(
   let host = "";
   try { host = new URL(proxy.server).hostname.replace(/^\[|\]$/g, ""); } catch { /* legacy server shape */ }
   if (isIP(host)) return proxy;
-  if (host === "geo.iproyal.com") {
-    const password = proxy.password;
-    if (!password || /_session-/.test(password)) return proxy;
-    const id = /^[A-Za-z0-9]{8}$/.test(sessionId)
-      ? sessionId
-      : createHash("sha256").update(sessionId).digest("hex").slice(0, 8);
-    const lifetime = /_lifetime-/.test(password) ? "" : "_lifetime-10m";
-    return { ...proxy, password: `${password}_session-${id}${lifetime}` };
-  }
   if (/(^|,)session-/.test(username)) return proxy;
   // Keep the id to characters every provider accepts.
   const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
@@ -135,8 +124,8 @@ export function withProxySession(
 /**
  * Hosts routed DIRECT, never through the configured proxy.
  *
- * Not a preference — a hard requirement imposed by the proxy vendor. Every lease in
- * the IPRoyal pool answers `CONNECT <host>.gov:443` with `HTTP/1.1 403 Forbidden`
+ * Not a preference — a hard requirement imposed by some proxy vendors. Every lease in
+ * a metered residential pool can answer `CONNECT <host>.gov:443` with `HTTP/1.1 403 Forbidden`
  * (verified on all four exits, 2026-09-14), which Chromium surfaces as the opaque
  * `net::ERR_TUNNEL_CONNECTION_FAILED`. It is vendor policy, not a dead exit, so
  * rotating to another proxy cannot help: every member fails identically, the
@@ -389,28 +378,28 @@ export function classifyTunnelFailure(
   // A single HYPERCRAWL_PROXY wins over any pool in nextEnvProxy, so no rotation happens.
   const single = env.HYPERCRAWL_PROXY?.trim();
   if (single) {
-    // One dead IPRoyal exit still leaves direct + managed unblocker for ordinary
+    // One dead metered exit still leaves direct + managed unblocker for ordinary
     // hosts. Instagram / X / Reddit / LinkedIn must keep failing loudly.
-    if (isIpRoyalProxy(single, env) && mayRouteAroundIpRoyal({ url })) return "rotatable";
+    if (isMeteredProxy(single, env) && mayRouteAroundMeteredProxy({ url })) return "rotatable";
     return "single_exit";
   }
   const pool = envProxyPoolUrls(env);
   if (pool.length > 1) return "rotatable";
-  if (pool.length === 1 && isIpRoyalProxy(pool[0], env) && mayRouteAroundIpRoyal({ url })) {
+  if (pool.length === 1 && isMeteredProxy(pool[0], env) && mayRouteAroundMeteredProxy({ url })) {
     return "rotatable";
   }
   return "single_exit";
 }
 
 /**
- * Is the default egress (what a call without an explicit proxy uses) IPRoyal?
+ * Is the default egress (what a call without an explicit proxy uses) the metered proxy?
  * A single HYPERCRAWL_PROXY wins over any pool, matching {@link nextEnvProxy}.
  */
-export function configuredEgressIsIpRoyal(env: NodeJS.ProcessEnv = process.env): boolean {
+export function configuredEgressIsMetered(env: NodeJS.ProcessEnv = process.env): boolean {
   const single = env.HYPERCRAWL_PROXY?.trim();
-  if (single) return isIpRoyalProxy(single, env);
+  if (single) return isMeteredProxy(single, env);
   const pool = envProxyPoolUrls(env);
-  return pool.length > 0 && pool.every((p) => isIpRoyalProxy(p, env));
+  return pool.length > 0 && pool.every((p) => isMeteredProxy(p, env));
 }
 
 /** Resolve the proxy URL for a fetch: an explicit option wins, else the environment. */

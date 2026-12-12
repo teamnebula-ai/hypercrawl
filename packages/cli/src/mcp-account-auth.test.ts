@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { currentTenant } from "@hypercrawl/mcp-server";
-import { withFirebaseAuth } from "./auth-gate.js";
+import { withAuth } from "./auth-gate.js";
 import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 import { requestTenantEnv } from "./request-tenant-env.js";
 
@@ -24,12 +24,7 @@ describe("HTTP MCP account authentication", () => {
     });
     return mcp;
   }, () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }));
-  const gated = withFirebaseAuth({
-    verify: async (token) => {
-      if (token !== "firebase-mapped" && token !== "firebase-unmapped") throw new Error("invalid");
-      return { uid: token };
-    },
-    resolveUserTenant: async (uid) => uid === "firebase-mapped" ? "firebase-tenant" : null,
+  const gated = withAuth({
     resolveApiKey: async (key) => {
       if (revoked.has(key)) return null;
       if (key === a || key === b) return { tenantId: key === a ? "tenant-a" : "tenant-b", userId: "user", permissions: [] };
@@ -82,8 +77,5 @@ describe("HTTP MCP account authentication", () => {
     }
     expect(await identity(`hc_${"d".repeat(48)}`)).toEqual({ tenant: "mcp-scoped", adapterTenant: "mcp-scoped" });
   });
-  it("requires the verified Firebase user to have a server-side tenant mapping", async () => {
-    expect((await request("Bearer firebase-unmapped")).status).toBe(401);
-    expect(await identity("firebase-mapped")).toEqual({ tenant: "firebase-tenant", adapterTenant: "firebase-tenant" });
-  });
+
 });

@@ -232,7 +232,7 @@ const SERP_BLOCK_MARKERS = [
   "before you continue to", // consent interstitial
   "detected unusual activity",
   // DuckDuckGo's own failure page. Not a challenge at all: it apologises and
-  // offers a mailto with an anonymized error code. Observed on hypercrawl-vm
+  // offers a mailto with an anonymized error code. Observed on a production host
   // 2026-08-27 for every query including bare "coffee".
   "error getting results",
 ];
@@ -262,7 +262,7 @@ const MIN_PLAUSIBLE_SERP_BYTES = 1500;
  * from an honest zero-hit query — so a metasearch node whose upstreams were ALL
  * rate-limited used to be reported to the caller as a genuine empty answer, which
  * is the precise silent failure the escalation ladder exists to prevent.
- * Measured on hypercrawl-vm 2026-09-10: brave suspended, duckduckgo CAPTCHA,
+ * Measured on a production host 2026-09-10: brave suspended, duckduckgo CAPTCHA,
  * startpage CAPTCHA, all while `/v1/search` looked like it was working.
  *
  * Returns the engine names, so the caller can say WHICH ones failed. Empty for a
@@ -325,7 +325,7 @@ export function serpLooksBlocked(
  *
  * SearXNG reports upstream failures in `unresponsive_engines` — pairs of engine name
  * and reason — and a body carrying them is NOT a working search that found nothing, it
- * is a meta-search whose engines all refused it. Observed on hypercrawl-vm 2026-09-14:
+ * is a meta-search whose engines all refused it. Observed on a production host 2026-09-14:
  *
  *   [["brave","Suspended: too many requests"],["duckduckgo","CAPTCHA"],
  *    ["google cse","Suspended: too many requests"],["startpage","Suspended: CAPTCHA"]]
@@ -364,7 +364,7 @@ export function searxngUnresponsiveEngines(body: string): string[] {
  *
  * Exists because an engine that IGNORES the operator is indistinguishable, from
  * the parse alone, from one that honoured it and found other things. Observed
- * on hypercrawl-vm 2026-08-27: Bing echoed "specialty coffee roaster
+ * on a production host 2026-08-27: Bing echoed "specialty coffee roaster
  * site:instagram.com" in the page title and returned ten organic results, none
  * on instagram.com, and a DIFFERENT unrelated set on each request -- youtube,
  * then windy.app, then thomsonlinear. Shared residential exits get served
@@ -455,7 +455,7 @@ const MIN_SCOREABLE_TERM = 3;
  * to score on. Calling those junk would break working search to catch nothing.
  *
  * Three is where "not one row carried any of these" stops being thin. Both junk
- * sets observed on hypercrawl-vm carried six terms, so the evidence this check
+ * sets observed on a production host carried six terms, so the evidence this check
  * needs is only ever present on longer queries anyway, and the floor costs
  * nothing real. It was briefly 2, which flagged `foo bar` against three
  * bare-title results — a set no person would call wrong.
@@ -479,7 +479,7 @@ function serpTokens(text: string): string[] {
  * Does a result set share NO vocabulary at all with the query it answers?
  *
  * The failure this exists for is not a block and not an empty page: it is ten
- * well-formed organic results about something else. Observed on hypercrawl-vm
+ * well-formed organic results about something else. Observed on a production host
  * 2026-09-14 — "ATARC AI working group federal agency events" came back as ten
  * rows about a distance calculator, and another query as Chinese-language pizza
  * pages. Every row parsed cleanly, so `results.length > 0` read as success and
@@ -551,7 +551,7 @@ export interface SearchBudget {
  * THE ESCALATION LADDER HAD NO CLOCK. It walks up to four engines, each a real
  * browser navigation whose own timeout is 30s, so a fully-blocked engine set cost
  * ~85-95s of wall time with nothing returned until the last one gave up.
- * Measured on hypercrawl-vm 2026-09-10 with the egress proxy 407ing: duckduckgo
+ * Measured on a production host 2026-09-10 with the egress proxy 407ing: duckduckgo
  * 22.8s, brave 30.6s, bing 30.7s. Every caller's HTTP read timeout fired first,
  * so the request surfaced as a bare `ReadTimeout` -- no engine names, no reason,
  * nothing to act on. The server knew exactly what was wrong and never got to say
@@ -559,7 +559,7 @@ export interface SearchBudget {
  *
  * A budget fixes the shape of the failure, not the failure: the ladder still
  * tries every engine it has time for, then RETURNS an error naming what it tried.
- * Defaults leave response time inside the NEBOS 25s tool deadline.
+ * Defaults leave response time inside a typical 25s agent tool deadline.
  */
 export function searchBudgetFromEnv(env: Record<string, string | undefined>): SearchBudget {
   const num = (raw: string | undefined, fallback: number): number => {
@@ -617,7 +617,7 @@ const searxng: SerpProvider = {
 };
 
 /**
- * Paid Google results through Serper. Free engines throttle hypercrawl-vm's exits
+ * Paid Google results through Serper. Free engines throttle the production host's exits
  * (Bing answers with first-word-only results, DuckDuckGo challenges, Brave 429s;
  * measured 2026-10-13), so person lookups need one source that answers reliably.
  * It runs after the private SearXNG node, so it is billed only when SearXNG misses.

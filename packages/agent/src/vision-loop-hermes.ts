@@ -323,7 +323,7 @@ export async function runHermesVisionLoop(
   const transcript: VisionStep[] = [];
   let steps = 0;
   let stoppedReason: VisionStoppedReason = "end_turn";
-  let jevUsdSpent = 0;
+  let checkpointUsdSpent = 0;
   const startedAt = Date.now();
   let navigationNote: string | null = null;
   let sawNavigationTrouble = false;
@@ -344,7 +344,7 @@ export async function runHermesVisionLoop(
         evidence,
         config.browserCheckpointTimeoutMs,
       );
-      jevUsdSpent += assessment.costUsd ?? 0;
+      checkpointUsdSpent += assessment.costUsd ?? 0;
       return assessment;
     } catch {
       return { recommendation: "unavailable" };
@@ -389,7 +389,7 @@ export async function runHermesVisionLoop(
       const shot = await driver.dispatch({ action: "screenshot" });
       const screenshotBase64 = shot.screenshot ?? "";
       const browserCheckpoint = await getCheckpoint();
-      if (config.browserCheckpoint && jevUsdSpent >= config.maxUsd) {
+      if (config.browserCheckpoint && checkpointUsdSpent >= config.maxUsd) {
         stoppedReason = "max_usd";
         break;
       }
@@ -489,7 +489,7 @@ export async function runHermesVisionLoop(
       stoppedReason,
       steps,
       usdSpent: 0,
-      jevUsdSpent,
+      checkpointUsdSpent,
       finalUrl: url(),
       finalText: (sawNavigationTrouble && navigationNote
         ? [navigationNote, ...narration]

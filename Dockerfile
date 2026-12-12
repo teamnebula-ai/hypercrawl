@@ -64,9 +64,8 @@ RUN if [ -f /tmp/ci/.ci-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/tmp/ci/.ci-ca
 
 COPY . .
 
-# Gate the image on a clean typecheck, then emit packages/cli/dist/serve.mjs
-# (REVIEW-D). Matches deploy/gcp/vm-startup.sh so Cloud Run and the VM share
-# the same compiled entry.
+# Gate the image on a clean typecheck, then emit packages/cli/dist/serve.mjs,
+# the same compiled entry the systemd unit runs.
 RUN npm run typecheck && npm run build:serve
 
 # Run as the non-root user the Playwright image already provisions.

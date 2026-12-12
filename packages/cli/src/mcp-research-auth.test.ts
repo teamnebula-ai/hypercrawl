@@ -5,7 +5,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { currentTenant } from "@hypercrawl/mcp-server";
-import { withFirebaseAuth } from "./auth-gate.js";
+import { withAuth } from "./auth-gate.js";
 import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
 
 describe("HTTP MCP research permissions", () => {
@@ -27,8 +27,7 @@ describe("HTTP MCP research permissions", () => {
     }
     return mcp;
   }, () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }));
-  const gated = withFirebaseAuth({
-    verify: async () => { throw new Error("not Firebase"); },
+  const gated = withAuth({
     resolveApiKey: async (key) => {
       const entry = [...keys].find(([, value]) => value === key);
       if (!entry) return null;

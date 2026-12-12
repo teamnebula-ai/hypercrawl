@@ -6,7 +6,7 @@
  * auth-shape fact underneath it: this box's CLAUDE_CODE_OAUTH_TOKEN
  * authenticates the CLI but 401s against the raw Messages API, and the vision
  * rung was the last acquire() tier still hard-wired to the raw API — which on
- * hypercrawl-vm means hard-wired to a key that has been invalid for months.
+ * the production host means hard-wired to a key that has been invalid for months.
  *
  * The CLI has no computer-use beta, so this SPEAKS the screenshot->action
  * protocol itself. That protocol now lives in vision-transport-protocol.ts and

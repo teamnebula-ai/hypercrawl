@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 /**
  * Offline corpus contract for GitHub #230.
- * The live nightly run hits these URLs on hypercrawl-vm; PR CI only validates
+ * The live nightly run hits these URLs on a production host; PR CI only validates
  * the frozen shape so domain drift is a deliberate diff.
  */
 const corpusPath = join(dirname(fileURLToPath(import.meta.url)), "corpus.json");

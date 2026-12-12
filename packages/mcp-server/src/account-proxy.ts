@@ -7,12 +7,12 @@
  * exit's reputation. So each pooled account gets ONE exit for life: its login, every
  * retry and all of its reads.
  *
- * Two IPRoyal shapes are supported:
+ * Two residential proxy shapes are supported:
  *  - fixed exits (`HYPERCRAWL_PROXIES=a,b,c`): pick one, preferring exits that are not
  *    the shared native/generic exit and that no other account of the same platform
  *    already holds, so accounts do not vouch for each other;
  *  - a rotating template with `{session}`: fill it with a stable per-account session
- *    id, which IPRoyal keeps on one IP for the session's lifetime.
+ *    id, which the provider keeps on one IP for the session's lifetime.
  * An account already in the pool keeps the exit it was saved with. No exit at all is
  * an error: a social login from the server's own datacenter IP is worse than none.
  */

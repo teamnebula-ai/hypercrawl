@@ -177,7 +177,7 @@ describe("vision-loop — parseComputerAction (validation boundary)", () => {
 });
 
 describe("vision-loop — fake model + fake page drives to completion", () => {
-  it("adds only a high-confidence JEV checkpoint as advisory text", async () => {
+  it("adds only a high-confidence checkpoint as advisory text", async () => {
     const { page } = fakePlaywrightPage();
     const { transport, requests } = scriptedTransport([turn({ text: "done" })]);
     const checkpointCalls: unknown[] = [];
@@ -210,7 +210,7 @@ describe("vision-loop — fake model + fake page drives to completion", () => {
     });
 
     expect(result.stoppedReason).toBe("end_turn");
-    expect(result.jevUsdSpent).toBe(0.00001);
+    expect(result.checkpointUsdSpent).toBe(0.00001);
     expect(checkpointCalls).toHaveLength(1);
     expect(JSON.stringify(checkpointCalls[0])).not.toMatch(/base64|screenshot/);
     const first = requests[0] as { messages: Array<{ content: unknown }> };

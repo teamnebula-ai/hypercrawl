@@ -385,7 +385,7 @@ async function ownedGuestExport(req: PlatformRequest, ctx: PlatformContext): Pro
       headers: {
         accept: "application/json",
         cookie: header,
-        "user-agent": "hypercrawl/0.0 (+https://teamnebula.ai)",
+        "user-agent": "hypercrawl/0.0 (+https://github.com/teamnebula-ai/hypercrawl)",
       },
     });
     if (res.status === 401 || res.status === 403) return null;
@@ -461,7 +461,7 @@ export const lumaProvider: PlatformProvider = {
           "accept-language": "en-US,en;q=0.9",
           "cache-control": "no-cache",
           pragma: "no-cache",
-          "user-agent": "hypercrawl/0.0 (+https://teamnebula.ai)",
+          "user-agent": "hypercrawl/0.0 (+https://github.com/teamnebula-ai/hypercrawl)",
         },
       });
       if (!res.ok) return null;
@@ -500,7 +500,7 @@ export const lumaProvider: PlatformProvider = {
         "accept-language": "en-US,en;q=0.9",
         "cache-control": "no-cache",
         pragma: "no-cache",
-        "user-agent": "hypercrawl/0.0 (+https://teamnebula.ai)",
+        "user-agent": "hypercrawl/0.0 (+https://github.com/teamnebula-ai/hypercrawl)",
       },
     });
     if (!res.ok) return null;

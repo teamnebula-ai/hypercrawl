@@ -81,36 +81,36 @@ describe("probeProxyEgress", () => {
     (statusCode: number): ProxyConnectProbe =>
     async () => ({ statusCode });
 
-  it("reports down and NAMES the 407 that took hypercrawl-vm out", async () => {
-    // Measured 2026-09-10: all 19 IPRoyal exits answered CONNECT with 407, every
+  it("reports down and NAMES the 407 that took the production host out", async () => {
+    // Measured 2026-09-10: all 19 metered exits answered CONNECT with 407, every
     // browser navigation hung to its 30s timeout, and /v1/health stayed green.
-    const out = await probeProxyEgress("http://user:pass@81.22.139.34:12323", { connect: connect(407) });
+    const out = await probeProxyEgress("http://user:pass@203.0.113.34:12323", { connect: connect(407) });
     expect(out.status).toBe("down");
     expect(out.detail).toContain("407");
-    expect(out.detail).toContain("81.22.139.34:12323");
+    expect(out.detail).toContain("203.0.113.34:12323");
   });
 
   it("never puts the proxy credentials in the detail line", async () => {
     // A health endpoint is the least private surface a server has.
-    const out = await probeProxyEgress("http://secretuser:secretpass@81.22.139.34:12323", { connect: connect(407) });
+    const out = await probeProxyEgress("http://secretuser:secretpass@203.0.113.34:12323", { connect: connect(407) });
     expect(out.detail).not.toContain("secretuser");
     expect(out.detail).not.toContain("secretpass");
   });
 
   it("probes with the session-pinned credentials browsers actually send", async () => {
-    // Measured 2026-11-25: /v1/health reported IPRoyal tunnelling while every
+    // Measured 2026-11-25: /v1/health reported the metered proxy tunnelling while every
     // browser session got 407. The probe sent the raw password; Chromium sent the
     // HYPERCRAWL_PROXY_SESSION-pinned one. A probe that tests different
     // credentials from real traffic cannot catch a credential failure.
     const seen: Array<{ username?: string; password?: string }> = [];
-    await probeProxyEgress("http://user:pass_country-us@geo.iproyal.com:12321", {
+    await probeProxyEgress("http://user:pass_country-us@geo.metered-proxy.test:12321", {
       env: { HYPERCRAWL_PROXY_SESSION: "abcd1234" },
       connect: async (req) => {
         seen.push({ username: req.username, password: req.password });
         return { statusCode: 200 };
       },
     });
-    expect(seen).toEqual([{ username: "user", password: "pass_country-us_session-abcd1234_lifetime-10m" }]);
+    expect(seen).toEqual([{ username: "user,session-abcd1234", password: "pass_country-us" }]);
   });
 
   it("is ok when the tunnel opens", async () => {

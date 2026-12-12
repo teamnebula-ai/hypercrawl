@@ -11,9 +11,8 @@
  * The two Hermes values differ ONLY in what happens when Hermes is down:
  *
  *   hermes -> Hermes, strictly. A failure fails the tier. Unchanged behavior.
- *   auto   -> Hermes primary, local Cursor ask fallback. The remote ladder
- *             lives inside the shim via NEB_LLM_NEXT_URL forwarding. The
- *             client keeps the leg for a shim that cannot be reached at all.
+ *   auto   -> Hermes primary, local Cursor ask fallback when the Hermes
+ *             endpoint cannot be reached at all.
  *   cursor -> local `agent -p --mode ask`. A typo stays on Anthropic.
  *
  * Before this split, "auto" was a silent synonym for "hermes": it named a

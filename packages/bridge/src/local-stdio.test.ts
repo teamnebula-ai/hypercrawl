@@ -14,7 +14,7 @@ import type { RemoteClient, ToolCatalog } from "./collector-mcp-remote.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-const source = (name: string) => fileURLToPath(new URL(`../../../deploy/gcp/${name}`, import.meta.url));
+const source = (name: string) => fileURLToPath(new URL(`../../../deploy/collector/${name}`, import.meta.url));
 const config = { extensionId: "abcdefghijklmnopabcdefghijklmnop", token: "t".repeat(48), tenant: "local" as const, port: 9867 };
 const catalog: ToolCatalog = { serverInfo: { name: "hypercrawl", version: "test" }, tools: ["hypercrawl_linkedin_read", "hypercrawl_browser_open"].map(name => ({ name, inputSchema: { type: "object" } })) };
 

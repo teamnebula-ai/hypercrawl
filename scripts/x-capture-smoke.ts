@@ -3,7 +3,7 @@
  * hardened browser through a residential proxy. X's JS runs its GraphQL; we
  * intercept the UserTweets XHR and tree-walk it into records. No signer, no KYC.
  *
- * Requires a residential proxy (e.g. IPRoyal) — set HYPERCRAWL_NATIVE_PROXY:
+ * Requires a residential proxy  — set HYPERCRAWL_NATIVE_PROXY:
  *
  *   HYPERCRAWL_NATIVE_PROXY=http://user:pass@host:port \
  *     npx tsx scripts/x-capture-smoke.ts <handle>
@@ -19,7 +19,7 @@ import { platformFetch, captureJsonAfterNavigate, type CaptureablePage } from "@
 const handle = process.argv[2] ?? "x";
 const proxy = process.env.HYPERCRAWL_NATIVE_PROXY ?? process.env.HYPERCRAWL_PROXY;
 if (!proxy) {
-  console.error("Set HYPERCRAWL_NATIVE_PROXY (or HYPERCRAWL_PROXY) to a residential proxy URL (e.g. IPRoyal).");
+  console.error("Set HYPERCRAWL_NATIVE_PROXY (or HYPERCRAWL_PROXY) to a residential proxy URL .");
   process.exit(1);
 }
 

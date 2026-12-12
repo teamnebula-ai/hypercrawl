@@ -1,5 +1,5 @@
-import { admitIpRoyalProxy, IpRoyalAdmissionError } from "./iproyal-budget.js";
-import { mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
+import { admitMeteredProxy, MeteredProxyAdmissionError } from "./metered-proxy-admission.js";
+import { mayRouteAroundMeteredProxy } from "./metered-proxy.js";
 import { meterProxiedPage } from "./proxy-usage.js";
 import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
@@ -12,7 +12,7 @@ import {
   reportEnvProxyResult,
   isProxyTunnelFailure,
   shouldBypassProxy,
-  configuredEgressIsIpRoyal,
+  configuredEgressIsMetered,
 } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
@@ -20,8 +20,8 @@ import { resolveBackend, getBackend } from "./backend/registry.js";
 import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
 
 /**
- * Resolve a proxy the same way as today, but when IPRoyal cannot take the job
- * (paused, reserve, or a cooled-down IPRoyal-only pool) fall back to direct for
+ * Resolve a proxy the same way as today, but when the metered proxy cannot take the job
+ * (paused, reserve, or a cooled-down metered-only pool) fall back to direct for
  * ordinary hosts. Pinned exits and Instagram / X / Reddit / LinkedIn still fail.
  */
 async function resolveAdmittedProxy(
@@ -29,26 +29,26 @@ async function resolveAdmittedProxy(
   opts: { url?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string | undefined> {
   const env = opts.env ?? process.env;
-  const routeAround = mayRouteAroundIpRoyal({ url: opts.url, explicitProxy: explicit });
+  const routeAround = mayRouteAroundMeteredProxy({ url: opts.url, explicitProxy: explicit });
   let proxyUrl: string | undefined;
   try {
     proxyUrl = resolveProxyUrl(explicit, env);
   } catch (err) {
-    if (!routeAround || !configuredEgressIsIpRoyal(env)) throw err;
+    if (!routeAround || !configuredEgressIsMetered(env)) throw err;
     return undefined;
   }
   try {
-    await admitIpRoyalProxy(proxyUrl, env);
+    await admitMeteredProxy(proxyUrl, env);
     return proxyUrl === "" ? undefined : proxyUrl;
   } catch (err) {
-    if (!(err instanceof IpRoyalAdmissionError) || !routeAround) throw err;
+    if (!(err instanceof MeteredProxyAdmissionError) || !routeAround) throw err;
     return undefined;
   }
 }
 
 /**
- * Count an IPRoyal page's bytes ([hypercrawl:proxy-bytes]). `route` says which door:
- * a caller-pinned exit or the shared pool. No-op off IPRoyal.
+ * Count a metered page's bytes ([hypercrawl:proxy-bytes]). `route` says which door:
+ * a caller-pinned exit or the shared pool. No-op off the metered proxy.
  */
 function meterPage(page: unknown, proxyUrl: string | undefined, explicit: string | undefined, url: string, feature: string) {
   return meterProxiedPage(page, {

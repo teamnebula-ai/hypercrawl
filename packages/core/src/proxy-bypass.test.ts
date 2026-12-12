@@ -115,13 +115,13 @@ describe("classifyTunnelFailure", () => {
     ).toBe("single_exit");
   });
 
-  it("lets ordinary hosts climb past a single dead IPRoyal exit", () => {
-    const iproyal = { HYPERCRAWL_PROXY: "http://user:pass@geo.iproyal.com:12321" };
-    expect(classifyTunnelFailure("https://www.dice.com/jobs", iproyal)).toBe("rotatable");
-    expect(classifyTunnelFailure("https://www.instagram.com/ada/", iproyal)).toBe("single_exit");
-    expect(classifyTunnelFailure("https://x.com/ada", iproyal)).toBe("single_exit");
-    expect(classifyTunnelFailure("https://www.reddit.com/r/test", iproyal)).toBe("single_exit");
-    expect(classifyTunnelFailure("https://www.linkedin.com/in/ada", iproyal)).toBe("single_exit");
+  it("lets ordinary hosts climb past a single dead metered exit", () => {
+    const metered = { HYPERCRAWL_PROXY: "http://user:pass@geo.metered-proxy.test:12321", HYPERCRAWL_METERED_PROXY_HOSTS: "metered-proxy.test" };
+    expect(classifyTunnelFailure("https://www.dice.com/jobs", metered)).toBe("rotatable");
+    expect(classifyTunnelFailure("https://www.instagram.com/ada/", metered)).toBe("single_exit");
+    expect(classifyTunnelFailure("https://x.com/ada", metered)).toBe("single_exit");
+    expect(classifyTunnelFailure("https://www.reddit.com/r/test", metered)).toBe("single_exit");
+    expect(classifyTunnelFailure("https://www.linkedin.com/in/ada", metered)).toBe("single_exit");
   });
 
   it("stops treating .gov as terminal once bypassing is disabled", () => {

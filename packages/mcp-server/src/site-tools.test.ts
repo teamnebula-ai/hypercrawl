@@ -1428,7 +1428,7 @@ describe("hypercrawl_search block handling", () => {
     }
   });
 
-  it("keeps an uncertain JEV result set instead of turning advisory output into a block", async () => {
+  it("keeps an uncertain relevance result set instead of turning advisory output into a block", async () => {
     const judge = {
       assess: vi.fn(async () => ({
         verdict: "needs_review" as const,
@@ -1450,7 +1450,7 @@ describe("hypercrawl_search block handling", () => {
   });
 
   it("flags an off-topic result set instead of returning it as a real answer", async () => {
-    // Observed on hypercrawl-vm 2026-09-14: a query about ATARC/federal-agency
+    // Observed on a production host 2026-09-14: a query about ATARC/federal-agency
     // events returned ten well-formed rows about a distance calculator, and
     // another returned Chinese-language pizza pages. Every row parsed cleanly,
     // so count>0 read as success -- the failure a caller cannot detect.

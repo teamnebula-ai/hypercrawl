@@ -235,13 +235,14 @@ describe("registerBrowserTools", () => {
     expect(store.list()).toHaveLength(1);
   });
 
-  describe("when the default IPRoyal exit fails", () => {
-    const IPROYAL = "http://user:pass@geo.iproyal.com:12321";
+  describe("when the default metered exit fails", () => {
+    const METERED = "http://user:pass@geo.metered-proxy.test:12321";
     const TIMEOUT = 'page.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to "https://jobs.example/apply"';
 
     function harness(env: Record<string, string>) {
       vi.unstubAllEnvs();
       vi.stubEnv("HYPERCRAWL_PROXY", env.HYPERCRAWL_PROXY ?? "");
+      vi.stubEnv("HYPERCRAWL_METERED_PROXY_HOSTS", "metered-proxy.test");
       const s = fakeServer();
       const { store, driver } = storeWithFakeDriver();
       const open = vi.spyOn(store, "open");
@@ -249,7 +250,7 @@ describe("registerBrowserTools", () => {
     }
 
     it("reopens direct for an ordinary site and says so", async () => {
-      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: IPROYAL });
+      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: METERED });
       const storageState = { cookies: [], origins: [] };
       vi.mocked(driver.navigate).mockRejectedValueOnce(new Error(TIMEOUT));
       registerBrowserTools(s as never, store, async () => storageState);
@@ -258,15 +259,15 @@ describe("registerBrowserTools", () => {
 
       expect(result.sessionId).toBeTypeOf("string");
       expect(result.egress).toBe("direct");
-      expect(result.note).toMatch(/IPRoyal/);
+      expect(result.note).toMatch(/metered exit failed/);
       expect(open).toHaveBeenCalledTimes(2);
       expect(open.mock.calls[1]![0]).toMatchObject({ proxy: "", storageState });
       expect(store.list()).toHaveLength(1);
       vi.unstubAllEnvs();
     });
 
-    it("keeps social hosts on IPRoyal and fails loudly", async () => {
-      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: IPROYAL });
+    it("keeps social hosts on the metered proxy and fails loudly", async () => {
+      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: METERED });
       vi.mocked(driver.navigate).mockRejectedValue(new Error(TIMEOUT));
       registerBrowserTools(s as never, store);
 
@@ -279,18 +280,18 @@ describe("registerBrowserTools", () => {
     });
 
     it("honours an explicit proxy instead of silently going direct", async () => {
-      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: IPROYAL });
+      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: METERED });
       vi.mocked(driver.navigate).mockRejectedValue(new Error(TIMEOUT));
       registerBrowserTools(s as never, store);
 
-      const result = textOf((await s.call("hypercrawl_browser_open", { url: "https://jobs.example/apply", proxy: IPROYAL })) as never);
+      const result = textOf((await s.call("hypercrawl_browser_open", { url: "https://jobs.example/apply", proxy: METERED })) as never);
 
       expect(result).toContain("Timeout 30000ms");
       expect(open).toHaveBeenCalledTimes(1);
       vi.unstubAllEnvs();
     });
 
-    it("does not reroute a non-IPRoyal default proxy", async () => {
+    it("does not reroute a unmetered default proxy", async () => {
       const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: "http://u:p@proxy.example:8080" });
       vi.mocked(driver.navigate).mockRejectedValue(new Error(TIMEOUT));
       registerBrowserTools(s as never, store);
@@ -303,7 +304,7 @@ describe("registerBrowserTools", () => {
     });
 
     it("does not reroute a site error that a proxy cannot cause", async () => {
-      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: IPROYAL });
+      const { s, store, driver, open } = harness({ HYPERCRAWL_PROXY: METERED });
       vi.mocked(driver.navigate).mockRejectedValue(new Error("net::ERR_NAME_NOT_RESOLVED"));
       registerBrowserTools(s as never, store);
 

@@ -1,5 +1,5 @@
 /**
- * REST façade — a small tenant-aware HTTP surface so non-MCP callers (NEBOS,
+ * REST façade — a small tenant-aware HTTP surface so non-MCP callers (agent platforms,
  * Trigger.dev, scripts) can drive HyperCrawl without speaking MCP JSON-RPC.
  *
  * Auth is API-key -> tenant: the Bearer key is resolved to a tenant, and the

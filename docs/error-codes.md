@@ -73,7 +73,7 @@ which is the bug that this catalogue exists to name.
 
 ## Instagram account actions
 
-`POST /v1/instagram/accounts/:id/actions` follows the design in hyperscale#497 (section 4.1).
+`POST /v1/instagram/accounts/:id/actions` is the account action endpoint.
 Instagram's answer is HTTP 200 with `{ ok, status, code, retryable }`; HTTP status is kept for
 transport problems.
 

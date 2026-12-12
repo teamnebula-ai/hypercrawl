@@ -6,9 +6,9 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
 import {
-  configuredEgressIsIpRoyal,
+  configuredEgressIsMetered,
   isProxyTunnelFailure,
-  mayRouteAroundIpRoyal,
+  mayRouteAroundMeteredProxy,
   shouldBypassProxy,
   type StorageState,
 } from "@hypercrawl/core";
@@ -29,16 +29,16 @@ async function navigateWithTunnelRetry<T>(url: string, navigate: () => Promise<T
 }
 
 /**
- * Did a first navigation fail because the default IPRoyal exit failed, on a host
- * allowed to leave it? Measured 2026-11-25: IPRoyal answered every browser
+ * Did a first navigation fail because the default metered exit failed, on a host
+ * allowed to leave it? Measured 2026-11-25: the metered proxy answered every browser
  * session with 407, which Chromium shows as a 30s goto timeout on HTTPS, while
  * direct egress from the VM loaded the same pages at once. Fetches have routed
- * around IPRoyal since #607; browser sessions now do the same. An explicit proxy
+ * around the metered proxy since #607; browser sessions now do the same. An explicit proxy
  * and the social hosts that need the residential IP keep failing loudly.
  */
 function shouldOpenDirect(url: string, explicitProxy: string | undefined, err: unknown): boolean {
   if (explicitProxy !== undefined) return false;
-  if (!configuredEgressIsIpRoyal() || !mayRouteAroundIpRoyal({ url })) return false;
+  if (!configuredEgressIsMetered() || !mayRouteAroundMeteredProxy({ url })) return false;
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return isProxyTunnelFailure(err) || /timeout \d+ms exceeded|ERR_PROXY_|ERR_TIMED_OUT|\b407\b/i.test(msg);
 }
@@ -173,7 +173,7 @@ export function registerBrowserTools(
           id = undefined;
           await openAndNavigate("");
           const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0];
-          return finish({ egress: "direct", note: `IPRoyal exit failed (${reason}); reopened without a proxy` });
+          return finish({ egress: "direct", note: `metered exit failed (${reason}); reopened without a proxy` });
         }
         return finish();
       } catch (err) {

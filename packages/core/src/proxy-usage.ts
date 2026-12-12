@@ -1,5 +1,5 @@
 /**
- * One structured log line per page (or plain HTTP fetch) sent through IPRoyal, so
+ * One structured log line per page (or plain HTTP fetch) sent through the metered proxy, so
  * metered bandwidth can be added up per workload. Every line starts with
  * `[hypercrawl:proxy-bytes]` and carries who asked (tenant, tool), which feature
  * used the exit, why, the host, and the bytes.
@@ -8,7 +8,7 @@
  *  - `measured: "cdp"`: bytesDown is Chrome's encodedDataLength for every request
  *    the page's main target made (HTTP headers and compressed bodies, redirects
  *    included). It misses TLS framing and CONNECT overhead, and traffic from
- *    service workers or out-of-process iframes, so IPRoyal's own count runs a little
+ *    service workers or out-of-process iframes, so the provider's own count runs a little
  *    higher.
  *  - `measured: "body_estimate"`: a plain fetch; bytesDown is the body length only.
  *  - `measured: "none"`: no CDP (a non-Chromium page). The line still records the
@@ -17,7 +17,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isIpRoyalProxy } from "./iproyal-hosts.js";
+import { isMeteredProxy } from "./metered-proxy.js";
 
 export interface ProxyWorkload {
   tenant?: string;
@@ -27,7 +27,7 @@ export interface ProxyWorkload {
   feature?: string;
   /** Which proxy door: residential, pinned, pool. */
   route?: string;
-  /** Why IPRoyal was used: jev_protected, required_social_host, no_other_tier, jev_unavailable... */
+  /** Why the metered proxy was used: gate_protected, required_social_host, no_gate, gate_error... */
   reason?: string;
 }
 
@@ -61,7 +61,7 @@ export function currentProxyWorkload(): ProxyWorkload {
 }
 
 /**
- * Record why the current fetch is spending IPRoyal. Callers set it inside their own
+ * Record why the current fetch is spending the metered proxy. Callers set it inside their own
  * runWithProxyWorkload scope, so concurrent fetches never see each other's reason.
  */
 export function setProxyReason(reason: string): void {
@@ -101,7 +101,7 @@ interface NetRequest { url?: string; headers?: Record<string, unknown>; postData
 /**
  * Start counting a page opened through `proxyUrl`. Returns a finish function that
  * logs one line and releases the CDP session; calling it again does nothing. A page
- * that is not on IPRoyal gets a no-op. Metering never fails the page.
+ * that is not on the metered proxy gets a no-op. Metering never fails the page.
  */
 export async function meterProxiedPage(
   page: unknown,
@@ -114,7 +114,7 @@ export async function meterProxiedPage(
     defaults?: ProxyWorkload;
   },
 ): Promise<() => Promise<void>> {
-  if (!isIpRoyalProxy(opts.proxyUrl, opts.env ?? process.env)) return async () => {};
+  if (!isMeteredProxy(opts.proxyUrl, opts.env ?? process.env)) return async () => {};
   const workload = { ...opts.defaults, ...definedOnly(currentProxyWorkload()) };
   const log = opts.log ?? defaultLog;
   const started = Date.now();
@@ -182,7 +182,7 @@ export async function meterProxiedPage(
   };
 }
 
-/** Log a plain HTTP fetch through IPRoyal (robots.txt). Only the body is counted. */
+/** Log a plain HTTP fetch through the metered proxy (robots.txt). Only the body is counted. */
 export function logProxyBodyUsage(opts: {
   proxyUrl: string | undefined;
   url: string;
@@ -190,7 +190,7 @@ export function logProxyBodyUsage(opts: {
   env?: NodeJS.ProcessEnv;
   log?: (line: ProxyUsageLine) => void;
 }): void {
-  if (!isIpRoyalProxy(opts.proxyUrl, opts.env ?? process.env)) return;
+  if (!isMeteredProxy(opts.proxyUrl, opts.env ?? process.env)) return;
   (opts.log ?? defaultLog)({
     event: "proxy_bytes",
     at: new Date().toISOString(),

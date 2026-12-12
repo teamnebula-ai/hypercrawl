@@ -148,7 +148,7 @@ describe("serpLooksBlocked", () => {
 
 describe("serpLooksBlocked: truncated error stubs", () => {
   /**
-   * DuckDuckGo's real failure body, observed on hypercrawl-vm 2026-08-27. It is
+   * DuckDuckGo's real failure body, observed on a production host 2026-08-27. It is
    * not a challenge: no captcha, no "unusual traffic", no engine chrome. Every
    * query -- including bare "coffee" -- returned this, and because it matched no
    * marker it was reported to callers as a legitimate empty result set.
@@ -286,7 +286,7 @@ describe("serpOptsFromEnv (single source for provider config)", () => {
 
 describe("unresponsiveEngines (a metasearch node admitting it could not answer)", () => {
   it("names the upstreams SearXNG reports as unresponsive", () => {
-    // The literal shape observed on hypercrawl-vm 2026-09-10, when every public
+    // The literal shape observed on a production host 2026-09-10, when every public
     // engine behind SearXNG was rate-limited or captcha-walled at once.
     const body = JSON.stringify({
       results: [],
@@ -354,7 +354,7 @@ describe("serpResultsOffTopic (a result set that does not answer the query is no
   const res = (title: string, url = "https://ex.test/p", snippet = "") => ({ url, title, snippet });
 
   it("flags a result set sharing no term with the query", () => {
-    // Observed on hypercrawl-vm 2026-09-14: this query returned ten rows about
+    // Observed on a production host 2026-09-14: this query returned ten rows about
     // a distance calculator. Every row parsed cleanly as an organic result.
     const results = [
       res("Distance Calculator - Find distance between cities"),

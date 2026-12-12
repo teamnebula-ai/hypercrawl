@@ -14,7 +14,7 @@
  * JS-challenge) sites like IMDb — those need a managed unblocker, a separate concern.
  */
 
-import { admitIpRoyalProxy, requiresIpRoyalProxy } from "./iproyal-budget.js";
+import { admitMeteredProxy, requiresResidentialProxy } from "./metered-proxy-admission.js";
 import { runWithProxyWorkload, setProxyReason } from "./proxy-usage.js";
 import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
@@ -57,7 +57,7 @@ import { shouldBypassProxy } from "./proxy.js";
  * True when the body is specifically an Akamai/edge "Access Denied" refusal
  * (not a generic Cloudflare interstitial). Used to skip the residential rung
  * when a managed unblocker is configured — residential IPs almost never clear
- * these fortresses, and a full Chromium session through IProyal still bills
+ * these fortresses, and a full Chromium session through the metered proxy still bills
  * multi‑MB before Bright Data (markdown) gets a turn.
  */
 export function isWafAccessDenied(html: string): boolean {
@@ -169,7 +169,7 @@ export interface EscalateDeps {
    * Decides whether a blocked page is worth the metered residential retry. Asked
    * only after the direct fetch failed or looked blocked, and only when a proxy is
    * configured. Return false to skip residential and go to the next tier. Hosts
-   * that must stay on the residential exit (see requiresIpRoyalProxy) never ask.
+   * that must stay on the residential exit (see requiresResidentialProxy) never ask.
    * A gate that throws keeps the residential retry, so a router outage cannot
    * take away a working tier. Omit to always retry through residential.
    */
@@ -400,13 +400,13 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // directly, which the earlier direct tier already attempted.
   const env = deps.env ?? process.env;
   // Akamai-style "Access Denied" pages are TLS/bot fortresses. A residential IP
-  // almost never clears them, but the retry still burns metered IProyal bandwidth
+  // almost never clears them, but the retry still burns metered bandwidth
   // (full browser + assets, up to the residential timeout) before the managed
   // unblocker can run. When an unblocker is configured, skip straight to it —
   // Bright Data markdown is the tier that actually wins on those hosts (#230).
   // Empty SPA shells (Kennametal/SAIA) are NOT Access Denied: they still take
-  // the residential rung, which is where IProyal does clear soft walls.
-  // With a residentialGate (JEV) configured, the gate makes this call instead: the
+  // the residential rung, which is where the metered proxy does clear soft walls.
+  // With a residentialGate configured, the gate makes this call instead: the
   // residential proxy is meant for bot protection, and Access Denied is bot protection.
   const skipResidentialForWaf =
     !deps.residentialGate &&
@@ -416,11 +416,11 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     : (deps.residentialProxy ?? env.HYPERCRAWL_RESIDENTIAL_PROXY);
   // One workload scope per rung, so the gate's reason and the page meter belong to
   // this fetch alone ([hypercrawl:proxy-bytes]).
-  // Checked before the gate too: no point asking JEV about a rung with no time to run.
+  // Checked before the gate too: no point asking the gate about a rung with no time to run.
   const residential = proxy && canRun("residential")
     ? await runWithProxyWorkload({ feature: "residential_rung", route: "residential" }, async () => {
       let useResidential = true;
-      if (requiresIpRoyalProxy(url)) setProxyReason("required_social_host");
+      if (requiresResidentialProxy(url)) setProxyReason("required_social_host");
       else if (!deps.residentialGate) setProxyReason("no_gate");
       else {
         try {
@@ -445,7 +445,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
       // still throws the most recent transport failure.
       return { html: await rung("residential", async (t) => {
         try {
-          await admitIpRoyalProxy(proxy, env);
+          await admitMeteredProxy(proxy, env);
           return await deps.fetchHtml(url, proxy, t);
         } catch (err) {
           lastError = err;

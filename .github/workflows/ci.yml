@@ -1,12 +1,8 @@
 name: CI
 
-# Runs the repo's `ci:*` npm scripts on the
-# NebOS ephemeral pool: one VM per job, label nebos-spot, gone when the job ends.
-# Self-hosted minutes are free on GitHub.
-#
-# GitHub-hosted fallback with no edit: set the repo variable CI_RUNNER_LABEL to
-# ubuntu-latest. A pull request from a fork always stays on ubuntu-latest, since fork
-# code must not run inside the VPC.
+# Runs the repo's `ci:*` npm scripts on ubuntu-latest. Set the repo variable
+# CI_RUNNER_LABEL to use a different runner. A pull request from a fork always
+# stays on ubuntu-latest, so fork code never runs on a self-hosted runner.
 on:
   push:
     branches: [main]
@@ -23,7 +19,7 @@ permissions:
 jobs:
   pool-ci:
     name: pool-ci
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER_LABEL || fromJSON('["self-hosted","nebos-spot"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

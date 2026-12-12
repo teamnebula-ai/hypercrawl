@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("remote_stdio", ROOT / "deploy/gcp/remote-stdio.py")
+spec = importlib.util.spec_from_file_location("remote_stdio", ROOT / "deploy/collector/remote-stdio.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 tree = ast.parse(module.REMOTE_BOOTSTRAP)

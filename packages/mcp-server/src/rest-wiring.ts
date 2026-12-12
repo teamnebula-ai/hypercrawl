@@ -1,4 +1,4 @@
-import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, createSerpRelevanceJudgeFromEnv, shouldRetryForJev, type SerpRelevanceJudge } from "@hypercrawl/core";
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, shouldDiscardForRelevance, type SerpRelevanceJudge } from "@hypercrawl/core";
 /**
  * rest-wiring — build the REST façade's operations from the server deps, and the
  * OpenAPI document it serves. Keeps createRestFacade decoupled from the engine:
@@ -34,8 +34,8 @@ import {
   withDeadline,
   dataPathHealth,
   probeProxyEgress,
-  ipRoyalBudgetHealth,
-  isIpRoyalProxy,
+  meteredProxyHealth,
+  isMeteredProxy,
   recordDataPathResult,
   runHealthChecks,
   summarizeHealth,
@@ -642,12 +642,12 @@ function configuredProxy(env: NodeJS.ProcessEnv): string | undefined {
     ...Object.entries(env).filter(([key]) => /^HYPERCRAWL_NATIVE_PROXY(?:_|$)/.test(key))
       .map(([, value]) => value?.trim()),
   ].filter((url): url is string => Boolean(url));
-  return urls.find((url) => isIpRoyalProxy(url, env)) ?? urls[0];
+  return urls.find((url) => isMeteredProxy(url, env)) ?? urls[0];
 }
 
 async function probeConfiguredProxy(proxy: string | undefined, env: NodeJS.ProcessEnv): Promise<SubsystemHealth> {
-  if (isIpRoyalProxy(proxy, env)) {
-    const budget = await ipRoyalBudgetHealth(env);
+  if (isMeteredProxy(proxy, env)) {
+    const budget = await meteredProxyHealth(env);
     if (budget.status === "degraded") return budget;
   }
   return probeProxyEgress(proxy, { env });
@@ -805,7 +805,7 @@ export function buildRestFacadeDeps(
   const linkedInProfiles = createLinkedInVmProfiles(process.env);
   const siteProfiles = createSiteProfiles(process.env);
   const searchCache = new PublicSearchCache();
-  const serpRelevanceJudge = opts.serpRelevanceJudge ?? createSerpRelevanceJudgeFromEnv(process.env);
+  const serpRelevanceJudge = opts.serpRelevanceJudge;
   const searchInFlight = new Map<string, Promise<unknown>>();
   // Lazy: constructing it reaches for DATABASE_URL, and a deployment without a
   // registry should still serve crawl/acquire/search rather than fail at wiring.
@@ -900,7 +900,7 @@ export function buildRestFacadeDeps(
     ...(linkedInProfiles ? { linkedInSession: buildLinkedInSessionSeeder(linkedInProfiles, () => deps.tenantId) } : {}),
     // crawl and acquire report their real outcomes to the health surface. They
     // are far too expensive to synthesize on a probe -- one acquire of
-    // example.com took 383s on hypercrawl-vm with the egress proxy 407ing -- so
+    // example.com took 383s on a production host with the egress proxy 407ing -- so
     // the traffic the server already serves IS the check. Without this, a
     // browser path that fails on every request still reads as healthy.
     crawlPublic: async (url) => ({ url, markdown: await readPublicMarkdown(url) }),
@@ -1076,7 +1076,7 @@ export function buildRestFacadeDeps(
     // capture and every route keeps answering 200. Public profile data still
     // comes back, so it looks fine -- right up to the point something needs a
     // login, which then fails for a reason the caller cannot see from here.
-    // The live pool on hypercrawl-vm holds ZERO accounts today.
+    // The live pool on a production host holds ZERO accounts today.
     //
     // `available` is computed by asking selectAccount, NOT by re-deriving
     // eligibility: cooldowns and ban counts are its rules, and a second copy
@@ -1172,7 +1172,7 @@ export function buildRestFacadeDeps(
       // DuckDuckGo rate-limits a datacenter IP it still answers 200 with an
       // interstitial, which parses to zero organic results -- so the route
       // returned `{ results: [] }` and a blocked engine was indistinguishable
-      // from a query that genuinely matched nothing. Observed on hypercrawl-vm:
+      // from a query that genuinely matched nothing. Observed on a production host:
       // every query, including bare "coffee", came back empty in ~31s.
       //
       // serp.ts exports serpLooksBlocked for exactly this and nothing was
@@ -1380,7 +1380,7 @@ export function buildRestFacadeDeps(
         if (results.length > 0) {
           if (serpRelevanceJudge) {
             const relevance = await serpRelevanceJudge.assess(query, results, Math.min(3_000, engineBudget()));
-            if (shouldRetryForJev(relevance)) {
+            if (shouldDiscardForRelevance(relevance)) {
               blocked.push(id);
               continue;
             }

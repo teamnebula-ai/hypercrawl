@@ -40,7 +40,7 @@ describe("actual CLI serving lifetime", () => {
     const rebound = createServer(); await new Promise<void>((resolve, reject) => { rebound.once("error", reject); rebound.listen(wsPort, "127.0.0.1", resolve); });
     await new Promise<void>((resolve) => rebound.close(() => resolve()));
   }, 12000);
-  it.each(["/crawl", "/apply", "/mcp", "/v1/health", "/internal/mcp-credentials/list"])("releases a stalled %s body during HTTP shutdown", async (path) => {
+  it.each(["/crawl", "/apply", "/mcp", "/v1/health"])("releases a stalled %s body during HTTP shutdown", async (path) => {
     const port = await freePort();
     const f = launch(["--transport", "http", "--http-host", "127.0.0.1", "--http-port", String(port)], { HYPERCRAWL_WS_PORT: String(await freePort()), HYPERCRAWL_AUTH_DISABLED: "0", HYPERCRAWL_MCP_TOKEN: "fixture", HYPERCRAWL_PROVISIONING_TOKEN: "fixture" });
     await f.until("HTTP MCP listening");
@@ -49,7 +49,7 @@ describe("actual CLI serving lifetime", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     f.child.kill("SIGTERM"); expect(await f.exited).toEqual({ code: 0, signal: null }); upload.destroy();
   }, 12000);
-  it.each(["/healthz", "/internal/mcp-credentials/list"])("retains incomplete uploads after an early %s reply", async (path) => {
+  it.each(["/healthz"])("retains incomplete uploads after an early %s reply", async (path) => {
     const port = await freePort();
     const f = launch(["--transport", "http", "--http-host", "127.0.0.1", "--http-port", String(port)], { HYPERCRAWL_WS_PORT: String(await freePort()) });
     await f.until("HTTP MCP listening");

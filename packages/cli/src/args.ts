@@ -114,7 +114,6 @@ export function usageText(): string {
     "    --remote <https-url>                  send it to a HyperCrawl server instead (needs HYPERCRAWL_API_KEY)",
     "  auth list                               list saved sessions (domain, cookies, mtime)",
     "  auth push <domain>                      upload a saved session to Secret Manager",
-    "  auth token                              mint a Firebase ID token (Bearer) for the MCP endpoint",
     "  browser serve                           run an owned persistent Chromium profile + loopback CDP",
     "  linkedin login --organization N --company NAME   bootstrap a private company session from stdin",
     "  serve [--transport http|stdio]          run the MCP server (+ bridge); http exposes /mcp + /v1",

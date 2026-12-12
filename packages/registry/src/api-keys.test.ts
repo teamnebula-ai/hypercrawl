@@ -33,7 +33,7 @@ if (RUN) {
 
 describe.skipIf(!RUN)("ApiKeyStore (tenant resolution boundary)", () => {
   it("create returns a prefixed raw key that resolves to its tenant", async () => {
-    const { apiKey } = await store.create("local", { userId: "user-local", name: "nebos" });
+    const { apiKey } = await store.create("local", { userId: "user-local", name: "service" });
     expect(apiKey).toMatch(/^hc_[0-9a-f]{48}$/);
     const resolved = await store.resolveTenant(apiKey);
     expect(resolved).not.toBeNull();
@@ -89,18 +89,6 @@ describe.skipIf(!RUN)("ApiKeyStore (tenant resolution boundary)", () => {
     const b = await store.create("local", { userId: "user-local", name: "b" });
     expect(a.apiKey).not.toBe(b.apiKey);
   });
-  it("resolves only existing non-deleted tenant assignments for verified users", async () => {
-    expect(await store.resolveUserTenant("missing-user")).toBeNull();
-    expect(await store.resolveUserTenant("user-local")).toBeNull();
-    await env.admin.query("UPDATE users SET active_tenant_id = 'local' WHERE id = 'user-local'");
-    expect(await store.resolveUserTenant("user-local")).toBe("local");
-    await env.admin.query("UPDATE users SET active_tenant_id = 'missing-tenant' WHERE id = 'user-local'");
-    expect(await store.resolveUserTenant("user-local")).toBeNull();
-    await env.admin.query("UPDATE users SET active_tenant_id = 'other' WHERE id = 'user-local'");
-    await env.admin.query("UPDATE tenants SET deleted_at = now() WHERE id = 'other'");
-    expect(await store.resolveUserTenant("user-local")).toBeNull();
-  });
-
   it("revokes the named key only within its owning tenant", async () => {
     const { apiKey, id } = await store.create("local", { userId: "user-local", name: "revoke-boundary" });
     await store.revoke("other", id);

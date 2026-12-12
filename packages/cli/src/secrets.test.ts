@@ -55,7 +55,7 @@ describe("pushSession", () => {
   it("creates the secret then adds a version from the encrypted store", async () => {
     const { client, calls } = fakeClient({ createBehavior: "ok" });
     const result = await pushSession(
-      { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
+      { HYPERCRAWL_GCP_PROJECT: "example-project" },
       "example.com",
       { client, loadSession: async () => sampleState },
     );
@@ -64,18 +64,18 @@ describe("pushSession", () => {
     expect(result.version).toBe("3");
 
     const create = calls.find((c) => c.method === "createSecret")!;
-    expect((create.arg as any).parent).toBe("projects/hypercrawl-neb");
+    expect((create.arg as any).parent).toBe("projects/example-project");
     expect((create.arg as any).secretId).toBe("session__example_com");
 
     const add = calls.find((c) => c.method === "addSecretVersion")!;
-    expect((add.arg as any).parent).toBe("projects/hypercrawl-neb/secrets/session__example_com");
+    expect((add.arg as any).parent).toBe("projects/example-project/secrets/session__example_com");
     expect((add.arg as any).payload.data.toString("utf8")).toBe(JSON.stringify(sampleState));
   });
 
   it("ignores ALREADY_EXISTS on createSecret and still adds a version", async () => {
     const { client, calls } = fakeClient({ createBehavior: "already-exists" });
     const result = await pushSession(
-      { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
+      { HYPERCRAWL_GCP_PROJECT: "example-project" },
       "x.com",
       { client, loadSession: async () => sampleState },
     );
@@ -174,10 +174,10 @@ describe("pushSession", () => {
 describe("loadSession", () => {
   it("accesses the latest version and parses the StorageState", async () => {
     const { client, calls } = fakeClient({ accessPayload: JSON.stringify(sampleState) });
-    const state = await loadSession({ HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" }, "example.com", { client });
+    const state = await loadSession({ HYPERCRAWL_GCP_PROJECT: "example-project" }, "example.com", { client });
     expect(state).toEqual(sampleState);
     const access = calls.find((c) => c.method === "accessSecretVersion")!;
-    expect((access.arg as any).name).toBe("projects/hypercrawl-neb/secrets/session__example_com/versions/latest");
+    expect((access.arg as any).name).toBe("projects/example-project/secrets/session__example_com/versions/latest");
   });
 
   it("throws secret_unavailable on NOT_FOUND", async () => {
@@ -215,14 +215,14 @@ describe("loadSession", () => {
       },
     };
     const state = await loadSession(
-      { HYPERCRAWL_GCP_PROJECT: "hypercrawl-neb" },
+      { HYPERCRAWL_GCP_PROJECT: "example-project" },
       "www.example.com",
       { client },
     );
     expect(state).toEqual(sampleState);
     expect(calls).toEqual([
-      "projects/hypercrawl-neb/secrets/session__www_example_com/versions/latest",
-      "projects/hypercrawl-neb/secrets/session__example_com/versions/latest",
+      "projects/example-project/secrets/session__www_example_com/versions/latest",
+      "projects/example-project/secrets/session__example_com/versions/latest",
     ]);
   });
 

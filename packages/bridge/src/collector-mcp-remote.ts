@@ -16,7 +16,7 @@ export type RemoteClient = Pick<Client, "callTool" | "listTools" | "getServerVer
 export async function connectRemote(configPath: string, signal?: AbortSignal): Promise<Client> {
   const transport = new StdioClientTransport({
     command: "/usr/bin/python3",
-    args: [fileURLToPath(new URL("../../../deploy/gcp/remote-stdio.py", import.meta.url))],
+    args: [fileURLToPath(new URL("../../../deploy/collector/remote-stdio.py", import.meta.url))],
     env: { ...getDefaultEnvironment(), ...Object.fromEntries(["SSH_AUTH_SOCK", "TMPDIR", "CLOUDSDK_CONFIG"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : [])), HYPERCRAWL_COLLECTOR_CONFIG: configPath },
     stderr: "pipe",
   });

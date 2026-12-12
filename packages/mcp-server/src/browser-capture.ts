@@ -88,7 +88,7 @@ function hasNativeProxy(env: Env): boolean {
 
 /**
  * Images, fonts and video a social read does not need for GraphQL / embedded JSON.
- * Applied on every Path-B meter (direct, proxied, protected) so IProyal GB stays on
+ * Applied on every Path-B meter (direct, proxied, protected) so metered GB stays on
  * the data XHRs rather than media CDNs.
  */
 export const HEAVY_CONTENT = [

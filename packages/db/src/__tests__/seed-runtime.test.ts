@@ -84,14 +84,14 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
   });
 
   it("creates the tenant and optional synthetic bootstrap user through a connected client", async () => {
-    await seedRuntime(admin, { tenantId: "tenant-a", bootstrapFirebaseUid: "firebase-a" });
+    await seedRuntime(admin, { tenantId: "tenant-a", bootstrapUserId: "user-a" });
     const tenant = await admin.query("SELECT * FROM hypercrawl.tenants");
     const user = await admin.query("SELECT * FROM hypercrawl.users");
     expect(tenant.rows).toHaveLength(1);
     expect(tenant.rows[0]).toMatchObject({ id: "tenant-a", slug: "tenant-tenant-a", deleted_at: null });
     expect(user.rows).toHaveLength(1);
-    expect(user.rows[0]).toMatchObject({ id: "firebase-a", active_tenant_id: "tenant-a" });
-    expect(user.rows[0].email).toMatch(/^bootstrap-[a-f0-9]{32}@firebase\.invalid$/);
+    expect(user.rows[0]).toMatchObject({ id: "user-a", active_tenant_id: "tenant-a" });
+    expect(user.rows[0].email).toMatch(/^bootstrap-[a-f0-9]{32}@bootstrap\.invalid$/);
   });
 
   it("seeds only a tenant when no bootstrap user is requested and parameterizes identifiers", async () => {
@@ -102,19 +102,19 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
   });
 
   it("preserves existing tenant and same-tenant user fields on repeated seeds", async () => {
-    await seedRuntime(pool, { tenantId: "tenant-a", bootstrapFirebaseUid: "firebase-a" });
+    await seedRuntime(pool, { tenantId: "tenant-a", bootstrapUserId: "user-a" });
     await admin.query(
       "UPDATE hypercrawl.tenants SET name = $1, slug = $2, settings = $3 WHERE id = $4",
       ["Custom tenant", "custom-slug", { retained: true }, "tenant-a"],
     );
     await admin.query(
       "UPDATE hypercrawl.users SET email = $1, name = $2, image_url = $3 WHERE id = $4",
-      ["custom@example.invalid", "Custom user", "https://example.invalid/image", "firebase-a"],
+      ["custom@example.invalid", "Custom user", "https://example.invalid/image", "user-a"],
     );
     const beforeTenant = (await admin.query("SELECT * FROM hypercrawl.tenants")).rows;
     const beforeUser = (await admin.query("SELECT * FROM hypercrawl.users")).rows;
-    await seedRuntime(pool, { tenantId: "tenant-a", bootstrapFirebaseUid: "firebase-a" });
-    await seedRuntime(pool, { tenantId: "tenant-a", bootstrapFirebaseUid: "firebase-a" });
+    await seedRuntime(pool, { tenantId: "tenant-a", bootstrapUserId: "user-a" });
+    await seedRuntime(pool, { tenantId: "tenant-a", bootstrapUserId: "user-a" });
     expect((await admin.query("SELECT * FROM hypercrawl.tenants")).rows).toEqual(beforeTenant);
     expect((await admin.query("SELECT * FROM hypercrawl.users")).rows).toEqual(beforeUser);
   });
@@ -122,11 +122,11 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
   it.each(["tenant-a", null])("rejects an existing user mapped to %s and rolls back the new tenant", async (mapping) => {
     await admin.query(
       "INSERT INTO hypercrawl.users (id, email, active_tenant_id) VALUES ($1, $2, $3)",
-      ["firebase-a", "existing@example.invalid", mapping],
+      ["user-a", "existing@example.invalid", mapping],
     );
     const before = (await admin.query("SELECT * FROM hypercrawl.users")).rows;
     await expect(seedRuntime(pool, {
-      tenantId: "tenant-b", bootstrapFirebaseUid: "firebase-a",
+      tenantId: "tenant-b", bootstrapUserId: "user-a",
     })).rejects.toThrow("Bootstrap user already has a different active tenant");
     expect((await admin.query("SELECT * FROM hypercrawl.users")).rows).toEqual(before);
     expect((await admin.query("SELECT * FROM hypercrawl.tenants")).rows).toEqual([]);
@@ -139,7 +139,7 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
     );
     const before = (await admin.query("SELECT * FROM hypercrawl.tenants")).rows;
     await expect(seedRuntime(pool, {
-      tenantId: "tenant-a", bootstrapFirebaseUid: "firebase-a",
+      tenantId: "tenant-a", bootstrapUserId: "user-a",
     })).rejects.toThrow("Target tenant is soft-deleted");
     expect((await admin.query("SELECT * FROM hypercrawl.tenants")).rows).toEqual(before);
     expect((await admin.query("SELECT * FROM hypercrawl.users")).rows).toEqual([]);
@@ -147,7 +147,7 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
 
   it("lets one concurrent tenant claim a new user and rolls back the other", async () => {
     const results = await Promise.allSettled(["tenant-a", "tenant-b"].map((tenantId) =>
-      seedRuntime(pool, { tenantId, bootstrapFirebaseUid: "firebase-a" }),
+      seedRuntime(pool, { tenantId, bootstrapUserId: "user-a" }),
     ));
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
@@ -157,7 +157,7 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
     expect(users).toEqual([{ active_tenant_id: tenants[0].id }]);
     await expect(seedRuntime(pool, {
       tenantId: tenants[0].id === "tenant-a" ? "tenant-b" : "tenant-a",
-      bootstrapFirebaseUid: "firebase-a",
+      bootstrapUserId: "user-a",
     })).rejects.toThrow("Bootstrap user already has a different active tenant");
     expect((await admin.query("SELECT active_tenant_id FROM hypercrawl.users")).rows).toEqual(users);
   });
@@ -166,11 +166,11 @@ describe.skipIf(!runPostgres)("runtime seed transactions", () => {
     const singlePool = new Pool({ connectionString: container.getConnectionUri(), max: 1 });
     let held: import("pg").PoolClient | undefined = await singlePool.connect();
     try {
-      const options = { tenantId: "seed-original", bootstrapFirebaseUid: "uid-original" };
+      const options = { tenantId: "seed-original", bootstrapUserId: "uid-original" };
       const pending = seedRuntime(singlePool, options);
       expect(singlePool.waitingCount).toBe(1);
       options.tenantId = "seed-changed";
-      options.bootstrapFirebaseUid = "uid-changed";
+      options.bootstrapUserId = "uid-changed";
       held.release(); held = undefined;
       await pending;
       expect((await admin.query("SELECT id FROM hypercrawl.tenants ORDER BY id")).rows)

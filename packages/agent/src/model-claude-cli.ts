@@ -8,16 +8,16 @@
  * a working Claude Code login has NO way to back `createAnthropicAgentModel`
  * (model.ts) without also holding a separate sk-ant-api03-... API key.
  *
- * `hypercrawl-vm` already has exactly that: `claude` installed and
+ * the production host already has exactly that: `claude` installed and
  * CLAUDE_CODE_OAUTH_TOKEN present in the service's own environment (put there
- * for the neb-llm-shim's Claude fallback leg). This module lets the SAME
+ * for a generation shim's Claude fallback leg). This module lets the SAME
  * credential also back the in-process `auto` failover in provider.ts, with no
  * second secret, no network hop, and no shim — spawning the CLI as a local
  * subprocess in the same process that would otherwise call Anthropic directly.
  *
  * PORTABILITY CAVEAT: unlike the API-key path, this only works on a host where
  * `claude` is installed and already authenticated. That is true of
- * hypercrawl-vm today; it would NOT be true of an arbitrary new deploy target
+ * the production host today; it would NOT be true of an arbitrary new deploy target
  * without repeating that setup.
  *
  * Reuses buildHermesPrompt/parseHermesAction from model-hermes.ts rather than
@@ -59,7 +59,7 @@ const MAX_BUFFER = 1024 * 1024;
  * stdout.
  *
  * `--system-prompt` is Claude's native system channel — use it, don't fold
- * system text into the prompt. neb-llm-shim already hit this exact bug: folding
+ * system text into the prompt. A generation shim hit this exact bug: folding
  * produces a labelled "[SYSTEM INSTRUCTIONS]" block inside user content, which
  * is indistinguishable from a prompt injection, and Claude correctly refuses it
  * instead of complying. This transport is a sibling of that shim's call_claude()

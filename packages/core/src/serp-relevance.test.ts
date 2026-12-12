@@ -299,7 +299,7 @@ describe("contextual relevance fallback", () => {
   });
 });
 
-// Captured 2026-10-13 from hypercrawl-vm: Bing answers a throttled exit with
+// Captured 2026-10-13 from a production host: Bing answers a throttled exit with
 // results for the query's first word only. Person lookups are 3-4 terms, under
 // the long-query anchor rule above, so these rows used to pass on "chris" alone.
 const bingFirstWordOnly = [

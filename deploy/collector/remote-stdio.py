@@ -123,7 +123,7 @@ os.execve("/usr/bin/node", ["node", "--import", "tsx", "--import", bootstrap, "p
 
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
                "-o", "ServerAliveCountMax=3", "-o", "StrictHostKeyChecking=yes"]
-HOST = "hypercrawl-gcp"
+HOST = os.environ.get("HYPERCRAWL_REMOTE_SSH_HOST", "hypercrawl-remote")
 
 
 def load_collector_config(path=None):

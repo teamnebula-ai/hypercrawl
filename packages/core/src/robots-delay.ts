@@ -18,7 +18,7 @@
  */
 
 import { robotsCrawlDelaySeconds } from "./robots.js";
-import { admitIpRoyalProxy } from "./iproyal-budget.js";
+import { admitMeteredProxy } from "./metered-proxy-admission.js";
 import { logProxyBodyUsage, runWithProxyWorkload } from "./proxy-usage.js";
 import { envProxyPoolUrls, parseProxyUrl, resolveProxyUrl } from "./proxy.js";
 
@@ -107,7 +107,7 @@ export function robotsTextFetchFromEnv(
     let proxyUrl: string | undefined;
     try {
       proxyUrl = resolveProxy(env);
-      await admitIpRoyalProxy(proxyUrl, env);
+      await admitMeteredProxy(proxyUrl, env);
     } catch {
       return null; // no exit currently accepts new requests
     }
@@ -118,7 +118,7 @@ export function robotsTextFetchFromEnv(
     try {
       body = await viaProxy(url, proxyUrl);
     } catch (err) {
-      record(null); // a failed attempt still went through IPRoyal: count the request
+      record(null); // a failed attempt still went through the metered proxy: count the request
       throw err;
     }
     record(body);

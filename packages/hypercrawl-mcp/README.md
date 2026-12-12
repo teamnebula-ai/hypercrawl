@@ -64,4 +64,4 @@ Diagnostics go to stderr; stdout is the JSON-RPC channel.
 
 ---
 
-Part of [HyperCrawl](https://github.com/teamnebula-ai/hypercrawl). For the HTTP transport (Firebase-gated remote server) and the cookie Collector bridge, use the `hypercrawl serve` CLI.
+Part of [HyperCrawl](https://github.com/teamnebula-ai/hypercrawl). For the HTTP transport (authenticated remote server) and the cookie Collector bridge, use the `hypercrawl serve` CLI.

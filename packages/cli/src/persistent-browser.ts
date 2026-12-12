@@ -92,7 +92,7 @@ export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig 
     if (!bare) {
       throw new Error("HYPERCRAWL_BROWSER_PROXY must be a valid proxy URL");
     }
-    // IPRoyal carries the session in the password suffix (`_session-<id>_lifetime-...`).
+    // Some providers carry the session in the password suffix (`_session-<id>_lifetime-...`).
     // A session already there pins the exit as written; otherwise the session is added to
     // the username, which must then carry it.
     if (bare.password?.includes(token)) {

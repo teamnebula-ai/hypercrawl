@@ -495,7 +495,7 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
     expect(r.blocked).toBe(false);
   });
 
-  it("skips residential on Akamai Access Denied when an unblocker is configured (IProyal burn)", async () => {
+  it("skips residential on Akamai Access Denied when an unblocker is configured (the metered proxy burn)", async () => {
     const denied = "<html><body>Access Denied</body></html>";
     // Typed params so the mock's call tuple has an index 1 to assert on.
     const fetchHtml = vi.fn(async (_url: string, _proxy?: string) => denied);
@@ -518,7 +518,7 @@ describe("escalation skips the residential rung for bypassed hosts", () => {
 
   it("still uses residential for empty SPA shells even when an unblocker is armed", async () => {
     // Kennametal/SAIA-class: empty title + thin readable copy is looksBlocked, but
-    // it is NOT Access Denied — IProyal is the tier that clears those soft walls.
+    // it is NOT Access Denied — the metered proxy is the tier that clears those soft walls.
     const shell =
       "<html><head><title></title></head><body><div id='root'>" +
       "<!--" +

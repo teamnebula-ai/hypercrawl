@@ -1,5 +1,5 @@
 /**
- * REST façade — the tenant-aware HTTP surface for non-MCP callers (NEBOS,
+ * REST façade — the tenant-aware HTTP surface for non-MCP callers (agent platforms,
  * Trigger.dev). Tests the pure request handler: API-key auth resolves the tenant
  * and every authed operation runs UNDER that tenant (verified via the ambient
  * tenant context), unknown/absent keys fail closed, and health/openapi are open.
@@ -143,7 +143,7 @@ describe("handleRest", () => {
         health: async () => ({
           ok: false,
           status: "down",
-          checks: { egress: { status: "down", detail: "egress proxy 81.22.139.34:12323 rejected our credentials (407)" } },
+          checks: { egress: { status: "down", detail: "egress proxy 203.0.113.34:12323 rejected our credentials (407)" } },
         }),
       }),
     );

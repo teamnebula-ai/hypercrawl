@@ -24,11 +24,11 @@ into a hosted browser or change the browser's network configuration.
    9867). Keep the file mode 0600. Never put its token in a command argument,
    onboarding document, ticket, or chat. The broker accepts only the configured
    extension's WebSocket origin and authenticated HTTP requests on loopback.
-5. Use `deploy/gcp/local-stdio.ts` as the MCP launcher through the installed
+5. Use `deploy/collector/local-stdio.ts` as the MCP launcher through the installed
    plugin wrapper. Package its recovery logic and SDK into the marketplace source:
 
    ```sh
-   bash deploy/gcp/install-collector-stdio.sh /absolute/path/to/hypercrawl/plugin-source
+   bash deploy/collector/install-collector-stdio.sh /absolute/path/to/hypercrawl/plugin-source
    ```
 
    Bump the source plugin version and install/update it with

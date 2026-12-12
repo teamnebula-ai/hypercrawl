@@ -5,7 +5,7 @@ import { resolve, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 
-const script = resolve(process.env.HYPERCRAWL_PROVISION_SCRIPT || "deploy/gcp/provision-db.sh");
+const script = resolve(process.env.HYPERCRAWL_PROVISION_SCRIPT || "deploy/db/provision-db.sh");
 if (!process.env.DOCKER_HOST) {
   const socket = [join(homedir(), ".colima/default/docker.sock"), join(homedir(), ".docker/run/docker.sock"), "/var/run/docker.sock"].find(existsSync);
   if (socket) {

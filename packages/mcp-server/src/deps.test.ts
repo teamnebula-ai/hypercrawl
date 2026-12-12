@@ -37,7 +37,7 @@ describe("X pages on the crawl ladder", () => {
     expect((await deps.fetchPage!("https://example.com/")).html).toContain("content");
   });
 
-  it("routes ordinary hosts through the unblocker when IPRoyal is paused", async () => {
+  it("routes ordinary hosts through the unblocker when the metered proxy is paused", async () => {
     const blocked = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
     const renderHtml = vi.fn(async () => blocked);
     const unblocker = vi.fn(async () =>
@@ -48,7 +48,7 @@ describe("X pages on the crawl ladder", () => {
       const deps = buildServerDeps(
         {
           HYPERCRAWL_CRAWL_DELAY_MS: "0",
-          HYPERCRAWL_IPROYAL_PAUSED: "1",
+          HYPERCRAWL_METERED_PROXY_PAUSED: "1",
           HYPERCRAWL_UNBLOCKER_PROVIDER: "scrapingbee",
           HYPERCRAWL_UNBLOCKER_API_KEY: "k",
         },
@@ -63,7 +63,7 @@ describe("X pages on the crawl ladder", () => {
     }
   });
 
-  it("does not spend the unblocker on Instagram while IPRoyal is paused", async () => {
+  it("does not spend the unblocker on Instagram while the metered proxy is paused", async () => {
     const blocked = "<html><title>Just a moment...</title><body>checking your browser</body></html>";
     const renderHtml = vi.fn(async () => blocked);
     const unblocker = vi.fn(async () => new Response("<html><body><h1>paid</h1></body></html>"));
@@ -72,7 +72,7 @@ describe("X pages on the crawl ladder", () => {
       const deps = buildServerDeps(
         {
           HYPERCRAWL_CRAWL_DELAY_MS: "0",
-          HYPERCRAWL_IPROYAL_PAUSED: "1",
+          HYPERCRAWL_METERED_PROXY_PAUSED: "1",
           HYPERCRAWL_UNBLOCKER_PROVIDER: "scrapingbee",
           HYPERCRAWL_UNBLOCKER_API_KEY: "k",
         },

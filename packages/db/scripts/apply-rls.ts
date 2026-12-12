@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     console.log("  2. Grant both roles to a restricted runtime login:");
     console.log("     GRANT hypercrawl_service, hypercrawl_app TO <runtime-login>;");
     console.log("     The runtime login needs NOSUPERUSER, NOBYPASSRLS, NOINHERIT,");
-    console.log("     NOCREATEDB and NOCREATEROLE. See deploy/gcp/README.md.");
+    console.log("     NOCREATEDB and NOCREATEROLE. See deploy/README.md.");
     console.log("  3. Set DATABASE_URL and APP_DATABASE_URL to that runtime login.");
     console.log("     Workers assume hypercrawl_service; request handlers call");
     console.log("     withTenantContext(tenantId, ...) before queries.");

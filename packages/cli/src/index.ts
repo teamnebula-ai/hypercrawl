@@ -1,5 +1,4 @@
 #!/usr/bin/env tsx
-import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./nebos-credentials.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
@@ -16,14 +15,13 @@ import { runPersistentBrowser } from "./persistent-browser.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore, enrollSavedLogin } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
-import { authToken } from "./token.js";
 import { numericOption } from "./options.js";
 import { pushSession } from "./secrets.js";
 import { resolveAuthedSession } from "./session-resolve.js";
 import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
-import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
+import { withAuth, isLoopbackPeer } from "./auth-gate.js";
 import { serveConnectPage } from "./connect-page.js";
 import { CliError, formatCliFailure } from "./errors.js";
 import { parseCliArgs, usageText } from "./args.js";
@@ -189,14 +187,7 @@ async function main(): Promise<void> {
         console.log(`Pushed ${result.secretId} version ${result.version}`);
         return;
       }
-      if (sub === "token") {
-        const { idToken, expiresInSec } = await authToken(process.env);
-        // stdout = token only (pipeable: TOKEN=$(hypercrawl auth token)); diagnostics to stderr.
-        console.error(`hypercrawl: minted Firebase ID token (expires in ~${expiresInSec}s)`);
-        console.log(idToken);
-        return;
-      }
-      throw new Error("usage: hypercrawl auth save <domain> | auth list | auth push <domain> | auth token");
+      throw new Error("usage: hypercrawl auth save <domain> | auth list | auth push <domain>");
     }
     case "account": {
       const sub = arg;
@@ -572,21 +563,17 @@ async function main(): Promise<void> {
       if (serveOpts.transport === "http") {
         const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
         const http = await import("node:http");
-        // Firebase Auth gate. Verified by the Admin SDK against HYPERCRAWL_GCP_PROJECT.
+        // Bearer auth gate: per-user API keys, OAuth tokens, or a shared service token.
         // Loopback/local dev can bypass with HYPERCRAWL_AUTH_DISABLED=1 (never default).
         const authDisabled = process.env.HYPERCRAWL_AUTH_DISABLED === "1";
-        // A shared service token is a complete credential configuration on its
-        // own — it does not need a Firebase project, because it never reaches
-        // verifyIdToken. Requiring HYPERCRAWL_GCP_PROJECT anyway would refuse to
-        // start a deployment whose only intended caller is a service.
         const mcpSharedToken = process.env.HYPERCRAWL_MCP_TOKEN ?? "";
         const apiKeyStore = process.env.DATABASE_URL ? new ApiKeyStore() : undefined;
         // Opt-in MCP OAuth for claude.ai connectors. Throws at startup when enabled but incomplete.
         const oauthConfig = loadOAuthConfig(process.env);
         const oauthStore = oauthConfig ? new OAuthTokenStore() : undefined;
-        if (!authDisabled && !gcpProject && !mcpSharedToken && !apiKeyStore) {
+        if (!authDisabled && !mcpSharedToken && !apiKeyStore) {
           throw new Error(
-            "HTTP transport requires DATABASE_URL (for per-user API keys), HYPERCRAWL_GCP_PROJECT (for Firebase token verification), " +
+            "HTTP transport requires DATABASE_URL (for per-user API keys), " +
               "HYPERCRAWL_MCP_TOKEN (for a shared service credential), " +
               "or HYPERCRAWL_AUTH_DISABLED=1 for loopback/local dev.",
           );
@@ -599,13 +586,11 @@ async function main(): Promise<void> {
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
         );
         lifetime.onStop(() => mcpHandler.stopAndWait());
-        const gated = withFirebaseAuth(
+        const gated = withAuth(
           {
-            verify: firebaseVerifier(gcpProject ?? ""),
             disabled: authDisabled,
             sharedToken: mcpSharedToken,
             resolveApiKey: apiKeyStore ? (key) => apiKeyStore.resolveTenant(key) : undefined,
-            resolveUserTenant: apiKeyStore ? (uid) => apiKeyStore.resolveUserTenant(uid) : undefined,
             ...(oauthConfig && oauthStore
               ? {
                   resolveOAuthToken: (token: string) => oauthStore.resolveAccess(token, oauthResource(oauthConfig)),
@@ -652,8 +637,6 @@ async function main(): Promise<void> {
               : {}),
           }),
         );
-        assertBrokerAuthConfiguration();
-        const credentialHandler = createNebosCredentialHandler();
         const bodies = new HttpBodyOwner();
         const oauthHandler = oauthConfig && oauthStore && apiKeyStore
           ? createOAuthHandler(oauthConfig, {
@@ -672,10 +655,6 @@ async function main(): Promise<void> {
           void lifetime.run(async () => {
           if (req.destroyed) return;
           if (serveConnectPage(req, res)) return;
-          if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {
-            await credentialHandler(req, res);
-            return;
-          }
           // OAuth discovery and sign-in endpoints, unauthenticated by design.
           if (oauthHandler && (await oauthHandler(req, res))) return;
           // Guided-login live view; the unguessable token in the path is its only credential.

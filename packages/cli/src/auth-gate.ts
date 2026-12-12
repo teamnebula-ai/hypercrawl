@@ -3,24 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { runWithTenant } from "@hypercrawl/mcp-server";
 import { permitsResearchRequest } from "./mcp-research-scope.js";
 
-export type TokenVerifier = (token: string) => Promise<{ uid: string }>;
-
 export interface AuthGateOptions {
-  verify: TokenVerifier;
   disabled?: boolean;
   resolveApiKey?: (key: string) => Promise<{ tenantId: string; userId: string; permissions: string[] } | null>;
-  /** Server-owned user mapping, never a tenant supplied by the request. */
-  resolveUserTenant?: (uid: string) => Promise<string | null>;
   /**
-   * Optional shared service credential, accepted INSTEAD of a Firebase ID token.
+   * Optional shared service credential for a trusted service caller.
    *
-   * A Firebase ID token is a ~1h credential minted from an interactive
-   * email/password sign-in, which is the wrong shape for a service caller such
-   * as NebOS. Cloud Run IAM already authenticates the calling service account
-   * on X-Serverless-Authorization; this authenticates the application itself on
-   * Authorization, so the two gates stop competing for one header.
-   *
-   * Empty or unset disables the branch entirely — it must never turn an absent
+   * Empty or unset disables the branch entirely: it must never turn an absent
    * or empty bearer into a valid credential.
    */
   sharedToken?: string;
@@ -94,25 +83,18 @@ function extractBearer(req: IncomingMessage): string | null {
 }
 
 /**
- * Wraps a node:http handler with Firebase ID-token verification.
+ * Wraps a node:http handler with bearer-token auth. Accepted credentials are a
+ * per-user API key (`hc_`), an OAuth access token (`hco_`), or the optional
+ * shared service token.
  *
  * When disabled, the handler runs unguarded for LOOPBACK PEERS ONLY; a remote
- * peer still gets 401. The README has always described the bypass that way and
- * index.ts calls it "loopback/local dev", but nothing enforced it, so
- * HYPERCRAWL_AUTH_DISABLED=1 on a host bound to a public interface served every
- * caller unguarded. That is live on the hypercrawl Cloud Run service today
- * (ingress: all), where only a Cloud Run IAM binding stands between the
- * internet and an unauthenticated browser-automation API holding DATABASE_URL
- * and SESSION_ENC_KEY — one IAM edit away from full exposure.
- *
- * REVIEW.md carried this as a deferred SECRET-SAFETY finding. Enforcing it per
- * request rather than refusing to bind keeps the container startable on Cloud
- * Run, which must bind 0.0.0.0, while still failing closed for remote callers.
+ * peer still gets 401, so HYPERCRAWL_AUTH_DISABLED=1 on a host bound to a public
+ * interface never serves remote callers unguarded.
  *
  * Otherwise an absent/malformed/invalid Bearer token yields HTTP 401 with a
  * JSON-RPC error body and the wrapped handler is never invoked.
  */
-export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): GatedHandler {
+export function withAuth(opts: AuthGateOptions, handler: GatedHandler): GatedHandler {
   return async (req, res, parsedBody) => {
     const deny = (): void => sendUnauthorized(res, opts.resourceMetadataUrl);
     if (opts.disabled) {
@@ -149,7 +131,7 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
       await runWithTenant(grant.tenantId, () => handler(req, res, parsedBody, grant.userId));
       return;
     }
-    // API keys never fall through to Firebase or the shared service identity.
+    // API keys never fall through to the shared service identity.
     if (token.startsWith("hc_")) {
       if (!/^hc_[a-f0-9]{48}$/.test(token) || !opts.resolveApiKey) {
         deny();
@@ -170,54 +152,10 @@ export function withFirebaseAuth(opts: AuthGateOptions, handler: GatedHandler): 
       await runWithTenant(identity.tenantId, () => handler(req, res, parsedBody, identity.userId));
       return;
     }
-    // Shared service credential first: cheap, and it keeps a service caller off
-    // the Firebase path entirely. Firebase remains the fallback so the
-    // `hypercrawl auth token` flow requires a server-owned tenant assignment.
     if (opts.sharedToken && sharedTokenMatches(token, opts.sharedToken)) {
       await handler(req, res, parsedBody, SERVICE_UID);
       return;
     }
-    let uid: string;
-    try {
-      const decoded = await opts.verify(token);
-      uid = decoded.uid;
-    } catch {
-      deny();
-      return;
-    }
-    let tenantId;
-    try {
-      tenantId = await opts.resolveUserTenant?.(uid);
-    } catch {
-      deny();
-      return;
-    }
-    if (!tenantId) {
-      deny();
-      return;
-    }
-    await runWithTenant(tenantId, () => handler(req, res, parsedBody, uid));
-  };
-}
-
-/**
- * Real Firebase Admin verifier. Lazily initializes firebase-admin with
- * application-default credentials, guarding against double-init. Never invoked
- * by unit tests (no live calls) — construction is isolated here.
- */
-export function firebaseVerifier(projectId: string): TokenVerifier {
-  return async (token: string) => {
-    // firebase-admin is a CommonJS package without an `__esModule` marker, so
-    // under NodeNext ESM resolution the dynamic-import namespace only surfaces
-    // `{ default, 'module.exports' }` — `apps`/`credential`/`auth` live solely
-    // on the default export. Reaching for them on the namespace yields
-    // `undefined` and throws at runtime. Unwrap the default export first.
-    const adminMod = await import("firebase-admin");
-    const admin = (adminMod as unknown as { default?: typeof adminMod }).default ?? adminMod;
-    if (admin.apps.length === 0) {
-      admin.initializeApp({ credential: admin.credential.applicationDefault(), projectId });
-    }
-    const decoded = await admin.auth().verifyIdToken(token);
-    return { uid: decoded.uid };
+    deny();
   };
 }

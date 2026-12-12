@@ -13,9 +13,6 @@ class BuildServeContractTests(unittest.TestCase):
         self.assertTrue(BUILD.is_file())
         package = (ROOT / "package.json").read_text()
         self.assertIn('"build:serve": "node deploy/build-serve.mjs"', package)
-        startup = (ROOT / "deploy" / "gcp" / "vm-startup.sh").read_text()
-        self.assertIn("npm run build:serve", startup)
-        self.assertIn("packages/cli/dist/serve.mjs", startup)
 
     @unittest.skipUnless((ROOT / "node_modules" / "esbuild").is_dir(), "requires npm install")
     def test_build_serve_emits_node_runnable_help(self):

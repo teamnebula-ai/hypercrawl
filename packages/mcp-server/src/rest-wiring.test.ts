@@ -304,7 +304,7 @@ describe("search escalation", () => {
     expect(out.results).toHaveLength(1);
   });
 
-  it("uses high-confidence JEV off-topic judgments as an escalation signal", async () => {
+  it("uses high-confidence off-topic judgments as an escalation signal", async () => {
     const ambiguous =
       '<html><body><a class="result__a" href="https://atarc.test/news">ATARC news portal</a>' +
       "<div>general technology updates</div></body></html>";
@@ -330,7 +330,7 @@ describe("search escalation", () => {
     expect(tried).toEqual(["html.duckduckgo.com", "www.bing.com"]);
   });
 
-  it("keeps a JEV result when the judgment is uncertain", async () => {
+  it("keeps a result when the relevance judgment is uncertain", async () => {
     const { deps, tried } = serpDeps({
       "html.duckduckgo.com": '<a class="result__a" href="https://ex.test/coffee">Coffee result</a>',
     });
@@ -727,7 +727,7 @@ describe("search prefers a configured SearXNG instance", () => {
 
 describe("search answers inside a budget instead of hanging", () => {
   /**
-   * THE OUTAGE THIS EXISTS FOR. On hypercrawl-vm 2026-09-10 the egress proxy
+   * THE OUTAGE THIS EXISTS FOR. On the production host 2026-09-10 the egress proxy
    * rejected every CONNECT with a 407, so each browser SERP fetch hung to its
    * own 30s timeout: duckduckgo 22.8s, brave 30.6s, bing 30.7s. The ladder had
    * no clock, so it spent ~85s walking engines that could not answer and the

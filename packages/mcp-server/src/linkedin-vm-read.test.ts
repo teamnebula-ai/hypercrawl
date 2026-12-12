@@ -161,7 +161,7 @@ describe("LinkedIn server profile reads with the real profile store", () => {
   }
 
   it("routes a job view through the pinned residential exit without changing its geo", async () => {
-    const proxy = "http://user:pw_country-us_state-california_session-abc12345_lifetime-7d@geo.iproyal.com:12321";
+    const proxy = "http://user:pw_country-us_state-california_session-abc12345_lifetime-7d@geo.metered-proxy.test:12321";
     const root = await mkdtemp(join(tmpdir(), "hc-li-job-"));
     roots.push(root);
     const launch = vi.fn(async (input: { proxyUrl: string }) => {

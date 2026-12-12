@@ -1,5 +1,5 @@
 #!/bin/sh
-# CI test task. Runs the same checks Crow ran, inside node:22-bookworm:
+# CI test task. Runs the test suites inside node:22-bookworm:
 # Node 22 because better-sqlite3's prebuilt binary targets its ABI, and Debian
 # because Playwright installs Chromium's system libraries with apt. The Docker
 # socket is mounted so testcontainers can start Postgres. vercel-ci-docker-run
@@ -17,7 +17,6 @@ exec vercel-ci-docker-run --rm --init --ipc=host \
     npm ci --no-audit --no-fund
     npx playwright install --with-deps chromium
     python3 -m unittest discover -s tests -p "test_*.py"
-    python3 -m unittest discover -s deploy/neb-llm-shim -p "test_*.py"
     npx vitest run
     python3 -m unittest discover -s deploy/searxng -p "test_*.py"
     bash -n deploy/searxng/install.sh

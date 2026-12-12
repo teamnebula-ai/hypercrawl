@@ -105,12 +105,6 @@ class DisplaySupervisorTest(unittest.TestCase):
 
     def test_units_use_matching_signal_contract(self):
         deploy = LAUNCHER.parent
-        startup = deploy.joinpath("gcp/vm-startup.sh").read_text()
-        self.assertIn("serve-xvfb.py /usr/bin/node packages/cli/dist/serve.mjs", startup)
-        self.assertIn("npm run typecheck && npm run build:serve", startup)
-        self.assertNotIn("--import tsx packages/cli/src/index.ts", startup)
-        self.assertIn("setup_22.x", startup)
-        self.assertIn("KillMode=mixed", deploy.joinpath("gcp/hypercrawl-memory-safety.conf").read_text())
         self.assertIn("KillMode=mixed", deploy.joinpath("hypercrawl.service").read_text())
         unit = deploy.joinpath("hypercrawl.service").read_text()
         self.assertIn("packages/cli/dist/serve.mjs", unit)

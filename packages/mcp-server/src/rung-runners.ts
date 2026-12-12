@@ -85,7 +85,7 @@ export function normalizeVision(
   return {
     via: "vision",
     data: r.finalText,
-    costUsd: opts.costUsd + (r.jevUsdSpent ?? 0),
+    costUsd: opts.costUsd + (r.checkpointUsdSpent ?? 0),
     slotSeconds: opts.slotSeconds ?? 0,
     blocked,
     reason: blocked ? r.stoppedReason : undefined,

@@ -6,7 +6,7 @@ import { createHttpRequestServerFactory } from "@hypercrawl/mcp-server";
 import { BrowserSessionStore } from "../../mcp-server/src/browser-sessions.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createStatelessHttpMcpHandler } from "./http-mcp-handler.js";
-import { withFirebaseAuth } from "./auth-gate.js";
+import { withAuth } from "./auth-gate.js";
 import { serveConnectPage } from "./connect-page.js";
 
 describe("phone login flow through a real HyperCrawl browser", () => {
@@ -25,7 +25,7 @@ describe("phone login flow through a real HyperCrawl browser", () => {
       version: "test", tenantId: "local", registry: {} as never, fetchHtml: async () => "",
       authImport: async (domain, cookies) => { saved = { domain, cookies }; return { domain, cookieCount: cookies.length, droppedOversized: [] }; },
     }, store);
-    const mcp = withFirebaseAuth({ sharedToken: "fixture-key", verify: async () => { throw Error("invalid"); } },
+    const mcp = withAuth({ sharedToken: "fixture-key" },
       createStatelessHttpMcpHandler(factory, () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })));
     const http = createServer((req, res) => { if (serveConnectPage(req, res)) return; void mcp(req, res, undefined); });
     await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));

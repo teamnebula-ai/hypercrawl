@@ -1,5 +1,5 @@
 /**
- * Zero-setup hosted saves. The installer (tmn-hypercrawl prepare_collector.py) can write hosted.json
+ * Zero-setup hosted saves. An installer can write hosted.json
  * next to the manifest with the teammate's hosted server URL and their existing key. When the popup's
  * Settings are empty, the worker copies those into storage, so "Save this site's login" pushes to the
  * hosted server with no settings screen. Settings the person set themselves always win. No file, an

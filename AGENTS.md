@@ -1,11 +1,9 @@
 # hypercrawl
 
-Defer to this repo's own README / config for build, test, and run commands.
+Notes for coding agents and contributors.
 
-<!-- team-context-routing -->
-## Team Context routing
-`project: tmn`  ·  `org: teamnebula`  — team-context taxonomy (team-context is `$CLAUDE_CONFIG_DIR` itself, or symlinked into it).
-- Context (stable): team-context/projects-context/tmn/CONTEXT.md
-- Personal memory:  team-context/memory/tmn/  (records.jsonl index · notes · decisions · sessions · meetings)
-- Team history:     ./team-memory/MEMORY.md  (PII-stripped, via /team-memory)
-- Guardrails: team-context/boundary/RULES.md (binding — incl. merge/deploy authority §4) · Full contract: team-context/AGENTS.md
+- Build, test and run commands are in the root `package.json` and `README.md`.
+- Run `npm run typecheck` and the relevant `npm test -- <path>` before opening a pull request.
+- Never commit secrets, `.env` files, `hosted.json` or saved browser sessions.
+- Keep provider credentials in environment variables; nothing in the code should name a
+  specific deployment, host or account.

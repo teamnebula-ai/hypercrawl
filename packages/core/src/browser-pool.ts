@@ -3,7 +3,7 @@
  *
  * A bounded, recycling lease pool for browser instances.
  *
- * WHY THIS EXISTS — measured on hypercrawl-vm (e2-medium: 2 vCPU, 3.9 GB) on
+ * WHY THIS EXISTS — measured on a production host (e2-medium: 2 vCPU, 3.9 GB) on
  * 2026-09-14. Every capture used to call `chromium.launch()` for itself, with nothing
  * anywhere bounding how many ran at once. Each launch costs **6 OS processes and
  * ~460 MB RSS**, so:

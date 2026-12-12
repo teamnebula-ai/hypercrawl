@@ -17,7 +17,7 @@ import { isoFromEpochSec } from "./dates.js";
  * directly-addressed (search, which has no URL to match on) — at no risk.
  */
 
-const UA = "hypercrawl/0.0 (+https://teamnebula.ai)";
+const UA = "hypercrawl/0.0 (+https://github.com/teamnebula-ai/hypercrawl)";
 
 interface RedditChild {
   kind?: string;
@@ -116,7 +116,7 @@ export function redditUser(url: string | undefined): string | null {
 /**
  * Why Reddit refused a request, for ctx.onUnavailable. Names the path only, not
  * the query string. A 403 is Reddit blocking unauthenticated `.json` from the
- * calling IP (measured 2026-10-10 from hypercrawl-vm on both search.json and a
+ * calling IP (measured 2026-10-10 from a production host on both search.json and a
  * subreddit listing); this provider has no OAuth credential to send instead.
  */
 export function redditRefusal(status: number, endpoint: string): string {

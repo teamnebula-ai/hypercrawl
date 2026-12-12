@@ -4,7 +4,7 @@
  * Wires the full HyperCrawl tool surface (agent, crawl, extract, generate,
  * tools, cookie_sync, status) for a local STDIO MCP server. This is the
  * distributable counterpart to `hypercrawl serve`: no GCP Secret Manager,
- * Firebase gate, or HTTP transport — just a self-contained stdio server an MCP
+ * auth gate, or HTTP transport — just a self-contained stdio server an MCP
  * client launches via `npx -y hypercrawl-mcp`.
  */
 

@@ -1,7 +1,7 @@
 /**
  * @hypercrawl/agent — vision-transport-hermes.ts.
  *
- * Vision transports backed by the Hermes/neb-llm shim, so the two deepest
+ * Vision transports backed by a Hermes-compatible endpoint, so the two deepest
  * acquire rungs — the computer-use vision loop and the Set-of-Mark rung — stop
  * needing an ANTHROPIC_API_KEY.
  *
@@ -9,7 +9,7 @@
  * Hermes, and provider.ts says so in as many words: "the vision driver stays on
  * Anthropic and is intentionally NOT routed here". That was accurate and it was
  * the whole gap. On a host whose credential is a CLAUDE_CODE_OAUTH_TOKEN — the
- * Cloud Run deployment, hypercrawl-vm — the raw Messages API 401s, so acquire()
+ * production host — the raw Messages API 401s, so acquire()
  * walked its cheap rungs, reached vision, and died on "Could not resolve
  * authentication method" no matter how healthy the rest of the ladder was.
  *

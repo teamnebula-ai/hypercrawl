@@ -80,9 +80,8 @@ The same post sends Chrome's user agent and the open tab's localStorage
   save still goes, without localStorage. It reads storage keys and values only,
   never the page's DOM or form fields.
 
-**No settings needed when installed by the team installer.** When `prepare_collector.py`
-(the `tmn-hypercrawl` skill) installs the Collector, it writes `hosted.json` next to the manifest
-with the hosted server URL and the teammate's existing key, readable only by them. While the popup's
+**Preconfigured installs.** An installer can write `hosted.json` next to the manifest
+with a hosted server URL and the user's API key, readable only by that user. While the popup's
 Settings are empty, the worker copies those in at install and on every browser start
 (`src/hosted-defaults.js`), so Save goes to the hosted server with no setup screen. Settings the
 person enters always win; a missing file, a non-https URL or no key changes nothing. `hosted.json`

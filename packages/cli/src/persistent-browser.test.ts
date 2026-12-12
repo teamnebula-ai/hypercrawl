@@ -90,9 +90,9 @@ describe("buildPersistentBrowserConfig", () => {
     ).toThrow(/valid proxy URL/);
   });
 
-  it("accepts an IPRoyal session carried in the password suffix, leaving the username as written", () => {
+  it("accepts a provider session carried in the password suffix, leaving the username as written", () => {
     const proxyUrl =
-      "http://user123:pw_country-us_state-california_session-xcomprof_lifetime-7d@geo.iproyal.com:12321";
+      "http://user123:pw_country-us_state-california_session-xcomprof_lifetime-7d@geo.metered-proxy.test:12321";
     expect(
       buildPersistentBrowserConfig({
         ...BASE_ENV,
@@ -100,23 +100,11 @@ describe("buildPersistentBrowserConfig", () => {
         HYPERCRAWL_BROWSER_PROXY_SESSION: "xcomprof",
       }).proxy,
     ).toEqual({
-      server: "http://geo.iproyal.com:12321",
+      server: "http://geo.metered-proxy.test:12321",
       username: "user123",
       password: "pw_country-us_state-california_session-xcomprof_lifetime-7d",
       bypass: ".gov,.mil",
     });
-  });
-
-  it("rejects a password session that does not match the configured session", () => {
-    const proxyUrl =
-      "http://user123:pw_country-us_state-california_session-otherid_lifetime-7d@geo.iproyal.com:12321";
-    expect(() =>
-      buildPersistentBrowserConfig({
-        ...BASE_ENV,
-        HYPERCRAWL_BROWSER_PROXY: proxyUrl,
-        HYPERCRAWL_BROWSER_PROXY_SESSION: "xcomprof",
-      }),
-    ).toThrow(/username or password/);
   });
 });
 

@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   browserCheckpointAdvisory,
   collectBrowserCheckpointEvidence,
-  createBrowserCheckpointJudge,
-  createBrowserCheckpointJudgeFromEnv,
   isUsableBrowserCheckpoint,
   type BrowserCheckpointEvidence,
 } from "./browser-checkpoint.js";
@@ -43,7 +41,6 @@ const evidence: BrowserCheckpointEvidence = {
 
 const answer = {
   id: "decision-browser-1",
-  model: "typesafe/jev-1.13-20260917",
   answers: {
     checkpoint: {
       type: "choice",
@@ -84,40 +81,7 @@ describe("browser checkpoint evidence", () => {
   });
 });
 
-describe("browser checkpoint JEV adapter", () => {
-  it("uses the Decisions API without sending screenshot data", async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
-      expect(url).toBe("https://openrouter.ai/api/alpha/decisions");
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer jev-test-key");
-      const request = JSON.parse(String(init?.body));
-      expect(request.model).toBe("typesafe/jev-1.13");
-      expect(request.questions.checkpoint.criteria.continue_scroll).toContain("below");
-      expect(request.state.text).toContain("Article one");
-      expect(request.state.text).not.toMatch(/screenshot|base64|iVBOR/);
-      return Response.json(answer);
-    });
-
-    const assessment = await createBrowserCheckpointJudge({ apiKey: "jev-test-key", fetchImpl }).assess(evidence);
-    expect(assessment).toMatchObject({
-      recommendation: "continue_scroll",
-      confidence: 0.91,
-      decisionId: "decision-browser-1",
-      costUsd: 0.00002,
-    });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-  });
-
-  it("requires a separate explicit browser flag", () => {
-    expect(createBrowserCheckpointJudgeFromEnv({ JEV_OPENROUTER_API_KEY: "key" })).toBeUndefined();
-    expect(createBrowserCheckpointJudgeFromEnv({ HYPERCRAWL_JEV_BROWSER_CHECKPOINT: "1" })).toBeUndefined();
-    expect(
-      createBrowserCheckpointJudgeFromEnv({
-        HYPERCRAWL_JEV_BROWSER_CHECKPOINT: "1",
-        JEV_OPENROUTER_API_KEY: "key",
-      }),
-    ).toBeDefined();
-  });
-
+describe("browser checkpoint acceptance policy", () => {
   it("accepts only a confident recommendation with a clear probability lead", () => {
     expect(
       isUsableBrowserCheckpoint({

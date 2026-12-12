@@ -63,7 +63,7 @@ export function cookiesToStorageState(cookies: Cookie[]): StorageState {
 /**
  * Resolve the tenant for CLI session operations. P0: a single tenant for the
  * whole process, defaulted at the boundary.
- * TODO P1 — derive tenant from the authed api-key / Firebase context.
+ * TODO P1 — derive tenant from the authed api-key context.
  */
 function tenantOf(env: Env): string {
   return env.HYPERCRAWL_TENANT_ID || "local";

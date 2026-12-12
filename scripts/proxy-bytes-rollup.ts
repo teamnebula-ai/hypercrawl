@@ -1,5 +1,5 @@
 /**
- * Sum IPRoyal bytes per day and workload from HyperCrawl logs.
+ * Sum metered bytes per day and workload from HyperCrawl logs.
  *
  *   journalctl -u hypercrawl.service --since "7 days ago" | npx tsx scripts/proxy-bytes-rollup.ts
  *   gcloud logging read 'textPayload:"[hypercrawl:proxy-bytes]"' --project teamnebula-ai \

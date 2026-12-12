@@ -2,7 +2,7 @@
  * @hypercrawl/core — serp-diagnosis.test.ts
  *
  * Cover for the SERP failure that was invisible to the existing block detection, as
- * observed on hypercrawl-vm 2026-09-14: SearXNG answering honestly ("every upstream
+ * observed on a production host 2026-09-14: SearXNG answering honestly ("every upstream
  * engine is rate-limiting me") while the caller was told only, and misleadingly, that
  * it had been served "a challenge/interstitial".
  *

@@ -4,7 +4,7 @@
  * rendered document, so we parse that (primary) and fall back to intercepting the
  * web_profile_info XHR. No signer, no KYC, no login for public profiles.
  *
- * Requires a residential proxy (e.g. IPRoyal) — set HYPERCRAWL_NATIVE_PROXY:
+ * Requires a residential proxy  — set HYPERCRAWL_NATIVE_PROXY:
  *
  *   HYPERCRAWL_NATIVE_PROXY=http://user:pass@host:port \
  *     npx tsx scripts/instagram-capture-smoke.ts <instagram-username>
@@ -19,7 +19,7 @@ import { platformFetch, captureJsonAfterNavigate, type CaptureablePage } from "@
 const username = process.argv[2] ?? "instagram";
 const proxy = process.env.HYPERCRAWL_NATIVE_PROXY ?? process.env.HYPERCRAWL_PROXY;
 if (!proxy) {
-  console.error("Set HYPERCRAWL_NATIVE_PROXY (or HYPERCRAWL_PROXY) to a residential proxy URL (e.g. IPRoyal).");
+  console.error("Set HYPERCRAWL_NATIVE_PROXY (or HYPERCRAWL_PROXY) to a residential proxy URL .");
   process.exit(1);
 }
 
