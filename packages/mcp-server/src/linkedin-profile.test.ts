@@ -50,6 +50,22 @@ describe("LinkedIn profile routing", () => {
     const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url: profile } });
     expect(JSON.parse(text(res)).connectionsUrl).toBe(list);
   });
+  it("returns a job detail for a job page", async () => {
+    const job = "https://www.linkedin.com/jobs/view/4500535107/";
+    const html = `<main><h1>Staff Engineer</h1><a href="https://www.linkedin.com/company/acme/">Acme</a>
+      <div>Austin, Texas, United States · Hybrid</div><div>Full-time</div>
+      <div>$180,000 - $220,000 a year</div><div>Posted 2 days ago</div><span>Easy Apply</span>
+      <h2>About the job</h2><p>Build the platform.</p></main>`;
+    const read = vi.fn(async () => ({ ...page, url: job, title: "Staff Engineer | LinkedIn", html, text: "Staff Engineer" }));
+    const c = await client({ collectorRead: read });
+    const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url: job } });
+    expect(res.isError).not.toBe(true);
+    expect(JSON.parse(text(res)).job).toMatchObject({
+      title: "Staff Engineer", company: "Acme", workplaceType: "Hybrid", employmentType: "Full-time", easyApply: true, applyUrl: "",
+    });
+    expect(JSON.parse(text(res))).not.toHaveProperty("html");
+  });
+
   it("returns a loud MCP failure for a disconnected Collector", async () => {
     const c = await client({ collectorRead: async () => { throw new Error("Collector is unavailable"); } });
     const res = await c.callTool({ name: "hypercrawl_linkedin_read", arguments: { url } });

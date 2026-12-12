@@ -61,7 +61,17 @@ describe("LinkedIn read through the server profile", () => {
     expect(p.close).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["https://www.linkedin.com/logout", "https://www.linkedin.com/feed/?x=1", "https://attacker.test/in/a/", "https://www.linkedin.com/messaging/"])(
+  it("opens the residential profile for a job view, and a tracking param on landing is still that job", async () => {
+    const job = "https://www.linkedin.com/jobs/view/4500535107/";
+    const p = fakeProfiles(fakePage({ finalUrl: `${job}?trk=public_jobs` }));
+    const page = await buildVmProfileReader(p, () => "A")("https://linkedin.com/jobs/view/4500535107");
+    expect(page.url).toBe(job);
+    expect(page.source).toBe("vm-profile");
+    expect(p.page.goto).toHaveBeenCalledWith(job, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    expect(p.open).toHaveBeenCalledWith("A", { mode: "read", headless: false, wait: true });
+  });
+
+  it.each(["https://www.linkedin.com/logout", "https://www.linkedin.com/feed/?x=1", "https://attacker.test/in/a/", "https://www.linkedin.com/messaging/", "https://www.linkedin.com/jobs/", "https://www.linkedin.com/jobs/view/not-an-id/", "https://www.linkedin.com/jobs/collections/recommended/admin/"])(
     "rejects %s before opening the profile", async (input) => {
       const p = fakeProfiles();
       await expect(buildVmProfileReader(p, () => "A")(input)).rejects.toThrow();
@@ -149,6 +159,25 @@ describe("LinkedIn server profile reads with the real profile store", () => {
     const profiles = new LinkedInVmProfiles({ root, resolveExit: () => "http://u:p@sticky:1", launch });
     return { profiles, launch, dirs, max: () => maxActive };
   }
+
+  it("routes a job view through the pinned residential exit without changing its geo", async () => {
+    const proxy = "http://user:pw_country-us_state-california_session-abc12345_lifetime-7d@geo.iproyal.com:12321";
+    const root = await mkdtemp(join(tmpdir(), "hc-li-job-"));
+    roots.push(root);
+    const launch = vi.fn(async (input: { proxyUrl: string }) => {
+      const page = fakePage({ finalUrl: "https://www.linkedin.com/jobs/view/4500535107/?trk=public_jobs" });
+      return { page, cookies: async () => [], close: async () => {} } as unknown as OpenedBrowser;
+    });
+    const profiles = new LinkedInVmProfiles({ root, resolveExit: () => proxy, launch });
+    await (await profiles.open("A", { mode: "login", headless: false, wait: false })).close();
+    const job = "https://www.linkedin.com/jobs/view/4500535107/";
+    const page = await buildVmProfileReader(profiles, () => "A")(job);
+    expect(page).toMatchObject({ url: job, source: "vm-profile" });
+    const exits = launch.mock.calls.map(call => call[0].proxyUrl);
+    expect(exits.length).toBeGreaterThan(0);
+    expect(exits.every(exit => exit === proxy)).toBe(true);
+    expect(exits.at(-1)).toContain("state-california");
+  });
 
   it("tenant B cannot read through tenant A's signed-in profile", async () => {
     const s = await store();

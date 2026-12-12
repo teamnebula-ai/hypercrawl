@@ -21,13 +21,14 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe("LinkedIn current-profile URL boundary", () => {
-  it.each(["/feed", "/in/example-user/", "/company/example/", "/school/example/", "/mynetwork", "/mynetwork/grow/"])("allows a canonical read page %s", path => {
+  it.each(["/feed", "/in/example-user/", "/company/example/", "/school/example/", "/mynetwork", "/mynetwork/grow/", "/jobs/view/4500535107/", "/jobs/search/", "/jobs/collections/recommended/"])("allows a canonical read page %s", path => {
     expect(linkedInReadUrl(`https://linkedin.com${path}`)).toBe(`https://www.linkedin.com${path.replace(/\/?$/, "/")}`);
   });
   it.each([
     "https://www.linkedin.com/login", "https://www.linkedin.com/logout", "https://www.linkedin.com/messaging/",
     "https://www.linkedin.com/psettings/", "https://www.linkedin.com/feed/?token=abc", "https://www.linkedin.com/feed/#action",
     "https://www.linkedin.com/in/me/edit/", "https://www.linkedin.com/company/example/admin/", "https://www.linkedin.com/feed/%2e%2e/logout",
+    "https://www.linkedin.com/jobs/", "https://www.linkedin.com/jobs/view/not-an-id/", "https://www.linkedin.com/jobs/view/4500535107/apply/",
     "https://evil.linkedin.com/feed/", "https://www.linkedin.com.evil.test/feed/", "http://www.linkedin.com/feed/",
     "https://name:secret@www.linkedin.com/feed/", "https://www.linkedin.com:444/feed/", "javascript:alert(1)",
   ])("denies %s", url => expect(() => linkedInReadUrl(url)).toThrow());

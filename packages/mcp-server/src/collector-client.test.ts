@@ -30,7 +30,7 @@ describe("Collector original-profile client", () => {
     await expect(buildCollectorReader({ ...env, HYPERCRAWL_COLLECTOR_URL: endpoint }, () => "owner", fetcher)(url)).rejects.toThrow(/loopback/);
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it.each(["https://attacker.test", "https://www.linkedin.com/logout", "https://www.linkedin.com/feed/?redirect=logout"])("rejects unsafe page URL %s", async (input) => {
+  it.each(["https://attacker.test", "https://www.linkedin.com/logout", "https://www.linkedin.com/feed/?redirect=logout", "https://www.linkedin.com/jobs/", "https://www.linkedin.com/messaging/", "https://www.linkedin.com/jobs/view/4500535107/apply/"])("rejects unsafe page URL %s", async (input) => {
     const fetcher = vi.fn();
     await expect(buildCollectorReader(env, () => "owner", fetcher)(input)).rejects.toThrow();
     expect(fetcher).not.toHaveBeenCalled();
@@ -50,6 +50,19 @@ describe("Collector original-profile client", () => {
     await expect(buildCollectorReader(env, () => "owner", async () => new Response("private fixture", { status: 403 }))(url))
       .rejects.toThrow(/^Collector page read failed \(403\)/);
   });
+  it("routes a job view through the Collector before any direct fetch", async () => {
+    const job = "https://www.linkedin.com/jobs/view/4500535107/";
+    const jobPage = { ...page, url: job, title: "Role | LinkedIn", text: "Role at Acme" };
+    const fetcher = vi.fn(async () => response(jobPage));
+    vi.stubGlobal("fetch", fetcher);
+    const fallback = vi.fn(async () => "fallback");
+    const deps = buildServerDeps(env, { version: "test", tenantId: "owner", fetchHtml: fallback, renderHtml: fallback });
+    expect(await deps.fetchPage!(job)).toEqual({ html: jobPage.html, blocked: false, via: "chrome-profile" });
+    expect(fallback).not.toHaveBeenCalled();
+    const [, options] = fetcher.mock.calls[0]! as unknown as [URL, RequestInit];
+    expect(JSON.parse(options.body as string)).toEqual({ url: job });
+  });
+
   it("routes repeated LinkedIn reads before all fetch overrides and isolates request tenants", async () => {
     const fetcher = vi.fn(async () => response());
     vi.stubGlobal("fetch", fetcher);
