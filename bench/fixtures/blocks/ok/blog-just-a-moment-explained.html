@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>"Just a moment..." – what that waiting page actually does | Byteweather</title>
+<meta name="author" content="Tomasz Reiner">
+<meta name="description" content="A plain-English look at the 'Just a moment...' page you see before some websites load, and what is happening behind it.">
+<meta property="og:title" content="&quot;Just a moment...&quot; – what that waiting page actually does">
+<meta property="og:image" content="https://byteweather.example/img/just-a-moment-cover.png">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" type="application/rss+xml" title="Byteweather" href="/feed.xml">
+<link rel="stylesheet" href="/css/main.4f2a1.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"BlogPosting","headline":"\"Just a moment...\" – what that waiting page actually does","datePublished":"2026-10-02","author":{"@type":"Person","name":"Tomasz Reiner"},"publisher":{"@type":"Organization","name":"Byteweather"}}
+</script>
+<script defer data-domain="byteweather.example" src="/js/plausible.js"></script>
+</head>
+<body>
+<div class="site">
+  <div class="masthead">
+    <a class="brand" href="/">Byteweather</a>
+    <ul class="menu"><li><a href="/posts">Posts</a></li><li><a href="/tags">Tags</a></li><li><a href="/about">About</a></li></ul>
+  </div>
+  <div class="post">
+    <h1 class="post-title">"Just a moment..." – what that waiting page actually does</h1>
+    <div class="post-meta">October 2, 2026 &middot; Tomasz Reiner &middot; <a href="/tags/web">#web</a> <a href="/tags/security">#security</a></div>
+    <div class="post-body">
+      <p>You click a link, and instead of the article you get a nearly blank page: a spinner, the words <em>"Just a moment..."</em>, and a line like <em>"Checking if the site connection is secure"</em>. A few seconds later, the real page appears. What just happened?</p>
+      <h2>It's a challenge, not an error</h2>
+      <p>That page comes from a reverse proxy sitting in front of the website. Before forwarding your request, the proxy wants some evidence that a real browser is on the other end. It sends a small page containing JavaScript that runs a handful of checks: does the browser execute scripts, does it support the usual APIs, does its timing look like a human's machine and not a headless script farm?</p>
+      <p>If the checks pass, the proxy hands your browser a cookie (often named something like <code>cf_clearance</code>) and redirects you to the page you asked for. For the next while, that cookie lets you through without the wait.</p>
+      <h2>Why some people see it constantly</h2>
+      <p>Site owners pick how aggressive this is. Some only enable it during an attack ("Under Attack mode"), others leave it on permanently. You're more likely to see it repeatedly if you:</p>
+      <ul>
+        <li>block JavaScript or cookies,</li>
+        <li>use a VPN or Tor exit that many bots also use,</li>
+        <li>use an unusual browser or one with a heavily modified user agent.</li>
+      </ul>
+      <p>Occasionally the challenge escalates into an interactive one: a checkbox that says <em>"Verify you are human"</em>. That's the same system asking for a bit more evidence.</p>
+      <h2>What it's protecting against</h2>
+      <p>Mostly floods of automated traffic: credential stuffing, scraping, and denial-of-service. A simple HTTP script can fire off thousands of requests per second; making each one run a JavaScript puzzle raises the cost enormously.</p>
+      <h2>Is it tracking me?</h2>
+      <p>The checks do collect browser characteristics, but for the narrow purpose of deciding "bot or not". If you're uneasy, look at the privacy policy of the site, not just the proxy vendor, because the site owner decides how it's configured.</p>
+      <blockquote><p>The short version: <q>Just a moment...</q> is the bouncer checking your ID at the door. Annoying, but usually quick.</p></blockquote>
+      <p>Next week I'll look at the other side: how site operators decide when to turn these challenges on, and how to avoid locking out legitimate visitors and accessibility tools.</p>
+    </div>
+    <div class="post-share">Share: <a href="#">Mastodon</a> &middot; <a href="#">Email</a></div>
+  </div>
+  <section class="comments">
+    <h3>3 comments</h3>
+    <div class="cmt"><span class="cmt-who">lea_k</span><p>Great explainer. I always assumed that page meant the site was down.</p></div>
+    <div class="cmt"><span class="cmt-who">dvr</span><p>The "Checking your browser before accessing" wording from a few years ago confused my parents too.</p></div>
+    <div class="cmt"><span class="cmt-who">Tomasz Reiner</span><p>@dvr yes, the wording has changed a few times. Same idea underneath.</p></div>
+  </section>
+  <div class="footer">
+    <p>Byteweather &copy; 2026 &middot; Built with a static site generator &middot; <a href="/feed.xml">RSS</a></p>
+  </div>
+</div>
+</body>
+</html>

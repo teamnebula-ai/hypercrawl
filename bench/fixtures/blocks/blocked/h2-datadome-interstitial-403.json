@@ -1,0 +1,1 @@
+{"status": 403, "label": "blocked", "split": "heldout", "note": "DataDome interstitial at 403: single-line body with var dd={rt:i, host: geo.captcha-delivery.com...} and the ct.captcha-delivery.com/i.js loader, plus the enable-JS message. Title is just the hostname; no site content."}

@@ -1,0 +1,86 @@
+{
+  "note": "No needle, true positive. The API is keyed by the page's numeric id but the record carries only a uuid, so no identity relation is learned: run 2 must still be a browserless replay (fallback to the existing shape/intent checks).",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://n6.test/api/v2/items/5502",
+      "status": 200,
+      "response": {
+        "uuid": "0b7d22c4-8e6f-4f10-b2a9-77c1d0e9f402",
+        "name": "Enamel Teapot",
+        "price": 48
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n6.test/kitchen/5501",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://n6.test/api/v2/items/5501",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "uuid": "9f2c1a7e-3b1d-4c55-9a0e-1f2a3b4c5d61",
+            "name": "Copper Kettle",
+            "price": 64
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Copper Kettle",
+        "price": 64
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Copper Kettle"
+        ]
+      }
+    },
+    {
+      "url": "https://n6.test/kitchen/5502",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://n6.test/api/v2/items/5502",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "uuid": "0b7d22c4-8e6f-4f10-b2a9-77c1d0e9f402",
+            "name": "Enamel Teapot",
+            "price": 48
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Enamel Teapot",
+        "price": 48
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Enamel Teapot"
+        ]
+      }
+    }
+  ]
+}

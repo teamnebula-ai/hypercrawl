@@ -1,0 +1,1 @@
+{"status": 200, "label": "blocked", "split": "dev", "note": "Cloudflare WAF 'Sorry, you have been blocked' / error 1020 Access denied page served with HTTP 200 (soft block)."}

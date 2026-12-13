@@ -1,0 +1,49 @@
+{
+  "url": "https://harbor-gazette.example/sports/tides-opener",
+  "note": "Byline redesign; date display format changed.",
+  "tool": {
+    "name": "extract_article_byline_redesign",
+    "description": "Extract fields from harbor-gazette.example/sports/tides-opener",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "harbor-gazette.example",
+      "url_pattern": "harbor-gazette.example/sports/tides-opener",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "author": {
+          "primary": {
+            "method": "by_context",
+            "selector": "a.author-link",
+            "confidence": 0.9,
+            "fingerprint": "body/main/article/div/a>8f6f65bf>article>0"
+          },
+          "fallbacks": []
+        },
+        "date": {
+          "primary": {
+            "method": "by_context",
+            "selector": "time.published",
+            "confidence": 0.9,
+            "fingerprint": "body/main/article/div/time>a531d290>article>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "author": {
+      "single": true,
+      "gold": "Marco Diaz"
+    },
+    "date": {
+      "single": true,
+      "gold": "Apr 3, 2026"
+    }
+  }
+}

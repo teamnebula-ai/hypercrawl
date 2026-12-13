@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Contact Us | Meridian Landscape Studio</title>
+  <script src="https://www.google.com/recaptcha/api.js" async defer></script>
+</head>
+<body>
+  <header><a href="/">Meridian Landscape Studio</a> <nav><a href="/projects">Projects</a> <a href="/about">About</a> <a href="/contact">Contact</a></nav></header>
+  <main>
+    <h1>Let's talk about your garden</h1>
+    <p>Meridian is a small design studio specialising in drought-tolerant gardens, native meadows and rain gardens for homes and schools. We work with you from the first site visit to the final planting, and we stay in touch through the first full growing season to make sure everything establishes.</p>
+    <h2>How we work</h2>
+    <p>Every project starts with a two-hour visit. We walk the site with you, test the soil, map sun and shade through the day, and talk about how you want to use the space. Within two weeks you receive a concept plan with a planting palette and an estimate. Once you approve it we produce construction drawings and can recommend installers we trust, or manage the build ourselves.</p>
+    <p>Most residential designs take four to six weeks from the first visit to final drawings. School and community projects take longer because they usually involve a review by a committee; we are happy to present to boards and parent groups.</p>
+    <h2>Visit the studio</h2>
+    <p>Our office and demonstration garden are open on weekdays from nine to five. Parking is on the street. The demonstration garden is wheelchair accessible via the side gate.</p>
+    <section id="contact-form">
+      <h2>Send us a message</h2>
+      <form action="/contact" method="post">
+        <label>Name <input name="name" required></label>
+        <label>Email <input name="email" type="email" required></label>
+        <label>Tell us about your project <textarea name="message"></textarea></label>
+        <p class="hint">Please complete the captcha so we know you're not a robot.</p>
+        <div class="g-recaptcha" data-sitekey="6LcTESTKEYv2bbbbbbbbbbbbbbbbbbbbbbbbbbb"></div>
+        <button type="submit">Send</button>
+      </form>
+    </section>
+  </main>
+  <footer><p>Meridian Landscape Studio · Licensed landscape architects</p></footer>
+</body>
+</html>

@@ -1,0 +1,47 @@
+{
+  "note": "No needle. The extractor learned h1.title / span.price. On a sibling page the product block was restyled (.pdp-title) and h1.title / span.price now match a 'You may also like' widget for another lamp. The extracted title agrees with neither the page slug nor its <title>, so the extractor is demoted and the agent answers.",
+  "category": "stale",
+  "llmTools": [
+    {
+      "name": "extract_product",
+      "selectors": {
+        "title": {
+          "primary": "h1.title"
+        },
+        "price": {
+          "primary": "span.price"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n4.test/lamps/arc-floor-lamp",
+      "html": "run1.html",
+      "agentData": {
+        "title": "Arc Floor Lamp",
+        "price": "$129.00"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Arc Floor Lamp"
+        ]
+      }
+    },
+    {
+      "url": "https://n4.test/lamps/orion-desk-lamp",
+      "html": "run2.html",
+      "agentData": {
+        "title": "Orion Desk Lamp",
+        "price": "$49.00"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Orion Desk Lamp"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+{"url":"https://audioshop.example/p/quietline-700","note":"Primary selectors use data-testid attributes the page does not have; fallbacks are fine.",
+ "fields":{"name":{"single":true,"gold":"Quietline 700 Headphones"},"price":{"single":true,"gold":"$299.00"}},
+ "llmTools":[{"name":"extract_product","selectors":{"name":{"primary":"[data-testid=\"product-name\"]","fallbacks":["section.product-hero h1"]},"price":{"primary":"[data-testid=\"product-price\"]","fallbacks":["strong.now"]}}}]}

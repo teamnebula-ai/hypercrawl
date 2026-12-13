@@ -1,3 +1,4 @@
+import { egressFetch } from "./egress.js";
 import * as cheerio from "cheerio";
 
 export interface SerpResult {
@@ -537,6 +538,18 @@ export function serpOptsFromEnv(env: Record<string, string | undefined>): SerpPr
     ...(env.HYPERCRAWL_SEARXNG_URL ? { searxngBaseUrl: env.HYPERCRAWL_SEARXNG_URL } : {}),
     ...(env.HYPERCRAWL_SERPER_API_KEY ? { serperApiKey: env.HYPERCRAWL_SERPER_API_KEY } : {}),
   };
+}
+
+/**
+ * The HTTP fetch for a search's JSON providers. A SearXNG base URL the operator set
+ * (HYPERCRAWL_SEARXNG_URL, i.e. `configured`) is trusted as is, because a private
+ * node on the deployment's own network is the normal setup. A base URL supplied per
+ * call that differs from it is caller input, so every request then goes through
+ * {@link egressFetch}: public destinations only, pinned DNS, re-checked redirects.
+ */
+export function serpHttpFetch(requested: SerpProviderOpts, configured: SerpProviderOpts): typeof fetch {
+  const callerBase = requested.searxngBaseUrl;
+  return !callerBase || callerBase === configured.searxngBaseUrl ? fetch : egressFetch;
 }
 
 /** Wall-clock limits on a search: the whole escalation, and any single engine. */

@@ -48,10 +48,33 @@ function socketActive() {
   return ws !== null && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN);
 }
 
+// The bridge refuses web-page origins; when the local server sets
+// HYPERCRAWL_BRIDGE_TOKEN it also requires that token, which the user pastes into
+// Settings. Browsers cannot set WebSocket headers, so it rides in the query string.
+async function bridgeUrl() {
+  try {
+    const { bridgeToken } = await chrome.storage.local.get("bridgeToken");
+    const token = typeof bridgeToken === "string" ? bridgeToken.trim() : "";
+    return token ? `${BRIDGE_URL}/?token=${encodeURIComponent(token)}` : BRIDGE_URL;
+  } catch {
+    return BRIDGE_URL;
+  }
+}
+
+let connecting = false;
 function connect() {
+  if (socketActive() || connecting) return;
+  connecting = true;
+  void bridgeUrl().then(url => {
+    connecting = false;
+    openSocket(url);
+  });
+}
+
+function openSocket(url) {
   if (socketActive()) return;
   try {
-    ws = new WebSocket(BRIDGE_URL);
+    ws = new WebSocket(url);
   } catch {
     setStatus(false);
     return;

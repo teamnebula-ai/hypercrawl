@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "SaaS dashboard sign-in page at 200 with an hCaptcha widget and an inline Too many attempts, try again in 30 seconds warning. This is the application own login form (branding, email/password fields, SSO, signup link, legal footer); the throttle is app-level UX for failed logins, not an anti-bot layer replacing the page."}

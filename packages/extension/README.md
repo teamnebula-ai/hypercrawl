@@ -135,7 +135,7 @@ on scroll. No request reaches LinkedIn.
 
 The popup answers `Saved N rows as dataset <id>, deleted <date and time>`. The
 server deletes the dataset 72 hours after it is saved; until then an agent reads
-it with `hypercrawl_dataset_get`. The key needs the `datasets` scope when scopes
+it with `hypercrawl_runs` (`action: "dataset"`). The key needs the `datasets` scope when scopes
 are configured.
 
 The background worker injects a self-contained function (`src/page-extract.js`)
@@ -199,15 +199,15 @@ For LinkedIn, sign in on the normal website, connect Collector, and make a bound
 authenticated page read. Confirm the original tab remains signed in. For other
 agreed work sites, sign in, check the displayed site and destination, and
 press the site's **Save** button. Verify the saved domain/count/time through
-`hypercrawl_auth_list`, then make one bounded authenticated read. A saved session
+`hypercrawl_auth` (`action: "list"`), then make one bounded authenticated read. A saved session
 does not prove the site accepted it. If login is blocked or expired, reconnect;
 do not call onboarding complete. Public crawling does not need any login capture.
 
 ## Verify
 
 The popup should say **Local HyperCrawl connected** for local use. After authorizing a
-domain, use `hypercrawl_auth_save` through that local server and check the returned
-domain/count, then `hypercrawl_auth_list`. These return metadata, not cookie
+domain, use `hypercrawl_auth` with `action: "save"` through that local server and check
+the returned domain/count, then `action: "list"`. These return metadata, not cookie
 values. Do not use a raw cookie dump as the onboarding check.
 
 `src/page-extract.test.ts` runs the scrape extractor in headless Chromium

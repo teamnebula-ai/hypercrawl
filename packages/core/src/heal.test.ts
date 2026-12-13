@@ -8,6 +8,7 @@ import {
   parseFingerprint,
   scoreCandidate,
   healSelector,
+  baseTagOf,
 } from "./heal.js";
 import { resolveSelector } from "./selector.js";
 
@@ -108,8 +109,9 @@ describe("healSelector", () => {
     expect(r).not.toBeNull();
     expect(r!.strategy).toBe("by_fingerprint");
     expect(r!.selector).toBe("#amt");
-    expect(r!.confidence).toBeGreaterThan(0);
-    expect(r!.confidence).toBeLessThanOrEqual(0.65);
+    // structure + text + landmark + position all agree: a confident recovery
+    expect(r!.confidence).toBeGreaterThanOrEqual(0.7);
+    expect(r!.confidence).toBeLessThanOrEqual(0.95);
   });
 
   it("recovers a button by visible text", () => {
@@ -353,5 +355,123 @@ describe("healSelector", () => {
     expect(r).not.toBeNull();
     expect(() => $(r!.selector)).not.toThrow();
     expect($(r!.selector).text()).toContain("$19.99");
+  });
+});
+
+describe("baseTagOf (selector subject)", () => {
+  it("uses the LAST compound, not the first", () => {
+    expect(baseTagOf("div.card > span.price")).toBe("span");
+    expect(baseTagOf("main article h2.title")).toBe("h2");
+    expect(baseTagOf("ul li + li")).toBe("li");
+    expect(baseTagOf("li.item")).toBe("li");
+  });
+  it("returns * when the subject has no tag", () => {
+    expect(baseTagOf("div.card > .price")).toBe("*");
+    expect(baseTagOf("#id")).toBe("*");
+    expect(baseTagOf('div [data-x="a > b"]')).toBe("*");
+  });
+  it("ignores combinator characters inside attribute values and pseudo args", () => {
+    expect(baseTagOf('a[title="x > y"]')).toBe("a");
+    expect(baseTagOf("section:not(.a > .b) p")).toBe("p");
+  });
+  it("requires selector-list subjects to agree", () => {
+    expect(baseTagOf("div > span.a, p span.b")).toBe("span");
+    expect(baseTagOf("span.a, p.b")).toBe("*");
+  });
+  it("heals a compound selector against the subject tag", () => {
+    const $ = cheerio.load(
+      `<div class="card"><h2>Widget</h2><span class="cost">$5</span></div>`,
+    );
+    const r = healSelector($, { primary: { selector: "div.card > span.price" }, textHint: "$5" });
+    expect(r).not.toBeNull();
+    expect(r!.strategy).toBe("text_match");
+    expect($(r!.selector).length).toBe(1);
+    expect($(r!.selector).text()).toBe("$5");
+  });
+});
+
+describe("heal confidence and uniqueness", () => {
+  it("caps fingerprint confidence when the structure is ambiguous", () => {
+    const original = cheerio.load(`<main><ul><li>a</li><li>b</li></ul></main>`);
+    const fp = fingerprintString(computeFingerprint(original, original("li")[0] as Element));
+    // Text changed on both items: only structure is left, and two items tie.
+    const $ = cheerio.load(`<main><ul><li>x</li><li>y</li></ul></main>`);
+    const r = healSelector($, { primary: { selector: "li.item" }, fingerprint: fp });
+    expect(r).not.toBeNull();
+    expect(r!.confidence).toBeLessThan(0.7);
+  });
+  it("marks a text hint that appears in several separate elements as ambiguous", () => {
+    const $ = cheerio.load(`<div><span>Sale</span><span>Sale</span></div>`);
+    const r = healSelector($, { primary: { selector: "span.badge" }, textHint: "Sale" });
+    expect(r!.strategy).toBe("text_match");
+    expect(r!.confidence).toBeLessThan(0.7);
+  });
+  it("prefers an exact text match over a containing one", () => {
+    const $ = cheerio.load(`<div><p>Price: $5 off today</p><p>$5</p></div>`);
+    const r = healSelector($, { primary: { selector: "p.price" }, textHint: "$5" });
+    expect(r!.confidence).toBe(0.8);
+    expect($(r!.selector).text()).toBe("$5");
+  });
+  it("emits a selector that matches exactly one element when classes repeat", () => {
+    const html = `<main><div class="row"><span class="v">1</span></div><div class="row"><span class="v">22</span></div></main>`;
+    const original = cheerio.load(html.replace(/class="v"/g, 'class="val"'));
+    const fp = fingerprintString(computeFingerprint(original, original("span")[1] as Element));
+    const $ = cheerio.load(html);
+    const r = healSelector($, { primary: { selector: "span.val" }, fingerprint: fp });
+    expect(r).not.toBeNull();
+    expect($(r!.selector).length).toBe(1);
+    expect($(r!.selector).text()).toBe("22");
+  });
+});
+
+describe("superseded values (sale redesigns)", () => {
+  const original = `<main><section><h1>Sweater</h1><span class="price">$120.00</span></section></main>`;
+  const fpOf = (html: string, sel: string) => {
+    const $ = cheerio.load(html);
+    return fingerprintString(computeFingerprint($, $(sel)[0] as Element));
+  };
+  const fp = fpOf(original, "span.price");
+  const heal = (html: string) => healSelector(cheerio.load(html), { primary: { selector: "span.price" }, fingerprint: fp });
+
+  it("heals to the current price when the stored price is now struck through", () => {
+    const html = `<main><section><h1>Sweater</h1><span class="was-price">$120.00</span><span class="sale-price">$84.00</span></section></main>`;
+    const r = heal(html);
+    expect(r?.selector).toBe("span.sale-price");
+    expect(r!.confidence).toBeGreaterThanOrEqual(0.7);
+  });
+
+  it("recognises <del>, line-through styles and compare-at classes as previous values", () => {
+    for (const was of [
+      `<span style="text-decoration: line-through">$120.00</span>`,
+      `<span class="price-item price-item--compare">$120.00</span>`,
+      `<del><span>$120.00</span></del>`,
+    ]) {
+      const r = heal(`<main><section><h1>Sweater</h1>${was}<span class="now">$84.00</span></section></main>`);
+      expect(r?.selector).toBe("span.now");
+    }
+  });
+
+  it("stays below the extract floor when no single current value exists", () => {
+    const soldOut = `<main><section><h1>Sweater</h1><span class="was">$120.00</span><span class="badge">Sold out</span></section></main>`;
+    expect(heal(soldOut)!.confidence).toBeLessThan(0.7);
+    const twoPrices = `<main><section><h1>Sweater</h1><span class="was">$120.00</span><span class="a">$84.00</span><span class="b">$94.00</span></section></main>`;
+    expect(heal(twoPrices)!.confidence).toBeLessThan(0.7);
+  });
+
+  it("keeps the text match when the stored value is not marked as superseded", () => {
+    const html = `<main><section><h1>Sweater</h1><span class="cost">$120.00</span><span class="member">Members $96.00</span></section></main>`;
+    const r = heal(html);
+    expect(r?.selector).toBe("span.cost");
+    expect(r!.confidence).toBeGreaterThanOrEqual(0.7);
+  });
+
+  it("does not redirect a field that was recorded on a <del> element itself", () => {
+    const orig = `<main><section><del class="was">$120.00</del><span>$84.00</span></section></main>`;
+    const delFp = fpOf(orig, "del.was");
+    const r = healSelector(cheerio.load(`<main><section><del class="old">$120.00</del><span>$80.00</span></section></main>`), {
+      primary: { selector: "del.was" },
+      fingerprint: delFp,
+    });
+    expect(r?.selector).toBe("del.old");
   });
 });

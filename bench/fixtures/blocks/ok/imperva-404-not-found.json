@@ -1,0 +1,1 @@
+{"status": 404, "label": "ok", "split": "dev", "note": "Genuine 404 page-not-found from a retailer protected by Imperva/Incapsula: the /_Incapsula_Resource script is injected as on every page. The 404 is the origin's real not-found response, not an Imperva block."}

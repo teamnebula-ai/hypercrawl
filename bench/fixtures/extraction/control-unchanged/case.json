@@ -1,0 +1,67 @@
+{
+  "url": "https://brightroom.example/p/studio-lamp",
+  "note": "Control: stable data-testid selectors survive a cosmetic redesign; values updated.",
+  "tool": {
+    "name": "extract_control_unchanged",
+    "description": "Extract fields from brightroom.example/p/studio-lamp",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "brightroom.example",
+      "url_pattern": "brightroom.example/p/studio-lamp",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1[data-testid=\"product-title\"]",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/h1>e4ab468e>main>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span[data-testid=\"price\"]",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/span>5fc73461>main>0"
+          },
+          "fallbacks": []
+        },
+        "colors": {
+          "primary": {
+            "method": "by_context",
+            "selector": "ul.colors li",
+            "confidence": 0.9,
+            "fingerprint": "body/main/div/ul/li>0ce63422>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Studio Desk Lamp"
+    },
+    "price": {
+      "single": true,
+      "gold": "$59.00"
+    },
+    "colors": {
+      "single": false,
+      "gold": [
+        "Black",
+        "White",
+        "Sage",
+        "Terracotta"
+      ]
+    }
+  }
+}

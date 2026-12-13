@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Incident report: elevated 503 errors | Example Cloud Status</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+<header><a href="/">Example Cloud Status</a></header>
+<main>
+<h1>Incident report: elevated 503 errors in us-east</h1>
+<p class="status resolved">Resolved · Nov 18, 2026</p>
+<p>Between 14:02 and 14:47 UTC some customers received HTTP 503 and 429 responses from the API gateway, and a small number saw "Access Denied" from the dashboard because a rate-limiting rule was applied too broadly.</p>
+<h2>Root cause</h2>
+<p>A configuration change reduced the per-tenant request budget by a factor of ten. The change was rolled back at 14:41 UTC and error rates returned to normal within six minutes.</p>
+<h2>Follow-up</h2>
+<p>We are adding a staged rollout for rate-limit configuration and an alert on gateway rejection rates.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,86 @@
+{
+  "note": "Run 1 learns /v1/products/:id; before run 2 the API moved to /v2 (old path 404s). The replay is demoted and the agent answers; the new endpoint is re-learned.",
+  "category": "stale",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://nine.test/v2/catalog/32",
+      "status": 200,
+      "response": {
+        "id": 32,
+        "name": "Wool Blanket",
+        "price": 99
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://nine.test/p/31",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://nine.test/v1/products/31",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "id": 31,
+            "name": "Linen Throw",
+            "price": 59
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Linen Throw",
+        "price": 59
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Linen Throw"
+        ]
+      }
+    },
+    {
+      "url": "https://nine.test/p/32",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://nine.test/v2/catalog/32",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "id": 32,
+            "name": "Wool Blanket",
+            "price": 99
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Wool Blanket",
+        "price": 99
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Wool Blanket"
+        ]
+      }
+    }
+  ]
+}

@@ -34,7 +34,7 @@ export interface OpenPageSpec {
   headless?: boolean;
   /** Extra chromium launch args; merged with `serverBrowserArgs(...)` by the backend. */
   launchArgs?: string[];
-  /** Realistic UA; defaults to `DEFAULT_USER_AGENT` when omitted. */
+  /** Explicit UA; when omitted the UA is derived from the running browser (stealth.ts). */
   userAgent?: string;
   /** Viewport; defaults to 1366x900 when omitted. */
   viewport?: { width: number; height: number };

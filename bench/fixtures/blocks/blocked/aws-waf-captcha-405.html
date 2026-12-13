@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title></title>
+    <style>
+        body { font-family: "Arial"; }
+        #captcha-container { display: flex; justify-content: center; margin-top: 60px; }
+    </style>
+    <script>
+        window.awsWafCookieDomainList = [];
+        window.gokuProps = {
+            "key":"AQIDAHjcYu/GjX+QlghicBgQ/7bFaQZ+m5FKCMDnO+vTbNg96AHq3vT0Lm8kB2xNcRa5YwZp1UeJdQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJ2kLp7wQx9mVnB3aAIBEIA7rT4yNcHs0bWqX8eUa1fKg6Zp2dLm9oVj3RiE5tYwSxCn7MuB0hJaGzF4kQeLo1cD8bWyA3rTn5vXs==",
+            "iv":"CgAH7TlEawAADkXq",
+            "context":"Tq3mV8bW0xYk2nLp5sRc9eHd1gJfUoA7iZ4tMqXwB6yNvKaE0lPzCjGhSu3rDF8oQ2Wm5tL9xYb1nVc4eRk7pHs0dJgUfAi3Z6qTwMyX8BvNlKaE2oPzCjGhSu5rDF1oQ9Wm=="
+        };
+    </script>
+    <script src="https://4f9b2c7e1a03.edge.sdk.awswaf.com/4f9b2c7e1a03/8d5e0a6b3c71/captcha.js"></script>
+</head>
+<body>
+    <div id="captcha-container"></div>
+    <script type="text/javascript">
+        AwsWafIntegration.saveReferrer();
+        window.addEventListener("load", function() {
+            const container = document.querySelector("#captcha-container");
+            CaptchaScript.renderCaptcha(container, async (voucher) => {
+                await ChallengeScript.submitCaptcha(voucher);
+                window.location.reload(true);
+            });
+        });
+    </script>
+    <noscript>
+        <h1>JavaScript is disabled</h1>
+        In order to continue, we need to verify that you're not a robot.
+        This requires JavaScript. Enable JavaScript and then reload the page.
+    </noscript>
+</body>
+</html>

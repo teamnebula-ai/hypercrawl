@@ -1,0 +1,1 @@
+{"url":"https://shop.example/search","needle":"","replay":{"ok":true,"status":200,"data":{"data":{"search":{"items":[],"total":0}}}},"gold":{"success":false,"relevant":[]},"note":"API replay returns an empty result set."}

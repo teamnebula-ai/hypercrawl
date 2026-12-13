@@ -28,7 +28,7 @@ describe("generateTemplate", () => {
   });
   it("tolerates a fenced ```json code block", async () => {
     const t = await generateTemplate(
-      { url: "https://x.com/", html: "<main>x</main>" },
+      { url: "https://x.com/", html: "<main><h3>Post</h3></main>" },
       fakeLlm("```json\n" + cannedTools + "\n```"),
     );
     expect(t.tools).toHaveLength(1);
@@ -61,14 +61,14 @@ describe("generateTemplate", () => {
     // old code returned the string WITH fences and JSON.parse threw, losing the
     // whole generation (the F6 failure #115 fixed in the Hermes parser).
     const t = await generateTemplate(
-      { url: "https://x.com/", html: "<main>x</main>" },
+      { url: "https://x.com/", html: "<main><h3>Post</h3></main>" },
       fakeLlm("```json" + cannedTools + "```"),
     );
     expect(t.tools).toHaveLength(1);
   });
   it("tolerates a compact single-line ``` fence with no language tag", async () => {
     const t = await generateTemplate(
-      { url: "https://x.com/", html: "<main>x</main>" },
+      { url: "https://x.com/", html: "<main><h3>Post</h3></main>" },
       fakeLlm("```" + cannedTools + "```"),
     );
     expect(t.tools).toHaveLength(1);
@@ -90,7 +90,7 @@ describe("generateTemplate", () => {
       }],
     });
     const t = await generateTemplate(
-      { url: "https://docs.example.com/guide/", html: "<main>x</main>" },
+      { url: "https://docs.example.com/guide/", html: "<main><h1>Guide</h1></main>" },
       fakeLlm("```json\n" + withInlineFence + "\n```"),
     );
     expect(t.tools).toHaveLength(1);

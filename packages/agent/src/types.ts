@@ -162,15 +162,34 @@ export interface ElementRef {
 }
 
 /** Compact interactive-element snapshot returned by read_page. */
+/**
+ * How read_page shows the page to the model. "dom" (default): page markdown plus an
+ * interactive-element list. "aria": the accessibility tree (Playwright
+ * `ariaSnapshot({mode:"ai"})`) with inline `[ref=eN]` refs the actions target.
+ */
+export type SnapshotMode = "aria" | "dom";
+
 export interface PageSnapshot {
   /** Current page URL at capture time. */
   url: string;
   /** Page title. */
   title: string;
-  /** Markdown rendering of the page's visible content (via core htmlToMarkdown). */
+  /**
+   * Markdown rendering of the page's visible content (via core htmlToMarkdown).
+   * Empty for an aria snapshot, whose tree already carries the text.
+   */
   markdown: string;
   /** Interactive elements with stable refs, in DOM order. */
   elements: ElementRef[];
+  /** Which mode produced this snapshot (absent = "dom"). */
+  mode?: SnapshotMode;
+  /** Aria snapshot text with inline refs (mode "aria" only). */
+  aria?: string;
+}
+
+export interface ReadPageOptions {
+  /** Snapshot mode; falls back to "dom" on a backend without aria snapshots. */
+  snapshot?: SnapshotMode;
 }
 
 export interface NavigateParams {
@@ -278,7 +297,7 @@ export interface DriverResult {
   /** Fresh PNG screenshot (base64, no prefix) if the action produced one. */
   screenshotBase64?: string;
   /**
-   * Explicit success flag. Set by the primitives added for the Ghost surface
+   * Explicit success flag. Set by the newer primitives
    * (select/download/closeTab), which have a real failure mode a caller must
    * branch on — "no element matched", "HTTP 404", "no tab at index 7". The ten
    * older methods signal failure by throwing or by `text`, so they leave this
@@ -326,7 +345,7 @@ export interface PageDriver {
   /** Close a tab by index. Refuses to close the last remaining tab. */
   closeTab(params: CloseTabParams): Promise<DriverResult>;
   /** Build a compact interactive-element snapshot with stable refs. */
-  readPage(): Promise<PageSnapshot>;
+  readPage(opts?: ReadPageOptions): Promise<PageSnapshot>;
   /** Capture a PNG of the current viewport (base64, no data: prefix). */
   screenshot(): Promise<string>;
   /**
@@ -358,7 +377,12 @@ export interface AgentModel {
 
 /** Caller-supplied safety policy. All limits are hard caps. */
 export interface GuardConfig {
-  /** Hostnames the agent may navigate to (exact host match). Default-deny off-list. */
+  /**
+   * Hostnames the agent may be on. Exact host match (www-insensitive); use an
+   * explicit `*.example.com` entry to allow example.com and all its subdomains.
+   * Checked on navigate/open_tab AND against the driver's current URL after every
+   * action. Default-deny off-list.
+   */
   allowDomains: string[];
   /** Which tool types are permitted. Off-list calls are refused. */
   allowActions: ToolType[];
@@ -410,6 +434,8 @@ export interface Guard {
  *  - "max_usd"         — maxUsd budget tripped.
  *  - "timeout"         — wall-clock timeout tripped.
  *  - "schema_invalid"  — finish data failed schema after the one corrective retry.
+ *  - "off_domain"      — after an action the browser was on a URL outside allowDomains
+ *                        (e.g. a click or redirect left the site); the run is stopped.
  *  - "error"           — an unrecoverable error stopped the run.
  */
 export type StoppedReason =
@@ -418,6 +444,7 @@ export type StoppedReason =
   | "max_usd"
   | "timeout"
   | "schema_invalid"
+  | "off_domain"
   | "error";
 
 /** One recorded step in the run transcript (one model turn + its tool outcomes). */
@@ -458,6 +485,23 @@ export interface AgentRunConfig {
    * driver factory. Optional — omit for an unauthed run.
    */
   storageState?: unknown;
+  /**
+   * Max characters of page markdown included per read_page tool result (the rest
+   * is replaced by a truncation note). Default 12000. Does not affect
+   * AgentResult.finalMarkdown.
+   */
+  maxMarkdownChars?: number;
+  /**
+   * How many of the most recent screenshots and page snapshots to keep in the
+   * model history; older ones are replaced by a short placeholder. Default 2.
+   */
+  keepRecentSnapshots?: number;
+  /**
+   * read_page snapshot mode: "dom" (default) or "aria" (accessibility tree with
+   * refs; Playwright only, falls back to "dom" elsewhere). Does not affect
+   * AgentResult.finalMarkdown.
+   */
+  snapshot?: SnapshotMode;
 }
 
 /** The structured result of a run. */
@@ -477,7 +521,9 @@ export interface AgentResult {
   /** Total USD spent. */
   usdSpent: number;
   /**
-   * Why the run failed, when `stoppedReason` is "error".
+   * Why the run failed, when `stoppedReason` is "error" (also set for
+   * "off_domain" with the offending location, and for a "timeout" during the
+   * initial navigation).
    *
    * Without this a total failure reported `stoppedReason: "error"`, `steps: 0`
    * and nothing else — the model call had thrown and the message was
@@ -486,6 +532,12 @@ export interface AgentResult {
    * agent. Absent for every other stopped reason.
    */
   error?: string;
+  /**
+   * Why the initial navigation to startUrl failed, when it did. The run still
+   * continues (the model is told and may recover), so this can be present with
+   * any stoppedReason.
+   */
+  navigationError?: string;
   /**
    * The model's final text answer, when it ended its turn with text and no
    * tool calls. Without a schema this is also `data`; with a schema it is kept

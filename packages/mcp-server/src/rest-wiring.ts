@@ -831,6 +831,10 @@ export function buildRestFacadeDeps(
       markVerified: (t, id, v) => org().markVerified(t, id, v),
       markLoginRequired: (t, id) => org().markLoginRequired(t, id),
       refreshSession: (t, id, state) => org().refreshSession(t, id, state),
+      // Durable leases (account_leases): one holder per account across processes.
+      acquireLease: (req) => org().acquireLease(req),
+      heartbeatLease: (lease, ttlMs, now) => org().heartbeatLease(lease, ttlMs, now),
+      releaseLease: (lease, outcome, now) => org().releaseLease(lease, outcome, now),
     },
     lock: (key, fn) => org().withLock(key, fn),
     // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
@@ -1109,6 +1113,13 @@ export function buildRestFacadeDeps(
               lastOkAt: m.lastOkAt ?? null,
               cooldownUntil: m.cooldownUntil ?? null,
               proxyHost: proxyHost(m.proxyUrl),
+              // Lease status (read-only): held right now, by what, until when; strikes; re-auth.
+              leased: m.leaseExpiresAt !== undefined && m.leaseExpiresAt > now,
+              leasePurpose: m.leaseExpiresAt !== undefined && m.leaseExpiresAt > now ? m.leasePurpose ?? null : null,
+              leaseExpiresAt: m.leaseExpiresAt !== undefined && m.leaseExpiresAt > now ? m.leaseExpiresAt : null,
+              lastLeasedAt: m.lastLeasedAt ?? null,
+              strikes: m.strikes ?? 0,
+              reauthRequired: m.reauthRequired ?? false,
             })),
           };
         }),

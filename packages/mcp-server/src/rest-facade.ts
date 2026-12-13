@@ -22,9 +22,11 @@ import { parseSessionImport } from "./session-import.js";
 import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
 import { parseSiteSeedExtras, type SiteSessionSeeder } from "./site-seed.js";
 import { runWithTenant } from "./tenant-context.js";
+import { isQuotaExceeded, quotaErrorBody, type QuotaExceededError } from "./quota.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
+import { egressRefusal } from "./egress-url.js";
 import { SearchFailure } from "./search-measurement.js";
 import { isInstagramAccountsPath, isInstagramProxyPath } from "./instagram-accounts.js";
 
@@ -216,6 +218,11 @@ export interface RestFacadeDeps {
    * set, so flipping it on a public bind cannot open the surface. Never for prod.
    */
   authDisabled?: boolean;
+  /**
+   * Per-tenant quota admission, after auth and scope. A refusal is answered
+   * 429 with Retry-After. The loopback bypass is admitted as tenant "local".
+   */
+  admit?: (tenantId: string, method: string, path: string) => Promise<QuotaExceededError | null>;
 }
 
 export interface RestRequest {
@@ -234,6 +241,11 @@ export interface RestRequest {
 export interface RestResponse {
   status: number;
   json: unknown;
+  headers?: Record<string, string>;
+}
+
+function quotaResponse(error: QuotaExceededError): RestResponse {
+  return { status: 429, json: quotaErrorBody(error), headers: { "retry-after": String(error.retryAfterSec) } };
 }
 
 const ok = (json: unknown): RestResponse => ({ status: 200, json });
@@ -357,6 +369,11 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     : DATASET_PATH.test(path) ? "datasets" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
+  }
+
+  if (deps.admit) {
+    const denied = await deps.admit(tenantId ?? "local", method, path);
+    if (denied) return quotaResponse(denied);
   }
 
   // Run the matched operation under the resolved tenant.
@@ -574,6 +591,8 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (method === "POST" && path === "/v1/crawl") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
+    const refusal = await egressRefusal(url);
+    if (refusal) return fail(400, refusal);
     const body = req.body as {
       format?: "markdown" | "html";
       waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -604,6 +623,8 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
   if (method === "POST" && path === "/v1/acquire") {
     const url = requireUrl(req.body);
     if (!url) return fail(400, "body requires a 'url' string");
+    const refusal = await egressRefusal(url);
+    if (refusal) return fail(400, refusal);
     const intent = (req.body as { intent?: "markdown" | "data" }).intent;
     return ok(await run(() => deps.acquire(url, { ...(intent ? { intent } : {}), ...(signal ? { signal } : {}) })));
   }
@@ -615,6 +636,8 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     if (typeof body.platform !== "string" || !body.platform) return fail(400, "body requires a 'platform' string");
     if (typeof body.capability !== "string" || !body.capability) return fail(400, "body requires a 'capability' string");
     if (!url) return fail(400, "body requires a 'url' string");
+    const refusal = await egressRefusal(url);
+    if (refusal) return fail(400, refusal);
     if (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 1 || (body.limit as number) > 100)) {
       return fail(400, "'limit' must be an integer from 1 to 100");
     }
@@ -753,6 +776,12 @@ export function createRestFacade(
       void (async () => {
         let body: unknown;
         const raw = Buffer.concat(chunks).toString("utf8");
+        if (raw && !isJsonContentType(req.headers["content-type"])) {
+          // A browser can POST text/plain or form bodies cross-origin without a
+          // preflight; requiring application/json closes that CSRF path.
+          writeJson(res, fail(415, "request body must be application/json"));
+          return;
+        }
         if (raw) {
           try {
             body = JSON.parse(raw);
@@ -783,6 +812,10 @@ export function createRestFacade(
           writeJson(res, result);
         } catch (e) {
           // Never leak internals past the edge — log the real error, return generic.
+          if (isQuotaExceeded(e)) {
+            writeJson(res, quotaResponse(e));
+            return;
+          }
           console.error("rest-facade: unhandled error", e);
           if (e instanceof SearchFailure) {
             writeJson(res, { status: 503, json: { code: "SEARCH_UNAVAILABLE", error: "Search providers could not return verified results. Try again later.", blocked: true, ...e.diagnostics } });
@@ -797,9 +830,16 @@ export function createRestFacade(
   });
 }
 
+/** True for application/json and application/*+json (parameters such as charset allowed). */
+export function isJsonContentType(value: string | string[] | undefined): boolean {
+  const v = (Array.isArray(value) ? value[0] : value)?.split(";")[0]?.trim().toLowerCase() ?? "";
+  return v === "application/json" || /^application\/[a-z0-9.+-]+\+json$/.test(v);
+}
+
 function writeJson(res: ServerResponse, r: RestResponse): void {
   if (res.headersSent) return;
   res.statusCode = r.status;
   res.setHeader("content-type", "application/json");
+  for (const [name, value] of Object.entries(r.headers ?? {})) res.setHeader(name, value);
   res.end(JSON.stringify(r.json));
 }

@@ -1,0 +1,47 @@
+{
+  "note": "No needle, true positive. The extractor's title agrees with the page slug and <title> on both pages, so run 2 is answered by the learned extractor.",
+  "category": "learnable",
+  "llmTools": [
+    {
+      "name": "extract_course",
+      "selectors": {
+        "title": {
+          "primary": "h1.course-title"
+        },
+        "instructor": {
+          "primary": ".instructor"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n8.test/courses/intro-to-pottery",
+      "html": "run1.html",
+      "agentData": {
+        "title": "Intro to Pottery",
+        "instructor": "Mina Park"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Intro to Pottery"
+        ]
+      }
+    },
+    {
+      "url": "https://n8.test/courses/advanced-wheel-throwing",
+      "html": "run2.html",
+      "agentData": {
+        "title": "Advanced Wheel Throwing",
+        "instructor": "Leo Grant"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Advanced Wheel Throwing"
+        ]
+      }
+    }
+  ]
+}

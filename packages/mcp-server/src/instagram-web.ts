@@ -6,6 +6,7 @@
  */
 
 import { load } from "cheerio";
+import { hasEgressRouteGuard } from "@hypercrawl/core/egress";
 
 export const IG_ORIGIN = "https://www.instagram.com";
 /** The id Instagram's web app sends on every API call. */
@@ -30,7 +31,9 @@ interface IgPage {
 interface ApiPageRequest {
   url(): string; method(): string; isNavigationRequest(): boolean; frame(): unknown;
   isInterceptResolutionHandled?(): boolean;
-  continue(): Promise<void>; abort(): Promise<void>;
+  continueRequestOverrides?(): Record<string, unknown>;
+  continue(overrides?: Record<string, unknown>, priority?: number): Promise<void>;
+  abort(errorCode?: string, priority?: number): Promise<void>;
 }
 interface ApiPageResponse {
   url(): string; status(): number; headers(): Record<string, string>;
@@ -126,7 +129,11 @@ async function prepareApiPage(page: IgPage, forceHome = false): Promise<IgRespon
         const explicit = state.allowed?.method === request.method() && state.allowed.url === request.url();
         allowed = document || explicit;
       } catch { /* Unknown traffic is blocked. */ }
-      void (allowed ? request.continue() : request.abort()).catch(() => {});
+      // Cooperative interception (explicit priorities), so the egress route guard on
+      // this page still decides too: a refusal from either handler wins over a continue.
+      void (allowed
+        ? request.continue(request.continueRequestOverrides?.() ?? {}, 0)
+        : request.abort("blockedbyclient", 1_000)).catch(() => {});
     };
     page.on("request", handler);
     try { await page.setRequestInterception(true); state.handler = handler; }
@@ -178,7 +185,9 @@ export async function prepareInstagramInteraction(page: unknown): Promise<void> 
   await pace(p);
   const state = control(p);
   if (state.handler) {
-    await p.setRequestInterception(false);
+    // Interception also carries the egress guard; switch it off only when no guard
+    // relies on it (e.g. under HYPERCRAWL_ALLOW_PRIVATE_NETWORK=1).
+    if (!hasEgressRouteGuard(p)) await p.setRequestInterception(false);
     p.off("request", state.handler);
     state.handler = undefined;
   }

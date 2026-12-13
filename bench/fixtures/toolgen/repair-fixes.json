@@ -1,0 +1,4 @@
+{"url":"https://lowland.example/p/merino-crew","note":"First answer has a broken price selector; if the generator asks for a repair, the model returns a correct one.",
+ "fields":{"title":{"single":true,"gold":"Merino Crew Sweater"},"price":{"single":true,"gold":"$84.00"}},
+ "llmTools":[{"name":"extract_product","selectors":{"title":{"primary":"h1.product-name"},"price":{"primary":"span.current-price"}}}],
+ "repairTools":[{"name":"extract_product","selectors":{"title":{"primary":"h1.product-name"},"price":{"primary":"span.sale-price"}}}]}

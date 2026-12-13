@@ -1,0 +1,50 @@
+{
+  "url": "https://cinderpan.example/p/carbon-steel-wok",
+  "note": "Trap: the aggregate rating was removed from the buy box. One review card in the reviews aside happens to show the same number (4.6), so its text hash matches. A short number in a different landmark is a coincidence, not the field: abstain.",
+  "split": "heldout",
+  "tool": {
+    "name": "extract_rating_removed_coincident_review",
+    "description": "Extract fields from cinderpan.example/p/carbon-steel-wok",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "cinderpan.example",
+      "url_pattern": "cinderpan.example/p/carbon-steel-wok",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.title",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/h1>30069a64>section>0"
+          },
+          "fallbacks": []
+        },
+        "rating": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.rating",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/span>0b87963d>section>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Carbon Steel Wok 14in"
+    },
+    "rating": {
+      "single": true,
+      "gold": null
+    }
+  }
+}

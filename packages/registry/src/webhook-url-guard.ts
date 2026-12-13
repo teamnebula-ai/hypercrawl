@@ -6,6 +6,7 @@
 
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { classifyAddress } from "@hypercrawl/core/egress";
 
 export class UnsafeWebhookUrlError extends Error {}
 
@@ -56,54 +57,14 @@ async function resolveWithDeadline(
   }
 }
 
-function isDisallowedIPv4(ip: string): boolean {
-  const octets = ip.split(".").map(Number);
-  const [a, b] = octets;
-  if (a === 0) return true; // 0.0.0.0/8: unspecified/"this network"
-  if (a === 10) return true; // RFC1918
-  if (a === 127) return true; // loopback
-  if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true; // shared CGNAT
-  if (a === 169 && b === 254) return true; // link-local
-  if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true; // RFC1918
-  if (a === 192 && b === 168) return true; // RFC1918
-  if (a === 198 && b !== undefined && b >= 18 && b <= 19) return true; // benchmark network
-  if (a !== undefined && a >= 224) return true; // multicast and reserved
-  return false;
-}
-
-function isDisallowedIPv6(ip: string): boolean {
-  // DNS can return expanded or dotted mapped forms; URL parsing canonicalizes
-  // both to the same IPv6 representation used for submitted IP literals.
-  let lower: string;
-  try {
-    lower = new URL(`https://[${ip}]/`).hostname.slice(1, -1);
-  } catch {
-    return true;
-  }
-  if (lower === "::" || lower === "::1") return true; // unspecified / loopback
-  const firstHextet = Number.parseInt(lower.split(":", 1)[0] || "0", 16);
-  if ((firstHextet & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
-  if ((firstHextet & 0xffc0) === 0xfec0) return true; // site-local fec0::/10
-  if ((firstHextet & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
-  if ((firstHextet & 0xff00) === 0xff00) return true; // multicast ff00::/8
-  const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped && isIP(mapped[1]!) === 4) return isDisallowedIPv4(mapped[1]!);
-  const mappedHex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mappedHex) {
-    const high = Number.parseInt(mappedHex[1]!, 16);
-    const low = Number.parseInt(mappedHex[2]!, 16);
-    return isDisallowedIPv4(
-      `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
-    );
-  }
-  return false;
-}
-
+/**
+ * One egress policy for every outbound path (core/src/egress.ts): loopback, RFC1918,
+ * CGNAT, link-local/metadata, 192.0.0.0/24, benchmarking, documentation, multicast,
+ * ULA, and IPv6 forms embedding a private IPv4 (mapped, NAT64, 6to4) are refused.
+ * Tenant webhooks never honour the HYPERCRAWL_ALLOW_PRIVATE_NETWORK escape hatch.
+ */
 function isDisallowedAddress(ip: string): boolean {
-  const version = isIP(ip);
-  if (version === 4) return isDisallowedIPv4(ip);
-  if (version === 6) return isDisallowedIPv6(ip);
-  return true; // Reject unrecognizable address literals.
+  return classifyAddress(ip) !== null;
 }
 
 /** Require HTTPS and reject internal or unresolved webhook destinations. */

@@ -1,0 +1,94 @@
+{
+  "note": "Two variable segments (/store/:id/item/:id) both bound into the API path.",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://eight.test/api/stores/88/items/9902",
+      "status": 200,
+      "response": {
+        "store": "Uptown",
+        "item": {
+          "name": "Matcha Tin 100g",
+          "price": 15.5
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://eight.test/store/12/item/9901",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://eight.test/api/stores/12/items/9901",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "store": "Downtown",
+            "item": {
+              "name": "Espresso Beans 1kg",
+              "price": 22.0
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Espresso Beans 1kg",
+        "price": 22.0,
+        "store": "Downtown"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Espresso Beans 1kg"
+        ]
+      }
+    },
+    {
+      "url": "https://eight.test/store/88/item/9902",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://eight.test/api/stores/88/items/9902",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "store": "Uptown",
+            "item": {
+              "name": "Matcha Tin 100g",
+              "price": 15.5
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Matcha Tin 100g",
+        "price": 15.5,
+        "store": "Uptown"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Matcha Tin 100g"
+        ]
+      }
+    }
+  ]
+}

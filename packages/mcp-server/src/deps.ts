@@ -15,6 +15,7 @@ import { isLinkedInUrl } from "@hypercrawl/core";
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  withDocumentRouting,
   isIpRoyalPaused,
   requiresIpRoyalProxy,
   crawlThrottleFromEnv,
@@ -150,7 +151,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // unchanged (no wasted work, no accidental paid solves). When present, a blocked
   // page carrying a solvable captcha widget is re-fetched with solving enabled.
   const captchaSolverConfigured = solverFromEnv(env) !== null;
-  const renderHtml = opts.renderHtml ?? fetchRenderedHtml;
+  // PDF/Office URLs are fetched and extracted instead of rendered (core/documents).
+  const renderHtml = withDocumentRouting(opts.renderHtml ?? fetchRenderedHtml, { env });
   // One throttle for the whole server. Every request the fetch pipeline sends waits on
   // it: the direct fetch and each escalation rung inside fetchWithEscalation, and the
   // injected fetch below. Callers such as the site crawl do not wait again. The rungs
@@ -199,6 +201,23 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     }
     hostLoadModes.set(host, { mode, until: Date.now() + HOST_LOAD_MODE_TTL_MS[mode] });
   };
+  // Render and keep the final document's HTTP status, so the ladder's block check sees
+  // a 403/429/503 behind a normal-looking body. A renderHtml that never reports a
+  // status (injected test fetchers) leaves it undefined: HTML-only judgement.
+  const renderWithStatus = async (
+    uu: string,
+    ropts: Parameters<typeof renderHtml>[1],
+  ): Promise<{ html: string; status?: number }> => {
+    let status: number | undefined;
+    const html = await renderHtml(uu, {
+      ...ropts,
+      onDocumentStatus: (s: number) => {
+        status = s;
+        ropts?.onDocumentStatus?.(s);
+      },
+    });
+    return status === undefined ? { html } : { html, status };
+  };
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const routedOnly = staysOnRoutedRead(u, fopts);
     // Tell the JEV router how each fetch went, so its next decision for this host
@@ -206,104 +225,104 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     let triedResidential = false;
     let r: Awaited<ReturnType<typeof fetchWithEscalation>>;
     try {
-      r = await fetchWithEscalation(u, {
-        ...ladderOverrides(u),
-        // One deadline for every rung of this page (#230 AC5): without it direct +
-        // residential + unblocker each spend their own full timeout in series.
-        // null means this crawl set no page clock: each rung keeps its own
-        // timeout. undefined still uses the 55s default (#230 AC5).
-        deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
-        ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
-        ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
-        onRungError: (rung, error) => {
-          // A failing rung is otherwise indistinguishable from an absent one: a
-          // wrong solver key makes every blocked page try, fail and fall through
-          // in silence, so the rung is dead and nothing says so.
-          console.warn(
-            `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
-              (error instanceof Error ? error.message : String(error)),
-          );
-        },
-        // Residential is a best-effort IP retry before the managed unblocker.
-        // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
-        // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
-        fetchHtml: async (uu, proxy, timeLeft) => {
-          if (routedOnly) throw new Error(X_PAGE_REFUSED);
-          if (!proxy) {
-            return timeLeft === undefined
-              ? renderHtml(uu, fopts)
-              : renderHtml(uu, { ...fopts, timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) });
-          }
-          triedResidential = true;
-          const proxied = {
-            ...fopts,
-            proxy,
-            // SAIA-class SPAs need ~45s through IProyal before readable copy
-            // appears; 30s cut the residential rung off mid-navigation (#230).
-            timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000, timeLeft ?? Infinity),
-          };
-          // Metered bytes: drop images, fonts, media and tracker hosts. A page whose
-          // visuals the caller needs (actions drive it) loads in full.
-          const host = hostOf(uu);
-          const known = hostLoadMode(host);
-          if (fopts?.actions?.length || known === "full") return renderHtml(uu, proxied);
-          const lean = await renderHtml(uu, { ...proxied, leanLoad: true });
-          // A filter can break a challenge that needs a blocked request. Retry once
-          // unfiltered when the lean page still looks blocked, unless this host's
-          // last retry was blocked too, and remember what the retry showed.
-          if (!looksBlocked(lean) || known === "lean") return lean;
-          const full = await renderHtml(uu, proxied);
-          rememberHostLoadMode(host, looksBlocked(full) ? "lean" : "full");
-          return full;
-        },
-        env,
-        // Wired only for a domain a platform provider handles. For any other domain the
-        // specialist returns null without a request, and its paced rung would still take
-        // a throttle slot, doubling the spacing of every ordinary page.
-        ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
-          ? {
-              specialistFetch: (uu: string) =>
-                platformFetchHtml(uu, {
-                  ...(browserCapture ? { browserCapture } : {}),
-                  ...(browserCaptureAll ? { browserCaptureAll } : {}),
-                  browserRenderHtml,
-                  ...readRouting,
-                }),
-            }
-          : {}),
-        // When IPRoyal is paused, ordinary hosts may still use the managed
-        // unblocker. Instagram / X / Reddit / LinkedIn stay refused — a Bright
-        // Data page is not a substitute for their residential / signed-in path.
-        unblockerFetch: async (uu, timeLeft) =>
-          routedOnly || (isIpRoyalPaused(env) && requiresIpRoyalProxy(uu))
-            ? null
-            : runUnblocker(uu, {
-                provider: unblockerProvider,
-                apiKey: unblockerApiKey,
-                endpoint: unblockerEndpoint,
-                zone: unblockerZone,
-                ...(timeLeft !== undefined ? { timeoutMs: timeLeft } : {}),
-                // The unblocker never throws, so without this a dead provider
-                // (bad zone, 502s, timeouts) is indistinguishable from an absent one.
-                onError: (error) =>
-                  console.warn(`[hypercrawl] escalation rung "unblocker" failed for ${uu}: ${error.message}`),
+    r = await fetchWithEscalation(u, {
+      ...ladderOverrides(u),
+      // One deadline for every rung of this page (#230 AC5): without it direct +
+      // residential + unblocker each spend their own full timeout in series.
+      // null means this crawl set no page clock: each rung keeps its own
+      // timeout. undefined still uses the 55s default (#230 AC5).
+      deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
+      ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
+      ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
+      onRungError: (rung, error) => {
+        // A failing rung is otherwise indistinguishable from an absent one: a
+        // wrong solver key makes every blocked page try, fail and fall through
+        // in silence, so the rung is dead and nothing says so.
+        console.warn(
+          `[hypercrawl] escalation rung "${rung}" failed for ${u}: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      },
+      // Residential is a best-effort IP retry before the managed unblocker.
+      // Cap its navigation so a hanging proxy exit cannot burn the whole Cloud
+      // Run / MCP budget before Bright Data (or similar) gets a turn (#230).
+      fetchHtml: async (uu, proxy, timeLeft) => {
+        if (routedOnly) throw new Error(X_PAGE_REFUSED);
+        if (!proxy) {
+          return renderWithStatus(uu, timeLeft === undefined
+            ? fopts
+            : { ...fopts, timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) });
+        }
+        triedResidential = true;
+        const proxied = {
+          ...fopts,
+          proxy,
+          // SAIA-class SPAs need ~45s through IProyal before readable copy
+          // appears; 30s cut the residential rung off mid-navigation (#230).
+          timeoutMs: Math.min(fopts?.timeoutMs ?? 55_000, 55_000, timeLeft ?? Infinity),
+        };
+        // Metered bytes: drop images, fonts, media and tracker hosts. A page whose
+        // visuals the caller needs (actions drive it) loads in full.
+        const host = hostOf(uu);
+        const known = hostLoadMode(host);
+        if (fopts?.actions?.length || known === "full") return renderWithStatus(uu, proxied);
+        const lean = await renderWithStatus(uu, { ...proxied, leanLoad: true });
+        // A filter can break a challenge that needs a blocked request. Retry once
+        // unfiltered when the lean page still looks blocked, unless this host's
+        // last retry was blocked too, and remember what the retry showed.
+        if (!looksBlocked(lean.html, lean.status) || known === "lean") return lean;
+        const full = await renderWithStatus(uu, proxied);
+        rememberHostLoadMode(host, looksBlocked(full.html, full.status) ? "lean" : "full");
+        return full;
+      },
+      env,
+      // Wired only for a domain a platform provider handles. For any other domain the
+      // specialist returns null without a request, and its paced rung would still take
+      // a throttle slot, doubling the spacing of every ordinary page.
+      ...(resolveProviderByUrl(u) && (routedOnly || !xProvider.matches(u))
+        ? {
+            specialistFetch: (uu: string) =>
+              platformFetchHtml(uu, {
+                ...(browserCapture ? { browserCapture } : {}),
+                ...(browserCaptureAll ? { browserCaptureAll } : {}),
+                browserRenderHtml,
+                ...readRouting,
               }),
-        ...(captchaSolverConfigured
-          ? {
-              // No .catch here: fetchWithEscalation's rung wrapper reports the
-              // failure through onRungError and then falls through, so a dead
-              // solver is visible instead of silent.
-              captchaFetch: (uu: string, timeLeft?: number) =>
-                isIpRoyalPaused(env) && requiresIpRoyalProxy(uu)
-                  ? Promise.resolve(null)
-                  : renderHtml(uu, {
-                      ...fopts,
-                      solveCaptcha: true,
-                      ...(timeLeft !== undefined ? { timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) } : {}),
-                    }),
-            }
-          : {}),
-      });
+          }
+        : {}),
+      // When IPRoyal is paused, ordinary hosts may still use the managed
+      // unblocker. Instagram / X / Reddit / LinkedIn stay refused — a Bright
+      // Data page is not a substitute for their residential / signed-in path.
+      unblockerFetch: async (uu, timeLeft) =>
+        routedOnly || (isIpRoyalPaused(env) && requiresIpRoyalProxy(uu))
+          ? null
+          : runUnblocker(uu, {
+              provider: unblockerProvider,
+              apiKey: unblockerApiKey,
+              endpoint: unblockerEndpoint,
+              zone: unblockerZone,
+              ...(timeLeft !== undefined ? { timeoutMs: timeLeft } : {}),
+              // The unblocker never throws, so without this a dead provider
+              // (bad zone, 502s, timeouts) is indistinguishable from an absent one.
+              onError: (error) =>
+                console.warn(`[hypercrawl] escalation rung "unblocker" failed for ${uu}: ${error.message}`),
+            }),
+      ...(captchaSolverConfigured
+        ? {
+            // No .catch here: fetchWithEscalation's rung wrapper reports the
+            // failure through onRungError and then falls through, so a dead
+            // solver is visible instead of silent.
+            captchaFetch: (uu: string, timeLeft?: number) =>
+              isIpRoyalPaused(env) && requiresIpRoyalProxy(uu)
+                ? Promise.resolve(null)
+                : renderWithStatus(uu, {
+                    ...fopts,
+                    solveCaptcha: true,
+                    ...(timeLeft !== undefined ? { timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) } : {}),
+                  }),
+          }
+        : {}),
+    });
     } catch (error) {
       residentialRouter?.record({ url: u, blocked: true, triedResidential });
       throw error;

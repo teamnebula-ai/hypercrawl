@@ -1,0 +1,1 @@
+{"status": 405, "label": "blocked", "split": "heldout", "note": "AWS WAF CAPTCHA action response (window.gokuProps, edge.sdk.awswaf.com captcha.js, #captcha-container) with HTTP 405, as AWS WAF returns for CAPTCHA."}

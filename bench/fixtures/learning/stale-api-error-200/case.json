@@ -1,0 +1,67 @@
+{
+  "note": "The learned endpoint now answers 200 with an error envelope (non-empty, so emptiness checks pass it). The shape check rejects it; the agent answers.",
+  "category": "stale",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://ten.test/api/products/402",
+      "status": 200,
+      "response": {
+        "error": "This endpoint has been retired",
+        "code": 410
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://ten.test/products/401",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://ten.test/api/products/401",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "product": {
+              "title": "Desk Lamp",
+              "price": 45,
+              "sku": "DL-1"
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "title": "Desk Lamp",
+        "price": 45
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Desk Lamp"
+        ]
+      }
+    },
+    {
+      "url": "https://ten.test/products/402",
+      "html": "run2.html",
+      "agentData": {
+        "title": "Floor Lamp",
+        "price": 120
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Floor Lamp"
+        ]
+      }
+    }
+  ]
+}

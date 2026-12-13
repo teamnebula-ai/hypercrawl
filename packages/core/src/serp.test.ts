@@ -420,3 +420,16 @@ describe("serpResultsOffTopic (a result set that does not answer the query is no
     expect(serpResultsOffTopic("specialty coffee roaster site:instagram.com", rows)).toBe(true);
   });
 });
+
+describe("serpHttpFetch (SearXNG base URL trust)", () => {
+  it("trusts the operator-configured node and holds a per-call base URL to the egress policy", async () => {
+    const { serpHttpFetch } = await import("./serp.js");
+    const { egressFetch } = await import("./egress.js");
+    const configured = { searxngBaseUrl: "http://searx:8888" };
+    expect(serpHttpFetch(configured, configured)).toBe(fetch);
+    expect(serpHttpFetch({}, configured)).toBe(fetch);
+    expect(serpHttpFetch({}, {})).toBe(fetch);
+    expect(serpHttpFetch({ searxngBaseUrl: "http://169.254.169.254" }, configured)).toBe(egressFetch);
+    expect(serpHttpFetch({ searxngBaseUrl: "https://sx.example" }, {})).toBe(egressFetch);
+  });
+});

@@ -1,0 +1,47 @@
+{
+  "note": "No needle. The extractor learned .sku / .name on /parts/1001. On /parts/1002 the page moved its own part number into the spec table and the .sku / .name selectors now hit a 'Frequently bought together' card (part 1999). The extracted sku disagrees with the page's path id, so the extractor is demoted and the agent answers.",
+  "category": "stale",
+  "llmTools": [
+    {
+      "name": "extract_part",
+      "selectors": {
+        "sku": {
+          "primary": ".sku"
+        },
+        "name": {
+          "primary": ".name"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n5.test/parts/1001",
+      "html": "run1.html",
+      "agentData": {
+        "sku": "1001",
+        "name": "Hex Bolt M8"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Hex Bolt M8"
+        ]
+      }
+    },
+    {
+      "url": "https://n5.test/parts/1002",
+      "html": "run2.html",
+      "agentData": {
+        "sku": "1002",
+        "name": "Hex Nut M8"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Hex Nut M8"
+        ]
+      }
+    }
+  ]
+}

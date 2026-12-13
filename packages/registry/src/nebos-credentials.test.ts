@@ -33,7 +33,9 @@ describe.skipIf(!RUN)("NEBOS credential broker", () => {
     vi.stubEnv("HYPERCRAWL_NEBOS_AUTHORIZATION_URL", "https://nebos.test/api/internal/hypercrawl/authorize");
     const fetchMock = vi.fn(async () => Response.json({ active:true }));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await resolver.resolveTenant(created.key)).toEqual({ tenantId:"nebos:workspace-a", userId:"nebos:workspace-a:actor-a", permissions:["mcp"] });
+    // Since key scopes, resolveTenant also returns the key id and its scopes. A broker
+    // key holds all scopes; its "mcp" permission is what limits it.
+    expect(await resolver.resolveTenant(created.key)).toEqual({ tenantId:"nebos:workspace-a", userId:"nebos:workspace-a:actor-a", permissions:["mcp"], scopes:["read", "run", "admin"], keyId:expect.any(String) });
     expect(fetchMock.mock.calls).toHaveLength(1);
     fetchMock.mockImplementation(async () => Response.json({ active:false }));
     expect(await resolver.resolveTenant(created.key)).toBeNull();

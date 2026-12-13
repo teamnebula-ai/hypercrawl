@@ -29,6 +29,8 @@ import {
   customType,
   foreignKey,
   check,
+  primaryKey,
+  date,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -116,11 +118,13 @@ export const users = hypercrawlSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   () => [
+    // A tenant sees only its own users: the active-tenant mapping, or a user
+    // holding a key in the tenant. Foreign-key checks do not need this policy.
     pgPolicy("hc_users_read", {
       as: "permissive",
       for: "select",
       to: hypercrawlApp,
-      using: sql`true`,
+      using: sql`active_tenant_id = hypercrawl.current_tenant_id() OR EXISTS (SELECT 1 FROM hypercrawl.api_keys k WHERE k.user_id = users.id AND k.tenant_id = hypercrawl.current_tenant_id())`,
     }),
   ]
 ).enableRLS();
@@ -128,6 +132,10 @@ export const users = hypercrawlSchema.table(
 // =============================================================================
 // API KEYS
 // =============================================================================
+
+/** Coarse authorization scopes carried by API keys and OAuth grants. */
+export const API_KEY_SCOPES = ["read", "run", "admin"] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 export const apiKeys = hypercrawlSchema.table(
   "api_keys",
@@ -143,11 +151,14 @@ export const apiKeys = hypercrawlSchema.table(
     name: text("name").notNull(),
     isActive: boolean("is_active").notNull().default(true),
     permissions: jsonb("permissions").$type<string[]>().default([]),
+    /** Coarse scopes (read, run, admin). Keys that predate scopes migrated to all three. */
+    scopes: text("scopes").array().$type<ApiKeyScope[]>().notNull().default(sql`'{read,run,admin}'::text[]`),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   () => [
+    check("api_keys_scopes_check", sql`scopes <@ ARRAY['read','run','admin']::text[]`),
     pgPolicy("hc_api_keys", {
       as: "permissive",
       for: "all",
@@ -303,6 +314,11 @@ export const capabilityMemory = hypercrawlSchema.table(
     lastOutcomeAt: timestamp("last_outcome_at", { withTimezone: true }).notNull().defaultNow(),
     /** When this rung last SUCCEEDED, or null if never. */
     lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+    /** Learned artifact this rung runs for the path template (replay request / extractor). */
+    artifact: jsonb("artifact"),
+    /** When the artifact was last re-verified against a live page, and the verdict. */
+    lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
+    lastVerifyOk: boolean("last_verify_ok"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -466,6 +482,48 @@ export const instagramActionReceipts = hypercrawlSchema.table(
     // Supports the per-account daily backstop count.
     index("idx_instagram_action_receipts_account_day").on(table.tenantId, table.accountId, table.createdAt),
     pgPolicy("hc_instagram_action_receipts", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
+/**
+ * One row per platform account: who holds it right now (an expiring lease, so a
+ * crashed holder is reclaimed once `lease_expires_at` passes), when it was last
+ * handed out (least-recently-used fairness), its rate-budget windows, its
+ * consecutive block strikes (exponential cooldown) and whether it needs a new
+ * login. Acquired with SELECT ... FOR UPDATE SKIP LOCKED on THIS row, so two
+ * workers never hold one account at once (registry/src/account-leases.ts).
+ */
+export const accountLeases = hypercrawlSchema.table(
+  "account_leases",
+  {
+    accountId: uuid("account_id").primaryKey().references(() => platformAccounts.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+    leaseId: uuid("lease_id"),
+    holder: text("holder"),
+    purpose: text("purpose"),
+    leasedAt: timestamp("leased_at", { withTimezone: true }),
+    heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastLeasedAt: timestamp("last_leased_at", { withTimezone: true }),
+    hourWindowStart: timestamp("hour_window_start", { withTimezone: true }),
+    hourCount: integer("hour_count").notNull().default(0),
+    dayWindowStart: timestamp("day_window_start", { withTimezone: true }),
+    dayCount: integer("day_count").notNull().default(0),
+    strikes: integer("strikes").notNull().default(0),
+    lastBlockReason: text("last_block_reason"),
+    reauthRequired: boolean("reauth_required").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_account_leases_tenant").on(table.tenantId, table.leaseExpiresAt),
+    pgPolicy("hc_account_leases", {
       as: "permissive",
       for: "all",
       to: hypercrawlApp,
@@ -683,12 +741,17 @@ export const oauthTokens = hypercrawlSchema.table("oauth_tokens", {
   tokenHash: text("token_hash").notNull().unique(),
   codeChallenge: text("code_challenge"),
   redirectUri: text("redirect_uri"),
+  /** The API key the consent was approved with; revoking that key ends the grant. NULL for pre-scope grants. */
+  apiKeyId: uuid("api_key_id").references(() => apiKeys.id, { onDelete: "cascade" }),
+  /** Scopes granted at consent, a subset of the key's scopes at that time. */
+  scopes: text("scopes").array().$type<ApiKeyScope[]>().notNull().default(sql`'{read,run,admin}'::text[]`),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   check("oauth_tokens_kind_check", sql`kind IN ('code', 'access', 'refresh')`),
+  check("oauth_tokens_scopes_check", sql`scopes <@ ARRAY['read','run','admin']::text[]`),
   index("idx_oauth_tokens_tenant_family").on(table.tenantId, table.familyId),
   pgPolicy("hc_oauth_tokens", {
     as: "permissive", for: "all", to: hypercrawlApp,
@@ -698,3 +761,66 @@ export const oauthTokens = hypercrawlSchema.table("oauth_tokens", {
 ]).enableRLS();
 
 export type OauthTokenRow = typeof oauthTokens.$inferSelect;
+
+// =============================================================================
+// SCALE AND QUOTAS (Phase 3 Q1)
+// =============================================================================
+
+const tenantRowPolicy = (name: string) => pgPolicy(name, {
+  as: "permissive", for: "all", to: hypercrawlApp,
+  using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+});
+
+/**
+ * Per-tenant quota overrides. A NULL column falls back to the environment
+ * default (HYPERCRAWL_QUOTA_*); 0 means unlimited. Operators write these rows
+ * with the service role; the request path only reads them.
+ */
+export const tenantQuotas = hypercrawlSchema.table("tenant_quotas", {
+  tenantId: text("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  requestsPerMinute: integer("requests_per_minute"),
+  burst: integer("burst"),
+  maxBrowserContexts: integer("max_browser_contexts"),
+  usdPerDay: doublePrecision("usd_per_day"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, () => [
+  check("tenant_quotas_nonnegative", sql`coalesce(requests_per_minute, 0) >= 0 AND coalesce(burst, 0) >= 0 AND coalesce(max_browser_contexts, 0) >= 0 AND coalesce(usd_per_day, 0) >= 0`),
+  tenantRowPolicy("hc_tenant_quotas"),
+]).enableRLS();
+
+/** Shared token bucket for the requests/minute quota, one row per tenant. */
+export const tenantRateBuckets = hypercrawlSchema.table("tenant_rate_buckets", {
+  tenantId: text("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  tokens: doublePrecision("tokens").notNull(),
+  refilledAt: timestamp("refilled_at", { withTimezone: true }).notNull().defaultNow(),
+}, () => [tenantRowPolicy("hc_tenant_rate_buckets")]).enableRLS();
+
+/** Synchronous (non-run) spend per tenant per UTC day, fed by the acquire metric. */
+export const tenantSpendDaily = hypercrawlSchema.table("tenant_spend_daily", {
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  day: date("day").notNull(),
+  usd: doublePrecision("usd").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ name: "tenant_spend_daily_pk", columns: [table.tenantId, table.day] }),
+  check("tenant_spend_daily_nonnegative", sql`usd >= 0`),
+  tenantRowPolicy("hc_tenant_spend_daily"),
+]).enableRLS();
+
+/**
+ * Which replica owns a live MCP browser session. A request for that session
+ * landing on another replica is forwarded to `owner_url`.
+ */
+export const mcpSessionOwners = hypercrawlSchema.table("mcp_session_owners", {
+  sessionId: text("session_id").primaryKey(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  ownerUrl: text("owner_url").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_mcp_session_owners_expires").on(table.expiresAt),
+  tenantRowPolicy("hc_mcp_session_owners"),
+]).enableRLS();
+
+export type TenantQuotaRow = typeof tenantQuotas.$inferSelect;

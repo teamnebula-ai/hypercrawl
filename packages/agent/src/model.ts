@@ -17,6 +17,7 @@ import type {
   AssistantContentBlock,
   UserContentBlock,
 } from "./types.js";
+import { UNTRUSTED_CONTENT_RULE } from "./untrusted.js";
 
 /**
  * Low-level transport seam. A function shaped like Anthropic's
@@ -58,12 +59,15 @@ const SYSTEM_PROMPT =
   "goal. Each step you receive a screenshot of the current page and may call " +
   "read_page to get a compact snapshot of interactive elements with stable refs " +
   "plus the page markdown. Prefer acting by ref (most robust), then selector or " +
-  "role+text, and only fall back to x/y coordinates when nothing else works. You " +
-  "may read AND mutate the page (type, submit, click through flows). Take one or " +
-  "a few well-grounded actions per turn, re-read the page after meaningful " +
-  "changes, and call finish with your final structured answer when the goal is " +
-  "met. Stay within the allowed domains and actions; refused calls return an " +
-  "error you should adapt to rather than retrying blindly.";
+  "role+text, and only fall back to x/y coordinates when nothing else works. Use " +
+  "only the tools you are allowed: some runs are read-only, and mutating actions " +
+  "(type, click, key) are only for goals that require interacting with the page. " +
+  "Take one or a few well-grounded actions per turn, re-read the page after " +
+  "meaningful changes, and call finish with your final structured answer when the " +
+  "goal is met. Stay within the allowed domains and actions; refused calls return " +
+  "an error you should adapt to rather than retrying blindly. Leaving the allowed " +
+  "domains ends the run. " +
+  UNTRUSTED_CONTENT_RULE;
 
 const EPHEMERAL = { type: "ephemeral" as const };
 

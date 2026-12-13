@@ -6,6 +6,9 @@ import { hasContainerRuntime } from "../../registry/src/test-helpers.js";
 import { startRuntimeTestDb, stopRuntimeTestDb, type RuntimeTestEnv } from "../../registry/src/runtime-test-helpers.js";
 import { buildRunSeams, buildRunStores } from "./run-wiring.js";
 
+// Webhook signing secrets are sealed at rest (crypto.ts keyring).
+process.env.SESSION_ENC_KEY ??= Buffer.alloc(32, 9).toString("base64");
+
 vi.mock("node:dns/promises", async (original) => ({ ...await original<typeof import("node:dns/promises")>(), lookup: vi.fn() }));
 
 describe.skipIf(!hasContainerRuntime())("run seams restricted PostgreSQL", () => {

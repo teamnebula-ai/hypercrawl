@@ -1,0 +1,2881 @@
+{
+  "schema": 1,
+  "label": "baseline",
+  "generatedAt": "2026-12-13T01:00:00.046Z",
+  "env": {
+    "node": "v20.20.2",
+    "platform": "darwin-arm64"
+  },
+  "durationMs": 1083,
+  "fixtureCounts": {
+    "block-detection": 112,
+    "data-intent": 24,
+    "extraction-heal": 18,
+    "toolgen-validity": 12,
+    "learning": 23
+  },
+  "suites": {
+    "block-detection": {
+      "name": "block-detection",
+      "metrics": {
+        "fixtures": 112,
+        "accuracy": 0.9911,
+        "precision": 0.9804,
+        "recall": 1,
+        "fpr": 0.0161,
+        "tp": 50,
+        "fp": 1,
+        "tn": 61,
+        "fn": 0,
+        "errors": 0,
+        "dev.fixtures": 67,
+        "dev.accuracy": 1,
+        "dev.recall": 1,
+        "dev.fpr": 0,
+        "dev.fp": 0,
+        "dev.fn": 0,
+        "heldout.fixtures": 45,
+        "heldout.accuracy": 0.9778,
+        "heldout.recall": 1,
+        "heldout.fpr": 0.0385,
+        "heldout.fp": 1,
+        "heldout.fn": 0,
+        "fprGap": 0.0385
+      },
+      "cases": [
+        {
+          "id": "blocked/akamai-access-denied",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/akamai-reference-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/akamai-sec-cpt",
+          "split": "dev",
+          "status": 428,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/aws-waf-captcha-405",
+          "split": "heldout",
+          "status": 405,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/aws-waf-captcha",
+          "split": "dev",
+          "status": 405,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/aws-waf-challenge",
+          "split": "dev",
+          "status": 202,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/aws-waf-silent-challenge-202",
+          "split": "dev",
+          "status": 202,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/branded-unusual-activity-soft-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-1015-rate-limited-429",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-1020-soft-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-1020",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-js-challenge",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-legacy-iuam",
+          "split": "dev",
+          "status": 503,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-managed-challenge-403",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-turnstile",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/datadome-captcha-403",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/datadome-captcha",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/datadome-interstitial",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/datadome-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/ddos-guard",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/f5-asm-rejected-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/google-sorry-unusual-traffic-429",
+          "split": "dev",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-akamai-access-denied-encoded",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-api-portal-rate-limit-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-cloudflare-attention-required",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-datadome-interstitial-403",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-imperva-request-unsuccessful-403",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-kasada-empty-429",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-nginx-403-served-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-perimeterx-block-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-retail-soft-block-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-security-checkpoint-429",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/hcaptcha-gate-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/http-403-site-template",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/http-429-rate-limited",
+          "split": "dev",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/http-503-busy",
+          "split": "dev",
+          "status": 503,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/human-press-hold-403",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/human-px-captcha-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/imperva-hcaptcha",
+          "split": "dev",
+          "status": 405,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/imperva-incapsula",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/imperva-incident-soft-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/js-check-enable-javascript-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/kasada-429",
+          "split": "dev",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/linkedin-authwall",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/network-security-block",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/perimeterx-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/perimeterx-press-hold",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/plain-429-retry-after",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/sucuri-access-denied-403",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/wordfence-access-limited-503",
+          "split": "dev",
+          "status": 503,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "ok/akamai-bmak-landing-tiny",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/akamai-sensor-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/akamai-sensor-product-page",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/article-access-denied",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/article-captcha-history",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/aws-waf-integration-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/awswaf-challenge-spa-dashboard",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/blog-just-a-moment-explained",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/blog-linkedin-authwall",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/cf-jsd-email-decode-article",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/cf-turnstile-signin-short",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/changelog-verify-human-step",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/cloudflare-jsd-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/contact-short",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/contact-thanks-recaptcha-201",
+          "split": "heldout",
+          "status": 201,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/datadome-tag-passed",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/datadome-tags-fashion-product",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/docs-cloudflare-just-a-moment",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/docs-edge-error-code-reference",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/docs-http-429-rate-limits",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/faq-access-denied-login",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/forum-pardon-interruption",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/glossary-what-is-captcha",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-blog-checking-your-browser",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-dashboard-login-hcaptcha-throttle",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-docs-captcha-component",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-embed-widget-turnstile",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-forum-pasted-block-message",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-novel-access-denied",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-spa-product-akamai-sensor",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-sparse-landing-datadome",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-support-too-many-requests",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "blocked",
+          "correct": false
+        },
+        {
+          "id": "ok/h2-ui-verify-human-demo",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/hcaptcha-login-complete-captcha",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/hcaptcha-signup-form",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/help-why-am-i-seeing-captcha",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/imperva-404-not-found",
+          "split": "dev",
+          "status": 404,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/imperva-bank-homepage",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/incapsula-resource-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/kasada-ticket-event-page",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/login-page",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/login-with-recaptcha",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/mailing-list-datadome-quote",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/news-bots-solve-press-and-hold",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/news-homepage-cookie-banner",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/newsletter-hcaptcha",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/nextjs-spa-shell",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/perimeterx-px-marketplace-listing",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/perimeterx-sensor-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/postmortem-captcha-loop-short",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/qa-selenium-pardon-interruption",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/recaptcha-v2-contact-verify-human",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/recaptcha-v3-badge-product",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/recaptcha-v3-checkout",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/recipe-privacy-vendors",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/status-eu-checking-browser-incident",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/status-page-503-mention",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/support-ticket-permission-denied-thread",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/turnstile-blog-newsletter-footer",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/university-it-unusual-traffic-notice",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/vendor-human-verification-product",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/wp-plugin-captcha-guard",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        }
+      ],
+      "durationMs": 99
+    },
+    "data-intent": {
+      "name": "data-intent",
+      "metrics": {
+        "fixtures": 24,
+        "verdictCorrectRate": 0.5417,
+        "verdictCorrect": 13,
+        "irrelevantSuccess": 7,
+        "missedSuccess": 4,
+        "noisyData": 1,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "api-empty-payload",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "api-replay",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "api-good-payload",
+          "needle": "Gravel Pro 2",
+          "goldSuccess": true,
+          "success": true,
+          "via": "api-replay",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "api-graphql-errors",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "api-replay",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "apollo-state-needle",
+          "needle": "oat milk cortado",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "boilerplate-only-article",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "config-blob-only",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "event-jsonld",
+          "needle": "",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "job-posting-needle",
+          "needle": "Senior Backend Engineer",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "needle-absent",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "needle-case-mismatch",
+          "needle": "acme pro 14 laptop",
+          "goldSuccess": true,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": false,
+          "correct": false,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "needle-html-entities",
+          "needle": "Ben & Jerry's Cookie Dough",
+          "goldSuccess": true,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": false,
+          "correct": false,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "needle-json-escaping",
+          "needle": "12\" Cast Iron Skillet",
+          "goldSuccess": true,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": false,
+          "correct": false,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "needle-only-in-text",
+          "needle": "Q3 revenue",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "needle-whitespace",
+          "needle": "Model X 200",
+          "goldSuccess": true,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": false,
+          "correct": false,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "news-article-jsonld",
+          "needle": "",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "next-data-config-only",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "next-data-product",
+          "needle": "SRAM Rival AXS",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "product-jsonld-needle",
+          "needle": "Trailblazer 2",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "product-jsonld-no-needle",
+          "needle": "",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "product-with-boilerplate",
+          "needle": "",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": true
+        },
+        {
+          "id": "rsc-needle",
+          "needle": "PG-WPN-A5",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "website-searchaction-nav",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "yoast-graph-boilerplate",
+          "needle": "",
+          "goldSuccess": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": false,
+          "irrelevantSuccess": true,
+          "noisy": false
+        },
+        {
+          "id": "yoast-graph-recipe",
+          "needle": "",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        }
+      ],
+      "durationMs": 29
+    },
+    "extraction-heal": {
+      "name": "extraction-heal",
+      "metrics": {
+        "fixtures": 18,
+        "fields": 38,
+        "correct": 31,
+        "wrong": 0,
+        "abstained": 7,
+        "netCorrect": 31,
+        "wrongRate": 0,
+        "recall": 0.7879,
+        "recallWithFingerprint": 0.8667,
+        "removedFieldsFilled": 0,
+        "removedFields": 5,
+        "errors": 0,
+        "dev.fields": 32,
+        "dev.correct": 25,
+        "dev.wrong": 0,
+        "dev.abstained": 7,
+        "heldout.fields": 6,
+        "heldout.correct": 6,
+        "heldout.wrong": 0,
+        "heldout.abstained": 0
+      },
+      "cases": [
+        {
+          "id": "article-byline-redesign",
+          "split": "dev",
+          "fields": {
+            "author": {
+              "outcome": "correct",
+              "got": [
+                "Marco Diaz"
+              ]
+            },
+            "date": {
+              "outcome": "abstained"
+            }
+          }
+        },
+        {
+          "id": "control-unchanged",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Studio Desk Lamp"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$59.00"
+              ]
+            },
+            "colors": {
+              "outcome": "correct",
+              "got": [
+                "Black",
+                "White",
+                "Sage",
+                "Terracotta"
+              ]
+            }
+          }
+        },
+        {
+          "id": "descendant-selector",
+          "split": "dev",
+          "fields": {
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$449.00"
+              ]
+            }
+          }
+        },
+        {
+          "id": "headline-tag-change",
+          "split": "dev",
+          "fields": {
+            "headline": {
+              "outcome": "abstained"
+            },
+            "dek": {
+              "outcome": "correct",
+              "got": [
+                "The new span adds protected bike lanes and a pedestrian overlook."
+              ]
+            }
+          }
+        },
+        {
+          "id": "id-removed",
+          "split": "dev",
+          "fields": {
+            "name": {
+              "outcome": "correct",
+              "got": [
+                "Quietline 700 Headphones"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$299.00"
+              ]
+            }
+          }
+        },
+        {
+          "id": "job-posting-redesign",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Senior Backend Engineer"
+              ]
+            },
+            "location": {
+              "outcome": "correct",
+              "got": [
+                "Berlin, Germany"
+              ]
+            },
+            "salary": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
+          "id": "listing-cards-redesign",
+          "split": "dev",
+          "fields": {
+            "titles": {
+              "outcome": "abstained"
+            }
+          }
+        },
+        {
+          "id": "no-fingerprint-rename",
+          "split": "dev",
+          "fields": {
+            "name": {
+              "outcome": "abstained"
+            },
+            "stock": {
+              "outcome": "abstained"
+            },
+            "price": {
+              "outcome": "abstained"
+            }
+          }
+        },
+        {
+          "id": "pdp-class-rename",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Canvas Weekender Bag"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$148.00"
+              ]
+            },
+            "sku": {
+              "outcome": "correct",
+              "got": [
+                "FG-CWB-OLV"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-compare-at-sale",
+          "split": "heldout",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Ribbed Wool Beanie"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "\u20ac39,95"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-member-price-added",
+          "split": "heldout",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Carbon Trekking Poles (pair)"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$149.00"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-price-changed",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Merino Crew Sweater"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$84.00"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-price-unchanged-restructure",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "A5 Leather Notebook"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$35.00"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-sale-two-current-prices",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Washed Linen Duvet Cover"
+              ]
+            },
+            "price": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
+          "id": "pdp-was-price-sold-out",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Enamel Stovetop Kettle"
+              ]
+            },
+            "price": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
+          "id": "rating-removed-coincident-review",
+          "split": "heldout",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Carbon Steel Wok 14in"
+              ]
+            },
+            "rating": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
+          "id": "removed-rating",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Cast Iron Dutch Oven 5.5 qt"
+              ]
+            },
+            "rating": {
+              "outcome": "correct"
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$89.95"
+              ]
+            }
+          }
+        },
+        {
+          "id": "specs-list-to-dl",
+          "split": "dev",
+          "fields": {
+            "specs": {
+              "outcome": "abstained"
+            }
+          }
+        }
+      ],
+      "durationMs": 11
+    },
+    "toolgen-validity": {
+      "name": "toolgen-validity",
+      "metrics": {
+        "fixtures": 12,
+        "shippedSelectors": 34,
+        "badSelectors": 14,
+        "zeroMatch": 10,
+        "overBroad": 4,
+        "badRate": 0.4118,
+        "goldFields": 27,
+        "correctFields": 18,
+        "fieldRecall": 0.6667,
+        "llmCalls": 12,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "broken-class",
+          "shipped": 2,
+          "bad": [
+            {
+              "field": "price",
+              "selector": ".product-price__amount",
+              "matches": 0
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "broken-fallbacks",
+          "shipped": 5,
+          "bad": [
+            {
+              "field": "title",
+              "selector": "h1.product-name",
+              "matches": 0
+            },
+            {
+              "field": "title",
+              "selector": "#title",
+              "matches": 0
+            },
+            {
+              "field": "price",
+              "selector": ".price-box .amount",
+              "matches": 0
+            }
+          ],
+          "correctFields": 2,
+          "llmCalls": 1
+        },
+        {
+          "id": "fenced-with-prose",
+          "shipped": 2,
+          "bad": [
+            {
+              "field": "author",
+              "selector": "div.meta span",
+              "matches": 2
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "hallucinated-testid",
+          "shipped": 4,
+          "bad": [
+            {
+              "field": "name",
+              "selector": "[data-testid=\"product-name\"]",
+              "matches": 0
+            },
+            {
+              "field": "price",
+              "selector": "[data-testid=\"product-price\"]",
+              "matches": 0
+            }
+          ],
+          "correctFields": 2,
+          "llmCalls": 1
+        },
+        {
+          "id": "invalid-syntax",
+          "shipped": 2,
+          "bad": [
+            {
+              "field": "price",
+              "selector": "span[data-price",
+              "matches": 0
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "job-mixed",
+          "shipped": 3,
+          "bad": [
+            {
+              "field": "location",
+              "selector": ".meta span",
+              "matches": 3
+            },
+            {
+              "field": "salary",
+              "selector": "span.salary",
+              "matches": 0
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "listing-multi",
+          "shipped": 3,
+          "bad": [
+            {
+              "field": "ratings",
+              "selector": "li.result .stars",
+              "matches": 0
+            }
+          ],
+          "correctFields": 2,
+          "llmCalls": 1
+        },
+        {
+          "id": "over-broad-price",
+          "shipped": 2,
+          "bad": [
+            {
+              "field": "price",
+              "selector": "span",
+              "matches": 4
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "pdp-all-good",
+          "shipped": 5,
+          "bad": [],
+          "correctFields": 3,
+          "llmCalls": 1
+        },
+        {
+          "id": "repair-fixes",
+          "shipped": 2,
+          "bad": [
+            {
+              "field": "price",
+              "selector": "span.current-price",
+              "matches": 0
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "sticky-duplicate-price",
+          "shipped": 2,
+          "bad": [
+            {
+              "field": "price",
+              "selector": ".price",
+              "matches": 2
+            }
+          ],
+          "correctFields": 1,
+          "llmCalls": 1
+        },
+        {
+          "id": "truncated-output",
+          "shipped": 2,
+          "bad": [],
+          "correctFields": 2,
+          "llmCalls": 1
+        }
+      ],
+      "durationMs": 14
+    },
+    "perf": {
+      "name": "perf",
+      "metrics": {
+        "iterations": 30,
+        "pages": 102,
+        "htmlToMarkdown.p50Ms": 0.129,
+        "htmlToMarkdown.p95Ms": 0.412,
+        "htmlToMarkdown.opsPerSec": 4520,
+        "extractEmbeddedData.p50Ms": 0.041,
+        "extractEmbeddedData.p95Ms": 0.109,
+        "extractEmbeddedData.opsPerSec": 13467,
+        "looksBlocked.p50Ms": 0.004,
+        "looksBlocked.p95Ms": 0.01,
+        "looksBlocked.opsPerSec": 148973,
+        "runExtractTool.p50Ms": 0.064,
+        "runExtractTool.p95Ms": 0.124,
+        "runExtractTool.opsPerSec": 7954
+      },
+      "cases": [
+        {
+          "id": "htmlToMarkdown",
+          "p50": 0.129,
+          "p95": 0.412,
+          "opsPerSec": 4520,
+          "calls": 3060
+        },
+        {
+          "id": "extractEmbeddedData",
+          "p50": 0.041,
+          "p95": 0.109,
+          "opsPerSec": 13467,
+          "calls": 3060
+        },
+        {
+          "id": "looksBlocked",
+          "p50": 0.004,
+          "p95": 0.01,
+          "opsPerSec": 148973,
+          "calls": 1260
+        },
+        {
+          "id": "runExtractTool",
+          "p50": 0.064,
+          "p95": 0.124,
+          "opsPerSec": 7954,
+          "calls": 360
+        }
+      ],
+      "durationMs": 1019
+    },
+    "live": {
+      "name": "live",
+      "skipped": true,
+      "skipReason": "set BENCH_LIVE=1 to run",
+      "metrics": {},
+      "cases": [],
+      "durationMs": 0
+    },
+    "tool-surface": {
+      "name": "tool-surface",
+      "metrics": {
+        "defaultToolCount": 11,
+        "defaultListBytes": 10142,
+        "defaultBytesRatio": 0.2184,
+        "allToolCount": 69,
+        "allListBytes": 39648,
+        "phase1ToolCount": 66,
+        "phase1AllListBytes": 46446,
+        "phase1Missing": 0,
+        "targetsMet": 1
+      },
+      "cases": [
+        {
+          "id": "default/hypercrawl_linkedin_read",
+          "bytes": 487
+        },
+        {
+          "id": "default/hypercrawl_crawl",
+          "bytes": 1923
+        },
+        {
+          "id": "default/hypercrawl_data",
+          "bytes": 598
+        },
+        {
+          "id": "default/hypercrawl_acquire",
+          "bytes": 711
+        },
+        {
+          "id": "default/hypercrawl_extract",
+          "bytes": 770
+        },
+        {
+          "id": "default/hypercrawl_agent",
+          "bytes": 898
+        },
+        {
+          "id": "default/hypercrawl_search",
+          "bytes": 786
+        },
+        {
+          "id": "default/hypercrawl_platform",
+          "bytes": 785
+        },
+        {
+          "id": "default/hypercrawl_auth",
+          "bytes": 821
+        },
+        {
+          "id": "default/hypercrawl_browser",
+          "bytes": 1635
+        },
+        {
+          "id": "default/hypercrawl_runs",
+          "bytes": 706
+        }
+      ],
+      "durationMs": 490
+    },
+    "learning": {
+      "name": "learning",
+      "metrics": {
+        "fixtures": 23,
+        "learnableCases": 11,
+        "learnedRate": 1,
+        "costRatio": 0.0203,
+        "staleWrong": 0,
+        "staleWrongNoNeedle": 0,
+        "staleCases": 9,
+        "staleRecovered": 9,
+        "run2CorrectRate": 1,
+        "unlearnableReplayed": 0,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "learn-graphql-post-slug",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-hydration-then-replay",
+          "category": "learnable",
+          "run1": {
+            "via": "hydration",
+            "success": true,
+            "costUsd": 0.002,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nested-ids",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nn-api-id-agrees",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nn-api-uuid-ids",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nn-extract-slug-title",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-query-param-needle",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-spa-rest-product",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-article-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-job-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-recipe-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-api-error-200",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-api-moved",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-extract-redesign",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-extract-wrong-element",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-api-cached-other-id",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-extract-related-sku",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-extract-sibling-widget",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-graphql-ignores-slug",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-query-id-pinned-replay",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-agent-fails",
+          "category": "unlearnable",
+          "run1": {
+            "via": "none",
+            "success": false,
+            "costUsd": 0.042,
+            "learnedApi": false,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "none",
+            "success": false,
+            "costUsd": 0.042,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": false
+              },
+              {
+                "tier": 6,
+                "via": "skip",
+                "ok": false
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-internal-id-graphql",
+          "category": "unlearnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-no-api-bad-selectors",
+          "category": "unlearnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "learnedApi": false,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        }
+      ],
+      "durationMs": 72
+    },
+    "scale": {
+      "name": "scale",
+      "metrics": {
+        "samples": 150,
+        "quotaCorrect": 1,
+        "quotaAdmit.p50Ms": 0.0005,
+        "quotaAdmit.p95Ms": 0.0005,
+        "sessionContinues": 1,
+        "direct.p50Ms": 1.52,
+        "direct.p95Ms": 3.196,
+        "forwarded.p50Ms": 1.84,
+        "forwarded.p95Ms": 3.843,
+        "routingAdded.p50Ms": 0.32,
+        "routingAdded.p95Ms": 0.647
+      },
+      "cases": [
+        {
+          "id": "quota-concurrency",
+          "admitted": 20,
+          "expectedAdmitted": 20,
+          "opened": 3,
+          "expectedOpened": 3
+        }
+      ],
+      "durationMs": 670
+    },
+    "documents": {
+      "name": "documents",
+      "metrics": {
+        "recall.pdf": 1,
+        "recall.docx": 1,
+        "recall.xlsx": 1,
+        "recall.pptx": 1,
+        "recallMin": 1,
+        "spanRecall": 1,
+        "tableCellAccuracy": 1,
+        "orderCorrect": 1,
+        "scannedCorrect": 1,
+        "metadataCorrect": 1,
+        "capsRespected": 1,
+        "crawlMarkdownOk": 1,
+        "needleFound": 1,
+        "ariaTokenRatio": 0.4451,
+        "ariaCharRatio": 0.5946,
+        "ariaPages": 6,
+        "targetsMet": 1,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "report.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "two-column.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "markdown"
+        },
+        {
+          "id": "ledger.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "scanned.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": true,
+          "crawlRecall": 1,
+          "dataSource": "markdown"
+        },
+        {
+          "id": "memo.docx",
+          "kind": "docx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "inventory.xlsx",
+          "kind": "xlsx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "29/29",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "transit.pptx",
+          "kind": "pptx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "9/9",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "cap/maxBytes",
+          "ok": true
+        },
+        {
+          "id": "cap/maxPages",
+          "ok": true
+        },
+        {
+          "id": "cap/maxSheetRows",
+          "ok": true
+        },
+        {
+          "id": "cap/maxSheetCols",
+          "ok": true
+        },
+        {
+          "id": "cap/maxChars",
+          "ok": true
+        },
+        {
+          "id": "cap/zipBomb",
+          "ok": true,
+          "detail": "40903 bytes compressed"
+        },
+        {
+          "id": "cap/timeout",
+          "ok": true,
+          "detail": "51 ms"
+        },
+        {
+          "id": "aria/checkout.html",
+          "ariaTokens": 439,
+          "domTokens": 874,
+          "ratio": 0.5023
+        },
+        {
+          "id": "aria/login.html",
+          "ariaTokens": 360,
+          "domTokens": 752,
+          "ratio": 0.4787
+        },
+        {
+          "id": "aria/orders.html",
+          "ariaTokens": 1021,
+          "domTokens": 2411,
+          "ratio": 0.4235
+        },
+        {
+          "id": "aria/product.html",
+          "ariaTokens": 545,
+          "domTokens": 988,
+          "ratio": 0.5516
+        },
+        {
+          "id": "aria/search-results.html",
+          "ariaTokens": 891,
+          "domTokens": 2321,
+          "ratio": 0.3839
+        },
+        {
+          "id": "aria/settings.html",
+          "ariaTokens": 550,
+          "domTokens": 1204,
+          "ratio": 0.4568
+        },
+        {
+          "id": "aria/capturedWith",
+          "playwright": "1.61.1",
+          "chromium": "159.0.8154.6"
+        }
+      ],
+      "durationMs": 1056
+    }
+  }
+}

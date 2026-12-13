@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import TurndownService from "turndown";
+import { documentFromHtml } from "./documents/html.js";
 
 // Structural noise that never carries primary content — stripped wherever it appears.
 const NOISE = ["script", "style", "noscript", "iframe", "svg", "nav", "aside"];
@@ -14,6 +15,9 @@ const CONTEXTUAL_CHROME = ["header", "footer"];
 const CONTENT_SECTION = "article, section, main";
 
 export function htmlToMarkdown(html: string): string {
+  // A fetched PDF/Office document carries its own markdown (tables, page markers).
+  const doc = documentFromHtml(html);
+  if (doc) return doc.markdown;
   const $ = cheerio.load(html);
   for (const sel of NOISE) $(sel).remove();
   // Drop <header>/<footer> only when they are page-level chrome, keeping a content

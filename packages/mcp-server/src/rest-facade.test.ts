@@ -7,7 +7,7 @@
 
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
-import { handleRest, createRestFacade, type RestFacadeDeps } from "./rest-facade.js";
+import { handleRest, createRestFacade, isJsonContentType, type RestFacadeDeps } from "./rest-facade.js";
 import { currentTenant } from "./tenant-context.js";
 import { SearchFailure, SearchMeasurement } from "./search-measurement.js";
 import { InstagramReadError } from "./instagram-discovery.js";
@@ -339,13 +339,34 @@ describe("createRestFacade (node adapter)", () => {
   it("dispatches a normal small body through handleRest to a 200 on a valid key", async () => {
     const handler = createRestFacade(deps(), { maxBodyBytes: 1000 });
     const req = fakeReq("127.0.0.1");
-    req.headers = { authorization: "Bearer hc_good" };
+    req.headers = { authorization: "Bearer hc_good", "content-type": "application/json" };
     const res = fakeRes();
-    handler(req as never, res as never);
+    const done = handler(req as never, res as never);
     req.emit("data", Buffer.from(JSON.stringify({ url: "https://x/" })));
     req.emit("end");
-    await new Promise((r) => setTimeout(r, 0)); // let the async end handler resolve
+    await done; // the egress check may resolve DNS before dispatch
     expect(res.statusCode).toBe(200);
+  });
+
+  it.each([undefined, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"])(
+    "refuses a POST body with Content-Type %s (CSRF simple request) with 415", async (type) => {
+      const crawl = vi.fn(async () => ({}));
+      const handler = createRestFacade(deps({ crawl }), { maxBodyBytes: 1000 });
+      const req = fakeReq("127.0.0.1");
+      req.headers = { authorization: "Bearer hc_good", ...(type ? { "content-type": type } : {}) };
+      const res = fakeRes();
+      const done = handler(req as never, res as never);
+      req.emit("data", Buffer.from(JSON.stringify({ url: "https://example.com/" })));
+      req.emit("end");
+      await done;
+      expect(res.statusCode).toBe(415);
+      expect(crawl).not.toHaveBeenCalled();
+    });
+
+  it("accepts application/json with parameters and +json types", () => {
+    expect(isJsonContentType("application/json; charset=utf-8")).toBe(true);
+    expect(isJsonContentType("application/merge-patch+json")).toBe(true);
+    expect(isJsonContentType("text/json")).toBe(false);
   });
 
   it("returns a typed unavailable response for exhausted search without exposing provider internals", async () => {
@@ -356,7 +377,7 @@ describe("createRestFacade (node adapter)", () => {
     } }));
     const req = fakeReq("127.0.0.1");
     req.url = "/v1/search";
-    req.headers = auth("hc_good");
+    req.headers = { ...auth("hc_good"), "content-type": "application/json" };
     const res = fakeRes();
     const end = vi.spyOn(res, "end");
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -907,5 +928,31 @@ describe("POST /v1/platform", () => {
 
   it("says so when platform readers are not wired", async () => {
     expect((await call({ platform: "x", capability: "posts", url: "https://x.com/a" }, deps())).status).toBe(503);
+  });
+});
+
+describe("REST egress policy", () => {
+  const post = (path: string, body: unknown) => ({ method: "POST", path, headers: auth("hc_good"), body });
+
+  it.each([
+    ["/v1/crawl", "http://169.254.169.254/latest/meta-data/"],
+    ["/v1/crawl", "file:///etc/passwd"],
+    ["/v1/crawl", "http://127.0.0.1:5432/"],
+    ["/v1/crawl", "http://[::ffff:10.0.0.1]/"],
+    ["/v1/acquire", "http://localhost:8080/admin"],
+    ["/v1/acquire", "http://192.168.1.1/"],
+  ])("%s refuses %s with 400 before dispatch", async (path, url) => {
+    const crawl = vi.fn(async () => ({}));
+    const acquire = vi.fn(async () => ({}));
+    const r = await handleRest(post(path, { url }), deps({ crawl, acquire } as Partial<RestFacadeDeps>));
+    expect(r.status).toBe(400);
+    expect((r.json as { error: string }).error).toMatch(/egress denied/);
+    expect(crawl).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("still dispatches a public literal", async () => {
+    const r = await handleRest(post("/v1/crawl", { url: "https://93.184.216.34/" }), deps());
+    expect(r.status).toBe(200);
   });
 });

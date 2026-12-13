@@ -1,0 +1,52 @@
+{
+  "note": "Recipe page under a slug path; extractor learned from the agent's answer.",
+  "category": "learnable",
+  "llmTools": [
+    {
+      "name": "extract_recipe",
+      "selectors": {
+        "name": {
+          "primary": ".recipe .recipe-name"
+        },
+        "totalTime": {
+          "primary": ".facts .total-time"
+        },
+        "servings": {
+          "primary": ".facts .servings"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://cook-four.test/recipes/lemon-garlic-chicken",
+      "html": "run1.html",
+      "agentData": {
+        "name": "Lemon Garlic Chicken",
+        "totalTime": "45 min",
+        "servings": "4 servings"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Lemon Garlic Chicken"
+        ]
+      }
+    },
+    {
+      "url": "https://cook-four.test/recipes/smoky-black-bean-chili",
+      "html": "run2.html",
+      "agentData": {
+        "name": "Smoky Black Bean Chili",
+        "totalTime": "70 min",
+        "servings": "6 servings"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Smoky Black Bean Chili"
+        ]
+      }
+    }
+  ]
+}

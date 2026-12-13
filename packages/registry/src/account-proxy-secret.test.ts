@@ -80,11 +80,14 @@ describe.skipIf(!RUN)("encrypted account exits", () => {
     expect((await raw(rows[0]!.id)).proxy_url).toBeNull();
   });
 
-  it("keeps the ciphertext column from the app role", async () => {
+  it("keeps the legacy plaintext column from the app role and lets it read its own ciphertext", async () => {
     const can = async (col: string) => (await env.admin.query<{ ok: boolean }>(
       "SELECT has_column_privilege('hypercrawl_app', 'hypercrawl.platform_accounts', $1, 'SELECT') AS ok", [col])).rows[0]!.ok;
-    expect(await can("proxy_url_encrypted")).toBe(false);
-    expect(await can("storage_state_encrypted")).toBe(false);
+    // Ciphertext is AAD-bound to tenant + row and readable within the tenant (RLS);
+    // the legacy plaintext exit stays service-only.
+    expect(await can("proxy_url")).toBe(false);
+    expect(await can("proxy_url_encrypted")).toBe(true);
+    expect(await can("storage_state_encrypted")).toBe(true);
     expect(await can("label")).toBe(true);
   });
 });
