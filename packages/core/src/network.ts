@@ -14,7 +14,12 @@
 export interface ResponseLike {
   url(): string;
   status(): number;
-  request(): { method(): string; resourceType?: () => string };
+  request(): {
+    method(): string;
+    resourceType?: () => string;
+    headers?: () => Record<string, string>;
+    postData?: () => string | null | undefined;
+  };
   headers(): Record<string, string>;
   json(): Promise<unknown>;
 }
@@ -33,6 +38,10 @@ export interface CapturedResponse {
   contentType: string;
   resourceType?: string;
   body: unknown;
+  /** Request headers as sent (when the browser exposes them). Used to learn a replay template. */
+  requestHeaders?: Record<string, string>;
+  /** Request body (POST data) as sent, when any. */
+  requestBody?: string;
 }
 
 export interface NetworkRecorder {
@@ -69,6 +78,15 @@ export function recordApiTraffic(page: ResponseEmitter): NetworkRecorder {
     const p = (async () => {
       try {
         const body = await res.json();
+        const req = res.request();
+        let requestHeaders: Record<string, string> | undefined;
+        let requestBody: string | undefined;
+        try {
+          requestHeaders = req.headers?.();
+          requestBody = req.postData?.() ?? undefined;
+        } catch {
+          // A backend without these accessors: replay falls back to url + method.
+        }
         captured.push({
           url: res.url(),
           method: res.request().method(),
@@ -76,6 +94,8 @@ export function recordApiTraffic(page: ResponseEmitter): NetworkRecorder {
           contentType,
           resourceType: res.request().resourceType?.(),
           body,
+          ...(requestHeaders ? { requestHeaders } : {}),
+          ...(requestBody !== undefined ? { requestBody } : {}),
         });
       } catch {
         // Response advertised JSON but didn't parse — skip it.

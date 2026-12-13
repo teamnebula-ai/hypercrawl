@@ -11,7 +11,8 @@
     "block-detection": 42,
     "data-intent": 24,
     "extraction-heal": 12,
-    "toolgen-validity": 12
+    "toolgen-validity": 12,
+    "learning": 15
   },
   "suites": {
     "block-detection": {
@@ -1084,6 +1085,542 @@
       "metrics": {},
       "cases": [],
       "durationMs": 0
+    },
+    "learning": {
+      "name": "learning",
+      "metrics": {
+        "fixtures": 15,
+        "learnableCases": 8,
+        "learnedRate": 1,
+        "costRatio": 0.0215,
+        "staleWrong": 0,
+        "staleCases": 4,
+        "staleRecovered": 4,
+        "run2CorrectRate": 1,
+        "unlearnableReplayed": 0,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "learn-graphql-post-slug",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-hydration-then-replay",
+          "category": "learnable",
+          "run1": {
+            "via": "hydration",
+            "success": true,
+            "costUsd": 0.002,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nested-ids",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-query-param-needle",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-spa-rest-product",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-article-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-job-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-recipe-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-api-error-200",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-api-moved",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-extract-redesign",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-extract-wrong-element",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-agent-fails",
+          "category": "unlearnable",
+          "run1": {
+            "via": "none",
+            "success": false,
+            "costUsd": 0.042,
+            "learnedApi": false,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "none",
+            "success": false,
+            "costUsd": 0.042,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": false
+              },
+              {
+                "tier": 6,
+                "via": "skip",
+                "ok": false
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-internal-id-graphql",
+          "category": "unlearnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-no-api-bad-selectors",
+          "category": "unlearnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "learnedApi": false,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        }
+      ],
+      "durationMs": 41
     }
   }
 }

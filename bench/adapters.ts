@@ -13,6 +13,8 @@
  *   generateTemplate(input, llm)           packages/toolgen/src/generate.ts
  *   htmlToMarkdown(html)                   packages/core/src/markdown.ts
  *   extractEmbeddedData(html, opts?)       packages/core/src/hydration.ts
+ *   runDataAcquire(url, opts, deps)        packages/mcp-server/src/acquire-tool.ts (learning loop)
+ *   InMemoryCapabilityMemory               packages/registry/src/capability.ts
  *
  * Source is imported by relative path with `.js` specifiers (the repo uses
  * moduleResolution "Bundler"; tsx maps `.js` to the `.ts` source).
@@ -27,6 +29,11 @@ import { generateTemplate, type LlmClient } from "../packages/toolgen/src/genera
 import { htmlToMarkdown } from "../packages/core/src/markdown.js";
 import { extractEmbeddedData } from "../packages/core/src/hydration.js";
 import type { ToolDef, Template } from "../packages/shared/src/schema.js";
+import { runDataAcquire } from "../packages/mcp-server/src/acquire-tool.js";
+import { InMemoryCapabilityMemory } from "../packages/registry/src/capability.js";
+import { pathTemplateOf } from "../packages/core/src/acquire.js";
+import type { CapturedResponse } from "../packages/core/src/network.js";
+import type { CapturedRequest } from "../packages/core/src/api-replay.js";
 
 export type { ToolDef, Template };
 
@@ -101,3 +108,114 @@ export function markdownOf(html: string): string {
 export function embeddedOf(html: string): unknown[] {
   return extractEmbeddedData(html);
 }
+
+// ---------------------------------------------------------------------------
+// Learning loop: the real data front door (runDataAcquire) over fake IO
+// ---------------------------------------------------------------------------
+
+/** Simulated per-call costs (USD) for the learning suite. */
+export const LEARNING_COSTS = { render: 0.002, replay: 0.0002, agent: 0.04, toolgen: 0.01 } as const;
+
+export interface LearningPage {
+  url: string;
+  html: string;
+  /** JSON traffic the browser render records on this page. */
+  captured?: CapturedResponse[];
+  /** What the (fake) DOM agent returns here; null = the agent fails (max_steps). */
+  agentData: unknown | null;
+  needle?: string;
+}
+
+export interface LearningRunResult {
+  success: boolean;
+  via: string;
+  data: unknown;
+  /** Simulated cost of this run, including learning (toolgen) spend. */
+  costUsd: number;
+  learnedApi: boolean;
+  learnedExtractor: boolean;
+  attempts: Array<{ tier: number; via: string; ok: boolean; artifact?: { kind: string; ok: boolean } }>;
+}
+
+/** A fresh, process-local capability memory (the no-DATABASE_URL store). */
+export function newLearningMemory(): InMemoryCapabilityMemory {
+  return new InMemoryCapabilityMemory();
+}
+
+/** Run one acquisition of `page` through the learning loop with fake browser / replay / agent / LLM. */
+export async function runLearningAcquire(opts: {
+  page: LearningPage;
+  memory: InMemoryCapabilityMemory;
+  /** Fake API: what replaying `req` returns. */
+  replay: (req: CapturedRequest) => FakeReplay;
+  /** Canned toolgen model output for extractor generation (none = no LLM configured). */
+  llmRaw?: string;
+  now: Date;
+}): Promise<LearningRunResult> {
+  const { page } = opts;
+  let cost = 0;
+  const captured = new Map<string, CapturedResponse[]>();
+  const renders = new Map<string, Promise<string>>();
+  const render = (u: string): Promise<string> => {
+    let p = renders.get(u);
+    if (!p) {
+      cost += LEARNING_COSTS.render;
+      if (page.captured) captured.set(u, page.captured);
+      p = Promise.resolve(page.html);
+      renders.set(u, p);
+    }
+    return p;
+  };
+  const llm: LlmClient | undefined = opts.llmRaw
+    ? { complete: async () => { cost += LEARNING_COSTS.toolgen; return opts.llmRaw!; } }
+    : undefined;
+  const host = new URL(page.url).hostname.replace(/^www\./, "");
+  const outcome = await runDataAcquire(
+    page.url,
+    page.needle ? { needle: page.needle } : {},
+    {
+      runWaterfall: async (u, n, learned) => {
+        const r = await acquireData(u, n, {
+          fetchHtml: render,
+          ...(learned?.api && !learned.noReplay ? { findApiTemplate: () => ({ request: learned.api! }) } : {}),
+          replay: async (req) => {
+            cost += LEARNING_COSTS.replay;
+            return opts.replay(req);
+          },
+        });
+        return { ...r, ...(captured.get(u) ? { captured: captured.get(u) } : {}) };
+      },
+      runSpecialist: async () => null,
+      runAgent: async () => {
+        cost += LEARNING_COSTS.agent;
+        if (page.agentData === null) {
+          return { via: "agent", costUsd: LEARNING_COSTS.agent, slotSeconds: 0, blocked: true, reason: "max_steps" };
+        }
+        return { via: "agent", data: page.agentData, costUsd: LEARNING_COSTS.agent, slotSeconds: 0, blocked: false };
+      },
+      pageHtml: (u) => render(u).catch(() => null),
+      ...(llm
+        ? {
+            generateExtractor: async (u: string, html: string, fields?: string[]) =>
+              (await generateTemplate({ url: u, html, now: opts.now.toISOString(), ...(fields ? { fields } : {}) }, llm)).tools,
+          }
+        : {}),
+      maxUsd: 10,
+      now: () => opts.now,
+      memory: { store: opts.memory, tenantId: "bench", domain: host, pageType: pathTemplateOf(page.url) },
+    },
+  );
+  return {
+    success: !outcome.blocked,
+    via: outcome.via,
+    data: outcome.data,
+    costUsd: cost,
+    learnedApi: outcome.learned?.api ?? false,
+    learnedExtractor: outcome.learned?.extractor ?? false,
+    attempts: outcome.attempts.map((a) => ({
+      tier: a.tier, via: a.via, ok: a.ok, ...(a.artifact ? { artifact: a.artifact } : {}),
+    })),
+  };
+}
+
+export type { CapturedResponse, CapturedRequest };

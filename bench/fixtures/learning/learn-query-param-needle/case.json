@@ -1,0 +1,94 @@
+{
+  "note": "API takes the page id as a query parameter; the caller asks for a needle each run.",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://five.test/api/item?id=5502&locale=en",
+      "status": 200,
+      "response": {
+        "item": {
+          "sku": "SKU-78",
+          "title": "Glass Tumbler",
+          "stock": 3
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://five.test/item/5501",
+      "html": "run1.html",
+      "needle": "SKU-77",
+      "captured": [
+        {
+          "url": "https://five.test/api/item?id=5501&locale=en",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "item": {
+              "sku": "SKU-77",
+              "title": "Ceramic Mug",
+              "stock": 12
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "sku": "SKU-77",
+        "title": "Ceramic Mug"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "SKU-77"
+        ]
+      }
+    },
+    {
+      "url": "https://five.test/item/5502",
+      "html": "run2.html",
+      "needle": "SKU-78",
+      "captured": [
+        {
+          "url": "https://five.test/api/item?id=5502&locale=en",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "item": {
+              "sku": "SKU-78",
+              "title": "Glass Tumbler",
+              "stock": 3
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "sku": "SKU-78",
+        "title": "Glass Tumbler"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "SKU-78"
+        ]
+      }
+    }
+  ]
+}

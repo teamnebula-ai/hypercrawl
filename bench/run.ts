@@ -18,6 +18,7 @@ import { runExtractionHeal } from "./suites/extraction-heal.js";
 import { runToolgenValidity } from "./suites/toolgen-validity.js";
 import { runPerf } from "./suites/perf.js";
 import { runLive } from "./suites/live.js";
+import { runLearningSuite, loadLearningFixtures } from "./suites/learning.js";
 import {
   loadBlockFixtures,
   loadDataIntentFixtures,
@@ -66,6 +67,7 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   "data-intent": runDataIntentSuite,
   "extraction-heal": runExtractionHeal,
   "toolgen-validity": runToolgenValidity,
+  learning: runLearningSuite,
   perf: runPerf,
   live: runLive,
 };
@@ -97,6 +99,7 @@ async function runAll(args: Args): Promise<BenchResults> {
       "data-intent": loadDataIntentFixtures().length,
       "extraction-heal": loadExtractionFixtures().length,
       "toolgen-validity": loadToolgenFixtures().length,
+      learning: loadLearningFixtures().length,
     },
     suites,
   };

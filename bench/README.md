@@ -99,13 +99,37 @@ generation page.
 | overBroad | shipped selectors matching > 1 element for a single-value field |
 | fieldRecall | gold fields whose shipped selector chain (primary, then fallbacks by confidence) yields the gold value — guards against "fixing" bad selectors by shipping nothing |
 
-### 5. perf
+### 5. learning — `runDataAcquire` twice on one path template
+
+Each case in `fixtures/learning/<name>/` runs the data front door on two pages of
+the same host + path template (e.g. `/p/1001` then `/p/2002`), sharing one
+in-memory capability memory. IO is fake: the render returns the fixture HTML and
+its recorded XHR traffic, the API answers from a replay table, the DOM agent
+returns canned data, and toolgen gets a canned model answer. Simulated costs:
+render $0.002, replay $0.0002, agent $0.04, toolgen call $0.01. Categories:
+`learnable` (run 2 should be cheap), `stale` (the site changed between runs; the
+learned artifact must be demoted and the ladder must still answer correctly) and
+`unlearnable` (nothing generalizable to learn).
+
+| Metric | Definition |
+| --- | --- |
+| learnedRate | learnable cases whose run 2 is answered correctly by api-replay / hydration / extract |
+| costRatio | Σ run-2 cost / Σ run-1 cost over learnable cases (target ≤ 0.2) |
+| staleWrong | runs that claimed success with data lacking a gold marker (or succeeded where gold fails) — must be 0 |
+| staleRecovered | stale cases whose run 2 still returned the correct data |
+| run2CorrectRate | cases whose run 2 matches gold |
+| unlearnableReplayed | informational: unlearnable cases answered by a learned rung on run 2 |
+
+`case.json` = `{"note", "category", "llmTools"?: [...as toolgen], "api"?: [{"method","url","body"?,"status","response"}],
+"runs": [{"url","html","needle"?,"captured"?: [CapturedResponse...],"agentData": {...}|null,"api"?: [...],"gold": {"success","relevant": [...]}} x2]}`.
+
+### 6. perf
 
 Per-call latency over the whole corpus (one warm-up pass, then
 `BENCH_PERF_ITERATIONS`, default 30): p50/p95 ms and calls/s for
 `htmlToMarkdown`, `extractEmbeddedData`, `looksBlocked`, `runExtractTool`.
 
-### 6. live (opt-in)
+### 7. live (opt-in)
 
 Only with `BENCH_LIVE=1`. Plain `fetch` of a fixed URL list, then block detection
 with the real status and the data waterfall. Reports status, tier, data success,
@@ -122,6 +146,8 @@ so fixes always pass:
   `accuracy` and `fpr` do not regress;
 - extraction gates `wrong` (may not rise) and `netCorrect` (may not fall), so
   abstaining instead of a lucky guess is allowed;
+- learning gates `learnedRate` (may not fall), `costRatio` (may rise by at most
+  0.01), `staleWrong` (may not rise above 0) and `staleRecovered`;
 - perf fails only on gross slowdowns: p50 > 10x baseline and > 2 ms slower;
 - a suite that crashes reports no metrics, which fails the gate.
 

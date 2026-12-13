@@ -1,0 +1,34 @@
+{
+  "note": "Nothing on the page satisfies the intent and the agent gives up: both runs must fail loudly; nothing is learned.",
+  "category": "unlearnable",
+  "llmTools": [
+    {
+      "name": "extract_x",
+      "selectors": {
+        "title": {
+          "primary": "h1"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://fifteen.test/listing/1",
+      "html": "run1.html",
+      "agentData": null,
+      "gold": {
+        "success": false,
+        "relevant": []
+      }
+    },
+    {
+      "url": "https://fifteen.test/listing/2",
+      "html": "run2.html",
+      "agentData": null,
+      "gold": {
+        "success": false,
+        "relevant": []
+      }
+    }
+  ]
+}

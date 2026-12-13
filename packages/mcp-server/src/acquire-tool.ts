@@ -20,22 +20,111 @@
  * (cheap-rung failures push the start up; the winning rung is reinforced); when
  * absent (e.g. no DB) the pure cold-start heuristic picks the start and nothing is
  * recorded. Memory calls are non-fatal — a DB hiccup never breaks acquisition.
+ *
+ * LEARNING LOOP (Phase 2, P1). Memory is keyed by host + PATH TEMPLATE (`/p/:id`).
+ * When the store also implements LearningMemory, a win teaches it artifacts:
+ *   - a replay template learned in the same pass from the network the browser
+ *     rungs captured (method, body, the headers that matter), parameterized by the
+ *     page's id/slug segments so sibling pages replay their own record;
+ *   - after an agent / SoM / vision win, an extractor generated (toolgen) from the
+ *     final page HTML + returned data and validated against that page.
+ * The next run starts at the cheapest rung holding a usable artifact. Every use of
+ * an artifact is re-verified with the intent-aware success check; a failure
+ * demotes it and the ladder keeps climbing — never a silent wrong answer.
  */
 
-import { acquire, defaultAcquireMaxUsd } from "@hypercrawl/core";
-import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult, RemainingBudget } from "@hypercrawl/core";
-import { coldStartRung } from "@hypercrawl/registry";
-import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
+import {
+  acquire,
+  defaultAcquireMaxUsd,
+  capabilityKeyOf,
+  selectStartTier,
+  succeeded,
+  instantiateReplay,
+  parameterizeReplay,
+  learnApiFromCaptured,
+  runExtractTool,
+  isExtractResultUsable,
+  containsNeedle,
+  normalizeForMatch,
+} from "@hypercrawl/core";
+import type {
+  CapturedResponse,
+  AcquireResult,
+  AcquireOutcome,
+  CapturedRequest,
+  Intent,
+  LadderRung,
+  LearningHooks,
+  RungResult,
+  RemainingBudget,
+} from "@hypercrawl/core";
+import { coldStartRung, newArtifact, usableArtifacts, InMemoryCapabilityMemory } from "@hypercrawl/registry";
+import type { CapabilityOutcome, ColdStartCtx, LearnedArtifact, LearningMemory } from "@hypercrawl/registry";
+import type { ToolDef } from "@hypercrawl/shared";
 import type { PlatformResult } from "@hypercrawl/platforms";
-import { normalizeWaterfall, normalizePlatform, isTransientAgentStop } from "./rung-runners.js";
+import { normalizeWaterfall, normalizePlatform, normalizeExtract, isTransientAgentStop } from "./rung-runners.js";
 
 export { defaultAcquireMaxUsd };
+
+/** Process-local capability memory used when no database is configured. */
+const LOCAL_CAPABILITY_MEMORY = new InMemoryCapabilityMemory();
+
+/** `HYPERCRAWL_LEARNING=0` turns the learning loop off (routing memory still records). */
+export function learningEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.HYPERCRAWL_LEARNING !== "0";
+}
+
+/**
+ * The capability store for an acquisition: the Postgres store when DATABASE_URL is
+ * set, else one process-local in-memory store. With learning disabled the store is
+ * narrowed to routing only (no artifacts are read or written).
+ */
+export function capabilityStoreFor(
+  env: Record<string, string | undefined>,
+  makeDbStore: () => DataAcquireMemory,
+): DataAcquireMemory {
+  const store: DataAcquireMemory = env.DATABASE_URL ? makeDbStore() : LOCAL_CAPABILITY_MEMORY;
+  if (learningEnabled(env)) return store;
+  return { startRung: (...a) => store.startRung(...a), record: (...a) => store.record(...a) };
+}
+
+/**
+ * One render per URL per acquisition, shared by every rung (waterfall, learned
+ * extractor, extractor learning), with the render's captured API traffic kept
+ * for single-pass learning.
+ */
+export interface PageMemo {
+  render(url: string): Promise<string>;
+  pageHtml(url: string): Promise<string | null>;
+  captured(url: string): CapturedResponse[] | undefined;
+}
+
+export function createPageMemo(
+  fetch: (url: string, onApiResponses: (captured: CapturedResponse[]) => void) => Promise<string>,
+): PageMemo {
+  const pages = new Map<string, Promise<string>>();
+  const captured = new Map<string, CapturedResponse[]>();
+  const render = (url: string): Promise<string> => {
+    let p = pages.get(url);
+    if (!p) {
+      p = fetch(url, (c) => captured.set(url, c));
+      pages.set(url, p);
+    }
+    return p;
+  };
+  return {
+    render,
+    pageHtml: (url) => render(url).catch(() => null),
+    captured: (url) => captured.get(url),
+  };
+}
 
 /**
  * The slice of @hypercrawl/registry's CapabilityMemory the data front door uses.
  * Structural, so tests inject a fake and the real store satisfies it directly.
+ * The LearningMemory half is optional: a store without it routes but never learns.
  */
-export interface DataAcquireMemory {
+export interface DataAcquireMemory extends Partial<LearningMemory> {
   startRung(tenantId: string, domain: string, pageType: string, coldCtx: ColdStartCtx): Promise<number>;
   record(
     tenantId: string,
@@ -46,9 +135,25 @@ export interface DataAcquireMemory {
   ): Promise<void>;
 }
 
+/** What the learning loop hands the cheap rungs on a later run. */
+export interface LearnedForRun {
+  /** A replay request instantiated for this URL from the learned path-template replay. */
+  api?: CapturedRequest;
+  /**
+   * Replay NO stored template on this pass (a learned replay was just found stale;
+   * an older stored copy of the same request must not answer instead).
+   */
+  noReplay?: boolean;
+}
+
 export interface DataAcquireDeps {
-  /** Run the data waterfall (rungs 0/1) for url+needle. Real: core.acquireData. */
-  runWaterfall: (url: string, needle: string) => Promise<AcquireResult>;
+  /**
+   * Run the data waterfall (rungs 0/1) for url+needle. Real: core.acquireData.
+   * `learned.api`, when given, is the learned replay for this URL: the waterfall
+   * must try it as its Layer-1 template (and report `replayFailed` when it fails).
+   * Return `captured` when the browser pass recorded network (single-pass learning).
+   */
+  runWaterfall: (url: string, needle: string, learned?: LearnedForRun) => Promise<AcquireResult>;
   /** Run the platform provider (rung 6); null when inapplicable. Real: platformFetch. */
   runSpecialist: (url: string) => Promise<PlatformResult | null>;
   /**
@@ -84,9 +189,102 @@ export interface DataAcquireDeps {
   /**
    * Optional capability memory (F3). When present, `startRung` picks the start
    * rung and every non-skip rung outcome is recorded. When omitted, the pure
-   * cold-start heuristic picks the start and nothing is recorded.
+   * cold-start heuristic picks the start and nothing is recorded. `pageType`
+   * should be the URL's path template (core `pathTemplateOf`), the key the
+   * learning loop stores artifacts under.
    */
   memory?: { store: DataAcquireMemory; tenantId: string; domain: string; pageType: string };
+  /**
+   * The page HTML for this URL (memoized per acquisition by the caller so every
+   * rung shares one render). Needed to run a learned extractor and to learn one.
+   */
+  pageHtml?: (url: string) => Promise<string | null>;
+  /**
+   * Generate candidate extract tools from a page (toolgen generateTemplate).
+   * `fields` are hints derived from the data the winning rung returned. Absent =
+   * no extractor learning.
+   */
+  generateExtractor?: (url: string, html: string, fields?: string[]) => Promise<ToolDef[]>;
+  /** Mirror a freshly learned replay request elsewhere (e.g. the registry). Non-fatal. */
+  onApiLearned?: (url: string, req: CapturedRequest) => void;
+  /** Clock (tests / bench). */
+  now?: () => Date;
+}
+
+/** A learned replay: the path-template request plus the shape of the response it was learned from. */
+export interface ApiArtifactPayload {
+  request: CapturedRequest;
+  /** Key paths (depth ≤ 3) of the learned response; a replay must keep this shape. */
+  shape: string[];
+}
+
+/** Key paths of a JSON document (objects by key, arrays through their first element). */
+export function shapeOf(v: unknown, prefix = "", depth = 0, out: Set<string> = new Set()): string[] {
+  if (depth > 3 || v === null || typeof v !== "object") return [...out];
+  if (Array.isArray(v)) {
+    if (v.length > 0) shapeOf(v[0], `${prefix}[].`, depth + 1, out);
+    return [...out];
+  }
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    out.add(prefix + k);
+    shapeOf(x, `${prefix}${k}.`, depth + 1, out);
+  }
+  return [...out];
+}
+
+/**
+ * Does a replayed payload still look like the document the replay was learned
+ * from? A stale endpoint often answers 200 with an error envelope or a different
+ * resource — non-empty, so the generic emptiness check passes it. Requiring the
+ * key structure to mostly match (Jaccard ≥ 0.5) catches that without a needle.
+ */
+export function shapeMatches(learned: string[], data: unknown): boolean {
+  if (learned.length === 0) return true;
+  const got = new Set(shapeOf(data));
+  if (got.size === 0) return false;
+  let inter = 0;
+  for (const k of learned) if (got.has(k)) inter++;
+  return inter / (learned.length + got.size - inter) >= 0.5;
+}
+
+/** Field-name hints from the data a rung returned (top-level keys of the record). */
+export function fieldHints(data: unknown): string[] | undefined {
+  const rec = Array.isArray(data) ? data[0] : data;
+  if (rec === null || typeof rec !== "object" || Array.isArray(rec)) return undefined;
+  const keys = Object.keys(rec as Record<string, unknown>).filter((k) => /^[A-Za-z_][\w-]{0,40}$/.test(k));
+  return keys.length > 0 ? keys.slice(0, 12) : undefined;
+}
+
+/** Does an extracted value appear in the data the winning rung returned? */
+function valueBacked(data: unknown, value: string): boolean {
+  if (normalizeForMatch(value).length < 2) return false;
+  if (containsNeedle(data, value)) return true;
+  // "$19.99" extracted vs 19.99 returned: compare the numeric core.
+  const num = value.replace(/[^\d.]/g, "").replace(/^\.+|\.+$/g, "");
+  return /\d/.test(num) && num.length >= 2 && containsNeedle(data, num);
+}
+
+/**
+ * Validate a generated extractor against the page it was generated from and the
+ * data the expensive rung returned there: it must resolve most of its fields
+ * (isExtractResultUsable), carry the needle when one was asked for, and at least
+ * half of its filled fields must be backed by the returned data. A tool that
+ * extracts something else from the page is rejected — it would be a wrong answer
+ * on the next run.
+ */
+export function validateLearnedExtractor(tool: ToolDef, html: string, data: unknown, needle = ""): boolean {
+  if (tool._ghost_meta.type !== "extract") return false;
+  let res;
+  try {
+    res = runExtractTool(tool, html);
+  } catch {
+    return false;
+  }
+  if (!isExtractResultUsable(res)) return false;
+  if (needle && !containsNeedle(res.fields, needle)) return false;
+  const filled = Object.values(res.fields).filter((v) => v.length > 0);
+  const backed = filled.filter((vals) => vals.some((v) => valueBacked(data, v))).length;
+  return backed >= Math.max(1, Math.ceil(filled.length / 2));
 }
 
 /**
@@ -94,9 +292,9 @@ export interface DataAcquireDeps {
  * specialist (tier 6)]; acquire() climbs to the specialist only when the
  * waterfall did NOT satisfy the data intent (a markdown floor / empty payload
  * fails the intent-aware success check, F5). The START rung comes from capability
- * memory when available (cheapest-that-recently-works), else the cold-start
- * heuristic (a matched specialist -> start at the specialist, skipping the
- * waterfall). Returns the AcquireOutcome.
+ * memory when available (cheapest-that-recently-works, pulled down to the rung of
+ * a usable learned artifact), else the cold-start heuristic (a matched specialist
+ * -> start at the specialist, skipping the waterfall). Returns the AcquireOutcome.
  */
 export async function runDataAcquire(
   url: string,
@@ -105,17 +303,97 @@ export async function runDataAcquire(
 ): Promise<AcquireOutcome> {
   const needle = opts.needle ?? "";
   const intent: Intent = { kind: "data", ...(opts.needle ? { needle: opts.needle } : {}) };
+  const now = deps.now ?? (() => new Date());
+  const mem = deps.memory;
+  const learnStore = mem?.store.getArtifacts && mem.store.putArtifact && mem.store.verifyArtifact ? mem.store : undefined;
+  const key = capabilityKeyOf(url);
+
+  // Usable learned artifacts for this host + path template (non-fatal lookup).
+  let artifacts: LearnedArtifact[] = [];
+  // A demoted replay for this template: no stored copy of a replay may answer either.
+  let apiDemoted = false;
+  if (mem && learnStore && key) {
+    try {
+      const all = await learnStore.getArtifacts!(mem.tenantId, mem.domain, mem.pageType);
+      artifacts = usableArtifacts(all, key.path, now().getTime());
+      apiDemoted = all.some((a) => a.kind === "api" && a.demoted);
+    } catch {
+      artifacts = [];
+    }
+  }
+  const learnedApi = artifacts.find((a) => a.kind === "api");
+  const learnedTool = artifacts.find((a) => a.kind === "extractor");
+
+  /** Verify a learned artifact right where it ran, BEFORE any re-learn of this run. */
+  const verify = async (kind: LearnedArtifact["kind"], ok: boolean): Promise<void> => {
+    if (!mem || !learnStore) return;
+    try {
+      await learnStore.verifyArtifact!(mem.tenantId, mem.domain, mem.pageType, kind, ok, { now });
+    } catch {
+      // non-fatal
+    }
+  };
+
   // Cost-ordered ladder: waterfall (1) -> learned extract (2) -> DOM agent (3) ->
-  // vision (5) -> per-domain specialist (6). The extract/agent/vision rungs are
-  // present only when the handler wires them; acquire() climbs through whichever
-  // exist until the data intent is satisfied.
+  // set-of-marks (4) -> vision (5) -> per-domain specialist (6). The extract/agent/
+  // SoM/vision rungs are present only when the handler wires them (or, for rung 2,
+  // when a learned extractor exists); acquire() climbs through whichever exist.
   const fullLadder: LadderRung[] = [
     {
       tier: 1,
-      run: async (u) => normalizeWaterfall(await deps.runWaterfall(u, needle)),
+      run: async (u) => {
+        const learnedReplay = learnedApi?.payload as ApiArtifactPayload | undefined;
+        const api = learnedReplay?.request ? instantiateReplay(u, learnedReplay.request) : null;
+        let res = await deps.runWaterfall(u, needle, api ? { api } : apiDemoted ? { noReplay: true } : undefined);
+        let apiOk = api !== null && res.source === "api-replay" && !res.replayFailed;
+        if (apiOk && !shapeMatches(learnedReplay!.shape ?? [], res.data)) {
+          // The learned endpoint answered, but not with the document it was learned
+          // from (error envelope / different resource): stale. Never return it —
+          // rerun the waterfall without the learned replay (browser tiers).
+          apiOk = false;
+          res = await deps.runWaterfall(u, needle, { noReplay: true });
+        }
+        const r = normalizeWaterfall(res);
+        if (res.captured && res.captured.length > 0) r.captured = res.captured;
+        if (api) {
+          r.artifact = { kind: "api", ok: apiOk };
+          await verify("api", apiOk && succeeded(intent, r));
+        }
+        return r;
+      },
     },
   ];
-  if (deps.runExtract) fullLadder.push({ tier: 2, run: (u) => deps.runExtract!(u) });
+  const tool = learnedTool?.payload as ToolDef | undefined;
+  if (deps.runExtract || (tool && deps.pageHtml)) {
+    fullLadder.push({
+      tier: 2,
+      run: async (u) => {
+        let staleTool = false;
+        if (tool && deps.pageHtml) {
+          const html = await deps.pageHtml(u);
+          if (html) {
+            let r: RungResult | null = null;
+            try {
+              const res = runExtractTool(tool, html);
+              if (isExtractResultUsable(res)) r = normalizeExtract(res);
+            } catch {
+              r = null;
+            }
+            const ok = r !== null && succeeded(intent, r);
+            await verify("extractor", ok);
+            if (r && ok) return { ...r, html, artifact: { kind: "extractor", ok: true } };
+            staleTool = true;
+          }
+        }
+        const r = deps.runExtract ? await deps.runExtract(u) : null;
+        if (!staleTool) return r;
+        // The learned extractor failed (demoted above); report it on the attempt.
+        return r
+          ? { ...r, artifact: { kind: "extractor", ok: false } }
+          : { via: "extract", costUsd: 0, slotSeconds: 0, reason: "learned_extractor_stale", artifact: { kind: "extractor", ok: false } };
+      },
+    });
+  }
   if (deps.runAgent) fullLadder.push({ tier: 3, run: (u, _i, rem) => deps.runAgent!(u, rem) });
   if (deps.runSom) fullLadder.push({ tier: 4, run: (u, _i, rem) => deps.runSom!(u, rem) });
   if (deps.runVision) fullLadder.push({ tier: 5, run: (u, _i, rem) => deps.runVision!(u, rem) });
@@ -123,40 +401,79 @@ export async function runDataAcquire(
     tier: 6,
     run: async (u) => normalizePlatform(await deps.runSpecialist(u), deps.specialistCostUsd ?? 0),
   });
-  // hasRegistryTool is false here: this ladder has no extract rung, so the
-  // heuristic only chooses between waterfall (0/1) and the specialist (6).
   const coldCtx: ColdStartCtx = { hasSpecialist: deps.hasSpecialist ?? false };
 
   // Pick the START rung: learned memory when available (cheapest recently-working
   // rung), else the pure cold-start heuristic. A memory failure is non-fatal.
-  let startTier = coldStartRung(coldCtx);
-  if (deps.memory) {
+  let remembered = coldStartRung(coldCtx);
+  if (mem) {
     try {
-      startTier = await deps.memory.store.startRung(
-        deps.memory.tenantId,
-        deps.memory.domain,
-        deps.memory.pageType,
-        coldCtx,
-      );
+      remembered = await mem.store.startRung(mem.tenantId, mem.domain, mem.pageType, coldCtx);
     } catch {
       // keep the cold-start tier
     }
   }
-  // Start at the cheapest ladder rung whose tier >= startTier; never empty.
-  const sliced = fullLadder.filter((r) => r.tier >= startTier);
-  const ladder = sliced.length > 0 ? sliced : [fullLadder[fullLadder.length - 1]!];
+  const startTier = selectStartTier(
+    fullLadder.map((r) => r.tier),
+    { remembered, learned: artifacts.map((a) => a.tier) },
+  );
+
+  const learning: LearningHooks | undefined =
+    mem && learnStore && key
+      ? {
+          learnApi: async (u, captured, _intent, data) => {
+            const req = await learnApiFromCaptured(captured, needle, { data });
+            if (!req) return false;
+            const p = parameterizeReplay(u, req);
+            const source = captured.find(
+              (c) => c.url === req.url && c.method === req.method && (req.body === undefined || c.requestBody === req.body),
+            );
+            const payload: ApiArtifactPayload = { request: p.request, shape: shapeOf(source?.body) };
+            await learnStore.putArtifact!(
+              mem.tenantId,
+              mem.domain,
+              mem.pageType,
+              newArtifact("api", payload, now().getTime(), p.generalizable ? {} : { exactPath: key.path }),
+            );
+            try {
+              deps.onApiLearned?.(u, req);
+            } catch {
+              // non-fatal
+            }
+            return true;
+          },
+          ...(deps.generateExtractor
+            ? {
+                learnExtractor: async (u: string, html: string, data: unknown) => {
+                  const tools = await deps.generateExtractor!(u, html, fieldHints(data));
+                  const good = tools.find((t) => validateLearnedExtractor(t, html, data, needle));
+                  if (!good) return false;
+                  await learnStore.putArtifact!(
+                    mem.tenantId,
+                    mem.domain,
+                    mem.pageType,
+                    newArtifact("extractor", good, now().getTime()),
+                  );
+                  return true;
+                },
+              }
+            : {}),
+          ...(deps.pageHtml ? { pageHtml: deps.pageHtml } : {}),
+        }
+      : undefined;
 
   const outcome = await acquire(url, intent, {
-    ladder,
+    ladder: fullLadder,
+    startTier,
     maxUsd: deps.maxUsd ?? defaultAcquireMaxUsd(),
     ...(deps.maxSlotSeconds !== undefined ? { maxSlotSeconds: deps.maxSlotSeconds } : {}),
+    ...(learning ? { learning } : {}),
   });
 
   // Record each non-skip rung attempt so memory learns: a cheap rung that failed
   // the intent pushes the start rung up next time; the winning rung is reinforced.
   // Non-fatal — a record failure must never break the acquisition result.
-  if (deps.memory) {
-    const m = deps.memory;
+  if (mem) {
     for (const attempt of outcome.attempts) {
       if (attempt.via === "skip") continue;
       // F3 flake rule: a transient agent/vision stop (timeout / error) is a blip,
@@ -170,7 +487,7 @@ export async function runDataAcquire(
         ? { kind: "success", costUsd: attempt.costUsd }
         : { kind: "failure", costUsd: attempt.costUsd };
       try {
-        await m.store.record(m.tenantId, m.domain, m.pageType, attempt.tier, capOutcome);
+        await mem.store.record(mem.tenantId, mem.domain, mem.pageType, attempt.tier, capOutcome);
       } catch {
         // non-fatal
       }

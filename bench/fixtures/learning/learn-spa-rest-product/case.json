@@ -1,0 +1,114 @@
+{
+  "note": "SPA shell; product comes from GET /v1/products/:id. Agent wins run 1; the captured XHR becomes a path-template replay for /p/2002.",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://api.shop-one.test/v1/products/2002",
+      "status": 200,
+      "response": {
+        "id": 2002,
+        "name": "Red Gadget",
+        "price": 24.5,
+        "currency": "USD",
+        "inStock": false
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://shop-one.test/p/1001",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://metrics.example-cdn.test/v1/collect",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "ok": true,
+            "id": "a1b2c3d4e5"
+          }
+        },
+        {
+          "url": "https://api.shop-one.test/v1/products/1001",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "id": 1001,
+            "name": "Blue Widget",
+            "price": 19.99,
+            "currency": "USD",
+            "inStock": true
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Blue Widget",
+        "price": 19.99
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Blue Widget"
+        ]
+      }
+    },
+    {
+      "url": "https://shop-one.test/p/2002",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://metrics.example-cdn.test/v1/collect",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "ok": true,
+            "id": "a1b2c3d4e5"
+          }
+        },
+        {
+          "url": "https://api.shop-one.test/v1/products/2002",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "id": 2002,
+            "name": "Red Gadget",
+            "price": 24.5,
+            "currency": "USD",
+            "inStock": false
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Red Gadget",
+        "price": 24.5
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Red Gadget"
+        ]
+      }
+    }
+  ]
+}

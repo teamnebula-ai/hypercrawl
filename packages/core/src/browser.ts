@@ -1,3 +1,4 @@
+import { recordApiTraffic, type CapturedResponse, type ResponseEmitter } from "./network.js";
 import { admitMeteredProxy, MeteredProxyAdmissionError } from "./metered-proxy-admission.js";
 import { mayRouteAroundMeteredProxy } from "./metered-proxy.js";
 import { meterProxiedPage } from "./proxy-usage.js";
@@ -187,6 +188,11 @@ export interface FetchOptions {
    * 403/429/503 behind a normal-looking body.
    */
   onDocumentStatus?: (status: number) => void;
+  /**
+   * Record the page's JSON/GraphQL XHR/fetch traffic during this capture and hand it
+   * over once the capture completes (single-pass API learning in acquire()).
+   */
+  onApiResponses?: (captured: CapturedResponse[]) => void;
 }
 
 /** Report main-frame document statuses to `onStatus`; never throws into the page's event loop. */
@@ -526,9 +532,11 @@ async function withContextPage<T>(
     const page = await context.newPage();
     finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
     observeDocumentStatus(page, opts.onDocumentStatus);
+    const apiRecorder = opts.onApiResponses ? recordApiTraffic(page as unknown as ResponseEmitter) : undefined;
     if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
     await gotoWithFallback(page as unknown as NavigablePage, url, goto);
     const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
+    if (apiRecorder) opts.onApiResponses!(await apiRecorder.stop().then(() => apiRecorder.captured));
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
     // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
     // a bad residential exit eventually trips out of rotation; anything else is a success.
@@ -570,6 +578,7 @@ async function withBackendPage<T>(
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
   const finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
   observeDocumentStatus(page, opts.onDocumentStatus);
+  const apiRecorder = opts.onApiResponses ? recordApiTraffic(page as unknown as ResponseEmitter) : undefined;
   const abort = () => { void close().catch(() => {}); };
   opts.signal?.addEventListener("abort", abort, { once: true });
   try {
@@ -578,6 +587,7 @@ async function withBackendPage<T>(
     if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
     await gotoWithFallback(page, url, goto);
     const result = await runCapturePipeline(page, opts, capture);
+    if (apiRecorder) opts.onApiResponses!(await apiRecorder.stop().then(() => apiRecorder.captured));
     const html = capturedHtml(result);
     const blocked = html !== null && looksBlocked(html);
     reportEnvProxyResult(proxyUrl, !blocked);

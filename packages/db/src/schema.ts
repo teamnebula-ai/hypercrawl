@@ -303,6 +303,11 @@ export const capabilityMemory = hypercrawlSchema.table(
     lastOutcomeAt: timestamp("last_outcome_at", { withTimezone: true }).notNull().defaultNow(),
     /** When this rung last SUCCEEDED, or null if never. */
     lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+    /** Learned artifact this rung runs for the path template (replay request / extractor). */
+    artifact: jsonb("artifact"),
+    /** When the artifact was last re-verified against a live page, and the verdict. */
+    lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
+    lastVerifyOk: boolean("last_verify_ok"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

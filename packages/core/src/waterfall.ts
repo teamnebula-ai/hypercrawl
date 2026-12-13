@@ -13,12 +13,12 @@
  * falls through to the next instead of throwing out of acquireData.
  */
 
-import { isCacheSafeReplayRequest, replayApi, type CapturedRequest } from "./api-replay.js";
+import { isCacheSafeReplayRequest, isVolatileReplayHeader, replayApi, type CapturedRequest } from "./api-replay.js";
 import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
 import { findDataResponse, type CapturedResponse } from "./network.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { apiReplayCacheKey, type ResponseCache } from "./cache.js";
-import { containsNeedle, isEmptyData } from "./acquire.js";
+import { containsNeedle, isEmptyData, normalizeForMatch, pathTemplateOf } from "./acquire.js";
 
 export interface AcquireDeps {
   /** Replay a stored API request. Defaults to replayApi from ./api-replay.js. */
@@ -57,6 +57,17 @@ export interface AcquireResult {
   markdown?: string;
   learned?: boolean;
   cached?: boolean;
+  /**
+   * A stored replay template existed for this URL but did not yield useful data
+   * (error status, empty payload, missing needle): the template is stale and the
+   * caller should demote it. The browser tiers still ran.
+   */
+  replayFailed?: boolean;
+  /**
+   * JSON/GraphQL traffic captured during this acquisition's browser pass, when the
+   * caller recorded it. acquire() learns a replay template from it on success.
+   */
+  captured?: CapturedResponse[];
 }
 
 /** Derive {host (sans leading www.), pathname} from a URL; null when unparseable. */
@@ -73,6 +84,7 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
   const replay = deps.replay ?? replayApi;
   const loc = splitUrl(url);
   const permissive = relevanceDisabled(deps.env);
+  let replayFailed = false;
 
   // ── Layer 1: browserless API replay from a learned template ────────────────
   if (loc !== null && deps.findApiTemplate) {
@@ -112,11 +124,13 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
         }
         // A 200 carrying GraphQL errors, an empty payload, or data without the
         // needle is not a hit — fall through to the browser tiers.
+        replayFailed = true;
       }
     } catch {
       // Registry or replay failed — fall through to the browser tiers.
     }
   }
+  const stale = replayFailed ? { replayFailed: true } : {};
 
   // The browser tiers all share one HTML fetch.
   let html = "";
@@ -124,7 +138,7 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
     html = await deps.fetchHtml(url);
   } catch {
     // Browser fetch failed — nothing left to inspect; return the empty floor.
-    return { source: "markdown", markdown: "", embedded: [], learned: false };
+    return { source: "markdown", markdown: "", embedded: [], learned: false, ...stale };
   }
 
   // ── Layer 2: hydration (structured data embedded in the rendered HTML) ──────
@@ -144,12 +158,12 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
 
   if (relevant.length > 0) {
     const learned = await maybeLearn(url, needle, loc, deps);
-    return { source: "hydration", embedded, relevant, markdown: safeMarkdown(html), learned };
+    return { source: "hydration", embedded, relevant, markdown: safeMarkdown(html), learned, ...stale };
   }
 
   // ── Layer 3: markdown floor (always available) ─────────────────────────────
   const learned = await maybeLearn(url, needle, loc, deps);
-  return { source: "markdown", markdown: safeMarkdown(html), embedded: [], learned };
+  return { source: "markdown", markdown: safeMarkdown(html), embedded: [], learned, ...stale };
 }
 
 /**
@@ -374,17 +388,212 @@ export function selectRelevantRecords(records: EmbeddedDataRecord[], needle = ""
   return out;
 }
 
+/** Request headers that carry no replay meaning (browser plumbing, transport, credentials). */
+const NOISE_HEADERS = new Set([
+  "accept-encoding", "accept-language", "cache-control", "connection", "content-length", "dnt",
+  "host", "pragma", "priority", "te", "upgrade-insecure-requests", "user-agent", "referer", "origin",
+  "keep-alive", "if-none-match", "if-modified-since",
+]);
+
+/**
+ * The request headers that matter for a replay: content negotiation (accept,
+ * content-type) and app-level `x-*` / GraphQL client headers. Browser plumbing
+ * (sec-*, user-agent, encodings, HTTP/2 pseudo-headers) is dropped, and so is
+ * anything credential-like — those are supplied fresh at replay.
+ */
+export function replayRelevantHeaders(headers: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [rawKey, value] of Object.entries(headers ?? {})) {
+    const key = rawKey.toLowerCase();
+    if (key.startsWith(":") || key.startsWith("sec-") || NOISE_HEADERS.has(key)) continue;
+    if (isVolatileReplayHeader(key)) continue;
+    if (key === "accept" || key === "content-type" || key.startsWith("x-") || key.startsWith("apollo")) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** Distinctive text leaves of a value (for matching a captured body to returned data). */
+function distinctiveLeaves(v: unknown, out: string[] = [], depth = 0): string[] {
+  if (out.length >= 24 || depth > 16 || v === null || v === undefined) return out;
+  if (typeof v === "string") {
+    const t = normalizeForMatch(v);
+    if (t.length >= 3 && !isPlumbingString(v)) out.push(t);
+  } else if (typeof v === "number") {
+    if (Number.isFinite(v) && Math.abs(v) >= 10) out.push(String(v));
+  } else if (Array.isArray(v)) {
+    for (const x of v) distinctiveLeaves(x, out, depth + 1);
+  } else if (typeof v === "object") {
+    for (const x of Object.values(v as Record<string, unknown>)) distinctiveLeaves(x, out, depth + 1);
+  }
+  return out;
+}
+
+/** Fraction of `data`'s distinctive leaves found in `body` (0 when data has none). */
+function dataOverlap(body: unknown, leaves: string[]): number {
+  if (leaves.length === 0) return 0;
+  let text: string;
+  try {
+    text = normalizeForMatch(JSON.stringify(body) ?? "");
+  } catch {
+    return 0;
+  }
+  let hit = 0;
+  for (const l of leaves) if (text.includes(l)) hit++;
+  return hit / leaves.length;
+}
+
 /**
  * Reconstruct the best CapturedRequest from a learning pass's recorded responses.
- * Uses findDataResponse to pick the response that actually carried `needle`, then
- * mirrors its url/method (headers default to {} — the responder doesn't preserve
- * request headers). Returns null when no captured response carried the data.
+ * With a needle, picks the response that carried it (findDataResponse). Otherwise,
+ * when `opts.data` (the data a rung returned and the intent accepted) is given, the
+ * response whose body best covers that data's distinctive values (≥ 50%) wins,
+ * xhr/fetch first. The request mirrors method, body and the headers that matter
+ * (replayRelevantHeaders). Returns null when no captured response carried the data.
  */
 export async function learnApiFromCaptured(
   captured: CapturedResponse[],
   needle: string,
+  opts: { data?: unknown } = {},
 ): Promise<CapturedRequest | null> {
-  const hit = findDataResponse(captured, needle);
+  let hit: CapturedResponse | null = null;
+  if (needle !== "" || opts.data === undefined) {
+    hit = findDataResponse(captured, needle);
+    if (hit && needle !== "" && !isUsefulReplayPayload(hit.body, needle)) hit = null;
+  } else {
+    const leaves = distinctiveLeaves(opts.data);
+    let best = 0;
+    let bestPrimary = false;
+    for (const res of captured) {
+      if (!isUsefulReplayPayload(res.body)) continue;
+      const score = dataOverlap(res.body, leaves);
+      const primary = res.resourceType === "xhr" || res.resourceType === "fetch";
+      if (score < 0.5) continue;
+      if (hit === null || (primary && !bestPrimary) || (primary === bestPrimary && score > best)) {
+        hit = res;
+        best = score;
+        bestPrimary = primary;
+      }
+    }
+  }
   if (!hit) return null;
-  return { url: hit.url, method: hit.method, headers: {} };
+  const req: CapturedRequest = { url: hit.url, method: hit.method, headers: replayRelevantHeaders(hit.requestHeaders) };
+  if (hit.requestBody !== undefined && hit.method.toUpperCase() !== "GET") req.body = hit.requestBody;
+  return req;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Path-template parameterization of a learned replay request
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The variable path segments of a URL (the ones pathTemplateOf turns into `:id`/`:slug`). */
+export function variableSegments(url: string): string[] | null {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const segs = path.split("/").filter((x) => x !== "");
+  const tmpl = pathTemplateOf(path).split("/").filter((x) => x !== "");
+  if (segs.length !== tmpl.length) return null;
+  const out: string[] = [];
+  segs.forEach((seg, i) => {
+    if (!tmpl[i]!.startsWith(":")) return;
+    const bare = seg.replace(/\.[a-z0-9]{2,5}$/i, "");
+    try {
+      out.push(decodeURIComponent(bare));
+    } catch {
+      out.push(bare);
+    }
+  });
+  return out;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Replace whole-token occurrences of `value` (not inside a longer alphanumeric run). */
+function replaceToken(text: string, value: string, placeholder: string): { text: string; n: number } {
+  let n = 0;
+  const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(value)}(?![A-Za-z0-9])`, "g");
+  const out = text.replace(re, () => {
+    n++;
+    return placeholder;
+  });
+  return { text: out, n };
+}
+
+export interface ParameterizedReplay {
+  /** The request with each page variable segment replaced by `{{p0}}`, `{{p1}}`... */
+  request: CapturedRequest;
+  /**
+   * True when the request can be replayed for ANY page of the same path template:
+   * the page had no variable segments, or every one of them was found (and bound)
+   * in the API url/body. False means the request is tied to the page it was
+   * learned on (e.g. a GraphQL body keyed by an internal id) — replaying it for a
+   * sibling page would return the wrong record, so it must only be used on that
+   * exact path.
+   */
+  generalizable: boolean;
+}
+
+/**
+ * Turn a learned API request into a path-template replay: the page URL's variable
+ * segments (ids, slugs, numbers) found in the API url or body become placeholders,
+ * so the request learned on `/p/123` can be instantiated for `/p/456`.
+ */
+export function parameterizeReplay(pageUrl: string, req: CapturedRequest): ParameterizedReplay {
+  const vars = variableSegments(pageUrl);
+  if (vars === null) return { request: req, generalizable: false };
+  let url = req.url;
+  let body = req.body;
+  let bound = 0;
+  vars.forEach((v, i) => {
+    if (v.length === 0) return;
+    const ph = `{{p${i}}}`;
+    let n = 0;
+    const u = replaceToken(url, v, ph);
+    url = u.text;
+    n += u.n;
+    const enc = encodeURIComponent(v);
+    if (enc !== v) {
+      const ue = replaceToken(url, enc, ph);
+      url = ue.text;
+      n += ue.n;
+    }
+    if (body !== undefined) {
+      const b = replaceToken(body, v, ph);
+      body = b.text;
+      n += b.n;
+    }
+    if (n > 0) bound++;
+  });
+  const request: CapturedRequest = { url, method: req.method, headers: { ...req.headers } };
+  if (body !== undefined) request.body = body;
+  return { request, generalizable: bound === vars.length };
+}
+
+/**
+ * Fill a parameterized replay request for a page URL. Returns null when the page
+ * does not have the variable segments the template expects (different shape).
+ */
+export function instantiateReplay(pageUrl: string, tmpl: CapturedRequest): CapturedRequest | null {
+  const vars = variableSegments(pageUrl);
+  if (vars === null) return null;
+  let missing = false;
+  const fill = (s: string, enc: boolean): string =>
+    s.replace(/\{\{p(\d+)\}\}/g, (_m, i: string) => {
+      const v = vars[Number(i)];
+      if (v === undefined) {
+        missing = true;
+        return "";
+      }
+      return enc ? encodeURIComponent(v) : v;
+    });
+  const out: CapturedRequest = { url: fill(tmpl.url, true), method: tmpl.method, headers: { ...tmpl.headers } };
+  if (tmpl.body !== undefined) out.body = fill(tmpl.body, false);
+  return missing ? null : out;
 }

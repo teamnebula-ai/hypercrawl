@@ -1,0 +1,107 @@
+{
+  "note": "GraphQL POST whose variables carry the page slug: method, body and the headers that matter (content-type, apollo/x-*) are learned; credentials dropped.",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "POST",
+      "url": "https://gear-two.test/graphql",
+      "body": "{\"operationName\": \"Product\", \"query\": \"query Product($slug: String!) { product(slug: $slug) { title price brand } }\", \"variables\": {\"slug\": \"summit-hiker-pro\"}}",
+      "status": 200,
+      "response": {
+        "data": {
+          "product": {
+            "title": "Summit Hiker Pro",
+            "price": "129.00",
+            "brand": "Northpeak"
+          }
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://gear-two.test/products/trail-runner-x",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://gear-two.test/graphql",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "data": {
+              "product": {
+                "title": "Trail Runner X",
+                "price": "89.00",
+                "brand": "Northpeak"
+              }
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-apollo-operation-name": "Product",
+            "apollographql-client-name": "web",
+            "authorization": "Bearer secret",
+            "user-agent": "Mozilla/5.0",
+            "sec-ch-ua": "x"
+          },
+          "requestBody": "{\"operationName\": \"Product\", \"query\": \"query Product($slug: String!) { product(slug: $slug) { title price brand } }\", \"variables\": {\"slug\": \"trail-runner-x\"}}"
+        }
+      ],
+      "agentData": {
+        "title": "Trail Runner X",
+        "price": "89.00"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Trail Runner X"
+        ]
+      }
+    },
+    {
+      "url": "https://gear-two.test/products/summit-hiker-pro",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://gear-two.test/graphql",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "data": {
+              "product": {
+                "title": "Summit Hiker Pro",
+                "price": "129.00",
+                "brand": "Northpeak"
+              }
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-apollo-operation-name": "Product",
+            "apollographql-client-name": "web",
+            "authorization": "Bearer secret",
+            "user-agent": "Mozilla/5.0",
+            "sec-ch-ua": "x"
+          },
+          "requestBody": "{\"operationName\": \"Product\", \"query\": \"query Product($slug: String!) { product(slug: $slug) { title price brand } }\", \"variables\": {\"slug\": \"summit-hiker-pro\"}}"
+        }
+      ],
+      "agentData": {
+        "title": "Summit Hiker Pro",
+        "price": "129.00"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Summit Hiker Pro"
+        ]
+      }
+    }
+  ]
+}

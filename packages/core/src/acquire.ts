@@ -20,8 +20,17 @@
  * and never climb (finding F5). Here, the markdown floor and empty payloads are
  * FAILURES for a data/extract intent, so the loop keeps climbing to a rung that
  * actually gets the data.
+ *
+ * Learning loop: `startTier` lets the caller start at the cheapest known-good rung
+ * (selectStartTier over capability memory + learned artifacts, keyed by
+ * pathTemplateOf), and `learning` hooks run after a win — a replay template from
+ * the network the browser rungs captured (single pass, no separate learn call) and
+ * an extractor after an agent/SoM/vision win. Rungs report a learned artifact's
+ * use in `artifact`; the ledger folds in the intent verdict so stale artifacts are
+ * demoted by the caller.
  */
 import { classifyTunnelFailure, isProxyTunnelFailure, type TunnelFailureScope } from "./proxy.js";
+import type { CapturedResponse } from "./network.js";
 
 export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -89,6 +98,43 @@ export interface RungResult {
    * reject it. Interact goals may still accept a text answer.
    */
   prose?: boolean;
+  /**
+   * JSON/GraphQL traffic this rung's browser pass captured. acquire() pools it
+   * across attempts and, once a rung satisfies the intent, learns a replay
+   * template from it (single-pass API learning — no separate learn call).
+   */
+  captured?: CapturedResponse[];
+  /** The page HTML this rung worked from, when it has it (extractor learning). */
+  html?: string;
+  /**
+   * A LEARNED artifact (replay template / generated extractor) was tried in this
+   * rung. `ok` = the artifact itself produced this rung's data. acquire() folds in
+   * the intent verdict, so the caller can verify or demote the artifact.
+   */
+  artifact?: { kind: LearnedArtifactKind; ok: boolean };
+}
+
+/** Kinds of artifacts the learning loop stores per host + path template. */
+export type LearnedArtifactKind = "api" | "extractor";
+
+/**
+ * Learning hooks acquire() calls after a rung satisfies the intent. Every hook
+ * is best-effort: a hook that throws or returns false never changes the outcome.
+ */
+export interface LearningHooks {
+  /**
+   * Learn (and store) a replay template from the network captured by the
+   * browser rungs of this acquisition, guided by the data the winning rung
+   * returned. Not called when the win already came from a replay/extract.
+   */
+  learnApi?: (url: string, captured: CapturedResponse[], intent: Intent, data: unknown) => Promise<boolean>;
+  /**
+   * After an agent / set-of-marks / vision win: generate an extractor from the
+   * final page HTML and the returned data, validate it against that page, store it.
+   */
+  learnExtractor?: (url: string, html: string, data: unknown, intent: Intent) => Promise<boolean>;
+  /** The page HTML for extractor learning when the winning rung carried none. */
+  pageHtml?: (url: string) => Promise<string | null>;
 }
 
 /**
@@ -142,6 +188,14 @@ export interface LadderDeps {
    * ladder stays testable without touching the environment.
    */
   classifyTunnelFailure?: (url: string) => TunnelFailureScope;
+  /**
+   * Start the climb at the cheapest rung whose tier is >= this (capability memory
+   * / learned artifacts pick it; see {@link selectStartTier}). Cheaper rungs are
+   * not run. When no rung qualifies the most capable rung runs alone.
+   */
+  startTier?: number;
+  /** Learn from a win (replay template, extractor). Absent = no learning. */
+  learning?: LearningHooks;
 }
 
 /** One rung attempt, for the cost ledger + observability. */
@@ -155,6 +209,8 @@ export interface AttemptRecord {
   reason?: string;
   /** The underlying error message behind `reason` (e.g. the agent's model error). */
   detail?: string;
+  /** A learned artifact ran in this attempt; `ok` = it produced data the intent accepted. */
+  artifact?: { kind: LearnedArtifactKind; ok: boolean };
 }
 
 export interface AcquireOutcome {
@@ -176,6 +232,8 @@ export interface AcquireOutcome {
   via: AcquireVia | "none";
   /** Per-rung ledger (cost attribution + why each rung was accepted/rejected). */
   attempts: AttemptRecord[];
+  /** What the win taught the learning loop (present only when learning hooks ran). */
+  learned?: { api: boolean; extractor: boolean };
 }
 
 /** Default per-acquire USD cap when the caller sets none. */
@@ -375,6 +433,87 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Capability keys: host + path template
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Normalize one path segment: ids/numbers -> `:id`, slugs -> `:slug`, words kept. */
+function templateSegment(seg: string, isLast: boolean, depth: number): string {
+  let raw = seg;
+  try {
+    raw = decodeURIComponent(seg);
+  } catch {
+    // keep the encoded form
+  }
+  const ext = /\.[a-z0-9]{2,5}$/i.exec(raw)?.[0] ?? "";
+  const base = ext ? raw.slice(0, -ext.length) : raw;
+  const lower = base.toLowerCase();
+  if (lower === "") return raw;
+  if (/^\d+$/.test(lower)) return ":id" + ext;
+  if (UUID_RE.test(lower)) return ":id" + ext;
+  if (/^[0-9a-f]{8,}$/.test(lower) && /\d/.test(lower)) return ":id" + ext;
+  // Mixed letters + digits (SKUs, ASINs, "item-123", "abc123"); short tokens like v2 stay.
+  if (lower.length >= 4 && /\d/.test(lower) && /[a-z]/.test(lower)) return ":id" + ext;
+  // Slugs: several hyphen/underscore-joined words, a very long token, or a
+  // hyphenated leaf under a collection ("/products/blue-widget").
+  const joins = (lower.match(/[-_]/g) ?? []).length;
+  if (joins >= 2 || lower.length >= 32 || (isLast && depth >= 2 && joins >= 1)) return ":slug" + ext;
+  return raw;
+}
+
+/**
+ * The path TEMPLATE capability memory keys on: ids, numbers, hashes and slugs
+ * become `:id` / `:slug` so `/p/123` and `/p/456` share what was learned.
+ * Literal words (`/products`, `/v2`, `/about`) are kept. Query and fragment are
+ * ignored. Accepts a full URL or a bare path.
+ */
+export function pathTemplateOf(urlOrPath: string): string {
+  let path = urlOrPath;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(urlOrPath)) {
+    try {
+      path = new URL(urlOrPath).pathname;
+    } catch {
+      return "/";
+    }
+  } else {
+    path = path.split(/[?#]/)[0] ?? "";
+  }
+  const segs = path.split("/").filter((x) => x !== "");
+  if (segs.length === 0) return "/";
+  return "/" + segs.map((seg, i) => templateSegment(seg, i === segs.length - 1, segs.length)).join("/");
+}
+
+/** Capability-memory key of a URL: host (lower-cased, sans www.) + path template. */
+export function capabilityKeyOf(url: string): { host: string; pathTemplate: string; path: string } | null {
+  try {
+    const u = new URL(url);
+    return { host: u.hostname.toLowerCase().replace(/^www\./, ""), pathTemplate: pathTemplateOf(u.pathname), path: u.pathname };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which tier the climb starts on. `remembered` is capability memory's choice
+ * (cheapest rung with a good recent success rate) or the cold-start heuristic;
+ * `learned` are the tiers of verified, non-demoted artifacts for this path
+ * template (replay → 1, extractor → 2). A learned artifact pulls the start DOWN to
+ * its rung — that is the point of learning — and never up. The result is the
+ * cheapest available tier >= that candidate (the most capable tier when none is).
+ */
+export function selectStartTier(
+  available: number[],
+  s: { remembered: number; learned?: number[] },
+): number {
+  if (available.length === 0) return s.remembered;
+  const sorted = [...available].sort((a, b) => a - b);
+  let candidate = s.remembered;
+  for (const t of s.learned ?? []) if (sorted.includes(t) && t < candidate) candidate = t;
+  return sorted.find((t) => t >= candidate) ?? sorted[sorted.length - 1]!;
+}
+
 /**
  * Which budget axis (if any) is exhausted. USD guards $-priced tiers (vision,
  * Apify); slot-seconds guards the scarce Hermes proxy the USD axis can't see
@@ -436,10 +575,17 @@ export async function acquire(
   const attempts: AttemptRecord[] = [];
   let totalUsd = 0;
   let totalSlotSeconds = 0;
-  let highestTier: Tier = deps.ladder[0]?.tier ?? 0;
+  let ladder = deps.ladder;
+  if (deps.startTier !== undefined && ladder.length > 0) {
+    const sliced = ladder.filter((r) => r.tier >= deps.startTier!);
+    ladder = sliced.length > 0 ? sliced : [ladder[ladder.length - 1]!];
+  }
+  let highestTier: Tier = ladder[0]?.tier ?? 0;
   let lastFailReason: string | undefined;
+  // Network captured by the browser rungs of THIS acquisition (single-pass learning).
+  const captured: CapturedResponse[] = [];
 
-  for (const rung of deps.ladder) {
+  for (const rung of ladder) {
     // Budget short-circuits the climb BEFORE running the next (possibly expensive
     // or slow) rung — this is what makes cost first-class, not observed. Both
     // axes are checked: USD and Hermes slot-seconds (finding F2).
@@ -518,6 +664,7 @@ export async function acquire(
     const slot = r.slotSeconds ?? 0;
     totalUsd += r.costUsd;
     totalSlotSeconds += slot;
+    if (r.captured) captured.push(...r.captured);
     const ok = succeeded(intent, r);
     attempts.push({
       tier: rung.tier,
@@ -527,9 +674,12 @@ export async function acquire(
       ok,
       reason: ok ? undefined : (r.reason ?? "intent_not_satisfied"),
       ...(!ok && r.detail ? { detail: r.detail } : {}),
+      // A learned artifact is only good when it produced the data AND the intent accepted it.
+      ...(r.artifact ? { artifact: { kind: r.artifact.kind, ok: r.artifact.ok && ok } } : {}),
     });
 
     if (ok) {
+      const learned = deps.learning ? await learnFromWin(url, intent, r, captured, deps.learning) : undefined;
       return {
         data: r.data,
         markdown: r.markdown,
@@ -539,6 +689,7 @@ export async function acquire(
         blocked: false,
         via: r.via,
         attempts,
+        ...(learned ? { learned } : {}),
       };
     }
 
@@ -555,4 +706,41 @@ export async function acquire(
     totalSlotSeconds,
     lastFailReason ?? "no_rung_satisfied_intent",
   );
+}
+
+/** Vias whose win came from an expensive model-driven browser rung. */
+const MODEL_VIAS: ReadonlySet<AcquireVia> = new Set(["agent", "som", "vision"]);
+/** Vias that already ARE a learned/cheap artifact (nothing to learn from them). */
+const NO_API_LEARN_VIAS: ReadonlySet<AcquireVia> = new Set(["api-replay", "extract", "specialist"]);
+
+/**
+ * Learn from a winning rung: a replay template from the captured network (any
+ * browser win that did not already come from a replay/extractor), and an
+ * extractor after a model-driven win. Only data/extract intents learn. Never throws.
+ */
+async function learnFromWin(
+  url: string,
+  intent: Intent,
+  r: RungResult,
+  captured: CapturedResponse[],
+  hooks: LearningHooks,
+): Promise<{ api: boolean; extractor: boolean }> {
+  const out = { api: false, extractor: false };
+  if (intent.kind !== "data" && intent.kind !== "extract") return out;
+  if (hooks.learnApi && captured.length > 0 && !NO_API_LEARN_VIAS.has(r.via)) {
+    try {
+      out.api = await hooks.learnApi(url, captured, intent, r.data);
+    } catch {
+      out.api = false;
+    }
+  }
+  if (hooks.learnExtractor && MODEL_VIAS.has(r.via)) {
+    try {
+      const html = r.html ?? (hooks.pageHtml ? await hooks.pageHtml(url) : null);
+      if (html) out.extractor = await hooks.learnExtractor(url, html, r.data, intent);
+    } catch {
+      out.extractor = false;
+    }
+  }
+  return out;
 }
