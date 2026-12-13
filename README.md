@@ -32,7 +32,7 @@ Requires Node 22+.
 
 ```sh
 git clone https://github.com/teamnebula-ai/hypercrawl-oss.git
-cd hypercrawl
+cd hypercrawl-oss
 npm install
 npx playwright install chromium
 
