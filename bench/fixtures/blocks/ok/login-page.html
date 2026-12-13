@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in · Ledgerly</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/static/auth.css"></head>
+<body class="auth">
+<main class="auth-card">
+  <h1>Sign in to Ledgerly</h1>
+  <form action="/session" method="post" class="auth-form">
+    <label for="login_field">Email address</label>
+    <input type="email" id="login_field" name="login" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    <a class="forgot" href="/password_reset">Forgot password?</a>
+    <button type="submit" class="btn-primary">Sign in</button>
+  </form>
+  <p class="auth-alt">New to Ledgerly? <a href="/signup">Create an account</a></p>
+</main>
+<footer class="auth-footer"><a href="/terms">Terms</a> <a href="/privacy">Privacy</a> <a href="/security">Security</a> <a href="/contact">Contact Ledgerly</a></footer>
+</body>
+</html>

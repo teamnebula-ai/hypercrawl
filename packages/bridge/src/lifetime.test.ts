@@ -1,9 +1,14 @@
 import { once } from "node:events";
 import { setImmediate as tick } from "node:timers/promises";
 import WebSocket, { WebSocketServer } from "ws";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import { startBridgeServer } from "./server.js";
 import { connectBridgeClient } from "./client.js";
+
+// These suites exercise transport lifetime, not access control (bridge-access.test.ts):
+// their Node clients send no Origin, which the bridge admits only when allowed.
+beforeAll(() => { process.env.HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN = "1"; });
+afterAll(() => { delete process.env.HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN; });
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); vi.restoreAllMocks(); });

@@ -18,11 +18,20 @@ import {
   type NavigablePage,
   type ChallengePage,
 } from "../browser.js";
-import { applyStealth, applyEvalShim, type InitScriptTarget } from "../stealth.js";
+import {
+  applyStealth,
+  applyEvalShim,
+  applyStealthIdentity,
+  stealthIdentityReady,
+  clientHintRewriter,
+  resolveStealthIdentity,
+  type InitScriptTarget,
+} from "../stealth.js";
 import type { ResponseEmitter } from "../network.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
 import type { OpenedDrivablePage } from "./driver-types.js";
 import { BrowserPool } from "../browser-pool.js";
+import { installEgressRouteGuard } from "../egress.js";
 
 /**
  * One bounded pool per distinct launch signature.
@@ -77,18 +86,26 @@ export class PlaywrightBackend implements BrowserBackend {
     try {
       // buildContextOptions presents the shared realistic fingerprint (UA, locale,
       // viewport, Accept-Language) and folds in the resolved proxy + authed session.
+      // One identity derived from the running browser (real major/full version, OS)
+      // drives the UA, the Sec-CH-UA headers, navigator.userAgentData and the profile.
+      const identity = await resolveStealthIdentity(browser, spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {});
       const context = await browser.newContext(
         buildContextOptions({
-          userAgent: spec.userAgent,
+          userAgent: identity.userAgent,
           storageState: spec.storageState,
           proxyUrl: spec.proxyUrl,
         }),
       );
       // Inject anti-bot stealth (Playwright's hand-rolled STEALTH_SCRIPTS) before any
-      // navigation, then the esbuild __name eval shim — same order as before.
-      await applyStealth(context as unknown as InitScriptTarget, spec.stealth);
+      // navigation, the identity into each page, then the esbuild __name eval shim.
+      await applyStealth(context as unknown as InitScriptTarget, spec.stealth, process.env, Math.random, identity);
+      await applyStealthIdentity(context, identity);
       await applyEvalShim(context as unknown as InitScriptTarget);
+      // Egress policy at the browser target (every tab, popup, frame, worker and
+      // redirect hop), plus Sec-CH-UA normalization on every request it continues.
+      await installEgressRouteGuard(context, { requestHeaders: clientHintRewriter(identity) });
       const page = await context.newPage();
+      await stealthIdentityReady(context, page);
       const enginePage = page as unknown as EnginePage &
         ActionablePage &
         NavigablePage &
@@ -128,18 +145,23 @@ export class PlaywrightBackend implements BrowserBackend {
     const lease = await poolFor(headless, args).acquire();
     const browser = lease.browser;
     try {
+      const identity = await resolveStealthIdentity(browser, spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {});
       const context = await browser.newContext(
         buildContextOptions({
-          userAgent: spec.userAgent,
+          userAgent: identity.userAgent,
           storageState: spec.storageState,
           proxyUrl: spec.proxyUrl,
         }),
       );
-      await applyStealth(context as unknown as InitScriptTarget, spec.stealth);
+      await applyStealth(context as unknown as InitScriptTarget, spec.stealth, process.env, Math.random, identity);
+      await applyStealthIdentity(context, identity);
       // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
       // (the agent's read_page snapshot needs this under tsx).
       await applyEvalShim(context as unknown as InitScriptTarget);
+      // Egress policy at the browser target (every tab, popup, frame, worker and hop).
+      await installEgressRouteGuard(context, { requestHeaders: clientHintRewriter(identity) });
       const page = await context.newPage();
+      await stealthIdentityReady(context, page);
       const enginePage = page as unknown as EnginePage;
       return {
         page: enginePage,

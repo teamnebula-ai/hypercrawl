@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "Cloudflare Turnstile widget (cf-turnstile div + challenges.cloudflare.com/turnstile/v0/api.js) embedded in a small 'Sign in to continue' form. The origin served its real login page; Turnstile here is a form field, not an interstitial."}

@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Personal baking blog homepage with a Cloudflare Turnstile widget (cf-turnstile, turnstile/v0/api.js?render=explicit) on the newsletter signup form in the footer. Full post list served; Turnstile only protects the subscribe form."}

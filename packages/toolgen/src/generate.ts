@@ -1,6 +1,15 @@
-import { TemplateSchema, type Template, type ToolDef, ToolDefSchema } from "@hypercrawl/shared";
+import {
+  SelectorSetSchema,
+  TemplateSchema,
+  ToolDefSchema,
+  type Selector,
+  type SelectorSet,
+  type Template,
+  type ToolDef,
+} from "@hypercrawl/shared";
+import { probePage, type PageProbe } from "@hypercrawl/core";
 import { z } from "zod";
-import { buildPrompt } from "./prompt.js";
+import { buildPrompt, buildRepairPrompt, type SelectorFailure } from "./prompt.js";
 
 export interface LlmClient {
   complete(prompt: string, signal?: AbortSignal): Promise<string>;
@@ -11,6 +20,10 @@ export interface GenerateInput {
   html: string;
   now?: string;
   signal?: AbortSignal;
+  // Optional caller-specified field names for extract tools. When given, the
+  // LLM is asked for exactly these; missing ones go through the repair round
+  // and unrequested extract fields are dropped.
+  fields?: string[];
 }
 
 function stripFences(s: string): string {
@@ -108,19 +121,177 @@ function parseLlmToolsPayload(raw: string): unknown {
 
 const ResponseSchema = z.object({ tools: z.array(ToolDefSchema) });
 
+type FieldCheck = { set: SelectorSet } | { failure: string; tried: string[] };
+
+// Validate one field's selectors against the page: keep only selectors that
+// match (and, for extract tools, carry visible text; for single-value fields,
+// match exactly one element). The best survivor becomes the primary, and heal
+// hints (fingerprint, textHint, ariaHint) are captured from its element.
+// A field the LLM did not flag either way is treated as a list when its name
+// reads as a plural ("titles", "prices", "items"), so list pages are not
+// rejected as over-broad. An explicit `multiple: false` always wins.
+const NON_PLURAL_ENDINGS = /(ss|us|is|news|status|address|series|species)$/i;
+export function looksLikeListField(field: string): boolean {
+  const name = field.replace(/[_-]?(list|array)$/i, "s").toLowerCase();
+  if (/(^|[_-])(list|items|all)([_-]|$)/.test(field.toLowerCase())) return true;
+  return name.length > 2 && name.endsWith("s") && !NON_PLURAL_ENDINGS.test(name);
+}
+
+function checkField(page: PageProbe, set: SelectorSet, requireText: boolean, field = ""): FieldCheck {
+  const ranked: Selector[] = [set.primary, ...[...set.fallbacks].sort((a, b) => b.confidence - a.confidence)];
+  const tried = ranked.map((s) => s.selector);
+  const inferred = set.multiple === undefined && field !== "" && looksLikeListField(field);
+  const multiple = set.multiple === true || inferred;
+  const valid: Selector[] = [];
+  let firstFailure: string | undefined;
+  for (const sel of ranked) {
+    const p = page.probe(sel.selector);
+    let why: string | undefined;
+    if (p.invalid) why = "invalid CSS selector";
+    else if (p.count === 0) why = "matches no element";
+    else if (requireText && p.withText === 0) why = "matches only elements with no text";
+    else if (!multiple && p.count > 1) why = `matches ${p.count} elements for a single-value field`;
+    if (why) firstFailure ??= why;
+    else valid.push(sel);
+  }
+  const [primary, ...fallbacks] = valid;
+  if (!primary) return { failure: firstFailure ?? "no selectors", tried };
+  const hints = page.hints(primary.selector);
+  const out: SelectorSet = {
+    ...set,
+    primary: hints ? { ...primary, fingerprint: hints.fingerprint } : primary,
+    fallbacks,
+    ...(inferred ? { multiple: true } : {}),
+  };
+  delete out.textHint;
+  delete out.ariaHint;
+  if (hints?.textHint && !multiple) out.textHint = hints.textHint;
+  if (hints?.ariaHint && !multiple) out.ariaHint = hints.ariaHint;
+  return { set: out };
+}
+
+const RepairSchema = z.object({
+  repairs: z.array(
+    z.object({
+      tool: z.string(),
+      field: z.string(),
+      primary: z.unknown(),
+      fallbacks: z.array(z.unknown()).optional(),
+      multiple: z.boolean().optional(),
+    }),
+  ),
+});
+
+function parseRepairs(raw: string): Map<string, SelectorSet> {
+  const out = new Map<string, SelectorSet>();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripFences(raw));
+  } catch {
+    return out;
+  }
+  const r = RepairSchema.safeParse(parsed);
+  if (!r.success) return out;
+  for (const rep of r.data.repairs) {
+    const set = SelectorSetSchema.safeParse({
+      primary: rep.primary,
+      fallbacks: rep.fallbacks ?? [],
+      ...(rep.multiple !== undefined ? { multiple: rep.multiple } : {}),
+    });
+    if (set.success) out.set(`${rep.tool}\u0000${rep.field}`, set.data);
+  }
+  return out;
+}
+
+/**
+ * Validate every generated selector against the input HTML, run ONE repair
+ * round-trip with the LLM for the fields that failed, and drop selectors (then
+ * fields, then selector tools) that still fail. Surviving fields carry a
+ * fingerprint and text hint so the heal cascade can recover them later.
+ */
+async function validateAndRepair(
+  tools: ToolDef[],
+  input: GenerateInput,
+  llm: LlmClient,
+): Promise<ToolDef[]> {
+  const page = probePage(input.html);
+  const wanted = input.fields?.length ? new Set(input.fields) : undefined;
+  const fixed = new Map<string, Record<string, SelectorSet>>(); // tool name -> good fields
+  const failures: SelectorFailure[] = [];
+  const failingSets = new Map<string, SelectorSet>();
+
+  const selectorTools = tools.filter((t) => "selectors" in t._ghost_meta);
+  const extractTools = selectorTools.filter((t) => t._ghost_meta.type === "extract");
+  const presentWanted = new Set<string>();
+
+  for (const tool of selectorTools) {
+    const meta = tool._ghost_meta as Extract<ToolDef["_ghost_meta"], { selectors: unknown }>;
+    const isExtract = meta.type === "extract";
+    const good: Record<string, SelectorSet> = {};
+    for (const [field, set] of Object.entries(meta.selectors)) {
+      if (isExtract && wanted && !wanted.has(field)) continue;
+      if (isExtract) presentWanted.add(field);
+      const check = checkField(page, set, isExtract, field);
+      if ("set" in check) good[field] = check.set;
+      else {
+        failures.push({ tool: tool.name, field, tried: check.tried, reason: check.failure });
+        failingSets.set(`${tool.name}\u0000${field}`, set);
+      }
+    }
+    fixed.set(tool.name, good);
+  }
+  // Requested fields the LLM did not produce at all: ask for them in the repair
+  // round, attached to the first extract tool.
+  const firstExtract = extractTools[0];
+  if (wanted && firstExtract) {
+    for (const field of wanted) {
+      if (!presentWanted.has(field)) {
+        failures.push({ tool: firstExtract.name, field, tried: [], reason: "field missing" });
+      }
+    }
+  }
+
+  if (failures.length > 0) {
+    let repairs = new Map<string, SelectorSet>();
+    try {
+      const raw = await llm.complete(buildRepairPrompt(input.url, input.html, failures), input.signal);
+      repairs = parseRepairs(raw);
+    } catch (err) {
+      // Cancellation propagates; any other repair failure just leaves the
+      // failing fields dropped (the first-round tools still ship).
+      if (input.signal?.aborted) throw err;
+    }
+    for (const f of failures) {
+      const rep = repairs.get(`${f.tool}\u0000${f.field}`);
+      if (!rep) continue;
+      const tool = selectorTools.find((t) => t.name === f.tool);
+      const isExtract = tool?._ghost_meta.type === "extract";
+      const check = checkField(page, rep, isExtract, f.field);
+      if ("set" in check) fixed.get(f.tool)![f.field] = check.set;
+    }
+  }
+
+  const out: ToolDef[] = [];
+  for (const tool of tools) {
+    if (!("selectors" in tool._ghost_meta)) {
+      out.push(tool);
+      continue;
+    }
+    const good = fixed.get(tool.name) ?? {};
+    if (Object.keys(good).length === 0) continue; // nothing on this page backs it
+    out.push({ ...tool, _ghost_meta: { ...tool._ghost_meta, selectors: good } });
+  }
+  return out;
+}
+
 export async function generateTemplate(input: GenerateInput, llm: LlmClient): Promise<Template> {
   const u = new URL(input.url);
   const domain = u.hostname;
   const url_pattern = `${u.hostname}${u.pathname}`;
   const now = input.now ?? new Date().toISOString();
 
-  const raw = await llm.complete(buildPrompt(input.url, input.html), input.signal);
-  let parsed: unknown;
-  try {
-    parsed = parseLlmToolsPayload(raw);
-  } catch (err) {
-    throw err;
-  }
+  const raw = await llm.complete(buildPrompt(input.url, input.html, input.fields), input.signal);
+  const parsed: unknown = parseLlmToolsPayload(raw);
 
   // Prefer strict schema validation. When recovery returned a mixed list (complete
   // tools + junk), keep only ToolDef-valid entries instead of failing the run.
@@ -140,7 +311,12 @@ export async function generateTemplate(input: GenerateInput, llm: LlmClient): Pr
     throw new Error(`toolgen: LLM did not return valid JSON. Got: ${raw.slice(0, 200)}`);
   }
 
-  const stampedTools: ToolDef[] = tools.map((t) => ({
+  const validated = await validateAndRepair(tools, input, llm);
+  if (tools.length > 0 && validated.length === 0) {
+    throw new Error("toolgen: no generated selector matched the page (after one repair round)");
+  }
+
+  const stampedTools: ToolDef[] = validated.map((t) => ({
     ...t,
     _ghost_meta: { ...t._ghost_meta, domain, url_pattern, generated_at: now },
   }));

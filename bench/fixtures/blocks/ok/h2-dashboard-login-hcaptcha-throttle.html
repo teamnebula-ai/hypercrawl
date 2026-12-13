@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en" class="theme-light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in - Quillmetrics</title>
+<meta name="description" content="Sign in to your Quillmetrics analytics dashboard.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/auth.c81e2f.css">
+<script src="https://js.hcaptcha.com/1/api.js" async defer></script>
+<script>
+  !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
+  posthog.init('phc_000000000000000000000000000',{api_host:'https://eu.posthog.example'});
+</script>
+</head>
+<body class="auth-page">
+<div class="auth-shell">
+  <aside class="auth-brand">
+    <img src="/assets/logo-wordmark.svg" alt="Quillmetrics" width="160" height="32">
+    <blockquote class="auth-quote">"We replaced three dashboards with one. Our weekly review now takes twenty minutes."<cite>Head of Growth, Fernbrook Coffee</cite></blockquote>
+  </aside>
+  <main class="auth-main">
+    <h1 class="auth-title">Welcome back</h1>
+    <p class="auth-sub">Sign in to your workspace</p>
+
+    <div class="alert alert--warning" role="alert" id="throttle-alert">
+      <svg class="alert__icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M10 2 1 18h18L10 2z"/></svg>
+      <div>
+        <strong>Too many attempts.</strong> Try again in <span id="cooldown">30</span> seconds. For your security, please also complete the check below.
+      </div>
+    </div>
+
+    <form class="auth-form" method="post" action="/session" novalidate>
+      <input type="hidden" name="authenticity_token" value="kX9b2Q-fake-token-for-fixture">
+      <label class="field">
+        <span class="field__label">Work email</span>
+        <input class="field__input" type="email" name="email" autocomplete="username" value="">
+      </label>
+      <label class="field">
+        <span class="field__label">Password</span>
+        <input class="field__input" type="password" name="password" autocomplete="current-password">
+      </label>
+      <div class="field field--inline">
+        <label><input type="checkbox" name="remember" checked> Keep me signed in</label>
+        <a href="/password/reset" class="link">Forgot password?</a>
+      </div>
+      <div class="h-captcha" data-sitekey="10000000-ffff-ffff-ffff-000000000001"></div>
+      <button type="submit" class="btn btn--primary btn--block" id="signin-btn" disabled>Sign in</button>
+    </form>
+
+    <div class="auth-divider"><span>or</span></div>
+    <a class="btn btn--sso btn--block" href="/auth/sso">Continue with SSO</a>
+    <p class="auth-foot">New to Quillmetrics? <a href="/signup">Start a 14-day trial</a></p>
+  </main>
+</div>
+<footer class="legal"><a href="/terms">Terms</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="https://status.quillmetrics.example">Status</a> &middot; &copy; 2026 Quillmetrics</footer>
+<script>
+  (function(){var s=30,el=document.getElementById('cooldown'),b=document.getElementById('signin-btn');
+  var t=setInterval(function(){s--;el.textContent=s;if(s<=0){clearInterval(t);b.disabled=false;document.getElementById('throttle-alert').hidden=true;}},1000);})();
+</script>
+</body>
+</html>

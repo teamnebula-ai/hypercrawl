@@ -25,6 +25,7 @@ const h = vi.hoisted(() => {
     return {
       authenticateCalls: [] as Array<{ username: string; password: string }>,
       userAgent: undefined as string | undefined,
+      userAgentOptions: undefined as { userAgent?: string; userAgentMetadata?: { brands: Array<{ brand: string; version: string }>; platform: string }; platform?: string } | undefined,
       viewport: undefined as { width: number; height: number } | undefined,
       headers: undefined as Record<string, string> | undefined,
       initScripts: [] as string[],
@@ -33,8 +34,12 @@ const h = vi.hoisted(() => {
       authenticate: vi.fn(async function (this: ReturnType<typeof makeFakePage>, c: { username: string; password: string }) {
         this.authenticateCalls.push(c);
       }),
-      setUserAgent: vi.fn(async function (this: ReturnType<typeof makeFakePage>, ua: string) {
-        this.userAgent = ua;
+      setUserAgent: vi.fn(async function (
+        this: ReturnType<typeof makeFakePage>,
+        ua: string | { userAgent?: string; userAgentMetadata?: { brands: Array<{ brand: string; version: string }>; platform: string }; platform?: string },
+      ) {
+        this.userAgent = typeof ua === "string" ? ua : ua.userAgent;
+        this.userAgentOptions = typeof ua === "string" ? undefined : ua;
       }),
       setViewport: vi.fn(async function (this: ReturnType<typeof makeFakePage>, v: { width: number; height: number }) {
         this.viewport = v;
@@ -134,6 +139,12 @@ describe("PuppeteerBackend.open — realistic fingerprint", () => {
     // Default realistic desktop-Chrome UA (shared with the Playwright path), not Headless.
     expect(page.userAgent).toBe(DEFAULT_USER_AGENT);
     expect(page.userAgent).not.toMatch(/Headless/i);
+    // The UA travels with matching userAgentMetadata: same major in UA and brands.
+    const major = /Chrome\/(\d+)\./.exec(page.userAgent!)![1];
+    const brands = page.userAgentOptions!.userAgentMetadata!.brands;
+    expect(brands.find((b) => b.brand === "Google Chrome")?.version).toBe(major);
+    expect(brands.find((b) => b.brand === "Chromium")?.version).toBe(major);
+    expect(page.userAgentOptions!.platform).toBeTruthy();
     // Default viewport matches the engine's shared 1366x900 fingerprint.
     expect(page.viewport).toEqual({ width: 1366, height: 900 });
     // Accept-Language defaults to en-US with the q-weighted fallback the Playwright path sends.
@@ -235,7 +246,8 @@ describe("PuppeteerBackend.open — storageState origins -> localStorage init sc
     expect(source.initScripts.some((script) => script.includes("localStorage.setItem"))).toBe(true);
     for (const tab of [child, grandchild]) {
       expect(tab.setCookie).not.toHaveBeenCalled();
-      expect(tab.initScripts).toEqual(["globalThis.__name=globalThis.__name||function(f){return f};"]);
+      expect(tab.initScripts).toContain("globalThis.__name=globalThis.__name||function(f){return f};");
+      expect(tab.initScripts.some((script) => script.includes("localStorage.setItem"))).toBe(false);
     }
   });
 

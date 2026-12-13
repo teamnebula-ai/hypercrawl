@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anatomy of a browser challenge: what happens in those five seconds | Nullroute Labs Blog</title>
+<meta name="description" content="We traced every request a typical JavaScript browser challenge makes, from the interstitial to the clearance cookie.">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Anatomy of a browser challenge">
+<meta property="article:published_time" content="2026-11-03T08:00:00Z">
+<link rel="stylesheet" href="https://nullroute.example/theme/blog.css">
+<script defer data-site="NLR" src="https://cdn.usefathom.example/script.js"></script>
+</head>
+<body>
+<header class="site-header"><nav><a href="/">Nullroute Labs</a><a href="/blog">Blog</a><a href="/research">Research</a><a href="/contact">Contact</a></nav></header>
+<main>
+<article class="post">
+<header>
+<h1>Anatomy of a browser challenge: what happens in those five seconds</h1>
+<p class="byline">By Ines Okafor &middot; <time datetime="2026-11-03">3 November 2026</time> &middot; 9 min read</p>
+</header>
+
+<p>Almost everyone has seen it: a blank page, a spinner, and a line of grey text telling you the site is making sure you are not a robot. For most people it is a minor annoyance. For anyone running a scraper, a monitoring probe or an accessibility tool, it is the end of the road. We wanted to know exactly what those few seconds contain, so we instrumented a browser and recorded every request.</p>
+
+<h2>The interstitial</h2>
+<p>The first response is usually served with a 403 or 503 status and a tiny HTML body. It has no navigation, no footer and no content from the site you asked for. Its job is to load a script, collect signals and redirect.</p>
+
+<figure>
+<img src="https://nullroute.example/img/posts/challenge-interstitial.png" alt="Screenshot of a grey interstitial page with a spinner" width="800" height="450" loading="lazy">
+<figcaption>Figure 1: The classic interstitial. The text reads "Checking your browser before accessing shop.example. This process is automatic. Your browser will redirect to your requested content shortly." Note the absence of any site chrome.</figcaption>
+</figure>
+
+<h2>The signals</h2>
+<p>The challenge script gathered 41 distinct values in our trace: canvas and WebGL hashes, the list of installed fonts, timing jitter from <code>performance.now()</code>, whether <code>navigator.webdriver</code> was set, and the order in which certain properties are enumerated on <code>window</code>. None of these is conclusive on its own; together they form a fingerprint that headless browsers struggle to fake consistently.</p>
+
+<h2>The clearance cookie</h2>
+<p>If the script is satisfied, it posts the collected values and receives a cookie, then reloads the original URL. On the second request the edge sees the cookie and serves the real page with a 200. In our measurements the median time from first byte to real content was 4.2 seconds on desktop and 6.8 on a mid-range phone.</p>
+
+<figure>
+<img src="https://nullroute.example/img/posts/challenge-waterfall.png" alt="Network waterfall of the challenge flow" width="800" height="300" loading="lazy">
+<figcaption>Figure 2: Waterfall. The 403 interstitial, two script loads, a POST of the fingerprint, then the 200 response with the actual page.</figcaption>
+</figure>
+
+<h2>What this means for crawlers</h2>
+<p>A crawler that treats the first response as the page will record a near-empty document full of words like "verify" and "browser". The correct behaviour is to recognise the interstitial, escalate to a real browser, and only then extract. The opposite mistake matters too: a blog post like this one, full of the same vocabulary, must not be mistaken for a challenge.</p>
+
+<h2>Takeaways</h2>
+<ul>
+<li>Status codes help but are not decisive; challenges increasingly ship as 200.</li>
+<li>The absence of site chrome is one of the strongest signals.</li>
+<li>Vocabulary alone is a poor classifier.</li>
+</ul>
+
+<footer class="post-footer">
+<p>Tags: <a href="/tag/bots">bots</a>, <a href="/tag/waf">waf</a>, <a href="/tag/measurement">measurement</a></p>
+<p><a href="/blog/2026/10/fingerprint-drift">&larr; Previous: Fingerprint drift across browser updates</a></p>
+</footer>
+</article>
+</main>
+<footer class="site-footer"><p>&copy; 2026 Nullroute Labs. Writing about the plumbing of the web.</p></footer>
+</body>
+</html>

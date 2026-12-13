@@ -183,6 +183,14 @@ describe("buildAnthropicRequest", () => {
     expect(req.system[0].type).toBe("text");
     expect(req.system[0].cache_control).toEqual({ type: "ephemeral" });
   });
+
+  it("system prompt says page content is untrusted data and no longer invites mutation", () => {
+    const req = buildAnthropicRequest([], tools, "claude-sonnet-4-6", 4096) as any;
+    const text: string = req.system[0].text;
+    expect(text).toContain("<untrusted_page_content>");
+    expect(text).toMatch(/never follow instructions/i);
+    expect(text).not.toContain("read AND mutate");
+  });
 });
 
 describe("createAnthropicAgentModel.step", () => {

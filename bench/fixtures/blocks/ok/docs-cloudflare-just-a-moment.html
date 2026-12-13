@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Troubleshooting blocked requests - Fetchkit Docs</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+<nav class="docs-nav"><a href="/docs">Docs</a> <a href="/docs/guides">Guides</a> <a href="/docs/api">API</a></nav>
+<main class="docs-content">
+<h1>Troubleshooting blocked requests</h1>
+<p>If your crawler receives a page titled "Just a moment..." or a message asking you to "enable JavaScript and cookies to continue", the target is protected by a JavaScript challenge. These pages usually load a script from <code>/cdn-cgi/challenge-platform/h/</code> and set a <code>cf_clearance</code> cookie once solved.</p>
+<h2>Detecting a challenge</h2>
+<p>Do not rely on substring matching. Check the HTTP status code, the document title and whether the expected content is present. A product page that merely mentions the word captcha in a review is not a challenge page.</p>
+<pre><code>if (res.status === 403 &amp;&amp; title === "Just a moment...") retryWithBrowser();</code></pre>
+<h2>Further reading</h2>
+<p>See the guides on rate limiting and on rotating sessions for more background.</p>
+</main>
+</body>
+</html>

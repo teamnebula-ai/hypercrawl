@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "E-commerce checkout step with invisible reCAPTCHA v3 (api.js?render=, grecaptcha.execute on submit, visible badge and 'This site is protected by reCAPTCHA' notice). Real checkout form and order summary; v3 is score-based and never blocks the page."}

@@ -53,3 +53,8 @@ packages/extension/hosted.json
 # Vercel CLI link state and the OIDC token `vercel link` downloads. Never commit.
 .vercel
 .env.local
+
+# Real-page benchmark corpus: raw third-party HTML is never committed (only bench/corpus/manifest.json).
+bench/corpus/raw/
+# Generated static results page (docs/benchmark.md is the committed summary).
+bench/report/out/

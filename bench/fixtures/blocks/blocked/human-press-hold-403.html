@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="px-captcha">
+    <title>Access to this page has been denied</title>
+    <style>
+        html, body { margin: 0; padding: 0; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; color: #262626; background: #fff; }
+        .container { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+        .content { max-width: 520px; padding: 24px; text-align: center; }
+        h1 { font-size: 24px; font-weight: 600; margin: 0 0 16px; }
+        p { font-size: 16px; line-height: 1.5; margin: 0 0 20px; }
+        #px-captcha { margin: 24px auto; min-height: 100px; }
+        .page-footer-wrapper { margin-top: 32px; font-size: 12px; color: #8c8c8c; }
+        .px-reference { font-family: Menlo, Consolas, monospace; }
+    </style>
+</head>
+<body>
+<section class="container">
+    <div class="content">
+        <h1>Access to this page has been denied.</h1>
+        <p>Press &amp; Hold to confirm you are<br>a human (and not a bot).</p>
+        <div id="px-captcha"></div>
+        <div class="page-footer-wrapper">
+            <p>Reference ID <span class="px-reference">c4a7e2f0-d81b-11f0-9a3e-5b2c7d104e86</span></p>
+        </div>
+    </div>
+</section>
+<script>
+    window._pxVid = '';
+    window._pxUuid = 'c4a7e2f0-d81b-11f0-9a3e-5b2c7d104e86';
+    window._pxAppId = 'PXq7Rk2mWz';
+    window._pxHostUrl = '/q7Rk2mWz/xhr';
+    window._pxCustomLogo = '';
+    window._pxJsClientSrc = '/q7Rk2mWz/init.js';
+    window._pxFirstPartyEnabled = true;
+    window._pxMobile = false;
+    window._pxHumanChallenge = true;
+    var pxCaptchaSrc = '/q7Rk2mWz/captcha/captcha.js?a=c&u=c4a7e2f0-d81b-11f0-9a3e-5b2c7d104e86&v=&m=0';
+    var script = document.createElement('script');
+    script.src = pxCaptchaSrc;
+    script.onerror = function () {
+        script = document.createElement('script');
+        script.src = 'https://captcha.px-cdn.net/PXq7Rk2mWz/captcha.js?a=c&u=c4a7e2f0-d81b-11f0-9a3e-5b2c7d104e86&v=&m=0';
+        document.head.appendChild(script);
+    };
+    document.head.appendChild(script);
+</script>
+</body>
+</html>

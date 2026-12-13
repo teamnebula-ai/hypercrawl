@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OAuthTokenStore, OAUTH_TTL } from "./oauth-tokens.js";
+import { ApiKeyStore } from "./api-keys.js";
 import { hasContainerRuntime, startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "./test-helpers.js";
 
 const RUN = hasContainerRuntime();
@@ -9,7 +10,9 @@ let store: OAuthTokenStore;
 const resource = "https://hc.test/mcp";
 const verifier = "v".repeat(43);
 const challenge = createHash("sha256").update(verifier).digest("base64url");
-const grant = (tenantId: string) => ({ tenantId, userId: `user-${tenantId}`, clientId: "client-1", resource });
+const keyIds: Record<string, string> = {};
+const grant = (tenantId: string, scopes: Array<"read" | "run" | "admin"> = ["read", "run", "admin"]) =>
+  ({ tenantId, userId: `user-${tenantId}`, clientId: "client-1", resource, apiKeyId: keyIds[tenantId]!, scopes });
 const redeem = { clientId: "client-1", redirectUri: "https://claude.ai/api/mcp/auth_callback", codeVerifier: verifier };
 const issue = async (tenantId = "A", now = new Date()) =>
   store.exchangeCode(await store.createCode({ ...grant(tenantId), codeChallenge: challenge, redirectUri: redeem.redirectUri }, now), redeem, now);
@@ -18,6 +21,8 @@ if (RUN) {
   beforeAll(async () => {
     env = await startRegistryTestDb(["A", "B"]);
     store = new OAuthTokenStore(env.db);
+    const keys = new ApiKeyStore(env.db);
+    for (const t of ["A", "B"]) keyIds[t] = (await keys.create(t, { userId: `user-${t}`, name: "oauth" })).id;
   }, 180_000);
   afterAll(async () => stopRegistryTestDb(env));
 }
@@ -26,7 +31,7 @@ describe.skipIf(!RUN)("OAuthTokenStore", () => {
   it("exchanges a code once for tokens bound to the grant", async () => {
     const pair = await issue("A");
     expect(pair?.accessToken).toMatch(/^hco_[a-f0-9]{64}$/);
-    expect(await store.resolveAccess(pair!.accessToken, resource)).toEqual({ tenantId: "A", userId: "user-A", clientId: "client-1" });
+    expect(await store.resolveAccess(pair!.accessToken, resource)).toEqual({ tenantId: "A", userId: "user-A", clientId: "client-1", scopes: ["read", "run", "admin"], apiKeyId: keyIds.A });
     const rows = await env.admin.query("SELECT 1 FROM oauth_tokens WHERE token_hash = $1", [pair!.accessToken]);
     expect(rows.rows).toHaveLength(0);
   });
@@ -87,5 +92,34 @@ describe.skipIf(!RUN)("OAuthTokenStore", () => {
     } finally {
       await env.admin.query("UPDATE tenants SET deleted_at = NULL WHERE id = 'B'");
     }
+  });
+
+  it("grants only the consented scopes, narrowed further by the key's current scopes", async () => {
+    const code = await store.createCode({ ...grant("A", ["read", "run"]), codeChallenge: challenge, redirectUri: redeem.redirectUri });
+    const pair = await store.exchangeCode(code, redeem);
+    expect(pair?.scopes).toEqual(["read", "run"]);
+    expect((await store.resolveAccess(pair!.accessToken, resource))?.scopes).toEqual(["read", "run"]);
+    await env.admin.query("UPDATE api_keys SET scopes = '{read}' WHERE id = $1", [keyIds.A]);
+    try {
+      expect((await store.resolveAccess(pair!.accessToken, resource))?.scopes).toEqual(["read"]);
+    } finally {
+      await env.admin.query("UPDATE api_keys SET scopes = '{read,run,admin}' WHERE id = $1", [keyIds.A]);
+    }
+  });
+
+  it("ends every grant made with a key when that key is revoked", async () => {
+    const pair = await issue("B");
+    expect(await store.resolveAccess(pair!.accessToken, resource)).not.toBeNull();
+    await env.admin.query("UPDATE api_keys SET is_active = false WHERE id = $1", [keyIds.B]);
+    try {
+      expect(await store.resolveAccess(pair!.accessToken, resource)).toBeNull();
+    } finally {
+      await env.admin.query("UPDATE api_keys SET is_active = true WHERE id = $1", [keyIds.B]);
+    }
+  });
+
+  it("refuses a grant that names no key or an unknown scope", async () => {
+    await expect(store.createCode({ ...grant("A"), apiKeyId: "", codeChallenge: challenge, redirectUri: redeem.redirectUri })).rejects.toThrow();
+    await expect(store.createCode({ ...grant("A"), scopes: ["root" as "read"], codeChallenge: challenge, redirectUri: redeem.redirectUri })).rejects.toThrow(/scope/);
   });
 });

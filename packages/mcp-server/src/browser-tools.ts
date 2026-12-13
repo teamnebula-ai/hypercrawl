@@ -3,6 +3,7 @@ import { createLinkedInVmProfiles } from "./guided-login.js";
 import { createDriver, createPlaywrightDriverPage } from "@hypercrawl/agent";
 import type { DrivablePage } from "@hypercrawl/core";
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
 import {
@@ -67,7 +68,7 @@ export function registerBrowserTools(
   tenantId: () => string = () => "local",
   opts: BrowserToolsOptions = {},
 ): void {
-  const sessionId = z.string().describe("Session id from hypercrawl_browser_open.");
+  const sessionId = z.string().describe('Session id from hypercrawl_browser {action:"open"}.');
 
   /** Resolve a session, or return the loud not-found payload. */
   const withSession = async (
@@ -77,8 +78,8 @@ export function registerBrowserTools(
     const s = store.get(id, tenantId());
     if (!s) {
       return text(
-        `no open browser session "${id}". Open one with hypercrawl_browser_open; ` +
-          `list live sessions with hypercrawl_browser_list.`,
+        `no open browser session "${id}". Open one with hypercrawl_browser {action:"open"}; ` +
+          `list live sessions with hypercrawl_browser {action:"list"}.`,
       );
     }
     if (isLinkedInUrl(s.driver.currentUrl()) && !s.linkedInProfile) return text(LINKEDIN_PROFILE_REQUIRED);
@@ -97,7 +98,7 @@ export function registerBrowserTools(
         "A URL with a saved session also seeds the browser before navigation. " +
         "The auth field reports the selected source, not whether the site accepted the login.",
       inputSchema: {
-        url: z.string().url().optional().describe("Navigate here immediately after opening."),
+        url: egressUrl().optional().describe("Navigate here immediately after opening."),
         headless: z.boolean().optional(),
         proxy: z.string().optional(),
         authDomain: z.string().trim().min(1).optional().describe("Stored session host; refuses a missing or unavailable session before opening."),
@@ -125,9 +126,9 @@ export function registerBrowserTools(
         let storageState: StorageState | undefined = inline;
         let auth = inline ? "inline" : "none";
         if (!inline && authDomain !== undefined) {
-          if (!opts.resolveSession) return text("hypercrawl_browser_open: no session store wired; pass storageState inline or use hypercrawl serve with a session store.");
+          if (!opts.resolveSession) return text('hypercrawl_browser {action:"open"}: no session store wired; pass storageState inline or use hypercrawl serve with a session store.');
           const found = await opts.resolveSession(authDomain);
-          if (!found) return text(`hypercrawl_browser_open: no stored session for "${authDomain}"; capture one or pass storageState inline.`);
+          if (!found) return text(`hypercrawl_browser {action:"open"}: no stored session for "${authDomain}"; capture one or pass storageState inline.`);
           storageState = { ...found, cookies: found.cookies ?? [], origins: found.origins ?? [] };
           auth = `session:${authDomain}`;
         } else if (!inline && url) {
@@ -178,7 +179,7 @@ export function registerBrowserTools(
         return finish();
       } catch (err) {
         if (id) await store.close(id, owner);
-        return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);
+        return text(`hypercrawl_browser {action:"open"} failed: ${(err as Error).message}`);
       }
     },
   );
@@ -208,7 +209,7 @@ export function registerBrowserTools(
       description: "Navigate a session's active tab to a URL.",
       inputSchema: {
         sessionId,
-        url: z.string().url(),
+        url: egressUrl(),
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
       },
     },
@@ -220,7 +221,7 @@ export function registerBrowserTools(
     "hypercrawl_browser_click",
     {
       description:
-        "Click an element. Target by `ref` (from hypercrawl_browser_read_page), `selector`, " +
+        "Click an element. Target by `ref` (from hypercrawl_browser {action:\"read_page\"}), `selector`, " +
         "or role+text. Refs are the most reliable across re-renders.",
       inputSchema: {
         sessionId,
@@ -375,7 +376,7 @@ export function registerBrowserTools(
     {
       description:
         "Fetch a URL from inside the session so its cookies apply, and report the byte count.",
-      inputSchema: { sessionId, url: z.string().url(), filename: z.string().optional() },
+      inputSchema: { sessionId, url: egressUrl(), filename: z.string().optional() },
     },
     async ({ sessionId: id, url, filename }) =>
       isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
@@ -385,7 +386,7 @@ export function registerBrowserTools(
     "hypercrawl_browser_tab_open",
     {
       description: "Open a new tab in the session and make it active.",
-      inputSchema: { sessionId, url: z.string().url().optional() },
+      inputSchema: { sessionId, url: egressUrl().optional() },
     },
     async ({ sessionId: id, url }) =>
       url && isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),

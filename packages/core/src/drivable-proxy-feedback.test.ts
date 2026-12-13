@@ -237,7 +237,10 @@ describe("drivable browser proxy feedback", () => {
     const attach = vi.fn().mockResolvedValue({ contexts: () => [context], close: vi.fn() });
     await withDrivablePage({ cdpUrl: "http://localhost:9222", browserFactory: attach });
     // CDP owns its routing; env proxy selection and feedback cannot describe it.
-    expect(fake.page.on).not.toHaveBeenCalled();
+    // (The egress route guard watches "request" for redirect hops; that is not feedback.)
+    const events = (fake.page.on as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c[0]);
+    expect(events).not.toContain("response");
+    expect(events).not.toContain("requestfailed");
     expect(nextEnvProxy()).toBe(A);
   });
 });

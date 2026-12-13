@@ -1,3 +1,4 @@
+import { egressFetch } from "@hypercrawl/core/egress";
 import type {
   PlatformProvider,
   PlatformRecord,
@@ -372,7 +373,7 @@ async function ownedGuestExport(req: PlatformRequest, ctx: PlatformContext): Pro
   }
   if (candidates.length === 0) return null;
 
-  const f = ctx.fetch ?? fetch;
+  const f = ctx.fetch ?? egressFetch;
   for (const endpoint of candidates) {
     let endpointHost: string | null;
     try {
@@ -454,7 +455,7 @@ export const lumaProvider: PlatformProvider = {
       const target = req.url;
       if (!target || !this.matches(target)) return null;
 
-      const f = ctx.fetch ?? fetch;
+      const f = ctx.fetch ?? egressFetch;
       const res = await f(target, {
         headers: {
           accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
@@ -493,7 +494,7 @@ export const lumaProvider: PlatformProvider = {
       ?? (typeof req.input?.url === "string" ? req.input.url : undefined);
     if (!target || !this.matches(target)) return null;
 
-    const f = ctx.fetch ?? fetch;
+    const f = ctx.fetch ?? egressFetch;
     const res = await f(target, {
       headers: {
         accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",

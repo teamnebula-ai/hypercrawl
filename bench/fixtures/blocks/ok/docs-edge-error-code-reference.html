@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Access denied, Error 1020 and other edge error codes | Ferrocloud Docs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Reference for error pages served by the Ferrocloud edge network, including Access denied, Error 1020 and Request blocked.">
+<meta property="og:title" content="Edge error code reference">
+<meta property="og:site_name" content="Ferrocloud Docs">
+<link rel="stylesheet" href="/static/docs.css">
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-FERRODOCS"></script>
+<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','G-FERRODOCS',{anonymize_ip:true});</script>
+</head>
+<body class="docs">
+<div class="d-header"><a class="d-logo" href="/">Ferrocloud</a><span class="d-sep">/</span><a href="/docs">Docs</a><span class="d-sep">/</span><span>Troubleshooting</span></div>
+<div class="d-body">
+  <div class="d-side">
+    <ul>
+      <li><a href="/docs/troubleshooting/5xx">5xx errors</a></li>
+      <li><b>Edge error codes</b></li>
+      <li><a href="/docs/troubleshooting/ssl">SSL/TLS errors</a></li>
+      <li><a href="/docs/troubleshooting/cache">Cache issues</a></li>
+    </ul>
+  </div>
+  <div class="d-content">
+    <h1>Access denied, Error 1020 and other edge error codes</h1>
+    <p>This page lists the error pages that the Ferrocloud edge can return instead of your origin's response, what triggers each one, and how site owners can resolve them. Visitors who reached this page from an error screen should contact the website they were trying to visit; Ferrocloud cannot unblock individual visitors.</p>
+    <table class="d-table">
+      <tr><th>Code</th><th>Title shown to visitor</th><th>Cause</th><th>Fix (site owner)</th></tr>
+      <tr><td>1006</td><td>Access denied: Your IP address has been banned</td><td>The visitor's IP is on an IP block list for the zone.</td><td>Review <em>Security &rarr; IP Access Rules</em>.</td></tr>
+      <tr><td>1010</td><td>The owner of this website has banned your access based on your browser's signature</td><td>Browser integrity check flagged the user agent.</td><td>Disable the check or add an exception for the path.</td></tr>
+      <tr><td>1015</td><td>You are being rate limited</td><td>A rate limiting rule matched.</td><td>Raise the threshold or scope the rule to fewer paths.</td></tr>
+      <tr><td>1020</td><td>Access denied</td><td>A custom firewall rule with the action <code>block</code> matched the request.</td><td>Find the rule ID in <em>Security Events</em> using the Ray ID from the error page.</td></tr>
+      <tr><td>1025</td><td>Please check back later</td><td>The zone exceeded its plan's request quota.</td><td>Upgrade the plan or wait for the quota to reset.</td></tr>
+      <tr><td>WAF-403</td><td>Request blocked</td><td>A managed WAF rule matched (e.g. SQLi or XSS signature).</td><td>Lower sensitivity or add a skip rule for trusted clients.</td></tr>
+    </table>
+    <h2 id="ray-id">Finding the Ray ID</h2>
+    <p>Every edge error page ends with a line such as <q>Ray ID: 8c1f2e0a9b7d4410 &bull; Your IP: 203.0.113.7</q>. Search for that value in your dashboard to see exactly which rule fired. Ask visitors to send you a screenshot that includes it.</p>
+    <h2 id="false-positives">Reducing false positives</h2>
+    <ul>
+      <li>Start new block rules in <em>log</em> mode for 24 hours before switching to <em>block</em>.</li>
+      <li>Exempt health checks, payment webhooks and your own monitoring by IP or header.</li>
+      <li>Prefer a managed challenge over an outright <q>Access denied</q> when you are unsure.</li>
+    </ul>
+    <h2 id="custom-pages">Custom error pages</h2>
+    <p>Business plans can replace the default 1020 page with their own HTML. Include the <code>::RAY_ID::</code> placeholder so visitors can still quote it to support.</p>
+    <p class="d-updated">Last updated: November 30, 2026</p>
+  </div>
+</div>
+<div class="d-foot">
+  <span>&copy; 2026 Ferrocloud, Inc.</span> <a href="/docs/feedback">Send feedback</a> <a href="/privacy">Privacy</a>
+</div>
+</body>
+</html>

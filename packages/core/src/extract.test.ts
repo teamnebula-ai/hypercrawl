@@ -1,8 +1,15 @@
 import { describe, it, expect } from "vitest";
 import * as cheerio from "cheerio";
-import { runExtractTool, extractPageData } from "./extract.js";
+import {
+  runExtractTool,
+  extractPageData,
+  healMinConfidence,
+  matchUrlPattern,
+  rankExtractTools,
+  isExtractResultUsable,
+} from "./extract.js";
 import { computeFingerprint, fingerprintString } from "./heal.js";
-import type { ToolDef } from "@hypercrawl/shared";
+import type { SelectorsMeta, Template, ToolDef } from "@hypercrawl/shared";
 
 const tool: ToolDef = {
   name: "reddit_extract_posts",
@@ -126,5 +133,149 @@ describe("extractPageData", () => {
     expect(result.markdown).toContain("# Plain");
     expect(result.embedded).toEqual([]);
     expect(result.frameworks).toEqual(["unknown"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Confidence floor: a redesigned page must produce abstentions, not garbage.
+
+function productTool(selectors: SelectorsMeta["selectors"]): ToolDef {
+  return {
+    name: "shop_extract_product",
+    description: "Extract a product.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    _ghost_meta: {
+      domain: "shop.test",
+      url_pattern: "shop.test/p/{slug}",
+      type: "extract",
+      version: 1,
+      generated_at: "2026-12-01T00:00:00.000Z",
+      selectors,
+    },
+  };
+}
+
+const productPage = `<html><body><main>
+  <div class="card"><h1 class="name">Blue Widget</h1><span class="price">$19.99</span>
+  <span class="sku">SKU 123</span></div></main></body></html>`;
+
+describe("runExtractTool confidence floor", () => {
+  it("abstains instead of guessing when only sibling_proximity is available", () => {
+    // Legacy template: no fingerprint, no hints. Redesign renamed every class.
+    const tool = productTool({
+      price: { primary: { method: "by_context", selector: "div.card > span.price", confidence: 0.9 }, fallbacks: [] },
+    });
+    const redesigned = `<html><body><main><section class="tile"><h1>Blue Widget</h1>
+      <span class="badge">New!</span><span class="amount">$19.99</span></section></main></body></html>`;
+    const r = runExtractTool(tool, redesigned, { minHealConfidence: 0.7 });
+    expect(r.fields.price).toBeUndefined(); // previously ["New!", "$19.99"]-style garbage
+    expect(r.misses).toEqual(["price"]);
+    expect(r.abstained?.price).toMatchObject({ strategy: "sibling_proximity", reason: "below_confidence_floor" });
+    expect(r.healed).toEqual({});
+  });
+
+  it("heals confidently when a fingerprint was stored at generation time", () => {
+    const $ = cheerio.load(productPage);
+    const fp = fingerprintString(computeFingerprint($, $("span.price").get(0)!));
+    const tool = productTool({
+      price: { primary: { method: "by_context", selector: "div.card > span.price", confidence: 0.9, fingerprint: fp }, fallbacks: [] },
+    });
+    const redesigned = productPage.replace('class="price"', 'class="cost"');
+    const r = runExtractTool(tool, redesigned, { minHealConfidence: 0.7 });
+    expect(r.fields.price).toEqual(["$19.99"]);
+    expect(r.healed.price?.strategy).toBe("by_fingerprint");
+    expect(r.healed.price!.confidence).toBeGreaterThanOrEqual(0.7);
+    expect(r.misses).toEqual([]);
+  });
+
+  it("heals via the stored textHint", () => {
+    const tool = productTool({
+      name: { primary: { method: "by_context", selector: "h1.name", confidence: 0.9 }, fallbacks: [], textHint: "Blue Widget" },
+    });
+    const redesigned = `<html><body><h1>Related</h1><h1 class="title">Blue Widget</h1></body></html>`;
+    const r = runExtractTool(tool, redesigned, { minHealConfidence: 0.7 });
+    expect(r.fields.name).toEqual(["Blue Widget"]);
+    expect(r.healed.name?.strategy).toBe("text_match");
+  });
+
+  it("abstains when the text hint is ambiguous on the redesigned page", () => {
+    const tool = productTool({
+      badge: { primary: { method: "by_context", selector: "span.badge", confidence: 0.9 }, fallbacks: [], textHint: "Sale" },
+    });
+    const r = runExtractTool(tool, `<div><span>Sale</span><span>Sale</span></div>`, { minHealConfidence: 0.7 });
+    expect(r.fields.badge).toBeUndefined();
+    expect(r.abstained?.badge?.reason).toBe("below_confidence_floor");
+  });
+
+  it("requires a single match for single-value fields even below the default floor", () => {
+    const tool = productTool({
+      price: { primary: { method: "by_context", selector: "span.price", confidence: 0.9 }, fallbacks: [] },
+    });
+    // floor 0 accepts sibling_proximity, but the healed selector must still
+    // identify exactly one element; buildSelector makes it unique, so the
+    // value comes from ONE element, never a concatenation of every span.
+    const r = runExtractTool(tool, `<div><span>A</span><span>B</span></div>`, { minHealConfidence: 0 });
+    expect(r.fields.price).toEqual(["A"]);
+  });
+
+  it("reads the floor from HYPERCRAWL_HEAL_MIN_CONFIDENCE", () => {
+    expect(healMinConfidence({})).toBe(0.7);
+    expect(healMinConfidence({ HYPERCRAWL_HEAL_MIN_CONFIDENCE: "0.3" })).toBe(0.3);
+    expect(healMinConfidence({ HYPERCRAWL_HEAL_MIN_CONFIDENCE: "nope" })).toBe(0.7);
+    expect(healMinConfidence({ HYPERCRAWL_HEAL_MIN_CONFIDENCE: "2" })).toBe(0.7);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Extract-tool routing.
+
+describe("matchUrlPattern", () => {
+  it("scores exact, template and non-matches", () => {
+    expect(matchUrlPattern("shop.test/p/blue-widget", "https://shop.test/p/blue-widget")).toBe(3);
+    expect(matchUrlPattern("shop.test/p/blue-widget", "https://shop.test/p/red-gadget")).toBe(2);
+    expect(matchUrlPattern("shop.test/item/123", "https://shop.test/item/98765?x=1")).toBe(2);
+    expect(matchUrlPattern("shop.test/o/3f2504e0-4f89-11d3-9a0c-0305e82c3301", "https://shop.test/o/a8098c1a-f86e-11da-bd1a-00112444be1e")).toBe(2);
+    expect(matchUrlPattern("www.reddit.com/r/{slug}/", "https://www.reddit.com/r/programming/")).toBe(2);
+    expect(matchUrlPattern("shop.test/:cat/*", "https://shop.test/shoes/42")).toBe(2);
+    expect(matchUrlPattern("shop.test/docs/**", "https://shop.test/docs/a/b/c")).toBe(2);
+  });
+  it("rejects literal segment mismatches, different depth and other hosts", () => {
+    expect(matchUrlPattern("shop.test/item/123", "https://shop.test/category/123")).toBe(0);
+    expect(matchUrlPattern("shop.test/item/123", "https://shop.test/item/123/reviews")).toBe(0);
+    expect(matchUrlPattern("shop.test/about", "https://shop.test/careers")).toBe(0);
+    expect(matchUrlPattern("other.test/item/1", "https://shop.test/item/1")).toBe(0);
+  });
+});
+
+function tpl(urlPattern: string, tools: ToolDef[]): Template {
+  return {
+    domain: "shop.test", url_pattern: urlPattern, template_version: "1.0.0", version: 1, hit_count: 0,
+    created_at: "2026-12-01T00:00:00.000Z", updated_at: "2026-12-01T00:00:00.000Z", tools,
+  } as Template;
+}
+function named(name: string, urlPattern: string): ToolDef {
+  const t = productTool({ x: { primary: { method: "by_context", selector: "x", confidence: 1 }, fallbacks: [] } });
+  return { ...t, name, _ghost_meta: { ...t._ghost_meta, url_pattern: urlPattern } } as ToolDef;
+}
+
+describe("rankExtractTools", () => {
+  it("prefers the template whose url_pattern matches the path, then falls back", () => {
+    const list = named("list", "shop.test/search");
+    const detail = named("detail", "shop.test/item/123");
+    const ranked = rankExtractTools([tpl("shop.test/search", [list]), tpl("shop.test/item/123", [detail])], "https://shop.test/item/777");
+    expect(ranked.map((t) => t.name)).toEqual(["detail", "list"]);
+  });
+  it("skips non-extract tools", () => {
+    const click = { ...named("click", "shop.test/item/1"), _ghost_meta: { ...named("c", "shop.test/item/1")._ghost_meta, type: "click" } } as ToolDef;
+    expect(rankExtractTools([tpl("shop.test/item/1", [click])], "https://shop.test/item/1")).toEqual([]);
+  });
+});
+
+describe("isExtractResultUsable", () => {
+  it("rejects results whose fields mostly fail", () => {
+    expect(isExtractResultUsable({ fields: { a: ["1"] }, misses: ["b", "c"], healed: {} })).toBe(false);
+    expect(isExtractResultUsable({ fields: { a: ["1"] }, misses: ["b"], healed: {} })).toBe(true);
+    expect(isExtractResultUsable({ fields: { a: [] }, misses: [], healed: {} })).toBe(false);
+    expect(isExtractResultUsable({ fields: {}, misses: [], healed: {} })).toBe(false);
   });
 });

@@ -1,0 +1,62 @@
+{
+  "url": "https://jobs.example-labs.example/senior-backend",
+  "note": "Job board redesign: salary removed (abstain), location moved behind a new tag.",
+  "tool": {
+    "name": "extract_job_posting_redesign",
+    "description": "Extract fields from jobs.example-labs.example/senior-backend",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "jobs.example-labs.example",
+      "url_pattern": "jobs.example-labs.example/senior-backend",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.job-title",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/h1>8d29384a>section>0"
+          },
+          "fallbacks": []
+        },
+        "location": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.job-location",
+            "confidence": 0.9,
+            "fingerprint": "body/main/section/div/span>5b5ed240>section>0"
+          },
+          "fallbacks": []
+        },
+        "salary": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.job-salary",
+            "confidence": 0.9,
+            "fingerprint": "body/main/section/div/span>fcd7b9eb>section>2"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Senior Backend Engineer"
+    },
+    "location": {
+      "single": true,
+      "gold": "Berlin, Germany"
+    },
+    "salary": {
+      "single": true,
+      "gold": null
+    }
+  }
+}

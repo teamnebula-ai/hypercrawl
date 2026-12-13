@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create your account | Stackyard</title>
+<meta name="description" content="Create a free Stackyard account to deploy static sites and serverless functions.">
+<link rel="canonical" href="https://stackyard.example/signup">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Stackyard">
+<meta property="og:title" content="Create your account | Stackyard">
+<meta property="og:url" content="https://stackyard.example/signup">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/assets/css/main.4f2a91c.css">
+<script src="https://js.hcaptcha.com/1/api.js?hl=en" async defer></script>
+<script defer data-domain="stackyard.example" src="/js/insights.js"></script>
+</head>
+<body class="signup">
+<header class="mini"><a href="/" class="brand">Stackyard</a><span>Already have an account? <a href="/login">Log in</a></span></header>
+<main class="split">
+<section class="pitch"><h1>Ship your next project in minutes</h1><ul><li>Git-based deploys with preview URLs for every pull request</li><li>Global edge network in 38 regions</li><li>Serverless functions in Node, Python and Go</li><li>Free tier: 100 GB bandwidth and 3 team members</li></ul><blockquote>&ldquo;We moved 40 marketing sites over in a weekend. Deploy previews alone saved our team hours every week.&rdquo;<cite>Rosa Lindqvist, Head of Web, Northbeam</cite></blockquote><div class="logos"><span>Northbeam</span> <span>Cobalt Health</span> <span>Arbor &amp; Finch</span> <span>Pixelmint</span></div></section>
+<section class="form-card"><h2>Create your account</h2><a class="oauth" href="/auth/git">Continue with Git provider</a><p class="or">or</p>
+<form method="post" action="/signup">
+<label for="name">Full name</label><input id="name" name="name" autocomplete="name" required>
+<label for="em">Work email</label><input id="em" name="email" type="email" autocomplete="email" required>
+<label for="pw">Password</label><input id="pw" name="password" type="password" minlength="12" autocomplete="new-password" required><p class="help">At least 12 characters, including a number.</p>
+<label for="team">Team name (optional)</label><input id="team" name="team">
+<label for="use">What will you build?</label><select id="use" name="use"><option>Marketing site</option><option>Web app</option><option>Docs</option><option>E-commerce</option><option>Something else</option></select>
+<p class="help">Complete the security check to submit.</p>
+<div class="h-captcha" data-sitekey="3a9f2e1d-8c7b-4a6f-9e5d-1b2c3d4e5f60" data-theme="dark"></div>
+<label class="check"><input type="checkbox" name="tos" required> I agree to the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</label>
+<button type="submit">Create account</button>
+</form>
+</section>
+</main>
+<section class="faq"><h2>Frequently asked questions</h2><details><summary>Is the free tier really free?</summary><p>Yes. No credit card is required and you can stay on the free tier as long as you like.</p></details><details><summary>Can I bring my own domain?</summary><p>Every plan supports custom domains with automatic TLS certificates.</p></details><details><summary>What happens if I exceed the free limits?</summary><p>We will email you before anything changes. Sites are never taken offline without notice.</p></details><details><summary>Do you offer discounts for nonprofits?</summary><p>Registered nonprofits and open-source projects get the Pro plan free. Contact sales to apply.</p></details></section>
+<footer class="site-footer">
+<div class="col"><h4>Product</h4><ul><li><a href="/features">Features</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/changelog">Changelog</a></li><li><a href="/status">Status</a></li></ul></div>
+<div class="col"><h4>Developers</h4><ul><li><a href="/docs">Docs</a></li><li><a href="/cli">CLI</a></li><li><a href="/api">API</a></li><li><a href="/community">Community</a></li></ul></div>
+<div class="col"><h4>Company</h4><ul><li><a href="/about">About</a></li><li><a href="/blog">Blog</a></li><li><a href="/careers">Careers</a></li><li><a href="/privacy">Privacy</a></li><li><a href="/terms">Terms</a></li></ul></div>
+<p class="legal">&copy; 2026 Stackyard, Inc.. All rights reserved.</p>
+</footer>
+</body>
+</html>

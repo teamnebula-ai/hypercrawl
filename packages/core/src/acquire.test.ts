@@ -16,6 +16,11 @@ import {
   acquire,
   succeeded,
   isEmptyData,
+  containsNeedle,
+  normalizeForMatch,
+  attachPartialCost,
+  defaultAcquireMaxUsd,
+  DEFAULT_ACQUIRE_MAX_USD,
   type Intent,
   type LadderRung,
   type RungResult,
@@ -536,5 +541,67 @@ describe("succeeded rejects prose-only agent answers for data goals", () => {
 
   it("interact still accepts a text answer", () => {
     expect(succeeded({ kind: "interact", goal: "say hi" } as Intent, prose)).toBe(true);
+  });
+});
+
+describe("needle normalisation (W4)", () => {
+  const r = (data: unknown): RungResult => ({ via: "extract", data, costUsd: 0 });
+
+  it("matches across case, whitespace, HTML entities and JSON escapes", () => {
+    expect(succeeded({ kind: "data", needle: "red  WIDGET" }, r({ name: "Red Widget" }))).toBe(true);
+    expect(succeeded({ kind: "data", needle: "Tom & Jerry" }, r({ title: "Tom &amp; Jerry" }))).toBe(true);
+    expect(succeeded({ kind: "data", needle: "Tom &amp; Jerry" }, r({ title: "Tom & Jerry" }))).toBe(true);
+    expect(succeeded({ kind: "data", needle: "café" }, r({ name: "Caf\\u00e9" }))).toBe(true);
+    expect(succeeded({ kind: "data", needle: "CAFÉ" }, r({ name: "caf&#233;" }))).toBe(true);
+    expect(succeeded({ kind: "data", needle: 'say "hi"' }, r({ q: 'Say "hi"' }))).toBe(true);
+    expect(succeeded({ kind: "extract", needle: "it's" }, r({ q: "It\u2019s" }))).toBe(true);
+    expect(succeeded({ kind: "interact", goal: "g", needle: "Line one line two" }, r("line one\n  line two"))).toBe(true);
+  });
+
+  it("still rejects a genuinely absent needle", () => {
+    expect(succeeded({ kind: "data", needle: "blue" }, r({ name: "Red Widget" }))).toBe(false);
+  });
+
+  it("keeps JSON-shaped needles working", () => {
+    expect(containsNeedle({ sku: "W-1" }, '"sku":"W-1"')).toBe(true);
+  });
+
+  it("normalizeForMatch folds the forms together", () => {
+    expect(normalizeForMatch("  A&nbsp;B\tC ")).toBe("a b c");
+  });
+});
+
+describe("cost accounting (W4)", () => {
+  it("a thrown rung's attached partial spend is recorded and counts toward the budget", async () => {
+    const out = await acquire("https://x.test", { kind: "data" }, {
+      maxUsd: 0.5,
+      ladder: [
+        rung(3, async () => {
+          throw attachPartialCost(new Error("model 529"), 0.5, 12);
+        }),
+        rung(5, { via: "vision", data: { v: 1 }, costUsd: 0.1 }),
+      ],
+    });
+    expect(out.attempts[0]).toMatchObject({ via: "skip", costUsd: 0.5, slotSeconds: 12, ok: false });
+    expect(out.costUsd).toBe(0.5);
+    // The partial spend exhausted the budget, so the vision rung never ran.
+    expect(out).toMatchObject({ blocked: true, reason: "usd_budget_exhausted" });
+    expect(out.attempts).toHaveLength(1);
+  });
+
+  it("a thrown rung with no attached spend still records 0", async () => {
+    const out = await acquire("https://x.test", { kind: "data" }, {
+      ladder: [rung(3, async () => { throw new Error("nope"); })],
+    });
+    expect(out.attempts[0]).toMatchObject({ costUsd: 0, slotSeconds: 0 });
+  });
+
+  it("defaultAcquireMaxUsd reads HYPERCRAWL_ACQUIRE_MAX_USD, else 0.50", () => {
+    expect(DEFAULT_ACQUIRE_MAX_USD).toBe(0.5);
+    expect(defaultAcquireMaxUsd({})).toBe(0.5);
+    expect(defaultAcquireMaxUsd({ HYPERCRAWL_ACQUIRE_MAX_USD: "2" })).toBe(2);
+    expect(defaultAcquireMaxUsd({ HYPERCRAWL_ACQUIRE_MAX_USD: "junk" })).toBe(0.5);
+    expect(defaultAcquireMaxUsd({ HYPERCRAWL_ACQUIRE_MAX_USD: "-1" })).toBe(0.5);
+    expect(defaultAcquireMaxUsd({ HYPERCRAWL_ACQUIRE_MAX_USD: "Infinity" })).toBe(Infinity);
   });
 });

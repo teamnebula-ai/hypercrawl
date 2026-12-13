@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Minimal SPA-rendered product page: little visible text, but product JSON-LD, initial state and a skeleton with name/price. The Akamai Bot Manager sensor (/akam/13/... script + pixel) is passive telemetry present on normal pages; no Access Denied or sec-cpt challenge."}

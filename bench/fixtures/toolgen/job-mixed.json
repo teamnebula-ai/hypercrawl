@@ -1,0 +1,3 @@
+{"url":"https://jobs.example-labs.example/senior-backend","note":"Title good; location over-broad (3 spans); salary selector broken.",
+ "fields":{"title":{"single":true,"gold":"Senior Backend Engineer"},"location":{"single":true,"gold":"Berlin, Germany"},"salary":{"single":true,"gold":"€85,000 – €105,000"}},
+ "llmTools":[{"name":"extract_job","selectors":{"title":{"primary":"h1.posting-title"},"location":{"primary":".meta span"},"salary":{"primary":"span.salary"}}}]}

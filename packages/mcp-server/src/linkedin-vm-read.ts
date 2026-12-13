@@ -25,7 +25,7 @@ interface ReadPage {
 }
 
 const RELOGIN = "LinkedIn signed this session out. Open linkedin.com in Chrome (sign in if needed) and press Save LinkedIn login again. " +
-  "(Or run LinkedIn guided login: hypercrawl_auth_login_start with platform linkedin.)";
+  "(Or run LinkedIn guided login: hypercrawl_auth {action:\"login_start\", platform:\"linkedin\"}.)";
 const SIGNED_OUT_PATH = /^\/(?:login|authwall|checkpoint|uas\/|signup|m\/login|reauthentication)/i;
 const MAX_HTML = 2 * 1024 * 1024;
 const MAX_TEXT = 1024 * 1024;

@@ -11,15 +11,24 @@
  * registry does not depend on the platforms package. It is structurally the
  * `PoolAccount` the pool selects over — the wiring layer passes it straight in.
  *
- * Backed by @hypercrawl/db's SERVICE client (BYPASSRLS); tenant isolation is
- * enforced in code by filtering tenant_id explicitly, exactly like sessions.ts.
+ * Runs as the RLS-bound app role inside withTenantContext unless a client is
+ * injected (tenant-db.ts); queries also filter tenant_id explicitly. The
+ * storageState is a crypto.ts v2 blob bound to the tenant and row id.
  */
 
+import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
-import { getDb, platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
-import { encryptJson, decryptJson } from "./crypto.js";
-import { decryptProxyUrl, encryptProxyUrl, ensureProxyUrlsEncrypted } from "./account-proxy-secret.js";
+import { accountLeases, platformAccounts, type Db } from "@hypercrawl/db";
+import { openJson, sealJson } from "./crypto.js";
+import {
+  accountColumns, accountStateBinding, accountStateLegacyAad, decryptProxyUrl, encryptProxyUrl,
+  ensureProxyUrlsEncrypted, type AccountRow,
+} from "./account-proxy-secret.js";
+import { inTenant, serviceDb } from "./tenant-db.js";
 import type { StorageState } from "./sessions.js";
+import {
+  AccountLeaseStore, clearReauth, type AccountLease, type LeaseAcquireResult, type LeaseOutcome, type LeaseRequest,
+} from "./account-leases.js";
 
 export type AccountHealth = "healthy" | "cooling" | "banned" | "unverified";
 
@@ -37,6 +46,54 @@ export interface AccountMeta {
   cooldownUntil?: number;
   /** True for an account that acts for one external org only; never pooled. */
   dedicated?: true;
+  // ---- lease + health state (account_leases; absent until first leased). Read-only.
+  /** The current holder's lease runs until this epoch ms (absent or past = free). */
+  leaseExpiresAt?: number;
+  /** What the current holder is doing (capture, verify, browse...). */
+  leasePurpose?: string;
+  /** Last hand-out (epoch ms), the pool's LRU key. */
+  lastLeasedAt?: number;
+  /** Consecutive detected blocks; drives the exponential cooldown. */
+  strikes?: number;
+  /** A login wall was seen: needs a new login before the pool uses it. */
+  reauthRequired?: boolean;
+  hourWindowStart?: number;
+  hourCount?: number;
+  dayWindowStart?: number;
+  dayCount?: number;
+}
+
+/** The account_leases columns joined onto account listings. */
+const leaseColumns = {
+  leaseExpiresAt: accountLeases.leaseExpiresAt,
+  leasePurpose: accountLeases.purpose,
+  lastLeasedAt: accountLeases.lastLeasedAt,
+  strikes: accountLeases.strikes,
+  reauthRequired: accountLeases.reauthRequired,
+  hourWindowStart: accountLeases.hourWindowStart,
+  hourCount: accountLeases.hourCount,
+  dayWindowStart: accountLeases.dayWindowStart,
+  dayCount: accountLeases.dayCount,
+};
+type LeaseCols = {
+  leaseExpiresAt: Date | null; leasePurpose: string | null; lastLeasedAt: Date | null; strikes: number | null;
+  reauthRequired: boolean | null; hourWindowStart: Date | null; hourCount: number | null;
+  dayWindowStart: Date | null; dayCount: number | null;
+};
+
+/** Lease fields for a listing row; nothing at all when the account was never leased. */
+export function leaseFields(l: Partial<LeaseCols>): Partial<AccountMeta> {
+  const t = (d: Date | null | undefined) => (d ? d.getTime() : undefined);
+  const out: Partial<AccountMeta> = {};
+  const live = t(l.leaseExpiresAt);
+  if (live !== undefined) out.leaseExpiresAt = live;
+  if (live !== undefined && l.leasePurpose) out.leasePurpose = l.leasePurpose;
+  if (l.lastLeasedAt) out.lastLeasedAt = t(l.lastLeasedAt)!;
+  if (l.strikes) out.strikes = l.strikes;
+  if (l.reauthRequired) out.reauthRequired = true;
+  if (l.hourWindowStart) { out.hourWindowStart = t(l.hourWindowStart)!; out.hourCount = l.hourCount ?? 0; }
+  if (l.dayWindowStart) { out.dayWindowStart = t(l.dayWindowStart)!; out.dayCount = l.dayCount ?? 0; }
+  return out;
 }
 
 /** Patch applied by pool transitions. `null` clears a timestamp column. */
@@ -52,7 +109,7 @@ export interface AccountHealthPatch {
  * direct unit testing without a database. The exit comes only from the
  * encrypted column; the legacy plaintext `proxy_url` is never read here.
  */
-export function rowToMeta(row: PlatformAccountRow): AccountMeta {
+export function rowToMeta(row: AccountRow): AccountMeta {
   return {
     id: row.id,
     platform: row.platform,
@@ -73,9 +130,23 @@ export class AccountStore {
   constructor(db?: Db) {
     this._db = db;
   }
-  private get db(): Db {
-    if (!this._db) this._db = getDb();
-    return this._db;
+  private scope<T>(tenantId: string, fn: (db: Db) => Promise<T>): Promise<T> {
+    return inTenant(this._db, tenantId, fn);
+  }
+  private _leases: AccountLeaseStore | undefined;
+  private get leases(): AccountLeaseStore {
+    return (this._leases ??= new AccountLeaseStore(this._db));
+  }
+
+  /** Hold an account (pool pick or one named account) until release or TTL expiry. */
+  acquireLease(req: LeaseRequest): Promise<LeaseAcquireResult> {
+    return this.leases.acquireLease(req);
+  }
+  heartbeatLease(lease: AccountLease, ttlMs: number, now: number): Promise<boolean> {
+    return this.leases.heartbeatLease(lease, ttlMs, now);
+  }
+  releaseLease(lease: AccountLease, outcome: LeaseOutcome, now: number): Promise<void> {
+    return this.leases.releaseLease(lease, outcome, now);
   }
 
   /**
@@ -84,38 +155,46 @@ export class AccountStore {
    * org's own login, so the shared pool never selects it.
    */
   async listMeta(tenantId: string, platform: string): Promise<AccountMeta[]> {
-    await ensureProxyUrlsEncrypted(this.db);
-    const rows = await this.db
-      .select()
-      .from(platformAccounts)
-      .where(and(
-        eq(platformAccounts.tenantId, tenantId),
-        eq(platformAccounts.platform, platform),
-        isNull(platformAccounts.externalOrgId),
-      ));
-    return rows.map(rowToMeta);
+    return this.scope(tenantId, async (db) => {
+      await ensureProxyUrlsEncrypted(serviceDb(this._db));
+      const rows = await db
+        .select({ ...accountColumns, ...leaseColumns })
+        .from(platformAccounts)
+        .leftJoin(accountLeases, eq(accountLeases.accountId, platformAccounts.id))
+        .where(and(
+          eq(platformAccounts.tenantId, tenantId),
+          eq(platformAccounts.platform, platform),
+          isNull(platformAccounts.externalOrgId),
+        ));
+      return rows.map((r) => ({ ...rowToMeta(r), ...leaseFields(r) }));
+    });
   }
 
   /** Selection metadata for ALL of a tenant's accounts, every platform (no ciphertext). */
   async listAllMeta(tenantId: string): Promise<AccountMeta[]> {
-    await ensureProxyUrlsEncrypted(this.db);
-    const rows = await this.db
-      .select()
-      .from(platformAccounts)
-      .where(eq(platformAccounts.tenantId, tenantId));
-    return rows.map(rowToMeta);
+    return this.scope(tenantId, async (db) => {
+      await ensureProxyUrlsEncrypted(serviceDb(this._db));
+      const rows = await db
+        .select({ ...accountColumns, ...leaseColumns })
+        .from(platformAccounts)
+        .leftJoin(accountLeases, eq(accountLeases.accountId, platformAccounts.id))
+        .where(eq(platformAccounts.tenantId, tenantId));
+      return rows.map((r) => ({ ...rowToMeta(r), ...leaseFields(r) }));
+    });
   }
 
   /** Decrypt the storageState for one account; null when absent. */
   async getState(tenantId: string, id: string): Promise<StorageState | null> {
-    const rows = await this.db
-      .select({ blob: platformAccounts.storageStateEncrypted })
-      .from(platformAccounts)
-      .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return null;
-    return decryptJson<StorageState>(row.blob);
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .select({ blob: platformAccounts.storageStateEncrypted })
+        .from(platformAccounts)
+        .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return null;
+      return openJson<StorageState>(row.blob, accountStateBinding(tenantId, id), accountStateLegacyAad(id));
+    });
   }
 
   /**
@@ -131,65 +210,79 @@ export class AccountStore {
     proxyUrl?: string;
     health?: AccountHealth;
   }): Promise<void> {
-    const blob = encryptJson(input.storageState);
-    await this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(platformAccounts)
-        .values({
-          tenantId: input.tenantId,
-          platform: input.platform,
-          label: input.label,
-          storageStateEncrypted: blob,
-          ...(input.health !== undefined ? { health: input.health } : {}),
-        })
-        .onConflictDoUpdate({
-          target: [platformAccounts.tenantId, platformAccounts.platform, platformAccounts.label],
-          set: {
-            storageStateEncrypted: blob,
-            updatedAt: new Date(),
+    return this.scope(input.tenantId, async (db) => {
+      const { tenantId, platform, label } = input;
+      const natural = and(
+        eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.platform, platform), eq(platformAccounts.label, label));
+      await db.transaction(async (tx) => {
+        // The blob is sealed to the row id, so learn (or choose) the id first.
+        let id: string | undefined;
+        for (let attempt = 0; attempt < 2 && !id; attempt += 1) {
+          const [existing] = await tx.select({ id: platformAccounts.id }).from(platformAccounts).where(natural).for("update");
+          if (existing) {
+            await tx.update(platformAccounts).set({
+              storageStateEncrypted: sealJson(input.storageState, accountStateBinding(tenantId, existing.id)),
+              updatedAt: new Date(),
+              ...(input.health !== undefined ? { health: input.health } : {}),
+            }).where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, existing.id)));
+            id = existing.id;
+            break;
+          }
+          const fresh = randomUUID();
+          const [inserted] = await tx.insert(platformAccounts).values({
+            id: fresh, tenantId, platform, label,
+            storageStateEncrypted: sealJson(input.storageState, accountStateBinding(tenantId, fresh)),
             ...(input.health !== undefined ? { health: input.health } : {}),
-          },
-        })
-        .returning({ id: platformAccounts.id });
-      if (input.proxyUrl === undefined || !row) return;
-      await tx
-        .update(platformAccounts)
-        .set({ proxyUrlEncrypted: encryptProxyUrl(input.tenantId, row.id, input.proxyUrl), proxyUrl: null })
-        .where(and(eq(platformAccounts.tenantId, input.tenantId), eq(platformAccounts.id, row.id)));
+          }).onConflictDoNothing().returning({ id: platformAccounts.id });
+          id = inserted?.id; // undefined: a concurrent insert won; loop re-reads it
+        }
+        if (!id) throw new Error(`account ${platform}/${label} could not be saved`);
+        // A freshly saved session is a new login: lift any re-auth flag.
+        await clearReauth(tx as unknown as Db, tenantId, id);
+        if (input.proxyUrl === undefined) return;
+        await tx
+          .update(platformAccounts)
+          .set({ proxyUrlEncrypted: encryptProxyUrl(tenantId, id, input.proxyUrl), proxyUrl: null })
+          .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)));
+      });
     });
   }
 
   /** Retire an account by (tenant, platform, label). Returns how many rows went. */
   async deleteAccount(tenantId: string, platform: string, label: string): Promise<number> {
-    const rows = await this.db
-      .delete(platformAccounts)
-      .where(
-        and(
-          eq(platformAccounts.tenantId, tenantId),
-          eq(platformAccounts.platform, platform),
-          eq(platformAccounts.label, label),
-        ),
-      )
-      .returning({ id: platformAccounts.id });
-    return rows.length;
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .delete(platformAccounts)
+        .where(
+          and(
+            eq(platformAccounts.tenantId, tenantId),
+            eq(platformAccounts.platform, platform),
+            eq(platformAccounts.label, label),
+          ),
+        )
+        .returning({ id: platformAccounts.id });
+      return rows.length;
+    });
   }
 
   /** Apply a pool transition (markOk / markCooling / markBanned) to one account. */
   async markHealth(tenantId: string, id: string, patch: AccountHealthPatch): Promise<void> {
-    const set: Partial<typeof platformAccounts.$inferInsert> & { updatedAt: Date } = {
-      updatedAt: new Date(),
-      ...(patch.health !== undefined ? { health: patch.health } : {}),
-      ...(patch.banCount !== undefined ? { banCount: patch.banCount } : {}),
-      ...(patch.lastOkAt !== undefined
-        ? { lastOkAt: patch.lastOkAt === null ? null : new Date(patch.lastOkAt) }
-        : {}),
-      ...(patch.cooldownUntil !== undefined
-        ? { cooldownUntil: patch.cooldownUntil === null ? null : new Date(patch.cooldownUntil) }
-        : {}),
-    };
-    await this.db
-      .update(platformAccounts)
-      .set(set)
-      .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)));
+    return this.scope(tenantId, async (db) => {
+      const set: Partial<typeof platformAccounts.$inferInsert> & { updatedAt: Date } = {
+        updatedAt: new Date(),
+        ...(patch.health !== undefined ? { health: patch.health } : {}),
+        ...(patch.banCount !== undefined ? { banCount: patch.banCount } : {}),
+        ...(patch.lastOkAt !== undefined
+          ? { lastOkAt: patch.lastOkAt === null ? null : new Date(patch.lastOkAt) }
+          : {}),
+        ...(patch.cooldownUntil !== undefined
+          ? { cooldownUntil: patch.cooldownUntil === null ? null : new Date(patch.cooldownUntil) }
+          : {}),
+      };
+      await db
+        .update(platformAccounts)
+        .set(set)
+        .where(and(eq(platformAccounts.tenantId, tenantId), eq(platformAccounts.id, id)));
+    });
   }
 }

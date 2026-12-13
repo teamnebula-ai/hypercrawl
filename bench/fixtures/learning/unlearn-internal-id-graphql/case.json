@@ -1,0 +1,71 @@
+{
+  "note": "The data API is keyed by an internal id that is not in the page URL, so the replay cannot be generalized: it is pinned to its own path and must NOT answer for a sibling page (it would return the wrong record).",
+  "category": "unlearnable",
+  "api": [
+    {
+      "method": "POST",
+      "url": "https://fourteen.test/graphql",
+      "body": "{\"query\": \"query N($id: ID!) { node(id: $id) { ... on Product { title } } }\", \"variables\": {\"id\": \"UHJvZHVjdDoxMDE=\"}}",
+      "status": 200,
+      "response": {
+        "data": {
+          "node": {
+            "title": "Blue Lamp Classic",
+            "price": 64
+          }
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://fourteen.test/products/blue-lamp-classic",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://fourteen.test/graphql",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "data": {
+              "node": {
+                "title": "Blue Lamp Classic",
+                "price": 64
+              }
+            }
+          },
+          "requestHeaders": {
+            "content-type": "application/json"
+          },
+          "requestBody": "{\"query\": \"query N($id: ID!) { node(id: $id) { ... on Product { title } } }\", \"variables\": {\"id\": \"UHJvZHVjdDoxMDE=\"}}"
+        }
+      ],
+      "agentData": {
+        "title": "Blue Lamp Classic",
+        "price": 64
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Blue Lamp Classic"
+        ]
+      }
+    },
+    {
+      "url": "https://fourteen.test/products/green-lamp-modern",
+      "html": "run2.html",
+      "agentData": {
+        "title": "Green Lamp Modern",
+        "price": 72
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Green Lamp Modern"
+        ]
+      }
+    }
+  ]
+}

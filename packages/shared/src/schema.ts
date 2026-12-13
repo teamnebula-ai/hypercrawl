@@ -14,6 +14,16 @@ export type Selector = z.infer<typeof SelectorSchema>;
 export const SelectorSetSchema = z.object({
   primary: SelectorSchema,
   fallbacks: z.array(SelectorSchema).default([]),
+  // Optional heal hints, captured at generation time (all optional so templates
+  // stored before they existed still parse). `textHint` is the field's visible
+  // text on the page it was generated from; `ariaHint` its aria-label. The
+  // structural fingerprint lives on the selector itself (`primary.fingerprint`).
+  textHint: z.string().optional(),
+  ariaHint: z.string().optional(),
+  // true when the field is a list (every match is a value). When absent the
+  // field is treated as single-valued for healing purposes: a healed selector
+  // must match exactly one element. Direct (unhealed) matches are unaffected.
+  multiple: z.boolean().optional(),
 });
 export type SelectorSet = z.infer<typeof SelectorSetSchema>;
 

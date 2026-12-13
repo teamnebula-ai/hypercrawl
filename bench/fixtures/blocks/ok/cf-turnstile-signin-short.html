@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in | Quillpad Notes</title>
+<link rel="stylesheet" href="/static/auth.css">
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+</head>
+<body class="auth">
+<main class="auth-card">
+<a href="/" class="logo">Quillpad</a>
+<h1>Sign in to continue</h1>
+<p>Pick up your notebooks where you left off.</p>
+<form method="post" action="/session">
+<label for="email">Email</label>
+<input id="email" name="email" type="email" autocomplete="username" required>
+<label for="pw">Password</label>
+<input id="pw" name="password" type="password" autocomplete="current-password" required>
+<div class="cf-turnstile" data-sitekey="0x4AAAAAAAB1cDeFgHiJkLmN" data-theme="light" data-action="login"></div>
+<button type="submit">Sign in</button>
+</form>
+<p class="small"><a href="/forgot">Forgot password?</a> &middot; New here? <a href="/signup">Create an account</a></p>
+</main>
+<footer class="auth-foot">&copy; 2026 Quillpad Labs &middot; <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a></footer>
+</body>
+</html>

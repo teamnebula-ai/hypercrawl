@@ -1,39 +1,64 @@
 import { DEFAULT_PROXY_BYPASS } from "./proxy.js";
-import { describe, it, expect, afterAll, vi } from "vitest";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { chromium, type Browser } from "playwright";
 import { fetchRenderedHtml, fetchRenderedDocument, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
 
-const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => vi.unstubAllEnvs());
+
+/**
+ * One HTML document on 127.0.0.1. The private-network hatch lifts loopback checks
+ * and never lifts the scheme check, so these fixtures are http rather than file:.
+ */
+async function serveHtml(body: string): Promise<{ url: string; close: () => Promise<void> }> {
+  const server: Server = createServer((req, res) => {
+    if ((req.url ?? "/").split("?")[0] === "/favicon.ico") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
 
 describe("fetchRenderedHtml", () => {
   it("returns the rendered HTML of a page (incl. JS-set content)", async () => {
-    const file = join(dir, "page.html");
-    writeFileSync(
-      file,
+    vi.stubEnv("HYPERCRAWL_ALLOW_PRIVATE_NETWORK", "1");
+    const fixture = await serveHtml(
       `<html><body><div id="x">orig</div><script>document.getElementById('x').textContent='rendered'</script></body></html>`,
     );
-    const html = await fetchRenderedHtml(pathToFileURL(file).href, { solveChallenge: false });
-    expect(html).toContain("rendered");
+    try {
+      const html = await fetchRenderedHtml(fixture.url, { solveChallenge: false });
+      expect(html).toContain("rendered");
+    } finally {
+      await fixture.close();
+    }
   }, 30000);
 
   it("masks navigator.webdriver via the stealth layer (real browser)", async () => {
     // Headless Chromium reports navigator.webdriver === true; the stealth init script
     // must make it undefined so bot detectors don't fingerprint the headless flag.
-    const file = join(dir, "wd.html");
-    writeFileSync(
-      file,
+    vi.stubEnv("HYPERCRAWL_ALLOW_PRIVATE_NETWORK", "1");
+    const fixture = await serveHtml(
       `<html><body><div id="wd"></div><script>document.getElementById('wd').textContent='wd='+String(navigator.webdriver)</script></body></html>`,
     );
-    const on = await fetchRenderedHtml(pathToFileURL(file).href, { solveChallenge: false });
-    expect(on).toContain("wd=undefined");
-    // With stealth explicitly off, the headless flag is visible again.
-    const off = await fetchRenderedHtml(pathToFileURL(file).href, { stealth: false, solveChallenge: false });
-    expect(off).toContain("wd=true");
+    try {
+      const on = await fetchRenderedHtml(fixture.url, { solveChallenge: false });
+      expect(on).toContain("wd=undefined");
+      // With stealth explicitly off, the headless flag is visible again.
+      const off = await fetchRenderedHtml(fixture.url, { stealth: false, solveChallenge: false });
+      expect(off).toContain("wd=true");
+    } finally {
+      await fixture.close();
+    }
   }, 30000);
 
   it("routes through newContext seeded with storageState when provided", async () => {

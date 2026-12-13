@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "Credit union homepage protected by Imperva/Incapsula: /_Incapsula_Resource script injected at the end of body. The real homepage (rates table, login box, news) was served. Note the page mentions security and fraud in normal copy."}

@@ -52,3 +52,5 @@ export * from "./html5-captions.js";
 export * from "./video-frames.js";
 export * from "./video-enrich.js";
 export * from "./proxy-usage.js";
+export * from "./egress.js";
+export * from "./documents/index.js";

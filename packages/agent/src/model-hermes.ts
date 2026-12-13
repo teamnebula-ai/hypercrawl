@@ -29,6 +29,7 @@ import type {
   AssistantContentBlock,
   UserContentBlock,
 } from "./types.js";
+import { UNTRUSTED_CONTENT_RULE } from "./untrusted.js";
 import { isToolType, type ToolType } from "./tools.js";
 
 /**
@@ -75,7 +76,7 @@ const BACKOFF_BASE_MS = 250;
  * Is this failure worth another attempt?
  *
  * YES for a thrown fetch (DNS failure, connection reset, timeout) and for 429 /
- * 5xx. The motivating incident was exactly this: the Tailscale Funnel hostname
+ * 5xx. The motivating incident was exactly this: a tunnelled endpoint hostname
  * intermittently returned NXDOMAIN (`curl_exit=6`) while general DNS was
  * healthy, and a single miss failed the whole DOM-agent tier.
  *
@@ -281,7 +282,9 @@ export function buildHermesPrompt(
     "You are an autonomous web agent that drives a real browser to accomplish a " +
     "goal. You act DOM-only: you never see screenshots, so read the page text and " +
     "the interactive elements provided in the transcript, and target elements by " +
-    "ref/selector/role/text rather than coordinates.\n\n" +
+    "ref/selector/role/text rather than coordinates. " +
+    UNTRUSTED_CONTENT_RULE +
+    "\n\n" +
     "Available tools:\n" +
     toolLines +
     "\n\n" +

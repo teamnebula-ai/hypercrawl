@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Short forum login page with an hCaptcha widget (h-captcha div + js.hcaptcha.com/1/api.js) and the helper text 'Please complete the captcha'. Normal login form served by the origin, not a challenge page."}

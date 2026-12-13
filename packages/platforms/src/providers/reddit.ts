@@ -1,3 +1,4 @@
+import { egressFetch } from "@hypercrawl/core/egress";
 import type {
   PlatformCapability,
   PlatformProvider,
@@ -152,7 +153,7 @@ export const redditProvider: PlatformProvider = {
 
   async fetch(req: PlatformRequest, ctx: PlatformContext): Promise<PlatformResult | null> {
     const limit = req.limit ?? 25;
-    const f = ctx.fetch ?? fetch;
+    const f = ctx.fetch ?? egressFetch;
     let endpoint: string;
 
     // Profile: a user's account metadata (karma, cake day, subreddit blurb).

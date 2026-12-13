@@ -4,7 +4,7 @@ import { createRestFacade } from "./rest-facade.js";
 
 function fixture(crawl: () => Promise<unknown> = async () => ({})) {
   const req = Object.assign(new EventEmitter(), { method: "POST", url: "/v1/crawl",
-    headers: { authorization: "Bearer fixture" }, socket: {}, destroy: vi.fn() });
+    headers: { authorization: "Bearer fixture", "content-type": "application/json" }, socket: {}, destroy: vi.fn() });
   const res = { headersSent: false, statusCode: 0, setHeader: vi.fn(),
     end: vi.fn(function () { res.headersSent = true; }) };
   const handler = createRestFacade({ resolveTenant: async () => ({ tenantId: "tenant-a" }), crawl } as never);

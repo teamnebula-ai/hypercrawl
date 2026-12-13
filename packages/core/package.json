@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": { ".": "./src/index.ts", "./egress": "./src/egress.ts" },
   "dependencies": {
     "@hypercrawl/shared": "*",
     "cheerio": "^1.0.0",
@@ -11,7 +11,8 @@
     "puppeteer": "^25.14.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
-    "turndown": "^7.2.0"
+    "turndown": "^7.2.0",
+    "unpdf": "^3.1.0"
   },
   "devDependencies": { "@types/turndown": "^5.0.5" }
 }

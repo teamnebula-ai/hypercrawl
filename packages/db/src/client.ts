@@ -29,7 +29,7 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema";
-import { isSupabaseConnectionString } from "./connection";
+import { pgTlsConfig } from "./tls";
 
 type Schema = typeof schema;
 
@@ -92,12 +92,9 @@ export function getDb(): Db {
   if (!connectionString) {
     throw new Error("DATABASE_URL environment variable is required");
   }
-  _pool = new Pool({
-    ...serviceConnectionConfig(connectionString),
-    ssl: isSupabaseConnectionString(connectionString)
-      ? { rejectUnauthorized: false }
-      : undefined,
-  });
+  const service = serviceConnectionConfig(connectionString);
+  const tls = pgTlsConfig(service.connectionString);
+  _pool = new Pool({ ...service, connectionString: tls.connectionString, ssl: tls.ssl });
   _db = drizzle({ client: _pool, schema });
   return _db;
 }

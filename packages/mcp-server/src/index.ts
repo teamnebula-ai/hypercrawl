@@ -3,6 +3,7 @@ import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState,
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
+import { applyToolsets, captureToolRegistrations } from "./toolsets.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
 import { saveBrowserLogin } from "./browser-login.js";
@@ -11,9 +12,12 @@ import { registerTrackTools } from "./track-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import {
   htmlToMarkdown,
   runExtractTool,
+  rankExtractTools,
+  isExtractResultUsable,
   extractPageData,
   withDrivablePage,
   acquireData,
@@ -26,6 +30,7 @@ import {
   type DrivablePage,
   type CrawlAction,
   type CapturedRequest,
+  pathTemplateOf,
   type RungResult,
   type RemainingBudget,
   toAcquireRecord,
@@ -55,6 +60,7 @@ import {
 import { buildReadRouting, type ReadRouting } from "./read-route.js";
 import {
   ALL_TOOL_TYPES,
+  defaultAllowActions,
   createGuard,
   createDriver,
   createPlaywrightDriver,
@@ -157,7 +163,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl, linkedInJobFields } from "@hypercrawl/bridge";
-import { runDataAcquire } from "./acquire-tool.js";
+import { runDataAcquire, defaultAcquireMaxUsd, capabilityStoreFor, createPageMemo } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
 export interface FetchOpts {
@@ -185,6 +191,8 @@ export interface FetchOpts {
    * `budgetMs` sets one deadline for the page, including the EMPTY-shell retry.
    */
   deadlineAt?: number | null;
+  /** Receive the JSON/XHR traffic a browser render captured (core FetchOptions.onApiResponses). */
+  onApiResponses?: (captured: import("@hypercrawl/core").CapturedResponse[]) => void;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -208,6 +216,11 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
+  /**
+   * Tool surface selection, same syntax as HYPERCRAWL_TOOLSETS (comma list of
+   * toolsets or tool names; `all` = every tool). Omitted -> the env var, then `core`.
+   */
+  toolsets?: string;
   /** Read-only page access in the tenant's original Chrome profile. */
   collectorRead?: LinkedInReader;
   /** Process-built stores, scoped to each verified MCP caller. */
@@ -276,7 +289,7 @@ export interface ServerDeps {
    */
   tenantId: string;
   version: string;
-  generate?: (input: { url: string; html: string }) => Promise<Template>;
+  generate?: (input: { url: string; html: string; fields?: string[] }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
   /**
    * Capture / inspect stored authenticated sessions. INJECTED rather than
@@ -368,7 +381,7 @@ export interface ServerDeps {
    * page-adapter + model contract (mark-and-act, not a tool allowlist or raw
    * computer-use coordinates).
    */
-  runSom?: (url: string) => Promise<RungResult | null>;
+  runSom?: (url: string, remaining?: RemainingBudget) => Promise<RungResult | null>;
   /**
    * Sink for the per-acquire observability record (T6): cost-per-extraction +
    * success-rate axes for hypercrawl_acquire. When omitted, the handler logs a
@@ -376,6 +389,12 @@ export interface ServerDeps {
    * protocol channel). A deployment wires this to its real metrics sink.
    */
   emitAcquireMetric?: (record: AcquireRecord) => void;
+  /**
+   * USD the current tenant may still spend today (per-tenant daily quota), or
+   * undefined when uncapped. Throws a QuotaExceededError when nothing is left.
+   * The acquire runner clamps each acquire's maxUsd to it.
+   */
+  spendBudget?: () => Promise<number | undefined>;
   /**
    * Run the Batch 4 "execute application" orchestrator — the `hypercrawl_apply` tool's
    * worker. Injectable for tests (a fake avoids any browser/network, and crucially lets the
@@ -454,6 +473,7 @@ export { verifyStoredLogin, type LoginCheckPage, type SessionVerifyResult } from
 export { buildReadRouting, type ReadRouting } from "./read-route.js";
 export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
+export * from "./quota.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
 interface RunAgentBackendOpts {
@@ -678,7 +698,10 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         blocked: !matched, via: "markdown", attempts: [],
         ...(!matched ? { reason: "Requested content was not found in the current Chrome page; no browser fallback was attempted." } : {}) };
     }
-    const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
+    const { needle, maxSlotSeconds, backend, headless } = opts;
+    // Daily spend quota: refuse when exhausted, else never let one acquire exceed what is left.
+    const leftToday = deps.spendBudget ? await deps.spendBudget() : undefined;
+    const maxUsd = leftToday === undefined ? opts.maxUsd : Math.min(opts.maxUsd ?? defaultAcquireMaxUsd(), leftToday);
     const visionEnv = { ...process.env };
     const visionProvider = resolveVisionProvider(visionEnv);
     const captureOpts: FetchOpts = {
@@ -686,14 +709,15 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       ...(headless !== undefined ? { headless } : {}),
     };
     const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
-    const acquireMemory = process.env.DATABASE_URL
-      ? {
-          store: new CapabilityMemory(),
-          tenantId: deps.tenantId,
-          domain: hostOfApi(url),
-          pageType: "",
-        }
-      : undefined;
+    // Capability memory keyed by host + path template (Postgres, else process-local).
+    const acquireMemory = {
+      store: capabilityStoreFor(process.env, () => new CapabilityMemory()),
+      tenantId: deps.tenantId,
+      domain: hostOfApi(url),
+      pageType: pathTemplateOf(url),
+    };
+    // One render per URL for every rung, recording its API traffic (single-pass learning).
+    const pages = createPageMemo((u, onApiResponses) => deps.fetchHtml(u, { ...captureOpts, onApiResponses }));
     const host = hostOfApi(url);
     const dataGoal =
       "Find and return the structured data on this page" +
@@ -701,18 +725,26 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       ". Call finish with the data as JSON.";
     const runExtract = async (u: string): Promise<RungResult | null> => {
       const templates = await deps.registry.findByDomain(deps.tenantId, host);
-      const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
-      if (!tool) return null; // no learned extract tool for this domain -> skip
-      const { result } = await extractWithCache({
-        ...(deps.extractCache ? { cache: deps.extractCache } : {}),
-        tenantId: deps.tenantId,
-        domain: host,
-        tool: tool.name,
-        url: u,
-        fetchHtml: () => deps.fetchHtml(u, captureOpts),
-        run: (html) => runExtractTool(tool, html),
-      });
-      return normalizeExtract(result);
+      // Templates whose url_pattern matches this path (exact, then path template)
+      // first, then the domain's other extract tools as a fallback. A tool whose
+      // fields mostly fail to resolve is the wrong tool (or a page redesigned past
+      // healing) and does not answer; with none usable the rung is skipped.
+      const tools = rankExtractTools(templates, u);
+      if (tools.length === 0) return null; // no learned extract tool for this domain -> skip
+      let page: Promise<string> | undefined;
+      for (const tool of tools) {
+        const { result } = await extractWithCache({
+          ...(deps.extractCache ? { cache: deps.extractCache } : {}),
+          tenantId: deps.tenantId,
+          domain: host,
+          tool: tool.name,
+          url: u,
+          fetchHtml: () => (page ??= pages.render(u)),
+          run: (html) => runExtractTool(tool, html),
+        });
+        if (isExtractResultUsable(result)) return normalizeExtract(result);
+      }
+      return null;
     };
     const runAgentRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: AgentRunConfig = {
@@ -720,12 +752,13 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         startUrl: u,
         guard: {
           allowDomains: [host],
-          allowActions: [...ALL_TOOL_TYPES],
+          // Data intent: read-only (no type/click/key/solve_captcha).
+          allowActions: defaultAllowActions("data"),
           maxSteps: 20,
           // Cap on the budget LEFT after cheaper rungs (acquire threads it), not the
           // full per-acquire total — else agent + vision each spend up to maxUsd and
           // overshoot it. Falls back to the standalone default when no budget was set.
-          maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
+          maxUsd: remaining?.maxUsd ?? maxUsd ?? defaultAcquireMaxUsd(),
           // Same for wall time: the slot-seconds left bound the run while it runs,
           // not only the climb after it returns.
           timeoutMs:
@@ -749,7 +782,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         url: u,
         maxSteps: 25,
         // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
-        maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
+        maxUsd: remaining?.maxUsd ?? maxUsd ?? defaultAcquireMaxUsd(),
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: visionEnv.ANTHROPIC_API_KEY,
@@ -759,29 +792,32 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
       return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
     };
-    const runSomRungRunner = async (u: string): Promise<RungResult | null> => {
-      if (deps.runSom) return deps.runSom(u);
+    const runSomRungRunner = async (u: string, remaining?: RemainingBudget): Promise<RungResult | null> => {
+      if (deps.runSom) return deps.runSom(u, remaining);
       const started = Date.now();
       const r = await runSomRungReal({
         url: u,
         goal: dataGoal,
+        // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
+        maxUsd: remaining?.maxUsd ?? maxUsd ?? defaultAcquireMaxUsd(),
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(visionEnv.ANTHROPIC_API_KEY ? { apiKey: visionEnv.ANTHROPIC_API_KEY } : {}),
         ...somTransportFromEnv(visionProvider, visionEnv),
       });
-      return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
+      return normalizeSomRung(r, { costUsd: r.usdSpent ?? 0, slotSeconds: (Date.now() - started) / 1000 });
     };
     const outcome = await runDataAcquire(
       url,
       { ...(needle !== undefined ? { needle } : {}) },
       {
-        runWaterfall: (u, n) =>
+        runWaterfall: (u, n, learned) =>
           acquireData(u, n, {
             replay: deps.replayApi ?? defaultReplayApi,
-            fetchHtml: (uu) => deps.fetchHtml(uu, captureOpts),
+            fetchHtml: (uu) => pages.render(uu),
             findApiTemplate: (d, p) => {
-              if (!preApi) return null;
+              if (learned?.api) return { request: learned.api };
+              if (learned?.noReplay || !preApi) return null;
               if (preApi.meta.domain !== d) return null;
               if (p !== undefined && preApi.template.url_pattern !== p) return null;
               return { request: preApi.meta.request };
@@ -792,7 +828,19 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                 .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
             },
             ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
-          }),
+          }).then((r) => ({ ...r, ...(pages.captured(u) ? { captured: pages.captured(u) } : {}) })),
+        pageHtml: pages.pageHtml,
+        ...(deps.generate
+          ? {
+              generateExtractor: async (u: string, html: string, fields?: string[]) =>
+                (await deps.generate!({ url: u, html, ...(fields ? { fields } : {}) })).tools,
+            }
+          : {}),
+        onApiLearned: (u, req) => {
+          void deps.registry
+            .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(hostOfApi(u), pathOfApi(u), req, () => new Date()))
+            .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
+        },
         runSpecialist: (u) =>
           platformFetchDefault(u, {
             ...(browserCapture ? { browserCapture } : {}),
@@ -812,7 +860,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         hasSpecialist: resolveProviderByUrl(url)?.shortCircuits === true,
         ...(maxUsd !== undefined ? { maxUsd } : {}),
         ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
-        ...(acquireMemory ? { memory: acquireMemory } : {}),
+        memory: acquireMemory,
       },
     );
     const emitMetric =
@@ -963,6 +1011,8 @@ export function createHttpRequestServerFactory(
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   installRequestDrain(server, () => deps.tenantId);
+  // Every registration below is captured; applyToolsets (before return) picks what is listed.
+  const toolCatalog = captureToolRegistrations(server);
   if (deps.runTools) registerRunTools(server, { ...deps.runTools, tenantId: () => deps.tenantId });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const anonCapture = buildBrowserCapture(process.env);
@@ -999,7 +1049,7 @@ export function createServer(deps: ServerDeps): McpServer {
       "(/jobs/view/<id>/, /jobs/search/ including currentJobId, and /jobs/collections/). " +
       "A job page adds job with title, company, location, workplaceType, employmentType, pay, postedDate, description, easyApply, and applyUrl. " +
       "No browser actions or cookie replay.",
-    inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
+    inputSchema: { url: egressUrl().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {
     try {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
@@ -1378,7 +1428,7 @@ export function createServer(deps: ServerDeps): McpServer {
           .record(z.string(), z.unknown())
           .optional()
           .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
-        url: z.string().url().optional().describe("Address a specific page instead of `input`."),
+        url: egressUrl().optional().describe("Address a specific page instead of `input`."),
         limit: z.number().int().positive().optional(),
         purpose: z.string().max(300).optional().describe(
           "Why you want this. On X it helps choose between a free logged-out read of the newest posts " +
@@ -1480,7 +1530,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
         "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
       inputSchema: z.object({
-        url: z.string().url(),
+        url: egressUrl(),
         format: z.enum(["markdown", "html"]).optional(),
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
         actions: z.array(actionSchema).optional(),
@@ -1591,7 +1641,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "Pass learn=true to open a one-time recording browser pass that discovers and persists the " +
         "page's data API, so every subsequent call short-circuits to browserless replay.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         needle: z.string().optional(),
         learn: z.boolean().optional(),
         backend: backendSchema,
@@ -1685,7 +1735,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "result with a full per-rung cost ledger; a page no rung can satisfy is a LOUD blocked " +
         "outcome, not a quiet floor.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         needle: z.string().optional(),
         maxUsd: z.number().positive().optional(),
         maxSlotSeconds: z.number().positive().optional(),
@@ -1729,7 +1779,7 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description: "Run a generated extract tool against a URL and return matched fields.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         domain: z.string(),
         tool: z.string(),
         backend: backendSchema,
@@ -1807,7 +1857,7 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_generate",
     {
       description: "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry.",
-      inputSchema: { url: z.string().url() },
+      inputSchema: { url: egressUrl() },
     },
     async ({ url }) => {
       if (!deps.generate) {
@@ -1877,7 +1927,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "for targets where DOM snapshots fail (canvas UIs, heavy obfuscation, visual-only " +
         "controls). `schema` and `allowActions` apply to the DOM driver only.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         goal: z.string().min(1),
         // Driving modality. "dom" (default) = the Batch 2 DOM agent; "vision" = the
         // Batch 3 Computer-Use loop. Omitted => "dom", so existing callers are unchanged.
@@ -1891,9 +1941,12 @@ export function createServer(deps: ServerDeps): McpServer {
         // Omitted => playwright (unchanged default). headless:false opens a real window.
         backend: z.enum(["playwright", "puppeteer"]).optional(),
         headless: z.boolean().optional(),
+        // DOM driver read_page mode: "dom" (default) or "aria" (accessibility tree with refs,
+        // far fewer tokens; Playwright only, Puppeteer keeps dom).
+        snapshot: z.enum(["aria", "dom"]).optional(),
       },
     },
-    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
+    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless, snapshot }) => {
       if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       let host: string;
       try {
@@ -1963,6 +2016,7 @@ export function createServer(deps: ServerDeps): McpServer {
           timeoutMs: 300000,
         },
         ...(schema ? { schema } : {}),
+        ...(snapshot ? { snapshot } : {}),
       };
       // Injected runAgent (tests) takes only config; the real default path also honors the
       // per-job backend/headless selection (it actually opens a browser).
@@ -1996,7 +2050,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "confirm:true, the submission result ({ mode:'submitted', plan, result }). `backend` " +
         "('playwright'|'puppeteer'), `headless`, and `driver` ('dom'|'vision') select the engine.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         // The creator profile. `fields` is the keyed identity/contact map the field-map matches
         // against form labels; `answers` is free-form Q→A the long-tail agent can draw on.
         profile: z.object({
@@ -2061,12 +2115,15 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   );
 
+  applyToolsets(server, toolCatalog, deps.toolsets ?? process.env.HYPERCRAWL_TOOLSETS);
   return server;
 }
 
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
+export { egressRefusal, egressUrl } from "./egress-url.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
+export { toolScope, TOOL_SCOPES, type ToolScope } from "./toolsets.js";
 export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";
 export { createSiteProfiles } from "./site-seed.js";
 export { createProfileCleanup } from "./profile-cleanup.js";

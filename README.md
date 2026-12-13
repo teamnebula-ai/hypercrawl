@@ -15,8 +15,8 @@ It runs as a local stdio MCP server, an HTTP MCP server, or a plain REST API.
 - **Acquisition ladder.** `hypercrawl_acquire` tries the cheapest path first (API replay
   and hydration data, then a learned tool, a DOM agent, set-of-marks, and a vision agent)
   under a cost and time budget.
-- **Whole-site work.** `hypercrawl_map` discovers same-origin URLs (sitemap plus link
-  following). `hypercrawl_crawl_site` crawls them, with change tracking between runs.
+- **Whole-site work.** `hypercrawl_crawl` with `mode=map` discovers same-origin URLs
+  (sitemap plus link following); `mode=site` crawls them, with change tracking between runs.
 - **Search.** `hypercrawl_search` across DuckDuckGo, Bing, Brave or your own SearXNG,
   with block-aware escalation and optional result scraping.
 - **Signed-in pages.** The Collector Chrome extension sends cookies from your own
@@ -32,7 +32,7 @@ Requires Node 22+.
 
 ```sh
 git clone https://github.com/teamnebula-ai/hypercrawl-oss.git
-cd hypercrawl
+cd hypercrawl-oss
 npm install
 npx playwright install chromium
 
@@ -58,6 +58,18 @@ optional; see [`.env.example`](.env.example).
 
 There is also a standalone stdio package in [`packages/hypercrawl-mcp`](packages/hypercrawl-mcp).
 
+### MCP tools
+
+By default the server lists 11 tools: `hypercrawl_crawl`, `hypercrawl_data`,
+`hypercrawl_acquire`, `hypercrawl_extract`, `hypercrawl_agent`, `hypercrawl_search`,
+`hypercrawl_platform`, `hypercrawl_linkedin_read`, `hypercrawl_auth`, `hypercrawl_browser`
+and `hypercrawl_runs`. Several take an `action` or `mode` argument instead of being split
+into many tools (`hypercrawl_browser` covers open, click, type, read_page and the rest).
+
+`HYPERCRAWL_TOOLSETS` adds toolsets (`browser`, `auth`, `ops`, `schedules`, `webhooks`, ...)
+or single tools by name; `HYPERCRAWL_TOOLSETS=all` lists every tool, including every name
+from earlier releases. See [docs/USAGE.md](docs/USAGE.md#mcp-tools-and-toolsets).
+
 ### Run the HTTP server
 
 ```sh
@@ -73,6 +85,13 @@ authenticate with one of:
 
 `HYPERCRAWL_AUTH_DISABLED=1` turns auth off for loopback callers only; remote peers are
 still refused.
+
+The server only answers requests whose `Host` is a loopback name, the host of
+`HYPERCRAWL_PUBLIC_URL`, or one listed in `HYPERCRAWL_ALLOWED_HOSTS` (comma-separated;
+`*` turns the check off), refuses browser `Origin`s outside that list, and requires
+`Content-Type: application/json` on JSON POSTs. Crawls and browser navigations refuse
+loopback, private, link-local (cloud metadata) and other non-public destinations;
+set `HYPERCRAWL_ALLOW_PRIVATE_NETWORK=1` only for local development against local pages.
 
 ## Documentation
 
@@ -96,6 +115,7 @@ still refused.
 | `HYPERCRAWL_METERED_PROXY_HOSTS` | Hosts of a pay-per-GB proxy, for byte metering and pausing |
 | `HYPERCRAWL_CAPTCHA_API_KEY` | CAPTCHA escalation rung |
 | `HYPERCRAWL_SEARXNG_URL` | Your own SearXNG instance for search |
+| `HYPERCRAWL_TOOLSETS` | MCP tools to list (default `core`; `all` for every tool) |
 
 The full list, with defaults, is in [`.env.example`](.env.example) and [docs/USAGE.md](docs/USAGE.md).
 

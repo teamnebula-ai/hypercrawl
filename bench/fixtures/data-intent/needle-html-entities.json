@@ -1,0 +1,1 @@
+{"url":"https://grocer.example/p/bj-cookie-dough","needle":"Ben & Jerry's Cookie Dough","gold":{"success":true,"relevant":["BJ-CD-473"]},"note":"JSON-LD stores HTML entities; the plain-text needle should still match."}

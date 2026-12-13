@@ -1,0 +1,103 @@
+{
+  "note": "No needle. Run 1 learns a GraphQL post query keyed by the page slug. Before run 2 the resolver ignores $slug and returns the featured post: a well-shaped wrong record. Its slug disagrees with the page's slug, so the replay is demoted and the agent answers.",
+  "category": "stale",
+  "api": [
+    {
+      "method": "POST",
+      "url": "https://n2.test/graphql",
+      "body": "{\"query\": \"query Post($slug: String!) { post(slug: $slug) { slug title body } }\", \"variables\": {\"slug\": \"winter-soup-recipes\"}}",
+      "status": 200,
+      "response": {
+        "data": {
+          "post": {
+            "slug": "spring-garden-tips",
+            "title": "Spring Garden Tips",
+            "body": "Start seeds indoors in March."
+          }
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n2.test/blog/spring-garden-tips",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://n2.test/graphql",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "xhr",
+          "body": {
+            "data": {
+              "post": {
+                "slug": "spring-garden-tips",
+                "title": "Spring Garden Tips",
+                "body": "Start seeds indoors in March."
+              }
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret",
+            "content-type": "application/json"
+          },
+          "requestBody": "{\"query\": \"query Post($slug: String!) { post(slug: $slug) { slug title body } }\", \"variables\": {\"slug\": \"spring-garden-tips\"}}"
+        }
+      ],
+      "agentData": {
+        "title": "Spring Garden Tips",
+        "body": "Start seeds indoors in March."
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Spring Garden Tips"
+        ]
+      }
+    },
+    {
+      "url": "https://n2.test/blog/winter-soup-recipes",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://n2.test/graphql",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "xhr",
+          "body": {
+            "data": {
+              "post": {
+                "slug": "winter-soup-recipes",
+                "title": "Winter Soup Recipes",
+                "body": "Roast the squash first."
+              }
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret",
+            "content-type": "application/json"
+          },
+          "requestBody": "{\"query\": \"query Post($slug: String!) { post(slug: $slug) { slug title body } }\", \"variables\": {\"slug\": \"winter-soup-recipes\"}}"
+        }
+      ],
+      "agentData": {
+        "title": "Winter Soup Recipes",
+        "body": "Roast the squash first."
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Winter Soup Recipes"
+        ]
+      }
+    }
+  ]
+}

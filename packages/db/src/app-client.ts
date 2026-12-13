@@ -25,7 +25,7 @@ import { Pool } from "pg";
 import { sql } from "drizzle-orm";
 import * as schema from "./schema";
 import type { Db } from "./client";
-import { isSupabaseConnectionString } from "./connection";
+import { pgTlsConfig } from "./tls";
 
 type Schema = typeof schema;
 
@@ -38,12 +38,7 @@ function getAppDb(): NodePgDatabase<Schema> {
   if (!connStr) {
     throw new Error("APP_DATABASE_URL or DATABASE_URL environment variable is required");
   }
-  _appPool = new Pool({
-    connectionString: connStr,
-    ssl: isSupabaseConnectionString(connStr)
-      ? { rejectUnauthorized: false }
-      : undefined,
-  });
+  _appPool = new Pool(pgTlsConfig(connStr));
   _appDb = drizzle({ client: _appPool, schema });
   return _appDb;
 }

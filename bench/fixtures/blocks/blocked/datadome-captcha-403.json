@@ -1,0 +1,1 @@
+{"status": 403, "label": "blocked", "split": "dev", "note": "DataDome captcha page (var dd={'rt':'c',...}, ct.captcha-delivery.com/c.js, minimal body) served with HTTP 403."}

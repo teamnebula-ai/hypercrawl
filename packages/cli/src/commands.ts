@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, egressFetch, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
@@ -395,13 +395,13 @@ export async function jobsCmd(
   opts: {
     concurrency?: number;
     json?: boolean;
-    // Injectable for tests; defaults to the real renderer and global fetch.
+    // Injectable for tests; defaults to the real renderer and the egress-checked fetch.
     fetchHtml?: typeof fetchRenderedHtml;
     fetchApi?: typeof globalThis.fetch;
   } = {},
 ): Promise<string> {
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
-  const fetchApi = opts.fetchApi ?? globalThis.fetch;
+  const fetchApi = opts.fetchApi ?? egressFetch;
 
   const sweepFetch: SweepFetch = async (url) => {
     if (isMachineEndpoint(url)) {

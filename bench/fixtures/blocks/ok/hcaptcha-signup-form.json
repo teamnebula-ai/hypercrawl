@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "SaaS signup page with an hCaptcha checkbox widget (h-captcha div + js.hcaptcha.com/1/api.js) and helper text 'Complete the security check to submit'. This is the real signup form with marketing copy and FAQ; the captcha only gates submission."}
