@@ -18,7 +18,7 @@
 
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
-import { platformAccounts, type Db } from "@hypercrawl/db";
+import { accountLeases, platformAccounts, type Db } from "@hypercrawl/db";
 import { openJson, sealJson } from "./crypto.js";
 import {
   accountColumns, accountStateBinding, accountStateLegacyAad, decryptProxyUrl, encryptProxyUrl,
@@ -26,6 +26,9 @@ import {
 } from "./account-proxy-secret.js";
 import { inTenant, serviceDb } from "./tenant-db.js";
 import type { StorageState } from "./sessions.js";
+import {
+  AccountLeaseStore, clearReauth, type AccountLease, type LeaseAcquireResult, type LeaseOutcome, type LeaseRequest,
+} from "./account-leases.js";
 
 export type AccountHealth = "healthy" | "cooling" | "banned" | "unverified";
 
@@ -43,6 +46,54 @@ export interface AccountMeta {
   cooldownUntil?: number;
   /** True for an account that acts for one external org only; never pooled. */
   dedicated?: true;
+  // ---- lease + health state (account_leases; absent until first leased). Read-only.
+  /** The current holder's lease runs until this epoch ms (absent or past = free). */
+  leaseExpiresAt?: number;
+  /** What the current holder is doing (capture, verify, browse...). */
+  leasePurpose?: string;
+  /** Last hand-out (epoch ms), the pool's LRU key. */
+  lastLeasedAt?: number;
+  /** Consecutive detected blocks; drives the exponential cooldown. */
+  strikes?: number;
+  /** A login wall was seen: needs a new login before the pool uses it. */
+  reauthRequired?: boolean;
+  hourWindowStart?: number;
+  hourCount?: number;
+  dayWindowStart?: number;
+  dayCount?: number;
+}
+
+/** The account_leases columns joined onto account listings. */
+const leaseColumns = {
+  leaseExpiresAt: accountLeases.leaseExpiresAt,
+  leasePurpose: accountLeases.purpose,
+  lastLeasedAt: accountLeases.lastLeasedAt,
+  strikes: accountLeases.strikes,
+  reauthRequired: accountLeases.reauthRequired,
+  hourWindowStart: accountLeases.hourWindowStart,
+  hourCount: accountLeases.hourCount,
+  dayWindowStart: accountLeases.dayWindowStart,
+  dayCount: accountLeases.dayCount,
+};
+type LeaseCols = {
+  leaseExpiresAt: Date | null; leasePurpose: string | null; lastLeasedAt: Date | null; strikes: number | null;
+  reauthRequired: boolean | null; hourWindowStart: Date | null; hourCount: number | null;
+  dayWindowStart: Date | null; dayCount: number | null;
+};
+
+/** Lease fields for a listing row; nothing at all when the account was never leased. */
+export function leaseFields(l: Partial<LeaseCols>): Partial<AccountMeta> {
+  const t = (d: Date | null | undefined) => (d ? d.getTime() : undefined);
+  const out: Partial<AccountMeta> = {};
+  const live = t(l.leaseExpiresAt);
+  if (live !== undefined) out.leaseExpiresAt = live;
+  if (live !== undefined && l.leasePurpose) out.leasePurpose = l.leasePurpose;
+  if (l.lastLeasedAt) out.lastLeasedAt = t(l.lastLeasedAt)!;
+  if (l.strikes) out.strikes = l.strikes;
+  if (l.reauthRequired) out.reauthRequired = true;
+  if (l.hourWindowStart) { out.hourWindowStart = t(l.hourWindowStart)!; out.hourCount = l.hourCount ?? 0; }
+  if (l.dayWindowStart) { out.dayWindowStart = t(l.dayWindowStart)!; out.dayCount = l.dayCount ?? 0; }
+  return out;
 }
 
 /** Patch applied by pool transitions. `null` clears a timestamp column. */
@@ -82,6 +133,21 @@ export class AccountStore {
   private scope<T>(tenantId: string, fn: (db: Db) => Promise<T>): Promise<T> {
     return inTenant(this._db, tenantId, fn);
   }
+  private _leases: AccountLeaseStore | undefined;
+  private get leases(): AccountLeaseStore {
+    return (this._leases ??= new AccountLeaseStore(this._db));
+  }
+
+  /** Hold an account (pool pick or one named account) until release or TTL expiry. */
+  acquireLease(req: LeaseRequest): Promise<LeaseAcquireResult> {
+    return this.leases.acquireLease(req);
+  }
+  heartbeatLease(lease: AccountLease, ttlMs: number, now: number): Promise<boolean> {
+    return this.leases.heartbeatLease(lease, ttlMs, now);
+  }
+  releaseLease(lease: AccountLease, outcome: LeaseOutcome, now: number): Promise<void> {
+    return this.leases.releaseLease(lease, outcome, now);
+  }
 
   /**
    * Selection metadata for a platform's POOLED accounts (no ciphertext read).
@@ -92,14 +158,15 @@ export class AccountStore {
     return this.scope(tenantId, async (db) => {
       await ensureProxyUrlsEncrypted(serviceDb(this._db));
       const rows = await db
-        .select(accountColumns)
+        .select({ ...accountColumns, ...leaseColumns })
         .from(platformAccounts)
+        .leftJoin(accountLeases, eq(accountLeases.accountId, platformAccounts.id))
         .where(and(
           eq(platformAccounts.tenantId, tenantId),
           eq(platformAccounts.platform, platform),
           isNull(platformAccounts.externalOrgId),
         ));
-      return rows.map(rowToMeta);
+      return rows.map((r) => ({ ...rowToMeta(r), ...leaseFields(r) }));
     });
   }
 
@@ -108,10 +175,11 @@ export class AccountStore {
     return this.scope(tenantId, async (db) => {
       await ensureProxyUrlsEncrypted(serviceDb(this._db));
       const rows = await db
-        .select(accountColumns)
+        .select({ ...accountColumns, ...leaseColumns })
         .from(platformAccounts)
+        .leftJoin(accountLeases, eq(accountLeases.accountId, platformAccounts.id))
         .where(eq(platformAccounts.tenantId, tenantId));
-      return rows.map(rowToMeta);
+      return rows.map((r) => ({ ...rowToMeta(r), ...leaseFields(r) }));
     });
   }
 
@@ -169,6 +237,8 @@ export class AccountStore {
           id = inserted?.id; // undefined: a concurrent insert won; loop re-reads it
         }
         if (!id) throw new Error(`account ${platform}/${label} could not be saved`);
+        // A freshly saved session is a new login: lift any re-auth flag.
+        await clearReauth(tx as unknown as Db, tenantId, id);
         if (input.proxyUrl === undefined) return;
         await tx
           .update(platformAccounts)
