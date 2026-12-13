@@ -17,7 +17,7 @@ describe("legacy /crawl and /apply auth", () => {
 
   it("accepts HYPERCRAWL_REST_TOKEN with a constant-time compare and refuses near misses", async () => {
     const opts = { restToken: "rest-secret" };
-    expect(await authorizeLegacyRest(opts, req("203.0.113.9", "rest-secret"))).toEqual({ uid: "svc:rest-token" });
+    expect(await authorizeLegacyRest(opts, req("203.0.113.9", "rest-secret"))).toEqual({ uid: "svc:rest-token", scopes: ["read", "run", "admin"] });
     expect(await authorizeLegacyRest(opts, req("127.0.0.1", "rest-secre"))).toBeNull();
     expect(await authorizeLegacyRest(opts, req("127.0.0.1", "rest-secret2"))).toBeNull();
     expect(await authorizeLegacyRest(opts, req("127.0.0.1"))).toBeNull();
@@ -26,12 +26,12 @@ describe("legacy /crawl and /apply auth", () => {
   it("accepts the same credentials as the MCP gate", async () => {
     const opts = { restToken: "", sharedToken: "mcp-shared", resolveApiKey };
     expect(await authorizeLegacyRest(opts, req("198.51.100.1", "mcp-shared"))).toMatchObject({ uid: "svc:shared-token" });
-    expect(await authorizeLegacyRest(opts, req("198.51.100.1", KEY))).toEqual({ tenantId: "t1", uid: "u1" });
+    expect(await authorizeLegacyRest(opts, req("198.51.100.1", KEY))).toEqual({ tenantId: "t1", uid: "u1", scopes: ["read", "run", "admin"] });
     expect(await authorizeLegacyRest(opts, req("198.51.100.1", `hc_${"b".repeat(48)}`))).toBeNull();
   });
 
   it("HYPERCRAWL_AUTH_DISABLED admits loopback peers only, as for /mcp", async () => {
-    expect(await authorizeLegacyRest({ disabled: true }, req("127.0.0.1"))).toEqual({});
+    expect(await authorizeLegacyRest({ disabled: true }, req("127.0.0.1"))).toEqual({ scopes: ["read", "run", "admin"] });
     expect(await authorizeLegacyRest({ disabled: true }, req("192.0.2.10"))).toBeNull();
     expect(await authorizeLegacyRest({ disabled: true }, req(""))).toBeNull();
   });
