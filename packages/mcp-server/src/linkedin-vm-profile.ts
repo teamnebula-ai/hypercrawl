@@ -53,7 +53,7 @@ export class LinkedInVmProfiles {
       dirName: (key) => `tenant-${digest(`linkedin:${key.tenantId}`).slice(0, 32)}`,
       messages: {
         notSignedIn: "this server has no LinkedIn sign-in for this tenant yet; press Save LinkedIn login in the Collector on linkedin.com, " +
-          "or run LinkedIn guided login (hypercrawl_auth_login_start, platform linkedin)",
+          "or run LinkedIn guided login (hypercrawl_auth {action:\"login_start\", platform:\"linkedin\"})",
         exitChanged: "the residential exit for this tenant's LinkedIn profile changed since sign-in; save the LinkedIn login again " +
           "(or run LinkedIn guided login again) so LinkedIn sees one consistent location",
         busy: BUSY,

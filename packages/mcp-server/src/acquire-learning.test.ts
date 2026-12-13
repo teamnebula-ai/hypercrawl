@@ -271,3 +271,68 @@ describe("stale replay never falls back to a stored copy", () => {
     expect(seen[0]).toEqual({ noReplay: true });
   });
 });
+
+describe("record identity (stale wrong record without a needle)", () => {
+  it("learns id relations with a replay and demotes a well-shaped record for a different id", async () => {
+    const products = { "1001": { id: 1001, name: "Blue Widget", price: 19.99 }, "2002": { id: 2002, name: "Red Gadget", price: 24.5 } };
+    // A coarse cache: every id answers with product 1001.
+    const s = site({ products: products as never, api: () => ({ ok: true, status: 200, data: products["1001"] }) });
+    const memory = new InMemoryCapabilityMemory();
+    await runDataAcquire("https://shop.test/p/1001", {}, s.deps(memory, "https://shop.test/p/1001"));
+    const [api] = await memory.getArtifacts("t", "shop.test", "/p/:id");
+    expect(api!.identity).toEqual([{ field: "id", anchor: { kind: "urlVar", index: 0 }, match: "exact" }]);
+
+    const r2 = await runDataAcquire("https://shop.test/p/2002", {}, s.deps(memory, "https://shop.test/p/2002"));
+    expect(r2).toMatchObject({ via: "agent", data: { name: "Red Gadget" } });
+    expect(r2.attempts[0]).toMatchObject({ tier: 1, artifact: { kind: "api", ok: false }, reason: "learned_replay_wrong_record" });
+  });
+
+  it("a record without ids (or ids in another scheme) learns no relation and still replays", async () => {
+    const products = { "1001": { uuid: "a-1", name: "Blue Widget", price: 19.99 }, "2002": { uuid: "b-2", name: "Red Gadget", price: 24.5 } };
+    const s = site({
+      products: products as never,
+      api: (u) => ({ ok: true, status: 200, data: products[u.split("/").pop() as keyof typeof products] }),
+    });
+    const memory = new InMemoryCapabilityMemory();
+    await runDataAcquire("https://shop.test/p/1001", {}, s.deps(memory, "https://shop.test/p/1001"));
+    expect((await memory.getArtifacts("t", "shop.test", "/p/:id"))[0]!.identity).toBeUndefined();
+    const r2 = await runDataAcquire("https://shop.test/p/2002", {}, s.deps(memory, "https://shop.test/p/2002"));
+    expect(r2).toMatchObject({ via: "api-replay", data: { name: "Red Gadget" } });
+  });
+
+  it("never renders for a name-only (fuzzy) relation on the replay path", async () => {
+    const products = { "1001": { name: "Blue Widget", price: 19.99 }, "2002": { name: "Red Gadget", price: 24.5 } };
+    const pageHtml = vi.fn(async () => "<html><head><title>Red Gadget</title></head><body><h1>Red Gadget</h1></body></html>");
+    const s = site({ products, api: () => ({ ok: true, status: 200, data: products["2002"] }) });
+    const memory = new InMemoryCapabilityMemory();
+    await memory.putArtifact("t", "shop.test", "/p/:id", newArtifact("api", {
+      request: { url: "https://api.shop.test/v1/products/{{p0}}", method: "GET", headers: {} },
+      shape: shapeOf(products["1001"]),
+    }, NOW.getTime(), { identity: [{ field: "name", anchor: { kind: "title" }, match: "fuzzy" }] }));
+    const r = await runDataAcquire("https://shop.test/p/2002", {}, s.deps(memory, "https://shop.test/p/2002", { pageHtml }));
+    expect(r.via).toBe("api-replay");
+    expect(pageHtml).not.toHaveBeenCalled();
+  });
+
+  it("a learned extractor whose title stops tracking the page slug/title is demoted (no needle)", async () => {
+    const products = { "lamp-arc-floor": { name: "Arc Floor", price: 1 }, "lamp-orion-desk": { name: "Orion Desk", price: 2 } };
+    const html: Record<string, string> = {
+      "lamp-arc-floor": `<html><head><title>Lamp Arc Floor | Shop</title></head><body><h1 class="title">Lamp Arc Floor</h1><span class="price">$129</span></body></html>`,
+      "lamp-orion-desk": `<html><head><title>Lamp Orion Desk | Shop</title></head><body><h2>Lamp Orion Desk</h2><aside><h1 class="title">Nova Pendant</h1><span class="price">$89</span></aside></body></html>`,
+    };
+    const s = site({ products, html: (id) => html[id]! });
+    const memory = new InMemoryCapabilityMemory();
+    const t = tool({ title: "h1.title", price: "span.price" });
+    await memory.putArtifact("t", "shop.test", "/p/:id", newArtifact("extractor", t, NOW.getTime(), {
+      identity: [
+        { field: "title", anchor: { kind: "urlVar", index: 0 }, match: "fuzzy" },
+        { field: "title", anchor: { kind: "title" }, match: "fuzzy" },
+      ],
+    }));
+    const ok = await runDataAcquire("https://shop.test/p/lamp-arc-floor", {}, s.deps(memory, "https://shop.test/p/lamp-arc-floor"));
+    expect(ok).toMatchObject({ via: "extract" });
+    const r = await runDataAcquire("https://shop.test/p/lamp-orion-desk", {}, s.deps(memory, "https://shop.test/p/lamp-orion-desk"));
+    expect(r).toMatchObject({ via: "agent", data: { name: "Orion Desk" } });
+    expect(r.attempts.find((a) => a.tier === 2)).toMatchObject({ artifact: { kind: "extractor", ok: false } });
+  });
+});

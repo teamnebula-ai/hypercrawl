@@ -58,6 +58,7 @@ export const GATED: GateSpec[] = [
   { suite: "learning", key: "learnedRate", better: "higher", tol: EPS },
   { suite: "learning", key: "costRatio", better: "lower", tol: 0.01 },
   { suite: "learning", key: "staleWrong", better: "lower", tol: 0 },
+  { suite: "learning", key: "staleWrongNoNeedle", better: "lower", tol: 0 },
   { suite: "learning", key: "staleRecovered", better: "higher", tol: 0 },
   { suite: "learning", key: "errors", better: "lower", tol: 0 },
   // perf (gross regressions only)

@@ -608,7 +608,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     "hypercrawl_crawl_site",
     {
       description:
-        "Crawl a whole site: discovers URLs like hypercrawl_map, then processes each crawled page " +
+        'Crawl a whole site: discovers URLs like hypercrawl_crawl {mode:"map"}, then processes each crawled page ' +
         "by `intent`. intent='markdown' (default) returns each page's LLM-ready markdown (rendered " +
         "from the page already fetched during discovery — no second fetch). intent='data' runs the " +
         "full acquire() ladder per page (API replay/hydration → learned tool → DOM agent → SoM → " +
@@ -616,7 +616,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
         "`needle` to steer extraction. fetchMode='public-http-first' tries anonymous, bounded " +
         "HTTP for public research before browser/proxy recovery; browser remains the default. " +
-        "Same scope + auth threading as hypercrawl_map. Per-page " +
+        'Same scope + auth threading as hypercrawl_crawl {mode:"map"}. Per-page ' +
         "failures are isolated (ok:false), never fatal. CHANGE TRACKING (both intents): pass " +
         "`previousHashes` (a prior crawl's {url:hash} map) and each page is classified " +
         "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +

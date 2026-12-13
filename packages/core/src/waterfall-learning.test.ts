@@ -13,6 +13,12 @@ import {
   parameterizeReplay,
   replayRelevantHeaders,
   variableSegments,
+  pageIdentity,
+  recordIdentityFields,
+  learnIdentity,
+  checkIdentity,
+  identityNeedsHtml,
+  parseIdentityRelations,
 } from "./waterfall.js";
 import type { CapturedResponse } from "./network.js";
 
@@ -138,5 +144,66 @@ describe("acquireData replayFailed", () => {
     });
     expect(r.source).toBe("api-replay");
     expect(r.replayFailed).toBeUndefined();
+  });
+});
+
+describe("record identity", () => {
+  const html = (o: { title?: string; h1?: string; canonical?: string; ld?: unknown }) =>
+    `<html><head>${o.title ? `<title>${o.title}</title>` : ""}${o.canonical ? `<link rel="canonical" href="${o.canonical}">` : ""}` +
+    `${o.ld ? `<script type="application/ld+json">${JSON.stringify(o.ld)}</script>` : ""}</head><body>${o.h1 ? `<h1>${o.h1}</h1>` : ""}</body></html>`;
+
+  it("pageIdentity reads URL vars and query ids for free, and canonical / JSON-LD / title / h1 from HTML", () => {
+    expect(pageIdentity("https://s.test/p/123?id=77&x=1")).toEqual({ urlVars: ["123"], query: { id: "77" } });
+    const id = pageIdentity("https://s.test/p/123", html({
+      title: "Blue &amp; Green Mug | S", h1: "Blue &amp; Green Mug", canonical: "https://s.test/p/123-blue-green-mug",
+      ld: { "@graph": [{ "@type": "Organization", url: "https://s.test", name: "S" }, { "@type": "Product", sku: "BG-1", name: "Blue & Green Mug" }] },
+    }));
+    expect(id).toMatchObject({ title: "Blue & Green Mug | S", h1: ["Blue & Green Mug"], canonicalVars: ["123-blue-green-mug"], ld: { sku: ["BG-1"], name: ["Blue & Green Mug"] } });
+    expect(id.ld?.url).toBeUndefined(); // Organization boilerplate skipped
+  });
+
+  it("recordIdentityFields walks nested objects but not child-record arrays", () => {
+    const f = recordIdentityFields({ data: { post: { slug: "a-b", title: "A B", comments: [{ id: 9 }] } }, tags: ["x"] });
+    expect(f.map((x) => [x.path, x.cls])).toEqual([["data.post.slug", "id"], ["data.post.title", "name"]]);
+    expect(recordIdentityFields([{ id: 1 }])).toEqual([]);
+    expect(recordIdentityFields({ title: ["First match", "second"] })).toEqual([{ path: "title", cls: "name", value: "First match" }]);
+  });
+
+  it("learns exact / token / fuzzy relations and checks them on a sibling page", () => {
+    const rec = (id: number, name: string) => ({ productId: id, name, link: `https://s.test/p/${id}`, price: 3 });
+    const rel = learnIdentity("https://s.test/p/123", html({ title: "Teal Cup" }), rec(123, "Teal Cup"));
+    expect(rel).toEqual(expect.arrayContaining([
+      { field: "productId", anchor: { kind: "urlVar", index: 0 }, match: "exact" },
+      { field: "link", anchor: { kind: "urlVar", index: 0 }, match: "token" },
+      { field: "name", anchor: { kind: "title" }, match: "fuzzy" },
+    ]));
+    expect(checkIdentity(rel, "https://s.test/p/456", null, rec(456, "Red Cup")).verdict).toBe("match"); // strong ids dominate
+    expect(checkIdentity(rel, "https://s.test/p/456", null, rec(123, "Teal Cup"))).toMatchObject({ verdict: "mismatch", failed: ["productId", "link"] });
+    expect(identityNeedsHtml(rel)).toBe(false);
+  });
+
+  it("fuzzy relations decide by majority; slugs compare by words", () => {
+    const rel = learnIdentity("https://s.test/lamps/arc-floor-lamp", html({ title: "Arc Floor Lamp | S", h1: "Arc Floor Lamp" }), { title: "Arc Floor Lamp" }, { skipH1: true });
+    expect(rel.map((r) => r.anchor.kind).sort()).toEqual(["title", "urlVar"]);
+    const page = html({ title: "Orion Desk Lamp | S" });
+    expect(checkIdentity(rel, "https://s.test/lamps/orion-desk-lamp", page, { title: "Orion Desk Lamp" }).verdict).toBe("match");
+    expect(checkIdentity(rel, "https://s.test/lamps/orion-desk-lamp", page, { title: "Nova Pendant Light" }).verdict).toBe("mismatch");
+    // Without the page HTML only the slug relation is checkable.
+    expect(checkIdentity(rel, "https://s.test/lamps/orion-desk-lamp", null, { title: "Nova Pendant Light" })).toMatchObject({ verdict: "mismatch", checked: 1 });
+  });
+
+  it("no relation / nothing checkable → unknown; ids in another scheme learn nothing", () => {
+    expect(learnIdentity("https://s.test/p/5501", null, { uuid: "9f2c-11", price: 3 })).toEqual([]);
+    expect(checkIdentity([], "https://s.test/p/1", null, { id: 2 }).verdict).toBe("unknown");
+    const rel = learnIdentity("https://s.test/p/12", null, { id: 12 });
+    expect(checkIdentity(rel, "https://s.test/p/13", null, { price: 1 }).verdict).toBe("unknown"); // field absent
+    expect(learnIdentity("https://s.test/p/7", null, { id: 7 })).toEqual([]); // "7" is not distinctive
+  });
+
+  it("only strong HTML-only relations justify a render; relations parse defensively", () => {
+    expect(identityNeedsHtml([{ field: "name", anchor: { kind: "title" }, match: "fuzzy" }])).toBe(false);
+    expect(identityNeedsHtml([{ field: "sku", anchor: { kind: "ld", key: "sku" }, match: "exact" }])).toBe(true);
+    expect(parseIdentityRelations([{ field: "id", anchor: { kind: "urlVar", index: 0 }, match: "exact" }, { field: 1 }, null, "x"])).toHaveLength(1);
+    expect(parseIdentityRelations(undefined)).toEqual([]);
   });
 });

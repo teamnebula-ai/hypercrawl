@@ -31,6 +31,16 @@
  * The next run starts at the cheapest rung holding a usable artifact. Every use of
  * an artifact is re-verified with the intent-aware success check; a failure
  * demotes it and the ladder keeps climbing — never a silent wrong answer.
+ *
+ * RECORD IDENTITY (Phase 3). With no needle, a stale artifact can still return a
+ * well-shaped record for a DIFFERENT entity (an endpoint that ignores the id, an
+ * extractor hitting a sibling widget). Each artifact stores the identity relations
+ * that held when it was learned (core `learnIdentity`: record id/url/name fields vs
+ * the page's path id/slug, query ids, canonical/og:url, JSON-LD ids, title, h1),
+ * and every reuse re-checks them on the new page (`checkIdentity`). A replay is
+ * checked from the URL alone (no render); only when every learned relation needs
+ * the page HTML is the shared single render used (its cost lands on the run). A
+ * disagreement demotes the artifact and the ladder continues.
  */
 
 import {
@@ -46,6 +56,10 @@ import {
   isExtractResultUsable,
   containsNeedle,
   normalizeForMatch,
+  learnIdentity,
+  checkIdentity,
+  identityNeedsHtml,
+  parseIdentityRelations,
 } from "@hypercrawl/core";
 import type {
   CapturedResponse,
@@ -323,6 +337,19 @@ export async function runDataAcquire(
   }
   const learnedApi = artifacts.find((a) => a.kind === "api");
   const learnedTool = artifacts.find((a) => a.kind === "extractor");
+  const apiIdentity = parseIdentityRelations(learnedApi?.identity);
+  const toolIdentity = parseIdentityRelations(learnedTool?.identity);
+
+  /**
+   * Does a replayed record belong to the page at `u`? URL anchors first (free).
+   * Only when every learned relation needs the page HTML is the shared render
+   * used — a cheap probe next to the wrong answer it prevents.
+   */
+  const identityAgrees = async (u: string, relations: ReturnType<typeof parseIdentityRelations>, data: unknown): Promise<boolean> => {
+    if (relations.length === 0) return true;
+    const html = identityNeedsHtml(relations) && deps.pageHtml ? await deps.pageHtml(u) : null;
+    return checkIdentity(relations, u, html, data).verdict !== "mismatch";
+  };
 
   /** Verify a learned artifact right where it ran, BEFORE any re-learn of this run. */
   const verify = async (kind: LearnedArtifact["kind"], ok: boolean): Promise<void> => {
@@ -346,15 +373,23 @@ export async function runDataAcquire(
         const api = learnedReplay?.request ? instantiateReplay(u, learnedReplay.request) : null;
         let res = await deps.runWaterfall(u, needle, api ? { api } : apiDemoted ? { noReplay: true } : undefined);
         let apiOk = api !== null && res.source === "api-replay" && !res.replayFailed;
+        let wrongRecord = false;
         if (apiOk && !shapeMatches(learnedReplay!.shape ?? [], res.data)) {
           // The learned endpoint answered, but not with the document it was learned
-          // from (error envelope / different resource): stale. Never return it —
-          // rerun the waterfall without the learned replay (browser tiers).
+          // from (error envelope / different resource): stale.
           apiOk = false;
+        } else if (apiOk && !(await identityAgrees(u, apiIdentity, res.data))) {
+          // Well-shaped, but for a different record than this page's: stale.
+          apiOk = false;
+          wrongRecord = true;
+        }
+        if (api !== null && !apiOk && res.source === "api-replay") {
+          // Never return a stale replay's data — rerun without it (browser tiers).
           res = await deps.runWaterfall(u, needle, { noReplay: true });
         }
         const r = normalizeWaterfall(res);
         if (res.captured && res.captured.length > 0) r.captured = res.captured;
+        if (wrongRecord && r.reason === undefined) r.reason = "learned_replay_wrong_record";
         if (api) {
           r.artifact = { kind: "api", ok: apiOk };
           await verify("api", apiOk && succeeded(intent, r));
@@ -379,7 +414,7 @@ export async function runDataAcquire(
             } catch {
               r = null;
             }
-            const ok = r !== null && succeeded(intent, r);
+            const ok = r !== null && succeeded(intent, r) && checkIdentity(toolIdentity, u, html, r.data).verdict !== "mismatch";
             await verify("extractor", ok);
             if (r && ok) return { ...r, html, artifact: { kind: "extractor", ok: true } };
             staleTool = true;
@@ -429,11 +464,17 @@ export async function runDataAcquire(
               (c) => c.url === req.url && c.method === req.method && (req.body === undefined || c.requestBody === req.body),
             );
             const payload: ApiArtifactPayload = { request: p.request, shape: shapeOf(source?.body) };
+            // The page was already rendered for this win (captured traffic comes from it).
+            const html = deps.pageHtml ? await deps.pageHtml(u).catch(() => null) : null;
+            const identity = learnIdentity(u, html, source?.body);
             await learnStore.putArtifact!(
               mem.tenantId,
               mem.domain,
               mem.pageType,
-              newArtifact("api", payload, now().getTime(), p.generalizable ? {} : { exactPath: key.path }),
+              newArtifact("api", payload, now().getTime(), {
+                ...(p.generalizable ? {} : { exactPath: key.path }),
+                identity,
+              }),
             );
             try {
               deps.onApiLearned?.(u, req);
@@ -448,11 +489,13 @@ export async function runDataAcquire(
                   const tools = await deps.generateExtractor!(u, html, fieldHints(data));
                   const good = tools.find((t) => validateLearnedExtractor(t, html, data, needle));
                   if (!good) return false;
+                  // An extractor reads the same DOM, so <h1> agreement is not independent evidence.
+                  const identity = learnIdentity(u, html, runExtractTool(good, html).fields, { skipH1: true });
                   await learnStore.putArtifact!(
                     mem.tenantId,
                     mem.domain,
                     mem.pageType,
-                    newArtifact("extractor", good, now().getTime()),
+                    newArtifact("extractor", good, now().getTime(), { identity }),
                   );
                   return true;
                 },

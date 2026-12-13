@@ -1,0 +1,89 @@
+{
+  "note": "No needle. Run 1 learns /api/products/:id. Before run 2 a CDN cache keyed without the id answers /api/products/42 with product 41: same shape, non-empty, wrong record. The record id disagrees with the page's path id, so the replay is demoted and the agent answers.",
+  "category": "stale",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://n1.test/api/products/42",
+      "status": 200,
+      "response": {
+        "id": 41,
+        "name": "Cedar Chair",
+        "price": 120,
+        "currency": "USD"
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n1.test/p/41",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://n1.test/api/products/41",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "id": 41,
+            "name": "Cedar Chair",
+            "price": 120,
+            "currency": "USD"
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Cedar Chair",
+        "price": 120
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Cedar Chair"
+        ]
+      }
+    },
+    {
+      "url": "https://n1.test/p/42",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://n1.test/api/products/42",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "id": 42,
+            "name": "Teak Bench",
+            "price": 210,
+            "currency": "USD"
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Teak Bench",
+        "price": 210
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Teak Bench"
+        ]
+      }
+    }
+  ]
+}

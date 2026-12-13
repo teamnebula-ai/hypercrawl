@@ -88,7 +88,7 @@ export class BrowserSessionStore {
     if (this.owned.size + this.pendingOpens >= this.maxSessions) {
       throw new Error(
         `max_sessions: ${this.owned.size + this.pendingOpens}/${this.maxSessions} browser pages are open, opening, or awaiting cleanup. ` +
-          `Close one with hypercrawl_browser_close, or raise HYPERCRAWL_MAX_SESSIONS.`,
+          `Close one with hypercrawl_browser {action:"close"}, or raise HYPERCRAWL_MAX_SESSIONS.`,
       );
     }
     this.pendingOpens++;
