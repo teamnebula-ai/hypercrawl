@@ -76,7 +76,7 @@ const BACKOFF_BASE_MS = 250;
  * Is this failure worth another attempt?
  *
  * YES for a thrown fetch (DNS failure, connection reset, timeout) and for 429 /
- * 5xx. The motivating incident was exactly this: the Tailscale Funnel hostname
+ * 5xx. The motivating incident was exactly this: a tunnelled endpoint hostname
  * intermittently returned NXDOMAIN (`curl_exit=6`) while general DNS was
  * healthy, and a single miss failed the whole DOM-agent tier.
  *

@@ -278,7 +278,7 @@ export interface DriverResult {
   /** Fresh PNG screenshot (base64, no prefix) if the action produced one. */
   screenshotBase64?: string;
   /**
-   * Explicit success flag. Set by the primitives added for the Ghost surface
+   * Explicit success flag. Set by the newer primitives
    * (select/download/closeTab), which have a real failure mode a caller must
    * branch on — "no element matched", "HTTP 404", "no tab at index 7". The ten
    * older methods signal failure by throwing or by `text`, so they leave this
