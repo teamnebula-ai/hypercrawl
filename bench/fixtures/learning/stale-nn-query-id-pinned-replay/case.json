@@ -1,0 +1,92 @@
+{
+  "note": "No needle. The page id is a query parameter (/item?id=771), so the learned replay is not parameterized by the path and would replay item 771 for every page. On /item?id=772 the replay returns item 771; its id disagrees with the page's query id, so it is demoted and the agent answers.",
+  "category": "stale",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://n3.test/api/item/771",
+      "status": 200,
+      "response": {
+        "item": {
+          "id": 771,
+          "title": "Brass Hook",
+          "price": 9
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n3.test/item?id=771",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://n3.test/api/item/771",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "item": {
+              "id": 771,
+              "title": "Brass Hook",
+              "price": 9
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "title": "Brass Hook",
+        "price": 9
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Brass Hook"
+        ]
+      }
+    },
+    {
+      "url": "https://n3.test/item?id=772",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://n3.test/api/item/772",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "item": {
+              "id": 772,
+              "title": "Iron Bracket",
+              "price": 14
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "title": "Iron Bracket",
+        "price": 14
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Iron Bracket"
+        ]
+      }
+    }
+  ]
+}

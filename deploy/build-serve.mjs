@@ -8,6 +8,7 @@
  * packages/cli/dist/serve.mjs and leaves npm dependencies external in node_modules.
  */
 import { build } from "esbuild";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const outfile = join(root, "packages/cli/dist/serve.mjs");
 const workspace = /^@hypercrawl\//;
+
+/** True when `specifier` resolves to packages/<ws>/node_modules for this importer. */
+function nestedDependency(specifier, importer) {
+  const rel = importer ? importer.slice(root.length + 1).split(/[\\/]/) : [];
+  if (rel[0] !== "packages" || !rel[1]) return false;
+  const name = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0];
+  return existsSync(join(root, "packages", rel[1], "node_modules", name, "package.json"));
+}
 
 await mkdir(dirname(outfile), { recursive: true });
 
@@ -39,6 +48,13 @@ await build({
         b.onResolve({ filter: /^[^./]/ }, (args) => {
           // Bundle monorepo packages (their package exports point at .ts sources).
           if (workspace.test(args.path)) return;
+          // A dependency npm installed under one workspace (packages/<ws>/node_modules,
+          // e.g. a version that conflicts with the hoisted one) is invisible from
+          // packages/cli/dist, where an external import resolves. Bundle it instead,
+          // so the bundle uses the version that workspace declared. Without this the
+          // production image (no dev deps) cannot even start: bridge's nanoid lives
+          // only in packages/bridge/node_modules.
+          if (nestedDependency(args.path, args.importer)) return;
           return { path: args.path, external: true };
         });
       },

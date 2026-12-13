@@ -1,0 +1,50 @@
+{
+  "url": "https://lowpine.example/gear/trekking-poles",
+  "note": "Control: the redesign adds a members-only price next to the unchanged regular price. Neither is struck through; the regular price keeps the stored text and is the field.",
+  "split": "heldout",
+  "tool": {
+    "name": "extract_pdp_member_price_added",
+    "description": "Extract fields from lowpine.example/gear/trekking-poles",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "lowpine.example",
+      "url_pattern": "lowpine.example/gear/trekking-poles",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.summary-title",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/h1>03a35199>section>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.summary-price",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/span>4d09f535>section>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Carbon Trekking Poles (pair)"
+    },
+    "price": {
+      "single": true,
+      "gold": "$149.00"
+    }
+  }
+}

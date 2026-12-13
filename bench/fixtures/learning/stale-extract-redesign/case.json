@@ -1,0 +1,52 @@
+{
+  "note": "Extractor learned on the old layout; run 2's page was redesigned (all classes renamed). The extractor resolves nothing, is demoted, and the agent answers.",
+  "category": "stale",
+  "llmTools": [
+    {
+      "name": "extract_job",
+      "selectors": {
+        "title": {
+          "primary": "h1.job-title"
+        },
+        "company": {
+          "primary": ".meta .company"
+        },
+        "location": {
+          "primary": ".meta .location"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://eleven.test/jobs/100",
+      "html": "run1.html",
+      "agentData": {
+        "title": "Backend Engineer",
+        "company": "Initech",
+        "location": "Austin"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Backend Engineer"
+        ]
+      }
+    },
+    {
+      "url": "https://eleven.test/jobs/101",
+      "html": "run2.html",
+      "agentData": {
+        "title": "QA Lead",
+        "company": "Hooli",
+        "location": "Toronto"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "QA Lead"
+        ]
+      }
+    }
+  ]
+}

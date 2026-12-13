@@ -3,7 +3,7 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { verifyImportedLogin } from "./verify-import.js";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
@@ -13,6 +13,7 @@ import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, cookiesToStorageState, markSessionProfile, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
+import { doctorCmd } from "./doctor.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore, enrollSavedLogin } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
@@ -23,7 +24,8 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
-import { withFirebaseAuth, firebaseVerifier, isLoopbackPeer } from "./auth-gate.js";
+import { withAuth, firebaseVerifier, authorizeLegacyRest, authorizeRestScope } from "./auth-gate.js";
+import { hostAllowed, isHealthProbe, isJsonContentType, loadHostGuardConfig, originAllowed } from "./http-guard.js";
 import { serveConnectPage } from "./connect-page.js";
 import { CliError, formatCliFailure } from "./errors.js";
 import { parseCliArgs, usageText } from "./args.js";
@@ -35,6 +37,10 @@ import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
 import { buildProfileCrawler, createSiteProfiles, createProfileCleanup, siteProfileRoot, createLinkedInVmProfiles, linkedInProfileRoot } from "@hypercrawl/mcp-server";
+import { createTenantQuotas, limitBrowserSessions, quotaGatedTransport, admitRest, sendQuotaExceeded } from "@hypercrawl/mcp-server";
+import { createSessionOwnerStore, trackSessionOwnership } from "./mcp-session-store.js";
+import { createSessionRouter } from "./mcp-session-router.js";
+import { createMcpQuotaGate } from "./http-quota-gate.js";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, buildPageDatasets, startRunWorkers, type RunWorkers, type RestFacadeDeps } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
@@ -50,9 +56,12 @@ async function main(): Promise<void> {
   }
 
   switch (cmd) {
-    case "doctor":
-      console.log(await doctor());
+    case "doctor": {
+      const { output, exitCode } = await doctorCmd(process.env, { json: values.json });
+      console.log(output);
+      process.exitCode = exitCode;
       return;
+    }
     case "crawl": {
       if (!arg) {
         throw new Error(
@@ -414,11 +423,17 @@ async function main(): Promise<void> {
       let workers: RunWorkers | undefined;
       lifetime.onStop(() => workers?.stopAndWait());
       lifetime.afterDrain(async () => { if (browserStore) await disposeBrowserSessionStore(browserStore); });
+      // Cross-replica session ownership rows are dropped before the DB pools close.
+      let releaseSessionOwnership: (() => Promise<void>) | undefined;
+      lifetime.afterDrain(async () => { await releaseSessionOwnership?.(); });
       lifetime.afterDrain(async () => { await bridge?.stop(); });
       lifetime.afterDrain(closeAppDb); lifetime.afterDrain(closeDb);
       try {
       bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
       browserStore = createBrowserSessionStore(process.env);
+      // Per-tenant quotas (requests/min, browser contexts, USD/day); all off unless configured.
+      const quotas = createTenantQuotas(process.env);
+      limitBrowserSessions(browserStore, quotas);
       // On the VM, seed authed contexts from Secret Manager sessions when a project
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
@@ -477,7 +492,7 @@ async function main(): Promise<void> {
         tenantId: serveTenant,
         markProfile: (domain, account) => markProfileSeeded(serveTenant(), domain, account),
       });
-      const fetchHtml = async (
+      const renderPage = async (
         u: string,
         // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
         // backend/headless selectors) into the rendered fetch.
@@ -498,6 +513,9 @@ async function main(): Promise<void> {
         });
         return page.html;
       };
+      // Each rendered fetch holds one of the tenant's browser-context slots (waits for one).
+      const fetchHtml = (u: string, fopts?: FetchOptions): Promise<string> =>
+        quotas.withContext(serveTenant(), () => renderPage(u, fopts));
       // Shared base wiring (registry + generate gated on the key) comes from
       // buildServerDeps; keep the session-seeded browser inside its recovery pipeline
       // so timeouts and blocked pages can reach the configured fallback routes.
@@ -535,6 +553,13 @@ async function main(): Promise<void> {
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
       serveDeps.browserSessions = browserStore;
+      // Daily spend: every acquire's cost lands in the tenant's ledger, and each
+      // acquire's maxUsd is clamped to what is left of the day.
+      serveDeps.emitAcquireMetric = (record) => {
+        console.error(`[hypercrawl:metric] ${JSON.stringify(record)}`);
+        void quotas.recordSpend(serveTenant(), record.costUsd);
+      };
+      serveDeps.spendBudget = () => quotas.remainingUsd(serveTenant());
       // Guided login saves into the tenant that started it, captured at start.
       // A REST login for one org-dedicated account (accountId) writes that row,
       // bound to its id, and leaves it unverified; the pool path is unchanged.
@@ -599,7 +624,24 @@ async function main(): Promise<void> {
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
         );
         lifetime.onStop(() => mcpHandler.stopAndWait());
-        const gated = withFirebaseAuth(
+        // Multi-replica: the protocol layer is stateless, so any replica can serve
+        // any request. A live browser session is pinned to the replica that opened
+        // it; a call for it landing elsewhere is forwarded to that owner.
+        const sessionStore = browserStore;
+        const bindHost = serveOpts.httpHost === "0.0.0.0" || serveOpts.httpHost === "::" ? "127.0.0.1" : serveOpts.httpHost;
+        const replicaUrl = (process.env.HYPERCRAWL_REPLICA_URL ?? `http://${bindHost.includes(":") ? `[${bindHost}]` : bindHost}:${serveOpts.httpPort}`).replace(/\/+$/, "");
+        const replicaSecret = process.env.HYPERCRAWL_REPLICA_SECRET || undefined;
+        const sessionOwners = createSessionOwnerStore(process.env);
+        releaseSessionOwnership = trackSessionOwnership(sessionStore, sessionOwners, replicaUrl);
+        const routedMcp = createSessionRouter({
+          owners: sessionOwners,
+          self: replicaUrl,
+          isLocal: (tenantId, sessionId) => sessionStore.get(sessionId, tenantId) !== null,
+          tenantOf: serveTenant,
+          ...(replicaSecret ? { secret: replicaSecret } : {}),
+        }, mcpHandler);
+        const admittedMcp = createMcpQuotaGate(quotas, { tenantOf: serveTenant, ...(replicaSecret ? { replicaSecret } : {}) }, routedMcp);
+        const gated = withAuth(
           {
             verify: firebaseVerifier(gcpProject ?? ""),
             disabled: authDisabled,
@@ -613,22 +655,29 @@ async function main(): Promise<void> {
                 }
               : {}),
           },
-          mcpHandler,
+          admittedMcp,
         );
-        // Optional shared-secret for the REST shim (the plain-HTTP `/crawl` route
-        // below, used by non-MCP clients like the cliqk apply driver). When set,
-        // require `Authorization: Bearer <token>`; when unset, the loopback/local
-        // dev case is open (same spirit as HYPERCRAWL_AUTH_DISABLED).
+        // Legacy plain-REST shims (`/crawl`, `/apply`, used by non-MCP clients).
+        // Always authenticated: HYPERCRAWL_REST_TOKEN (constant-time compare) or
+        // any credential the MCP gate accepts. No loopback trust; only
+        // HYPERCRAWL_AUTH_DISABLED=1 admits loopback peers, exactly as for /mcp.
         const restToken = process.env.HYPERCRAWL_REST_TOKEN ?? "";
-        // Fail closed. `if (restToken)` left /crawl and /apply open to anything
-        // that reached the process whenever the secret was unset or empty —
-        // the inverse of the guard's intent, and the same shape as the
-        // HYPERCRAWL_AUTH_DISABLED bypass. With no token configured only
-        // loopback may call these routes.
-        const restAllowed = (req: IncomingMessage): boolean => {
-          const auth = (req.headers["authorization"] as string | undefined) ?? "";
-          if (restToken) return auth === `Bearer ${restToken}`;
-          return isLoopbackPeer(req);
+        const legacyAuth = {
+          disabled: authDisabled,
+          sharedToken: mcpSharedToken,
+          restToken,
+          resolveApiKey: apiKeyStore ? (key: string) => apiKeyStore.resolveTenant(key) : undefined,
+          ...(oauthConfig && oauthStore
+            ? { resolveOAuthToken: (token: string) => oauthStore.resolveAccess(token, oauthResource(oauthConfig)) }
+            : {}),
+        };
+        // DNS-rebinding / cross-site guard: Host must name this server and a browser
+        // Origin must be one of its hosts.
+        const hostGuard = loadHostGuardConfig(process.env, serveOpts.httpHost);
+        const sendJson = (res: import("node:http").ServerResponse, status: number, json: unknown): void => {
+          res.statusCode = status;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(json));
         };
         // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
         // database; without one, authed routes fail closed (no key can resolve).
@@ -637,21 +686,21 @@ async function main(): Promise<void> {
         // GET /health" checked nothing at all; sharing the reporter means the
         // documented deploy check is the same check the façade answers.
         const health = buildHealthReporter({ version: VERSION, profileStorage: () => profileCleanup.lastResult() });
-        const restFacade = createRestFacade(
-          buildRestFacadeDeps(serveDeps, {
-            health,
-            ...(pageDatasets ? { pageDatasets } : {}),
-            ...(authDisabled ? { authDisabled: true } : {}),
-            ...(apiKeyStore
-              ? {
-                  resolveTenant: async (key: string) => {
-                    const r = await apiKeyStore.resolveTenant(key);
-                    return r ? { tenantId: r.tenantId, permissions: r.permissions } : null;
-                  },
-                }
-              : {}),
-          }),
-        );
+        const restDeps = buildRestFacadeDeps(serveDeps, {
+          health,
+          ...(pageDatasets ? { pageDatasets } : {}),
+          ...(authDisabled ? { authDisabled: true } : {}),
+          ...(apiKeyStore
+            ? {
+                resolveTenant: async (key: string) => {
+                  const r = await apiKeyStore.resolveTenant(key);
+                  return r ? { tenantId: r.tenantId, permissions: r.permissions } : null;
+                },
+              }
+            : {}),
+        });
+        restDeps.admit = (tenantId, method, path) => admitRest(quotas, tenantId, method, path);
+        const restFacade = createRestFacade(restDeps);
         assertBrokerAuthConfiguration();
         const credentialHandler = createNebosCredentialHandler();
         const bodies = new HttpBodyOwner();
@@ -671,6 +720,10 @@ async function main(): Promise<void> {
           requests.add(req);
           void lifetime.run(async () => {
           if (req.destroyed) return;
+          if (!isHealthProbe(req) && !hostAllowed(req, hostGuard)) {
+            sendJson(res, 421, { error: "host not allowed (set HYPERCRAWL_PUBLIC_URL or HYPERCRAWL_ALLOWED_HOSTS)" });
+            return;
+          }
           if (serveConnectPage(req, res)) return;
           if ((req.url ?? "").startsWith("/internal/mcp-credentials")) {
             await credentialHandler(req, res);
@@ -678,12 +731,22 @@ async function main(): Promise<void> {
           }
           // OAuth discovery and sign-in endpoints, unauthenticated by design.
           if (oauthHandler && (await oauthHandler(req, res))) return;
+          if (!originAllowed(req, hostGuard)) {
+            sendJson(res, 403, { error: "origin not allowed" });
+            return;
+          }
           // Guided-login live view; the unguessable token in the path is its only credential.
           if ((req.url ?? "").startsWith("/live/") && (await handleLiveRequest(guidedLogin, req, res))) {
             return;
           }
           // Tenant-aware REST façade — API-key auth, per-request tenant.
           if ((req.url ?? "").split("?")[0]?.startsWith("/v1/")) {
+            // Coarse key scope (read/run/admin) and multi-tenant fail-closed, before the façade.
+            const refusal = await authorizeRestScope(legacyAuth, req);
+            if (refusal) {
+              sendJson(res, refusal.status, { error: refusal.error });
+              return;
+            }
             await restFacade(req, res);
             return;
           }
@@ -725,10 +788,18 @@ async function main(): Promise<void> {
           if (req.method === "POST" && (req.url === "/crawl" || (req.url ?? "").startsWith("/crawl?"))) {
               try {
                 const crawlBody = await bodies.read(req);
-                if (!restAllowed(req)) {
-                  res.statusCode = 401;
-                  res.setHeader("content-type", "application/json");
-                  res.end(JSON.stringify({ error: "unauthorized" }));
+                const caller = await authorizeLegacyRest(legacyAuth, req);
+                if (!caller) {
+                  sendJson(res, 401, { error: "unauthorized" });
+                  return;
+                }
+                const overQuota = await quotas.admitRequest(caller.tenantId ?? serveTenant());
+                if (overQuota) {
+                  sendQuotaExceeded(res, overQuota);
+                  return;
+                }
+                if (crawlBody && !isJsonContentType(req.headers["content-type"])) {
+                  sendJson(res, 415, { error: "request body must be application/json" });
                   return;
                 }
                 const input = (crawlBody ? JSON.parse(crawlBody) : {}) as {
@@ -741,6 +812,11 @@ async function main(): Promise<void> {
                   res.statusCode = 400;
                   res.setHeader("content-type", "application/json");
                   res.end(JSON.stringify({ error: "url is required" }));
+                  return;
+                }
+                const refusal = await egressRefusal(input.url);
+                if (refusal) {
+                  sendJson(res, 400, { error: refusal });
                   return;
                 }
                 const html = await fetchHtml(input.url, {
@@ -770,10 +846,18 @@ async function main(): Promise<void> {
           if (req.method === "POST" && (req.url === "/apply" || (req.url ?? "").startsWith("/apply?"))) {
               try {
                 const applyBody = await bodies.read(req);
-                if (!restAllowed(req)) {
-                  res.statusCode = 401;
-                  res.setHeader("content-type", "application/json");
-                  res.end(JSON.stringify({ error: "unauthorized" }));
+                const caller = await authorizeLegacyRest(legacyAuth, req);
+                if (!caller) {
+                  sendJson(res, 401, { error: "unauthorized" });
+                  return;
+                }
+                const overQuota = await quotas.admitRequest(caller.tenantId ?? serveTenant());
+                if (overQuota) {
+                  sendQuotaExceeded(res, overQuota);
+                  return;
+                }
+                if (applyBody && !isJsonContentType(req.headers["content-type"])) {
+                  sendJson(res, 415, { error: "request body must be application/json" });
                   return;
                 }
                 const input = (applyBody ? JSON.parse(applyBody) : {}) as Partial<
@@ -789,6 +873,11 @@ async function main(): Promise<void> {
                   res.statusCode = 400;
                   res.setHeader("content-type", "application/json");
                   res.end(JSON.stringify({ error: "profile is required (CreatorProfile { fields, answers? })" }));
+                  return;
+                }
+                const applyRefusal = await egressRefusal(input.url);
+                if (applyRefusal) {
+                  sendJson(res, 400, { error: applyRefusal });
                   return;
                 }
                 const result = await defaultExecuteApplication(
@@ -808,6 +897,10 @@ async function main(): Promise<void> {
             return;
           }
           const body = await bodies.read(req);
+            if (req.method === "POST" && body && !isJsonContentType(req.headers["content-type"])) {
+              sendJson(res, 415, { jsonrpc: "2.0", error: { code: -32600, message: "Content-Type must be application/json" }, id: null });
+              return;
+            }
             let parsed: unknown;
             try { parsed = body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
             try {
@@ -868,7 +961,9 @@ async function main(): Promise<void> {
       }
       const server = createServer(serveDeps);
       lifetime.onStop(() => server.close());
-      await server.connect(new StdioServerTransport());
+      // stdio has no HTTP status: a refused tools/call comes back as a tool error.
+      const stdio = new StdioServerTransport();
+      await server.connect(quotas.mayLimit ? quotaGatedTransport(stdio, quotas, serveTenant) : stdio);
       await startWorkers?.();
       installServeShutdown(lifetime, process, process.stdin, () => {
         process.exitCode = 1; console.error("HyperCrawl process shutdown failed");

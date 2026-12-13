@@ -1,0 +1,49 @@
+{
+  "url": "https://lowland.example/p/merino-crew",
+  "note": "Sale redesign: the current price moved and a struck-through was-price now carries the OLD price text, which matches the stored text hash.",
+  "tool": {
+    "name": "extract_pdp_price_changed",
+    "description": "Extract fields from lowland.example/p/merino-crew",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "lowland.example",
+      "url_pattern": "lowland.example/p/merino-crew",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.name",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/h1>0b8791fb>section>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.price",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/span>4ce0d4ca>section>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Merino Crew Sweater"
+    },
+    "price": {
+      "single": true,
+      "gold": "$84.00"
+    }
+  }
+}

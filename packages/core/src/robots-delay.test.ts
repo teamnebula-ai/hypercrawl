@@ -184,3 +184,23 @@ describe("robotsTextFetchFromEnv", () => {
     expect(viaProxy).not.toHaveBeenCalled();
   });
 });
+
+describe("robotsTextFetchFromEnv: egress policy on the direct GET", () => {
+  it("refuses private destinations without dialling", async () => {
+    const { EgressDeniedError, setEgressResolver } = await import("./egress.js");
+    setEgressResolver(async (host) => {
+      if (host === "internal.test") return [{ address: "10.0.0.8", family: 4 }];
+      throw new Error("ENOTFOUND");
+    });
+    try {
+      const fetchText = robotsTextFetchFromEnv({});
+      await expect(fetchText("http://internal.test/robots.txt")).rejects.toBeInstanceOf(EgressDeniedError);
+      await expect(fetchText("http://169.254.169.254/robots.txt")).rejects.toBeInstanceOf(EgressDeniedError);
+      // The cache turns a refusal into "no site delay", as for any unreachable robots.txt.
+      const cache = new RobotsDelayCache({ fetchText, log: () => {} });
+      expect(await cache.delayMs("http://internal.test/page")).toBe(0);
+    } finally {
+      setEgressResolver(null);
+    }
+  });
+});

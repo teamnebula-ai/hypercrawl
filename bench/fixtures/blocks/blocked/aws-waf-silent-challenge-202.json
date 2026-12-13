@@ -1,0 +1,1 @@
+{"status": 202, "label": "blocked", "split": "dev", "note": "AWS WAF silent Challenge action (gokuProps, token.awswaf.com challenge.js, AwsWafIntegration.getToken then reload) with HTTP 202, as AWS WAF returns for Challenge."}

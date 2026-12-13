@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Sparse fashion landing page (hero image, h1, CTA) with the standard DataDome tags.js loader in the head. The tag runs on every page of protected sites; no captcha-delivery, no dd={} interstitial config, so the visitor got the real page."}

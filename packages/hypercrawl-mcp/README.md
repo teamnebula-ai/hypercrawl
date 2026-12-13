@@ -38,21 +38,29 @@ The server still starts without it (non-browser tools work) and prints this remi
 
 | Var | Needed for | Notes |
 |-----|-----------|-------|
-| `ANTHROPIC_API_KEY` | `hypercrawl_agent`, `hypercrawl_generate` | The autonomous agent + tool generation call Claude. |
+| `ANTHROPIC_API_KEY` | `hypercrawl_agent`, `hypercrawl_extract` `action=generate` | The autonomous agent + tool generation call Claude. |
 | `HYPERCRAWL_DATA_DIR` | optional | Registry + saved sessions dir (default `~/.hypercrawl`). |
+| `HYPERCRAWL_TOOLSETS` | optional | Tools to list: toolset or tool names, comma-separated; `all` for every tool. |
 
 ## Tools
 
+The default surface (11 tools) is the same as `hypercrawl serve`:
+
 | Tool | What it does |
 |------|--------------|
-| `hypercrawl_agent` | Autonomous goal-driven browse-and-act loop (hybrid DOM+vision, allowlist/budget guarded). |
-| `hypercrawl_crawl` | Fetch a URL rendered and return LLM-ready markdown (SPA actions + pagination supported). |
-| `hypercrawl_extract` | Run a generated site tool to pull structured data. |
-| `hypercrawl_generate` | Generate reusable extraction tools for a site from its HTML. |
-| `hypercrawl_tools` | List generated site tools in the registry. |
-| `hypercrawl_tool_get` / `_rename` / `_delete` | Inspect, rename or delete one generated site tool. |
-| `hypercrawl_cookie_sync` | Pull cookies for a domain (requires the Collector bridge — use `hypercrawl serve`). |
-| `hypercrawl_status` | Report version + registry tool count. |
+| `hypercrawl_crawl` | Read pages as markdown: `mode=page` (default), `public`, `site` or `map`. |
+| `hypercrawl_data` / `hypercrawl_acquire` | The data behind a page: cheap waterfall, or the full ladder under a budget. |
+| `hypercrawl_extract` | Generated site tools: `action=run` (default), `generate`, `list`, `get`, `rename`, `delete`. |
+| `hypercrawl_agent` | Goal-driven browse-and-act loop (DOM or vision driver, allowlist/budget guarded). |
+| `hypercrawl_search` | Web search with engine fallback. |
+| `hypercrawl_platform` / `hypercrawl_linkedin_read` | Structured platform records; LinkedIn pages. |
+| `hypercrawl_auth` | Saved logins and the account pool (`action=list`, `save`, `cookies`, ...). |
+| `hypercrawl_browser` | Persistent browser session (`action=open`, `read_page`, `click`, `type`, ...). |
+| `hypercrawl_runs` | Async runs, when a run store is wired. |
+
+Set `HYPERCRAWL_TOOLSETS=all` for every tool, including the single-purpose names from earlier
+releases (`hypercrawl_generate`, `hypercrawl_tools`, `hypercrawl_cookie_sync`, `hypercrawl_status`, ...).
+Toolsets are listed in [docs/USAGE.md](../../docs/USAGE.md#mcp-tools-and-toolsets).
 
 ## Run directly
 

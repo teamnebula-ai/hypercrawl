@@ -1,12 +1,13 @@
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
-import { crawlBudgetMs, looksBlocked, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { crawlBudgetMs, documentFromHtml, looksBlocked, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv, serpHttpFetch } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -66,7 +67,7 @@ export interface SiteToolDeps {
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
 const scopeShape = {
-  url: z.string().url(),
+  url: egressUrl(),
   maxPages: z.number().int().positive().optional().describe("Max pages fetched; also caps the returned URL list. Default 50."),
   maxDepth: z.number().int().min(0).optional(),
   sameOrigin: z.boolean().optional(),
@@ -264,6 +265,13 @@ function looksSoft404(lower: string): boolean {
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
 export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
+  // An extracted PDF/Office document: judge its text, never its words as markers.
+  const doc = documentFromHtml(html);
+  if (doc) {
+    return doc.markdown.trim()
+      ? undefined
+      : { code: "EMPTY", retryable: false, error: "the document has no extractable text" };
+  }
   const lower = html.toLowerCase();
   if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) {
     return {
@@ -607,7 +615,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
     "hypercrawl_crawl_site",
     {
       description:
-        "Crawl a whole site: discovers URLs like hypercrawl_map, then processes each crawled page " +
+        'Crawl a whole site: discovers URLs like hypercrawl_crawl {mode:"map"}, then processes each crawled page ' +
         "by `intent`. intent='markdown' (default) returns each page's LLM-ready markdown (rendered " +
         "from the page already fetched during discovery — no second fetch). intent='data' runs the " +
         "full acquire() ladder per page (API replay/hydration → learned tool → DOM agent → SoM → " +
@@ -615,7 +623,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         "whole crawl (maxUsd / maxSlotSeconds are totals, not per-page) plus maxPages/maxDepth; pass " +
         "`needle` to steer extraction. fetchMode='public-http-first' tries anonymous, bounded " +
         "HTTP for public research before browser/proxy recovery; browser remains the default. " +
-        "Same scope + auth threading as hypercrawl_map. Per-page " +
+        'Same scope + auth threading as hypercrawl_crawl {mode:"map"}. Per-page ' +
         "failures are isolated (ok:false), never fatal. CHANGE TRACKING (both intents): pass " +
         "`previousHashes` (a prior crawl's {url:hash} map) and each page is classified " +
         "new/unchanged/changed and a top-level `removed` lists URLs gone since; every page carries " +
@@ -831,7 +839,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               const init = { ...(provider.request?.(providerQuery, serpOpts) ?? {}),
                 ...(provider.id === "searxng" ? { redirect: "error" as const } : {}) };
               return (deps.httpFetch ?? ((u: string, i?: RequestInit) =>
-                fetch(u, { ...i, signal: AbortSignal.timeout(sliceMs) }).then((r) => {
+                serpHttpFetch(serpOpts, configuredSerpOpts)(u, { ...i, signal: AbortSignal.timeout(sliceMs) }).then((r) => {
                   if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
                   return r.text();
                 })))(searchUrl, init);
@@ -926,7 +934,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
             const recovered = await recoverSerpTopic(s.query, relevant, Math.min(budget.perEngineMs, deadline - performance.now()), measurement,
               (query, signal) => {
                 const url = provider.searchUrl(query, serpOpts);
-                return (deps.httpFetch ?? ((u: string, init?: RequestInit) => fetch(u, init).then(r => {
+                return (deps.httpFetch ?? ((u: string, init?: RequestInit) => serpHttpFetch(serpOpts, configuredSerpOpts)(u, init).then(r => {
                   if (r.ok === false) throw new Error("SearXNG recovery unavailable");
                   return r.text();
                 })))(url, { signal, redirect: "error" });

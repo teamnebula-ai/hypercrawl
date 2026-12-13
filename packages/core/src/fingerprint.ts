@@ -16,7 +16,18 @@
  * advertises an Apple GPU), so no single field contradicts another.
  */
 
+/** Operating system families, named as `Sec-CH-UA-Platform` names them. */
+export type FingerprintOs = "macOS" | "Windows" | "Linux";
+/** CPU architecture as `Sec-CH-UA-Arch` reports it. */
+export type FingerprintArch = "arm" | "x86";
+
 export interface FingerprintProfile {
+  /** Operating system; must match the real browser's (see stealth.ts deriveStealthIdentity). */
+  os: FingerprintOs;
+  /** CPU architecture; must agree with the GPU (Apple GPUs are arm, Intel/AMD/NVIDIA x86). */
+  architecture: FingerprintArch;
+  /** `Sec-CH-UA-Platform-Version` / getHighEntropyValues().platformVersion. */
+  platformVersion: string;
   /** navigator.platform */
   platform: string;
   /** UNMASKED_VENDOR_WEBGL (param 37445) */
@@ -37,6 +48,9 @@ export interface FingerprintProfile {
 export const FINGERPRINT_PROFILES: readonly FingerprintProfile[] = [
   {
     // Apple Silicon MacBook Pro 14"
+    os: "macOS",
+    architecture: "arm",
+    platformVersion: "15.5.0",
     platform: "MacIntel",
     webglVendor: "Google Inc. (Apple)",
     webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
@@ -47,6 +61,9 @@ export const FINGERPRINT_PROFILES: readonly FingerprintProfile[] = [
   },
   {
     // Intel MacBook Pro 13"
+    os: "macOS",
+    architecture: "x86",
+    platformVersion: "14.7.6",
     platform: "MacIntel",
     webglVendor: "Google Inc. (Intel)",
     webglRenderer: "ANGLE (Intel, Intel(R) Iris(TM) Plus Graphics OpenGL Engine, OpenGL 4.1)",
@@ -56,7 +73,10 @@ export const FINGERPRINT_PROFILES: readonly FingerprintProfile[] = [
     languages: ["en-US", "en"],
   },
   {
-    // NVIDIA desktop, Windows
+    // NVIDIA desktop, Windows 11
+    os: "Windows",
+    architecture: "x86",
+    platformVersion: "15.0.0",
     platform: "Win32",
     webglVendor: "Google Inc. (NVIDIA)",
     webglRenderer:
@@ -67,7 +87,10 @@ export const FINGERPRINT_PROFILES: readonly FingerprintProfile[] = [
     languages: ["en-US", "en"],
   },
   {
-    // AMD desktop, Windows
+    // AMD desktop, Windows 11
+    os: "Windows",
+    architecture: "x86",
+    platformVersion: "19.0.0",
     platform: "Win32",
     webglVendor: "Google Inc. (AMD)",
     webglRenderer: "ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)",
@@ -77,7 +100,10 @@ export const FINGERPRINT_PROFILES: readonly FingerprintProfile[] = [
     languages: ["en-US", "en"],
   },
   {
-    // Intel integrated laptop, Windows
+    // Intel integrated laptop, Windows 10
+    os: "Windows",
+    architecture: "x86",
+    platformVersion: "10.0.0",
     platform: "Win32",
     webglVendor: "Google Inc. (Intel)",
     webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)",
@@ -86,18 +112,74 @@ export const FINGERPRINT_PROFILES: readonly FingerprintProfile[] = [
     deviceMemory: 8,
     languages: ["en-US", "en"],
   },
+  {
+    // Apple Silicon MacBook Air 13"
+    os: "macOS",
+    architecture: "arm",
+    platformVersion: "15.6.1",
+    platform: "MacIntel",
+    webglVendor: "Google Inc. (Apple)",
+    webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+    screen: { width: 1440, height: 900, availWidth: 1440, availHeight: 875 },
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    languages: ["en-US", "en"],
+  },
+  {
+    // Intel integrated desktop, Linux (Mesa)
+    os: "Linux",
+    architecture: "x86",
+    platformVersion: "6.8.0",
+    platform: "Linux x86_64",
+    webglVendor: "Google Inc. (Intel)",
+    webglRenderer: "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+    screen: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1053 },
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    languages: ["en-US", "en"],
+  },
+  {
+    // NVIDIA desktop, Linux
+    os: "Linux",
+    architecture: "x86",
+    platformVersion: "6.5.0",
+    platform: "Linux x86_64",
+    webglVendor: "Google Inc. (NVIDIA Corporation)",
+    webglRenderer: "ANGLE (NVIDIA Corporation, NVIDIA GeForce GTX 1660/PCIe/SSE2, OpenGL 4.5.0)",
+    screen: { width: 2560, height: 1440, availWidth: 2560, availHeight: 1413 },
+    hardwareConcurrency: 12,
+    deviceMemory: 16,
+    languages: ["en-US", "en"],
+  },
 ];
 
 /** The default profile used where a fixed, deterministic fingerprint is wanted. */
 export const DEFAULT_FINGERPRINT: FingerprintProfile = FINGERPRINT_PROFILES[0]!;
 
+/** Which profile constraints a sample must meet; unset fields match anything. */
+export interface FingerprintFilter {
+  os?: FingerprintOs;
+  architecture?: FingerprintArch;
+}
+
+/** The profiles that fit `filter`, or the whole pool when none does. */
+export function profilesFor(filter: FingerprintFilter = {}): readonly FingerprintProfile[] {
+  const byOs = FINGERPRINT_PROFILES.filter((p) => !filter.os || p.os === filter.os);
+  const byArch = byOs.filter((p) => !filter.architecture || p.architecture === filter.architecture);
+  if (byArch.length) return byArch;
+  return byOs.length ? byOs : FINGERPRINT_PROFILES;
+}
+
 /**
  * Pick a profile from the pool. `rng` defaults to Math.random; inject a
  * deterministic one in tests. Rotating per browser context is what turns a fleet
- * of "identical" sessions into a fleet of distinct machines.
+ * of "identical" sessions into a fleet of distinct machines. `filter` keeps the
+ * draw on the real browser's OS and CPU, so a macOS browser (whose fonts, codecs and
+ * UA token say macOS) never claims a Windows GPU.
  */
-export function sampleFingerprint(rng: () => number = Math.random): FingerprintProfile {
-  const i = Math.floor(rng() * FINGERPRINT_PROFILES.length);
-  const bounded = Math.min(Math.max(i, 0), FINGERPRINT_PROFILES.length - 1);
-  return FINGERPRINT_PROFILES[bounded]!;
+export function sampleFingerprint(rng: () => number = Math.random, filter: FingerprintFilter = {}): FingerprintProfile {
+  const pool = profilesFor(filter);
+  const i = Math.floor(rng() * pool.length);
+  const bounded = Math.min(Math.max(i, 0), pool.length - 1);
+  return pool[bounded]!;
 }

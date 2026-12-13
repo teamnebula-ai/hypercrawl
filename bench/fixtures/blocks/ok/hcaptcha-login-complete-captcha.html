@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in - Gearhead Garage Forums</title>
+<link rel="stylesheet" href="/styles/forum.min.css">
+<script src="https://js.hcaptcha.com/1/api.js" async defer></script>
+</head>
+<body>
+<div id="top"><a href="/">Gearhead Garage</a> &raquo; Log in</div>
+<div class="panel">
+<h2>Log in</h2>
+<form method="post" action="/ucp.php?mode=login">
+<dl><dt><label for="username">Username:</label></dt><dd><input id="username" name="username" size="25"></dd></dl>
+<dl><dt><label for="password">Password:</label></dt><dd><input id="password" name="password" type="password" size="25"></dd></dl>
+<dl><dt>Confirmation:</dt><dd><div class="h-captcha" data-sitekey="7c1e4a2b-9d3f-4e8a-b6c5-2f1d0e9a8b7c"></div><p class="explain">Please complete the captcha before logging in.</p></dd></dl>
+<label><input type="checkbox" name="autologin"> Remember me</label>
+<input type="submit" name="login" value="Login" class="button1">
+</form>
+<p><a href="/ucp.php?mode=sendpassword">I forgot my password</a> | <a href="/ucp.php?mode=register">Register</a></p>
+</div>
+<div id="page-footer">Powered by forum software &copy; Gearhead Garage community</div>
+</body>
+</html>

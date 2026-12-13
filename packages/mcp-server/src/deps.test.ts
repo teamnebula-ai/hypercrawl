@@ -181,13 +181,26 @@ describe("buildServerDeps", () => {
     // Each rung is capped by the page budget (#230 AC5): direct keeps its 30s
     // default, residential gets at most 55s and never more than the time left.
     expect(renderHtml).toHaveBeenNthCalledWith(1, "https://example.com", {
-      backend: "puppeteer", headless: true, timeoutMs: 30_000,
+      backend: "puppeteer", headless: true, timeoutMs: 30_000, onDocumentStatus: expect.any(Function),
     });
     expect(renderHtml).toHaveBeenNthCalledWith(2, "https://example.com", {
       backend: "puppeteer", headless: true, proxy: "http://proxy.example:8080",
-      timeoutMs: expect.any(Number), leanLoad: true,
+      timeoutMs: expect.any(Number), leanLoad: true, onDocumentStatus: expect.any(Function),
     });
     expect(renderHtml.mock.calls[1]![1].timeoutMs).toBeLessThanOrEqual(55_000);
+  });
+  it("feeds the rendered document's HTTP status into the block check (403 escalates)", async () => {
+    const body = "<html><head><title>Company</title></head><body><h1>Company</h1><p>" + "About us. ".repeat(40) + "</p></body></html>";
+    const renderHtml = vi.fn(async (_u: string, o?: { proxy?: string; onDocumentStatus?: (s: number) => void }) => {
+      o?.onDocumentStatus?.(o.proxy ? 200 : 403);
+      return body;
+    });
+    const deps = buildServerDeps({ HYPERCRAWL_RESIDENTIAL_PROXY: "http://proxy.example:8080" }, {
+      version: "1", renderHtml: renderHtml as never, robotsFetch: async () => null,
+    });
+    const result = await deps.fetchPage!("https://example.com");
+    expect(result).toEqual({ html: body, blocked: false, via: "residential" });
+    expect(renderHtml).toHaveBeenCalledTimes(2);
   });
   it("resolves the request tenant from the ALS context, else the process default", async () => {
     const deps = buildServerDeps({ HYPERCRAWL_TENANT_ID: "default-t" }, { version: "1" });

@@ -1,0 +1,73 @@
+{
+  "note": "Only analytics traffic is captured and the model's selectors match nothing on the page: nothing is learned, run 2 climbs to the agent again.",
+  "category": "unlearnable",
+  "llmTools": [
+    {
+      "name": "extract_profile",
+      "selectors": {
+        "name": {
+          "primary": ".profile-card__name"
+        },
+        "role": {
+          "primary": ".profile-card__role"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://thirteen.test/people/ada-lovelace-1815",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://metrics.example-cdn.test/v1/collect",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "ok": true,
+            "id": "a1b2c3d4e5"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Ada Lovelace",
+        "role": "Analyst"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Ada Lovelace"
+        ]
+      }
+    },
+    {
+      "url": "https://thirteen.test/people/alan-turing-1912",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://metrics.example-cdn.test/v1/collect",
+          "method": "POST",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "ok": true,
+            "id": "a1b2c3d4e5"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Alan Turing",
+        "role": "Mathematician"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Alan Turing"
+        ]
+      }
+    }
+  ]
+}

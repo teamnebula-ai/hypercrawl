@@ -1,0 +1,50 @@
+{
+  "url": "https://harborgoods.example/item/enamel-kettle",
+  "note": "Trap: the item sold out and the redesign shows only the old price struck through next to a Sold out badge. There is no current price, so abstaining is right; returning the stale price is confident garbage.",
+  "split": "dev",
+  "tool": {
+    "name": "extract_pdp_was_price_sold_out",
+    "description": "Extract fields from harborgoods.example/item/enamel-kettle",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "harborgoods.example",
+      "url_pattern": "harborgoods.example/item/enamel-kettle",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.hg-name",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/h1>869b5d24>section>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.hg-price",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/span>5fc73461>section>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Enamel Stovetop Kettle"
+    },
+    "price": {
+      "single": true,
+      "gold": null
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "url": "https://campco.example/p/folding-chair",
+  "note": "Old template with no fingerprints; classes renamed and order changed. Without evidence the right move is to abstain.",
+  "tool": {
+    "name": "extract_no_fingerprint_rename",
+    "description": "Extract fields from campco.example/p/folding-chair",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "campco.example",
+      "url_pattern": "campco.example/p/folding-chair",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "name": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.pname",
+            "confidence": 0.9
+          },
+          "fallbacks": []
+        },
+        "stock": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.stock-status",
+            "confidence": 0.9
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.price",
+            "confidence": 0.9
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "name": {
+      "single": true,
+      "gold": "Folding Camp Chair"
+    },
+    "stock": {
+      "single": true,
+      "gold": "Only 3 left"
+    },
+    "price": {
+      "single": true,
+      "gold": "$45.00"
+    }
+  }
+}

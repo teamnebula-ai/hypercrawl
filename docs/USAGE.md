@@ -31,25 +31,57 @@ Add to your MCP config:
 ## Wire openclaw / remote agents (HTTP)
 Point an HTTP MCP client at `http://<host>:9967/mcp`. Loopback by default; set `HYPERCRAWL_HTTP_HOST=0.0.0.0` to listen on the Tailscale interface.
 
-Tools exposed:
-- `hypercrawl_status`
-- `hypercrawl_crawl`
-- `hypercrawl_map` — discover every same-origin URL on a site (sitemap + BFS link-follow), scoped/bounded; opt-in `respectRobots`, tunable `concurrency` (default 3)
-- `hypercrawl_crawl_site` — crawl a whole site: `intent=markdown` (default) or `intent=data` (acquire() ladder per page, aggregate budget). Auth/scope-aware; opt-in `respectRobots`, tunable `concurrency`. Change tracking, both intents: stateless — every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged + top-level `removed`. Stateful — pass `track=true` (optional `trackAs` stream name) and the server stores the baseline per stream in Postgres and returns a `tracking` summary ({stream, firstRun, changes, removed, saved}); needs `DATABASE_URL`, degrades loud without it
-- `hypercrawl_track_list` / `hypercrawl_track_get` / `hypercrawl_track_delete` — list, inspect (`stream`; hash map, first 100 URLs when larger) or delete the tenant's stored tracking baselines; a missing stream is an error
-- `hypercrawl_search` — web search front door; `provider` = duckduckgo (default), bing, brave, or searxng (needs `searxngBaseUrl` / `HYPERCRAWL_SEARXNG_URL`); `scrape=true` renders each result to markdown
-- `hypercrawl_platform` — extract STRUCTURED records from a supported platform by capability, with or without a URL. `{platform, capability, input?, url?, limit?}`. Native providers: `tiktok` / `instagram` / `x` / `facebook` / `linkedin` (profile + posts, Path-B capture through the account pool), `reddit` (profile/posts/search/comments, public JSON), `beehiiv` (posts, native RSS), `luma` (events/guests/contact). The existing Apify adapter remains in the codebase temporarily, but it is not wired into production requests and native failures do not fall back to it. Returns `{kind, records[], costUsd, engine}` — `records` carries the platform's own structured fields, never rendered prose. See **Native platforms & the account pool** below.
-- `hypercrawl_tools`
-- `hypercrawl_tool_get` / `hypercrawl_tool_rename` / `hypercrawl_tool_delete` — inspect, rename or delete one generated tool (`domain`, `tool`, optional `url_pattern`); API-request credentials are redacted, and a missing tool is an error
-- `hypercrawl_extract`
-- `hypercrawl_generate`
-- `hypercrawl_cookie_sync`
-- `hypercrawl_analyze` — report a page's structure (reduced DOM + structural digest) without extracting, to decide what is worth generating a tool for
-- `hypercrawl_quality` — score a domain's stored tools against the live page: how many fields still resolve, and via the primary selector or a lower-confidence fallback. A tool surviving only on fallbacks is one redesign from breaking
-- `hypercrawl_auth_save` / `hypercrawl_auth_list` — capture and inspect stored authenticated sessions (per DOMAIN, for the generic authenticated crawl). Wired only under `hypercrawl serve` (the session store lives in the CLI); otherwise both report that they are unwired rather than returning an empty list
-- `hypercrawl_account_save` / `hypercrawl_account_list` / `hypercrawl_account_verify` — manage the per-PLATFORM account pool the native social providers draw from. `_save {platform, label, proxy?, domain?}` enrolls a logged-in session (same Collector capture as `auth_save`), pinned to a sticky residential exit; `_list` shows each account's health / ban count / cooldown / proxy; `_verify {platform, label}` drives the session to a canonical profile and marks it `healthy` or `cooling` from whether native extraction works. Same `serve`-only wiring as the auth pair; capture needs the Collector extension connected
-- `hypercrawl_metrics` / `hypercrawl_events` / `hypercrawl_speed` — per-rung rollup, the raw records behind it, and slot-second percentiles, over an in-process ring (`HYPERCRAWL_EVENT_RING`, default 500). `speed` reports **slotSeconds**, not wall-clock: `AcquireRecord` carries no request duration
-- `hypercrawl_setup` — which capabilities are configured vs inert for want of a credential. Wired under `hypercrawl serve`
+## MCP tools and toolsets
+
+The server lists a small default surface. `HYPERCRAWL_TOOLSETS` (comma-separated toolset
+names or exact tool names) adds more; `HYPERCRAWL_TOOLSETS=all` lists every tool, including
+every name from earlier releases. Unknown names are ignored with a warning on stderr.
+
+Default (`core`, 11 tools):
+
+| Tool | What it does |
+| --- | --- |
+| `hypercrawl_crawl` | `mode=page` (default): one rendered page as markdown (`actions`, `includeData`, `format`). `mode=public`: anonymous bounded HTTP GET only. `mode=site`: crawl a site (`intent=markdown\|data`, scope and budget options, change tracking with `previousHashes` or `track=true`). `mode=map`: URL discovery only |
+| `hypercrawl_data` | Data behind a page: API replay, embedded JSON, markdown floor; `learn=true` records the data API |
+| `hypercrawl_acquire` | Full acquisition ladder under `maxUsd` / `maxSlotSeconds`; returns data plus a per-rung ledger |
+| `hypercrawl_extract` | Generated site tools: `action=run` (default; `url`, `domain`, `tool`), `generate` (`public=true` for anonymous HTTP), `list`, `get`, `rename`, `delete` |
+| `hypercrawl_agent` | LLM-driven browser toward a `goal` (`driver=dom\|vision`) |
+| `hypercrawl_search` | Web search with engine fallback; `scrape=true` adds each result as markdown |
+| `hypercrawl_platform` | Structured records from a native provider by `capability` (see below) |
+| `hypercrawl_linkedin_read` | LinkedIn pages through the Collector or the tenant's server profile |
+| `hypercrawl_auth` | Saved logins and the account pool: `save`, `list`, `delete`, `cookies`, `login_start`, `login_status`, `account_save`, `account_list`, `account_verify`, `account_remove` |
+| `hypercrawl_browser` | Persistent browser session: `open` returns `sessionId`; `close`, `list`, `navigate`, `click`, `type`, `upload`, `select`, `scroll`, `key`, `screenshot`, `read_page`, `download`, `tab_open`, `tab_list`, `tab_close` (and `evaluate` with `HYPERCRAWL_EVALUATE=1`) |
+| `hypercrawl_runs` | Async runs (when runs are enabled): `start`, `get`, `list`, `dataset` |
+
+Multiplexed tools take an `action` (or `mode`) plus that action's arguments. Arguments are
+validated with the same schema as the single-purpose tool, so egress checks and limits apply
+the same way.
+
+Other toolsets list the single-purpose tools:
+
+| Toolset | Tools |
+| --- | --- |
+| `crawl` | `hypercrawl_crawl`, `_crawl_public`, `_crawl_site`, `_map`, `_data`, `_acquire` |
+| `browser` | `hypercrawl_browser_open` / `_close` / `_list` / `_navigate` / `_click` / `_type` / `_upload` / `_select` / `_scroll` / `_key` / `_screenshot` / `_read_page` / `_download` / `_tab_open` / `_tab_list` / `_tab_close` / `_evaluate` |
+| `auth` | `hypercrawl_auth_save` / `_auth_list` / `_auth_delete` / `_auth_login_start` / `_auth_login_status`, `hypercrawl_cookie_sync`, `hypercrawl_account_save` / `_list` / `_verify` / `_remove` |
+| `platforms` | `hypercrawl_platform`, `hypercrawl_linkedin_read` |
+| `registry` | `hypercrawl_extract`, `_generate`, `_generate_public`, `_tools`, `_tool_get`, `_tool_rename`, `_tool_delete` |
+| `analyze` | `hypercrawl_analyze` (reduced DOM and digest), `hypercrawl_quality` (do stored tools still resolve) |
+| `agent` | `hypercrawl_agent`, `hypercrawl_apply` (form filling; dry-run unless `confirm:true`) |
+| `runs` | `hypercrawl_run`, `_run_get`, `_run_list`, `_dataset_get` |
+| `schedules` | `hypercrawl_schedule_create` / `_list` / `_set_enabled` / `_delete` |
+| `webhooks` | `hypercrawl_webhook_create` / `_list` / `_set_enabled` / `_delete` |
+| `track` | `hypercrawl_track_list` / `_get` / `_delete` (baselines from `track=true` crawls) |
+| `ops` | `hypercrawl_status`, `_setup`, `_metrics`, `_events`, `_speed` |
+| `research` | The exact tools scoped research API keys may call: `hypercrawl_crawl_public`, `_crawl_site`, `_search`, `_generate_public`, `_tools` |
+
+Examples: `HYPERCRAWL_TOOLSETS=core,ops`, `HYPERCRAWL_TOOLSETS=core,research` (a server that
+serves scoped research keys), `HYPERCRAWL_TOOLSETS=all` (the full pre-toolset list).
+
+Notes on specific tools:
+- Site crawls (`mode=site` / `hypercrawl_crawl_site`): every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged plus a top-level `removed`. `track=true` (optional `trackAs`) stores the baseline per stream in Postgres and returns a `tracking` summary; it needs `DATABASE_URL` and reports the failure without it.
+- Saved logins (`hypercrawl_auth`, `auth` toolset) are wired only under `hypercrawl serve`, where the session store lives; elsewhere they report that they are unwired rather than returning an empty list.
+- `hypercrawl_metrics` / `_events` / `_speed` read an in-process ring (`HYPERCRAWL_EVENT_RING`, default 500). `speed` reports slot-seconds, not wall-clock time.
 
 ## Native platforms & the account pool
 
@@ -72,30 +104,27 @@ Stocking the pool (needs `DATABASE_URL` + `SESSION_ENC_KEY`, and the Collector e
 
 ## Browser session tools
 
-A stateful surface for driving one page across many MCP calls. `hypercrawl_browser_open`
-returns a `sessionId`; **every other tool below takes it**, so a multi-step interaction
-(read_page -> click -> type -> submit) acts on the same page. An unknown `sessionId` fails
-loudly rather than silently opening a fresh page.
+A stateful surface for driving one page across many MCP calls.
+`hypercrawl_browser` with `action: "open"` returns a `sessionId`; **every other action takes
+it**, so a multi-step interaction (read_page -> click -> type -> submit) acts on the same
+page. An unknown `sessionId` fails loudly rather than silently opening a fresh page. The
+`browser` toolset lists the same actions as single-purpose `hypercrawl_browser_*` tools.
 
 **Close your sessions.** Each pins a real Chromium context. The server caps them
 (`HYPERCRAWL_MAX_SESSIONS`, default 4) and sweeps idle ones after 5 minutes, but an
 un-closed session holds a slot until then.
 
-- `hypercrawl_browser_open` / `_close` / `_list`
-- `hypercrawl_browser_navigate` / `_click` / `_type` / `_select` / `_scroll` / `_key`
-- `hypercrawl_browser_read_page` — interactive-element snapshot with stable `ref` ids; call it before clicking, since refs survive re-renders that break selectors
-- `hypercrawl_browser_screenshot` — returns an image block
-- `hypercrawl_browser_download` — fetches in-page so the session's cookies apply
-- `hypercrawl_browser_tab_open` / `_tab_list` / `_tab_close`
-
-`_scroll` takes `direction: "up" | "down"` only — the driver scrolls the page itself, so
-there is no element target and no horizontal axis.
+- `read_page`: interactive-element snapshot with stable `ref` ids; call it before clicking, since refs survive re-renders that break selectors
+- `screenshot`: returns an image block
+- `download`: fetches in-page so the session's cookies apply
+- `scroll`: `direction: "up" | "down"` only; the driver scrolls the page itself, so there is no element target and no horizontal axis
 
 ## Env
 
 | Var | Default | Effect |
 |---|---|---|
-| `HYPERCRAWL_MAX_SESSIONS` | 4 | Concurrent browser sessions before `hypercrawl_browser_open` refuses |
+| `HYPERCRAWL_TOOLSETS` | `core` | MCP tools to list: toolset names or tool names, comma-separated; `all` lists every tool (see MCP tools and toolsets) |
+| `HYPERCRAWL_MAX_SESSIONS` | 4 | Concurrent browser sessions before a browser `open` refuses |
 | `HYPERCRAWL_EVENT_RING` | 500 | Acquisition records retained for metrics/events/speed |
 | `HYPERCRAWL_CACHE_TTL_MS` | 0 (disabled) | Response-cache entry lifetime for safe API-replay payloads — turn on for repeated public/API-replay reads so unchanged pages are not refetched through a proxy. Also arms the extract-result cache when `HYPERCRAWL_EXTRACT_CACHE_TTL_MS` is unset |
 | `HYPERCRAWL_EXTRACT_CACHE_TTL_MS` | *(falls back to `HYPERCRAWL_CACHE_TTL_MS`)* | Extract-tool result cache lifetime. A warm `hypercrawl_extract` hit returns typed fields without `fetchHtml` (Ghost-style sub-ms path). Prefer this when you want extract caching without enabling API-replay caching |

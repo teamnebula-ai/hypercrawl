@@ -77,6 +77,9 @@ export interface AccountStoreLike {
       cooldownUntil?: number | null;
     },
   ): Promise<void>;
+  /** Durable leases (the DB-backed AccountStore has them); verify holds one while probing. */
+  acquireLease?: AccountStore["acquireLease"];
+  releaseLease?: AccountStore["releaseLease"];
 }
 
 export interface AccountSaveOpts {
@@ -206,6 +209,12 @@ export interface AccountVerifyResult {
   found: boolean;
   /** Whether the live probe returned data (session authenticates). */
   ok: boolean;
+  /** Another worker holds the account's lease right now; nothing was probed. */
+  busy?: true;
+  retryAfterSec?: number;
+  /** Lease/health state after the verify (read-only). */
+  strikes?: number;
+  reauthRequired?: boolean;
 }
 
 /** Default cooldown applied when a probe fails (mirrors the pool's 30-min soft-fail). */
@@ -230,20 +239,46 @@ export async function verifyAccount(env: Env, opts: AccountVerifyOpts): Promise<
   const state = await store.getState(tenantId, meta.id);
   if (!state) return { platform: opts.platform, label: opts.label, found: false, ok: false };
 
-  const ok = await opts.probe({
-    platform: opts.platform,
-    storageState: state,
-    ...(meta.proxyUrl ? { proxyUrl: meta.proxyUrl } : {}),
-  });
-  const now = (opts.now ?? Date.now)();
-  await store.markHealth(
-    tenantId,
-    meta.id,
-    ok
-      ? { health: "healthy", lastOkAt: now, cooldownUntil: null }
-      : { health: "cooling", cooldownUntil: now + VERIFY_COOLDOWN_MS },
-  );
-  return { platform: opts.platform, label: opts.label, found: true, ok };
+  // Hold the account while probing so a verify never drives it alongside a
+  // capture. Verify is an operator check, so it spends no rate budget.
+  const clock = opts.now ?? Date.now;
+  const leased = store.acquireLease && store.releaseLease
+    ? await store.acquireLease({
+        tenantId, platform: opts.platform, purpose: "verify", holder: `cli:${process.pid}`,
+        ttlMs: 120_000, now: clock(), budget: { perHour: 0, perDay: 0 }, accountId: meta.id,
+      })
+    : undefined;
+  if (leased && !leased.ok) {
+    return {
+      platform: opts.platform, label: opts.label, found: true, ok: false, busy: true,
+      ...(leased.retryAfterMs ? { retryAfterSec: Math.ceil(leased.retryAfterMs / 1000) } : {}),
+    };
+  }
+  let ok = false;
+  try {
+    ok = await opts.probe({
+      platform: opts.platform,
+      storageState: state,
+      ...(meta.proxyUrl ? { proxyUrl: meta.proxyUrl } : {}),
+    });
+    const now = clock();
+    await store.markHealth(
+      tenantId,
+      meta.id,
+      ok
+        ? { health: "healthy", lastOkAt: now, cooldownUntil: null }
+        : { health: "cooling", cooldownUntil: now + VERIFY_COOLDOWN_MS },
+    );
+  } finally {
+    if (leased?.ok) {
+      await store.releaseLease!(leased.lease, ok ? { strikes: 0, reauthRequired: false, lastBlockReason: null } : {}, clock());
+    }
+  }
+  if (!leased) return { platform: opts.platform, label: opts.label, found: true, ok };
+  return {
+    platform: opts.platform, label: opts.label, found: true, ok,
+    strikes: ok ? 0 : meta.strikes ?? 0, reauthRequired: ok ? false : meta.reauthRequired ?? false,
+  };
 }
 
 export interface AccountRemoveOpts {

@@ -1,0 +1,3 @@
+{"url":"https://campco.example/p/folding-chair","note":"One selector is syntactically invalid CSS (unterminated attribute selector).",
+ "fields":{"name":{"single":true,"gold":"Folding Camp Chair"},"price":{"single":true,"gold":"$45.00"}},
+ "llmTools":[{"name":"extract_product","selectors":{"name":{"primary":"main > h1"},"price":{"primary":"span[data-price"}}}]}

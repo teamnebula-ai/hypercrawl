@@ -154,7 +154,8 @@ describe("JEV proxy routing on the escalation ladder", () => {
       path: "/p/1",
       unblockerAvailable: false,
       directTitle: "Just a moment...",
-      blockMarkers: expect.arrayContaining(["just a moment", "checking your browser"]),
+      // Markers carry where they matched (heading:, text:) since the visible-text block detector.
+      blockMarkers: expect.arrayContaining(["heading:just a moment", "text:checking your browser"]),
     });
   });
 

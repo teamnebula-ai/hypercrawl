@@ -10,7 +10,7 @@
 --   1. Roles     hypercrawl_service (BYPASSRLS) + hypercrawl_app (RLS-bound)
 --   2. Grants    privileges on existing + future tables / sequences
 --   3. Helper    current_tenant_id() reads app.current_tenant_id session var
---   4. Revokes   credential columns on sessions, API keys, platform accounts and webhooks
+--   4. Revokes   key/token hashes, webhook signing secrets, legacy plaintext exits
 --
 -- The ENABLE RLS statements and CREATE POLICY statements live in the Drizzle
 -- schema (src/schema.ts) via pgPolicy() and .enableRLS(); they are emitted by
@@ -205,14 +205,25 @@ BEGIN
 END;
 $$;
 
--- sessions.storage_state_encrypted (AES ciphertext — service role only)
-SELECT fn_grant_select_except('sessions', 'storage_state_encrypted');
+-- Credential CIPHERTEXT (sessions.storage_state_encrypted,
+-- platform_accounts.storage_state_encrypted / proxy_url_encrypted) is readable by
+-- hypercrawl_app inside its own tenant. Request handlers decrypt it under the app
+-- role so they never need the BYPASSRLS service connection; the AEAD key lives
+-- outside the database and every blob's AAD binds it to its tenant and record, so
+-- a row read (or copied) outside that binding does not decrypt. Hashes used for
+-- credential lookup, signing secrets and legacy plaintext stay service-only.
+DO $$ BEGIN
+  IF to_regclass('hypercrawl.sessions') IS NOT NULL THEN
+    GRANT SELECT ON hypercrawl.sessions TO hypercrawl_app;
+  END IF;
+END $$;
 
 -- api_keys.key_hash (sha256 of the raw key — service role only)
 SELECT fn_grant_select_except('api_keys', 'key_hash');
 
--- Session/proxy ciphertext and any legacy plaintext exit are service-only.
-SELECT fn_grant_select_except('platform_accounts', 'storage_state_encrypted', 'proxy_url_encrypted', 'proxy_url');
+-- The legacy plaintext exit (proxy_url) is service-only; it is backfilled into
+-- proxy_url_encrypted and nulled.
+SELECT fn_grant_select_except('platform_accounts', 'proxy_url');
 
 -- webhooks.secret (delivery signing key — service role only)
 SELECT fn_grant_select_except('webhooks', 'secret');

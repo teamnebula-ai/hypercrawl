@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting "Access Denied" on every order page since Tuesday - Shopkeepers Forum</title>
+<meta name="description" content="Thread in Store Operations: Getting Access Denied on every order page since Tuesday">
+<link rel="stylesheet" href="/styles/forum.4c1a.css">
+<script async src="https://plausible.shopkeepers.example/js/script.js" data-domain="forum.shopkeepers.example"></script>
+</head>
+<body class="thread-view">
+<div id="wrap">
+ <div class="top-bar"><a class="brand" href="/">Shopkeepers Forum</a>
+  <form class="search" action="/search"><input name="q" placeholder="Search threads"></form>
+  <a href="/login" class="login-link">Log in</a></div>
+ <div class="breadcrumbs"><a href="/">Forums</a> &raquo; <a href="/f/store-ops">Store Operations</a></div>
+ <div class="thread">
+  <h1 class="thread-title">Getting "Access Denied" on every order page since Tuesday</h1>
+  <div class="thread-meta">Started by <b>kiln_and_clay</b> &middot; 14 replies &middot; 1,982 views</div>
+
+  <div class="post" id="p-88121">
+   <div class="post-author"><span class="uname">kiln_and_clay</span><span class="ujoined">Joined 2021 &middot; 312 posts</span></div>
+   <div class="post-body">
+    <p>Since Tuesday afternoon, every time I open an order from the dashboard I get this instead of the order details. Other pages are fine. Pasting exactly what I see:</p>
+    <blockquote class="pasted">
+     Access Denied<br>
+     You don't have permission to access "/admin/orders/10442" on this server.<br>
+     Reference #18.2f4c1d17.1733912045.9a01bc33
+    </blockquote>
+    <p>Cleared cookies, tried Firefox and Chrome, same thing. Anyone else?</p>
+   </div>
+   <div class="post-foot">Posted Dec 10 &middot; <a href="#p-88121">#1</a></div>
+  </div>
+
+  <div class="post" id="p-88127">
+   <div class="post-author"><span class="uname">marlowe.supplies</span><span class="ujoined">Joined 2019 &middot; 2,104 posts</span></div>
+   <div class="post-body">
+    <p>Yep, same here, but mine looks different. I get a full-page grey box:</p>
+    <blockquote class="pasted">
+     Sorry, you have been blocked<br>
+     You are unable to access admin.shopplatform.example<br>
+     Why have I been blocked? This website is using a security service to protect itself from online attacks.<br>
+     Ray ID: 8f0a1b2c3d4e5f60 &bull; Your IP: click to reveal
+    </blockquote>
+    <p>Only happens when I'm on the VPN. Turn the VPN off and the order page loads normally.</p>
+   </div>
+   <div class="post-foot">Posted Dec 10 &middot; <a href="#p-88127">#2</a></div>
+  </div>
+
+  <div class="post" id="p-88140">
+   <div class="post-author"><span class="uname">kiln_and_clay</span><span class="ujoined">Joined 2021 &middot; 312 posts</span></div>
+   <div class="post-body">
+    <p>Not on a VPN, but I am using the new "order notes" browser extension the platform recommended last week. Disabling it now to test.</p>
+   </div>
+   <div class="post-foot">Posted Dec 10 &middot; <a href="#p-88140">#3</a></div>
+  </div>
+
+  <div class="post staff" id="p-88162">
+   <div class="post-author"><span class="uname">Rae (Platform Support)</span><span class="badge">Staff</span></div>
+   <div class="post-body">
+    <p>Thanks all, and thanks for including the reference numbers, that makes this much faster. We pushed a WAF rule on Tuesday that was too aggressive about a header the order-notes extension adds. The rule was rolled back at 09:40 UTC today. If you still see the message, please reply with the full Reference # or Ray ID and we will look it up.</p>
+    <p>For anyone reading later: a block message showing up inside the admin is never something you can fix by clearing cookies. Send us the reference ID.</p>
+   </div>
+   <div class="post-foot">Posted Dec 11 &middot; <a href="#p-88162">#4</a> &middot; <span class="solution">&#10003; Marked as solution</span></div>
+  </div>
+
+  <div class="post" id="p-88170">
+   <div class="post-author"><span class="uname">marlowe.supplies</span><span class="ujoined">Joined 2019 &middot; 2,104 posts</span></div>
+   <div class="post-body">
+    <p>Confirmed fixed for me, VPN on or off. Cheers Rae.</p>
+   </div>
+   <div class="post-foot">Posted Dec 11 &middot; <a href="#p-88170">#5</a></div>
+  </div>
+
+  <div class="pager"><span class="cur">1</span> <a href="?page=2">2</a> <a href="?page=3">3</a> <a href="?page=2">Next &rsaquo;</a></div>
+  <form class="reply-box" action="/login?next=/t/88121"><textarea disabled placeholder="Log in to reply"></textarea></form>
+ </div>
+ <div class="side">
+  <h3>Related threads</h3>
+  <ul><li><a href="/t/87002">Checkout page asks customers to verify they are human?</a></li><li><a href="/t/86410">Shipping label API returning 429</a></li><li><a href="/t/85977">Product images not loading on mobile</a></li></ul>
+ </div>
+ <div class="footer">&copy; Shopkeepers Forum &middot; <a href="/rules">Community rules</a> &middot; <a href="/privacy">Privacy</a></div>
+</div>
+</body>
+</html>

@@ -13,6 +13,7 @@ const dot = $("dot");
 const state = $("state");
 const serverInput = $("server");
 const keyInput = $("key");
+const bridgeTokenInput = $("bridgeToken");
 const allowInput = $("allow");
 
 let tabUrl = null;
@@ -27,12 +28,13 @@ function show(text, kind) {
 }
 
 async function refresh() {
-  const s = await chrome.storage.local.get(["allow", "connected", "serverUrl", "apiKey", "linkedinConnected", "savedAt"]);
+  const s = await chrome.storage.local.get(["allow", "connected", "serverUrl", "apiKey", "bridgeToken", "linkedinConnected", "savedAt"]);
   allowInput.value = (Array.isArray(s.allow) ? s.allow : []).filter(d => !isLinkedInDomain(d)).join("\n");
   dot.className = "dot " + (s.connected ? "on" : "off");
   state.textContent = s.connected ? "Local HyperCrawl connected" : "Local HyperCrawl not running";
   serverInput.value = s.serverUrl || "";
   keyInput.value = s.apiKey || "";
+  if (bridgeTokenInput) bridgeTokenInput.value = s.bridgeToken || "";
   linkedinConnected = s.linkedinConnected === true && await chrome.permissions.contains({ permissions: ["scripting"] });
   view = siteView(domain, { linkedinConnected, hasServer: Boolean(s.serverUrl && s.apiKey), savedAt: s.savedAt });
   siteEl.textContent = domain || "not a website";
@@ -122,7 +124,13 @@ scrape.addEventListener("click", async () => {
 });
 
 $("saveSettings").addEventListener("click", async e => {
-  await chrome.storage.local.set({ serverUrl: serverInput.value.trim(), apiKey: keyInput.value.trim() });
+  await chrome.storage.local.set({
+    serverUrl: serverInput.value.trim(),
+    apiKey: keyInput.value.trim(),
+    ...(bridgeTokenInput ? { bridgeToken: bridgeTokenInput.value.trim() } : {}),
+  });
+  // Reconnect with the new pairing token.
+  chrome.runtime.sendMessage?.({ type: "bridge.connect" })?.catch?.(() => {});
   e.target.textContent = "Saved";
   setTimeout(() => (e.target.textContent = "Save settings"), 1200);
 });

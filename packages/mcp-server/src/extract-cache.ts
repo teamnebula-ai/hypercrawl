@@ -20,7 +20,7 @@ export interface ExtractWithCacheOutcome {
 }
 
 /**
- * Ghost-style fast path for generated extract tools: return a TTL-cached
+ * Fast path for generated extract tools: return a TTL-cached
  * ExtractResult without fetching HTML when the cache is armed and warm.
  * Disabled caches (ttl 0) always miss and never store.
  */

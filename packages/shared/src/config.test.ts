@@ -7,9 +7,10 @@ describe("loadConfig", () => {
     expect(cfg.dataDir).toBe("/tmp/hc-test");
     expect(cfg.dbPath).toBe("/tmp/hc-test/registry.db");
   });
-  it("falls back to GHOST_DATA_DIR for legacy compatibility", () => {
+  it("no longer reads the removed GHOST_DATA_DIR alias, and flags it", () => {
     const cfg = loadConfig({ GHOST_DATA_DIR: "/tmp/legacy" });
-    expect(cfg.dataDir).toBe("/tmp/legacy");
+    expect(cfg.dataDir).not.toBe("/tmp/legacy");
+    expect(cfg.issues.some((i) => i.name === "GHOST_DATA_DIR" && i.level === "warning")).toBe(true);
   });
   it("defaults wsPort to 9867 and reads HYPERCRAWL_WS_PORT", () => {
     expect(loadConfig({}).wsPort).toBe(9867);
@@ -23,9 +24,8 @@ describe("loadConfig", () => {
     // nothing. A bad value must fall back to the documented default instead.
     expect(loadConfig({ HYPERCRAWL_WS_PORT: "abc" }).wsPort).toBe(9867);
     expect(loadConfig({ HYPERCRAWL_WS_PORT: "9867 # ws port" }).wsPort).toBe(9867);
-    expect(loadConfig({ GHOST_WS_PORT: "not-a-port" }).wsPort).toBe(9867);
-    // a genuine number still wins, even via the legacy key.
-    expect(loadConfig({ GHOST_WS_PORT: "9100" }).wsPort).toBe(9100);
+    // the removed legacy key is ignored entirely.
+    expect(loadConfig({ GHOST_WS_PORT: "9100" }).wsPort).toBe(9867);
   });
   it("falls back to the default wsPort on a finite-but-invalid port (0/negative/out-of-range/fractional)", () => {
     // A finiteness-only guard is NOT enough for a PORT: a bindable TCP port is an

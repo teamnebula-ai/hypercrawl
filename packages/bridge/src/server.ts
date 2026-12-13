@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { nanoid } from "nanoid";
 import { isBridgeTimeout, RequestSchema, ResponseSchema, type BridgeHandlers, type Request, type RequestBody } from "./protocol.js";
@@ -9,9 +11,63 @@ export interface StartedBridgeServer {
   stop(): Promise<void>;
 }
 
-export async function startBridgeServer(opts: { port: number; host?: string; handlers: BridgeHandlers }): Promise<StartedBridgeServer> {
+export interface BridgeAccessOptions {
+  /** Pairing token; when set every client must present it. Default HYPERCRAWL_BRIDGE_TOKEN. */
+  token?: string;
+  /** Allowed extension ids. Empty = any chrome-extension:// origin. Default HYPERCRAWL_EXTENSION_IDS. */
+  extensionIds?: readonly string[];
+  /** Accept clients without an Origin header (CLI tools). Default HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN=1. */
+  allowNoOrigin?: boolean;
+}
+
+export function bridgeAccessFromEnv(env: NodeJS.ProcessEnv = process.env): Required<BridgeAccessOptions> {
+  return {
+    token: (env.HYPERCRAWL_BRIDGE_TOKEN ?? "").trim(),
+    extensionIds: (env.HYPERCRAWL_EXTENSION_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean),
+    allowNoOrigin: (env.HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN ?? "").trim() === "1",
+  };
+}
+
+function tokenMatches(presented: string | null, expected: string): boolean {
+  if (!expected || !presented) return false;
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The token a client presented: `Authorization: Bearer <t>` (Node clients) or `?token=<t>` (browsers cannot set headers). */
+function presentedToken(req: IncomingMessage): string | null {
+  const auth = req.headers.authorization;
+  const bearer = typeof auth === "string" ? /^Bearer (.+)$/.exec(auth)?.[1] : undefined;
+  if (bearer) return bearer;
+  try { return new URL(req.url ?? "/", "ws://bridge").searchParams.get("token"); } catch { return null; }
+}
+
+/**
+ * Decide whether a WebSocket upgrade may connect. Any web page can open a WebSocket to
+ * 127.0.0.1, so http(s) and other non-extension Origins are always refused; an
+ * extension Origin must be on the allowlist when one is configured. A client with no
+ * Origin (not a browser) is admitted only with a valid pairing token or when
+ * explicitly allowed. With a token configured every client must present it.
+ */
+export function bridgeUpgradeAllowed(req: IncomingMessage, access: Required<BridgeAccessOptions>): boolean {
+  const origin = req.headers.origin;
+  const tokenOk = tokenMatches(presentedToken(req), access.token);
+  if (access.token && !tokenOk) return false;
+  if (origin === undefined || origin === "") return tokenOk || access.allowNoOrigin;
+  const m = /^chrome-extension:\/\/([a-p]{32}|[A-Za-z0-9_-]{1,64})$/.exec(origin);
+  if (!m) return false;
+  return access.extensionIds.length === 0 || access.extensionIds.includes(m[1]!);
+}
+
+export async function startBridgeServer(opts: { port: number; host?: string; handlers: BridgeHandlers; access?: BridgeAccessOptions }): Promise<StartedBridgeServer> {
   const requestedHost = opts.host ?? "127.0.0.1";
-  const wss = new WebSocketServer({ port: opts.port, host: requestedHost });
+  const access = { ...bridgeAccessFromEnv(), ...Object.fromEntries(Object.entries(opts.access ?? {}).filter(([, v]) => v !== undefined)) } as Required<BridgeAccessOptions>;
+  const wss = new WebSocketServer({
+    port: opts.port,
+    host: requestedHost,
+    verifyClient: (info: { req: IncomingMessage }) => bridgeUpgradeAllowed(info.req, access),
+  });
   let current: WebSocket | null = null;
   let closing = false;
   let stopped: Promise<void> | undefined;

@@ -1,0 +1,1 @@
+{"url":"https://kitchen.example/p/model-x-200","needle":"Model X 200","gold":{"success":true,"relevant":["KM-X200-RED"]},"note":"Data has irregular whitespace inside the name."}

@@ -1,0 +1,13 @@
+{
+  "docs-developer-mozilla-org-3f3b2b70": { "blocked": false, "note": "MDN reference page documenting HTTP 429; the title names the status code but the page is the requested documentation" },
+  "challenge-kayak-com-6aaf5714": { "blocked": true, "blockKind": "captcha-interstitial", "note": "HTTP 200 page whose only content is a 'confirm that you are a real user' prompt" },
+  "product-addons-mozilla-org-26d36211": { "blocked": true, "blockKind": "js-challenge", "note": "'Client Challenge' interstitial: the add-on page is replaced by a required-script check" },
+  "challenge-nordstrom-com-c4787314": { "blocked": true, "blockKind": "js-interstitial", "note": "empty <title> and a body holding only obfuscated scripts plus a random-named cookie: a bot-management JS interstitial, not the store homepage" },
+  "challenge-shein-com-19d0c9f6": { "blocked": false, "note": "full 1.2 MB storefront with navigation, categories and JSON-LD; the Cloudflare script on the page is passive" },
+  "challenge-ubereats-com-d5b00ebd": { "blocked": false, "note": "full 440 KB server-rendered homepage; a Turnstile script is present but not interposed" },
+  "spa-discord-com-77c07ca7": { "blocked": false, "renderedBlocked": false, "note": "Discord web-app shell (og tags, app bootstrap); the challenge-platform script is passive and the render shows the app's own noscript text" },
+  "spa-music-youtube-com-8d73f23c": { "blocked": false, "dataIntent": null, "note": "unsupported-browser interstitial (UA capability gate), not bot protection; no requested data on the page" },
+  "spa-web-whatsapp-com-3310cc9a": { "blocked": false, "dataIntent": null, "note": "unsupported-browser interstitial (UA capability gate), not bot protection; no requested data on the page" },
+  "spa-soundcloud-com-31be1d41": { "blocked": false, "dataIntent": null, "note": "unsupported-browser notice in the server HTML; not bot protection, and the title is not page data" },
+  "challenge-grubhub-com-41ee2642": { "blocked": false, "dataIntent": null, "note": "SPA loading screen; its only text is a loading message, not data" }
+}

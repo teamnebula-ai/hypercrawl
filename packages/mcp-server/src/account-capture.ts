@@ -14,18 +14,20 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, runWithProxyWorkload, withDrivablePage } from "@hypercrawl/core";
-import { isProxyTunnelFailure } from "@hypercrawl/core";
+import { assessBlock, isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
   captureAllJsonAfterNavigate,
   type CaptureablePage,
 } from "@hypercrawl/platforms";
 import {
+  abandonAccountSession,
   acquireAccountSession,
   releaseAccountSession,
   type AccountSessionDeps,
   type SessionOutcome,
 } from "./account-session.js";
+import { leaseConfig, leaserFor, startHeartbeat } from "./account-lease.js";
 import { meterPage, resolveNativeProxy, type BrowserCapture, type BrowserCaptureAll, type BrowserRenderHtml } from "./browser-capture.js";
 
 type Env = Record<string, string | undefined>;
@@ -124,9 +126,38 @@ function proxyWatch(url: string) {
   };
 }
 
+/** Where each platform sends a logged-out session (the account needs a new login). */
+const LOGIN_WALLS: Record<string, RegExp> = {
+  instagram: /instagram\.com\/accounts\/login/,
+  x: /(?:x|twitter)\.com\/(?:i\/flow\/login|login)(?:[/?#]|$)/,
+  facebook: /facebook\.com\/login/,
+  tiktok: /tiktok\.com\/login/,
+};
+/** Challenge / checkpoint pages: the platform is blocking the account, not logging it out. */
+const CHALLENGE_URLS = /instagram\.com\/challenge\/|facebook\.com\/checkpoint\/|(?:x|twitter)\.com\/account\/access/;
+
+/**
+ * Why an authenticated page came back empty: a login wall ("login"), a block
+ * or challenge page ("block", via core's assessBlock), or nothing recognisable
+ * (null: keep the caller's soft outcome). A contentless SPA shell alone is not a block.
+ */
+export async function diagnoseAccountPage(page: unknown, platform: string): Promise<{ outcome: "login" | "block"; reason: string } | null> {
+  const p = page as { url?: () => string; content?: () => Promise<string> };
+  let url = "";
+  try { url = p.url?.() ?? ""; } catch { /* closed page */ }
+  if (LOGIN_WALLS[platform]?.test(url)) return { outcome: "login", reason: "login-wall" };
+  if (CHALLENGE_URLS.test(url)) return { outcome: "block", reason: "challenge-url" };
+  const html = await (p.content?.() ?? Promise.resolve("")).catch(() => "");
+  if (!html) return null;
+  const verdict = assessBlock(html);
+  const signal = verdict.reasons.find((r) => !r.startsWith("shell:"));
+  return verdict.blocked && signal ? { outcome: "block", reason: signal } : null;
+}
+
 /**
  * Run `op` on an authenticated account page for `navigateUrl`'s platform, writing
- * the pool transition from `classify`. Returns the op's result, or null when no
+ * the pool transition from `classify`. The account is held under a lease for the
+ * whole op (heartbeat every ttl/3) and released with the outcome. Returns the op's result, or null when no
  * account was available (caller then uses its anonymous fallback) or the op threw.
  */
 async function runOnAccountPage<T>(
@@ -139,31 +170,47 @@ async function runOnAccountPage<T>(
   if (!platform) return { used: false };
   const now = opts.now ?? Date.now;
   const tenantId = tenantOf(opts);
-  const session = await acquireAccountSession(opts.store, tenantId, platform, now());
+  const session = await acquireAccountSession(opts.store, tenantId, platform, now(), { env: opts.env, purpose: "capture" });
   if (!session) return { used: false };
+  const cfg = leaseConfig(opts.env, platform);
+  const release = (outcome: SessionOutcome, reason?: string) => releaseAccountSession(
+    opts.store, tenantId, session.account, outcome, now(), undefined,
+    { ...(session.lease ? { lease: session.lease } : {}), cooldown: cfg.cooldown, ...(reason ? { reason } : {}) });
+  let released = false;
+  const stopHeartbeat = session.lease ? startHeartbeat(leaserFor(opts.store), session.lease, cfg.ttlMs, now) : () => {};
 
-  const proxy = proxyFor(session, opts.env);
-  const { page, close } = await runWithProxyWorkload({ feature: "account_capture", reason: "signed_in_account" }, () =>
-    withDrivablePage({
-      proxy,
-      backend: "puppeteer",
-      headless: true,
-      blockResources: [...PATH_B_BLOCK_RESOURCES],
-      storageState: session.storageState,
-    }));
-  const report = await meterPage(page, "protected", navigateUrl);
   try {
-    const result = await op(page);
-    const outcome = classify(result);
-    if (outcome !== "skip") await releaseAccountSession(opts.store, tenantId, session.account, outcome, now());
-    return { used: true, result };
-  } catch (err) {
-    // Transient failure on this account: cool it, don't burn it. Surface to fallback.
-    if (!isProxyTunnelFailure(err)) await releaseAccountSession(opts.store, tenantId, session.account, "soft", now());
-    throw err;
+    const proxy = proxyFor(session, opts.env);
+    const { page, close } = await runWithProxyWorkload({ feature: "account_capture", reason: "signed_in_account" }, () =>
+      withDrivablePage({
+        proxy,
+        backend: "puppeteer",
+        headless: true,
+        blockResources: [...PATH_B_BLOCK_RESOURCES],
+        storageState: session.storageState,
+      }));
+    const report = await meterPage(page, "protected", navigateUrl);
+    try {
+      const result = await op(page);
+      let outcome: SessionOutcome | "skip" = classify(result);
+      let reason: string | undefined;
+      if (outcome === "soft") {
+        const seen = await diagnoseAccountPage(page, platform);
+        if (seen) ({ outcome, reason } = seen);
+      }
+      if (outcome !== "skip") { released = true; await release(outcome, reason); }
+      return { used: true, result };
+    } catch (err) {
+      // Transient failure on this account: cool it, don't burn it. Surface to fallback.
+      if (!isProxyTunnelFailure(err)) { released = true; await release("soft"); }
+      throw err;
+    } finally {
+      report();
+      await close();
+    }
   } finally {
-    report();
-    await close();
+    stopHeartbeat();
+    if (!released) await abandonAccountSession(opts.store, session, now());
   }
 }
 

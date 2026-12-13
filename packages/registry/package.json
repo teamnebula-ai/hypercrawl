@@ -8,6 +8,7 @@
     "./test-helpers": "./src/test-helpers.ts"
   },
   "dependencies": {
+    "@hypercrawl/core": "*",
     "@hypercrawl/db": "*",
     "@hypercrawl/shared": "*",
     "cron-parser": "^5.10.0",

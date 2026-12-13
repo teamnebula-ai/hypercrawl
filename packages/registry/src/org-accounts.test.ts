@@ -8,7 +8,8 @@ import { eq } from "drizzle-orm";
 import { platformAccounts } from "@hypercrawl/db";
 import { AccountStore } from "./accounts.js";
 import { OrgAccountStore } from "./org-accounts.js";
-import { decryptJson } from "./crypto.js";
+import { openJson } from "./crypto.js";
+import { accountStateBinding } from "./account-proxy-secret.js";
 import { startRegistryTestDb, stopRegistryTestDb, hasContainerRuntime, type RegistryTestEnv } from "./test-helpers.js";
 
 const RUN = hasContainerRuntime();
@@ -45,8 +46,9 @@ describe.skipIf(!RUN)("OrgAccountStore", () => {
   it("binds the session blob to its row id", async () => {
     const a = await store.enroll(enrollA);
     const [row] = await env.db.select().from(platformAccounts).where(eq(platformAccounts.id, a.id));
-    expect(decryptJson(row!.storageStateEncrypted, a.id)).toEqual({ cookies: [], origins: [] });
-    expect(() => decryptJson(row!.storageStateEncrypted, "another-row")).toThrow();
+    expect(openJson(row!.storageStateEncrypted, accountStateBinding("A", a.id))).toEqual({ cookies: [], origins: [] });
+    expect(() => openJson(row!.storageStateEncrypted, accountStateBinding("A", "another-row"))).toThrow();
+    expect(() => openJson(row!.storageStateEncrypted, accountStateBinding("B", a.id))).toThrow();
   });
 
   it("answers null for a malformed id instead of a database error", async () => {

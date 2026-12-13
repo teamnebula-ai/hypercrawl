@@ -6,12 +6,12 @@
  * set-of-marks → vision → specialist), climbs when a rung does NOT satisfy the
  * caller's intent, accumulates cost on TWO axes (USD and Hermes slot-seconds —
  * the scarce proxy the USD axis can't see, finding F2), short-circuits the climb
- * when either budget is hit, and either returns the payload or fails LOUDLY. It is the orchestration core only: each rung is an
- * injected `RungRunner`, so this module has no browser/network/LLM of its own
- * and is fully unit-testable with fakes. The real rungs (waterfall.acquireData,
- * runExtractTool, runAgent, the vision loop, specialistFetch) are wired into the
- * ladder when the MCP tools adopt acquire() — kept out of here so acquire() ships
- * dark and behavior-neutral first.
+ * when either budget is hit, and either returns the payload or fails LOUDLY. It
+ * is the orchestration core only: each rung is an injected `RungRunner`, so this
+ * module has no browser/network/LLM of its own and is fully unit-testable with
+ * fakes. The real rungs (waterfall.acquireData, runExtractTool, runAgent, the SoM
+ * rung, the vision loop, the platform specialist) are wired into the ladder by
+ * the MCP server's `buildAcquireRunner` (hypercrawl_acquire / crawl_site).
  *
  * The load-bearing decision is `succeeded(intent, result)` — the INTENT-AWARE
  * success predicate. `waterfall.acquireData` ALWAYS returns a markdown floor
@@ -20,8 +20,17 @@
  * and never climb (finding F5). Here, the markdown floor and empty payloads are
  * FAILURES for a data/extract intent, so the loop keeps climbing to a rung that
  * actually gets the data.
+ *
+ * Learning loop: `startTier` lets the caller start at the cheapest known-good rung
+ * (selectStartTier over capability memory + learned artifacts, keyed by
+ * pathTemplateOf), and `learning` hooks run after a win — a replay template from
+ * the network the browser rungs captured (single pass, no separate learn call) and
+ * an extractor after an agent/SoM/vision win. Rungs report a learned artifact's
+ * use in `artifact`; the ledger folds in the intent verdict so stale artifacts are
+ * demoted by the caller.
  */
 import { classifyTunnelFailure, isProxyTunnelFailure, type TunnelFailureScope } from "./proxy.js";
+import type { CapturedResponse } from "./network.js";
 
 export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -89,6 +98,43 @@ export interface RungResult {
    * reject it. Interact goals may still accept a text answer.
    */
   prose?: boolean;
+  /**
+   * JSON/GraphQL traffic this rung's browser pass captured. acquire() pools it
+   * across attempts and, once a rung satisfies the intent, learns a replay
+   * template from it (single-pass API learning — no separate learn call).
+   */
+  captured?: CapturedResponse[];
+  /** The page HTML this rung worked from, when it has it (extractor learning). */
+  html?: string;
+  /**
+   * A LEARNED artifact (replay template / generated extractor) was tried in this
+   * rung. `ok` = the artifact itself produced this rung's data. acquire() folds in
+   * the intent verdict, so the caller can verify or demote the artifact.
+   */
+  artifact?: { kind: LearnedArtifactKind; ok: boolean };
+}
+
+/** Kinds of artifacts the learning loop stores per host + path template. */
+export type LearnedArtifactKind = "api" | "extractor";
+
+/**
+ * Learning hooks acquire() calls after a rung satisfies the intent. Every hook
+ * is best-effort: a hook that throws or returns false never changes the outcome.
+ */
+export interface LearningHooks {
+  /**
+   * Learn (and store) a replay template from the network captured by the
+   * browser rungs of this acquisition, guided by the data the winning rung
+   * returned. Not called when the win already came from a replay/extract.
+   */
+  learnApi?: (url: string, captured: CapturedResponse[], intent: Intent, data: unknown) => Promise<boolean>;
+  /**
+   * After an agent / set-of-marks / vision win: generate an extractor from the
+   * final page HTML and the returned data, validate it against that page, store it.
+   */
+  learnExtractor?: (url: string, html: string, data: unknown, intent: Intent) => Promise<boolean>;
+  /** The page HTML for extractor learning when the winning rung carried none. */
+  pageHtml?: (url: string) => Promise<string | null>;
 }
 
 /**
@@ -142,6 +188,14 @@ export interface LadderDeps {
    * ladder stays testable without touching the environment.
    */
   classifyTunnelFailure?: (url: string) => TunnelFailureScope;
+  /**
+   * Start the climb at the cheapest rung whose tier is >= this (capability memory
+   * / learned artifacts pick it; see {@link selectStartTier}). Cheaper rungs are
+   * not run. When no rung qualifies the most capable rung runs alone.
+   */
+  startTier?: number;
+  /** Learn from a win (replay template, extractor). Absent = no learning. */
+  learning?: LearningHooks;
 }
 
 /** One rung attempt, for the cost ledger + observability. */
@@ -155,6 +209,8 @@ export interface AttemptRecord {
   reason?: string;
   /** The underlying error message behind `reason` (e.g. the agent's model error). */
   detail?: string;
+  /** A learned artifact ran in this attempt; `ok` = it produced data the intent accepted. */
+  artifact?: { kind: LearnedArtifactKind; ok: boolean };
 }
 
 export interface AcquireOutcome {
@@ -176,6 +232,129 @@ export interface AcquireOutcome {
   via: AcquireVia | "none";
   /** Per-rung ledger (cost attribution + why each rung was accepted/rejected). */
   attempts: AttemptRecord[];
+  /** What the win taught the learning loop (present only when learning hooks ran). */
+  learned?: { api: boolean; extractor: boolean };
+}
+
+/** Default per-acquire USD cap when the caller sets none. */
+export const DEFAULT_ACQUIRE_MAX_USD = 0.5;
+
+/**
+ * The per-acquire USD budget to use when the caller set none:
+ * `HYPERCRAWL_ACQUIRE_MAX_USD` when it parses to a positive number (`Infinity`
+ * disables the cap), else {@link DEFAULT_ACQUIRE_MAX_USD}.
+ */
+export function defaultAcquireMaxUsd(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.HYPERCRAWL_ACQUIRE_MAX_USD;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_ACQUIRE_MAX_USD;
+  const n = Number(raw);
+  return !Number.isNaN(n) && n > 0 ? n : DEFAULT_ACQUIRE_MAX_USD;
+}
+
+/**
+ * Attach the spend a rung had already incurred to the error it is about to throw,
+ * so acquire() can still charge it to the ledger (a thrown $-priced rung is not
+ * free). Returns the same error for `throw attachPartialCost(err, usd)`.
+ */
+export function attachPartialCost<E>(err: E, costUsd: number, slotSeconds?: number): E {
+  if (err !== null && typeof err === "object") {
+    const o = err as { costUsd?: number; slotSeconds?: number };
+    if (Number.isFinite(costUsd) && costUsd > 0) o.costUsd = (o.costUsd ?? 0) + costUsd;
+    if (slotSeconds !== undefined && Number.isFinite(slotSeconds) && slotSeconds > 0) {
+      o.slotSeconds = (o.slotSeconds ?? 0) + slotSeconds;
+    }
+  }
+  return err;
+}
+
+/** Partial spend a thrown rung attached to its error (`costUsd` / `slotSeconds`), else 0. */
+export function partialCostOf(err: unknown): { costUsd: number; slotSeconds: number } {
+  const pick = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  if (err === null || typeof err !== "object") return { costUsd: 0, slotSeconds: 0 };
+  const o = err as { costUsd?: unknown; slotSeconds?: unknown };
+  return { costUsd: pick(o.costUsd), slotSeconds: pick(o.slotSeconds) };
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
+  ndash: "-", mdash: "-", minus: "-", hellip: "...", lsquo: "'", rsquo: "'", sbquo: "'",
+  ldquo: '"', rdquo: '"', bdquo: '"', laquo: '"', raquo: '"', copy: "©", reg: "®", trade: "™",
+  euro: "€", pound: "£", yen: "¥", cent: "¢", deg: "°", times: "×", middot: "·", bull: "•",
+};
+
+// Latin-1 accented letters: &eacute; &Egrave; &ouml; &ntilde; &ccedil; &aring; &oslash; ...
+const ACCENTS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", uml: "\u0308", tilde: "\u0303", cedil: "\u0327", ring: "\u030a" };
+for (const base of "aeiouyAEIOUYncNCsSzZ") {
+  for (const [name, mark] of Object.entries(ACCENTS)) {
+    const composed = (base + mark).normalize("NFC");
+    if (composed.length === 1) NAMED_ENTITIES[base + name] = composed;
+  }
+}
+Object.assign(NAMED_ENTITIES, { oslash: "ø", Oslash: "Ø", szlig: "ß", aelig: "æ", AElig: "Æ", eth: "ð", thorn: "þ" });
+
+/** Decode HTML entities (numeric + the common named set). Unknown names are kept verbatim. */
+function decodeEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]*);/gi, (m, body: string) => {
+    if (body[0] === "#") {
+      const code = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    return NAMED_ENTITIES[body] ?? NAMED_ENTITIES[body.toLowerCase()] ?? m;
+  });
+}
+
+/** Decode literal JSON/JS string escapes left in text (\uXXXX, \n, \", \/ ...). */
+function decodeEscapes(s: string): string {
+  return s.replace(/\\(u[0-9a-fA-F]{4}|[nrtbf"'\\/])/g, (_m, e: string) => {
+    if (e[0] === "u") return String.fromCharCode(parseInt(e.slice(1), 16));
+    switch (e) {
+      case "n": case "r": case "t": case "b": case "f": return " ";
+      default: return e;
+    }
+  });
+}
+
+/**
+ * Canonical text form for needle matching: JSON escapes and HTML entities
+ * decoded (twice, for double-encoded `&amp;amp;`), Unicode NFKC, typographic
+ * dashes/quotes folded, lower-cased, whitespace collapsed. Applied to BOTH the
+ * needle and the data so "Caf&eacute;", "Caf\u00e9" and "CAFÉ" all meet.
+ */
+export function normalizeForMatch(s: string): string {
+  let t = decodeEscapes(s);
+  t = decodeEntities(decodeEntities(t));
+  t = t.normalize("NFKC");
+  t = t.replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018\u2019\u201a\u2032]/g, "'").replace(/[\u201c\u201d\u201e\u2033]/g, '"');
+  return t.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** Every string/number leaf of a value, space-joined (keys excluded). */
+function leafText(v: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 64 || v === null || v === undefined) return out;
+  if (typeof v === "string") out.push(v);
+  else if (typeof v === "number" || typeof v === "boolean") out.push(String(v));
+  else if (Array.isArray(v)) for (const x of v) leafText(x, out, depth + 1);
+  else if (typeof v === "object") for (const x of Object.values(v as Record<string, unknown>)) leafText(x, out, depth + 1);
+  return out;
+}
+
+/**
+ * Does `data` contain `needle`, after normalising both sides (case, whitespace,
+ * HTML entities, JSON escaping/unicode)? Matches against the data's text leaves
+ * and, so `"sku":"W-1"`-style needles still work, against its JSON form.
+ */
+export function containsNeedle(data: unknown, needle: string): boolean {
+  const n = normalizeForMatch(needle);
+  if (n === "") return true;
+  if (typeof data === "string") return normalizeForMatch(data).includes(n);
+  let leaves: string[];
+  try {
+    leaves = leafText(data);
+  } catch {
+    leaves = [];
+  }
+  if (normalizeForMatch(leaves.join(" ")).includes(n)) return true;
+  return normalizeForMatch(safeStringify(data)).includes(n);
 }
 
 /** JSON stringify that never throws (circular refs → best effort). */
@@ -194,14 +373,25 @@ function safeStringify(v: unknown): string {
  * and booleans are never empty.
  */
 export function isEmptyData(v: unknown): boolean {
+  return isEmptyInner(v, new Set());
+}
+
+/** isEmptyData with a cycle guard: an object met again on its own path (a cycle) is non-empty. */
+function isEmptyInner(v: unknown, seen: Set<object>): boolean {
   if (v === undefined || v === null) return true;
   if (typeof v === "string") return v.trim().length === 0;
   if (typeof v === "number" || typeof v === "boolean") return false;
-  if (Array.isArray(v)) return v.length === 0 || v.every(isEmptyData);
   if (typeof v === "object") {
-    const keys = Object.keys(v as Record<string, unknown>);
-    if (keys.length === 0) return true;
-    return keys.every((k) => isEmptyData((v as Record<string, unknown>)[k]));
+    if (seen.has(v as object)) return false;
+    seen.add(v as object);
+    try {
+      if (Array.isArray(v)) return v.length === 0 || v.every((x) => isEmptyInner(x, seen));
+      const keys = Object.keys(v as Record<string, unknown>);
+      if (keys.length === 0) return true;
+      return keys.every((k) => isEmptyInner((v as Record<string, unknown>)[k], seen));
+    } finally {
+      seen.delete(v as object);
+    }
   }
   return false;
 }
@@ -228,7 +418,7 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
       // The markdown floor is NOT structured data — keep climbing.
       if (r.via === "markdown") return false;
       if (isEmptyData(r.data)) return false;
-      if (intent.needle && !safeStringify(r.data).includes(intent.needle)) return false;
+      if (intent.needle && !containsNeedle(r.data, intent.needle)) return false;
       return true;
     }
 
@@ -237,10 +427,91 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
       // sets `blocked` for a max_steps / error / authwall run (not a success).
       if (r.blocked) return false;
       if (isEmptyData(r.data)) return false;
-      if (intent.needle && !safeStringify(r.data).includes(intent.needle)) return false;
+      if (intent.needle && !containsNeedle(r.data, intent.needle)) return false;
       return true;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Capability keys: host + path template
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Normalize one path segment: ids/numbers -> `:id`, slugs -> `:slug`, words kept. */
+function templateSegment(seg: string, isLast: boolean, depth: number): string {
+  let raw = seg;
+  try {
+    raw = decodeURIComponent(seg);
+  } catch {
+    // keep the encoded form
+  }
+  const ext = /\.[a-z0-9]{2,5}$/i.exec(raw)?.[0] ?? "";
+  const base = ext ? raw.slice(0, -ext.length) : raw;
+  const lower = base.toLowerCase();
+  if (lower === "") return raw;
+  if (/^\d+$/.test(lower)) return ":id" + ext;
+  if (UUID_RE.test(lower)) return ":id" + ext;
+  if (/^[0-9a-f]{8,}$/.test(lower) && /\d/.test(lower)) return ":id" + ext;
+  // Mixed letters + digits (SKUs, ASINs, "item-123", "abc123"); short tokens like v2 stay.
+  if (lower.length >= 4 && /\d/.test(lower) && /[a-z]/.test(lower)) return ":id" + ext;
+  // Slugs: several hyphen/underscore-joined words, a very long token, or a
+  // hyphenated leaf under a collection ("/products/blue-widget").
+  const joins = (lower.match(/[-_]/g) ?? []).length;
+  if (joins >= 2 || lower.length >= 32 || (isLast && depth >= 2 && joins >= 1)) return ":slug" + ext;
+  return raw;
+}
+
+/**
+ * The path TEMPLATE capability memory keys on: ids, numbers, hashes and slugs
+ * become `:id` / `:slug` so `/p/123` and `/p/456` share what was learned.
+ * Literal words (`/products`, `/v2`, `/about`) are kept. Query and fragment are
+ * ignored. Accepts a full URL or a bare path.
+ */
+export function pathTemplateOf(urlOrPath: string): string {
+  let path = urlOrPath;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(urlOrPath)) {
+    try {
+      path = new URL(urlOrPath).pathname;
+    } catch {
+      return "/";
+    }
+  } else {
+    path = path.split(/[?#]/)[0] ?? "";
+  }
+  const segs = path.split("/").filter((x) => x !== "");
+  if (segs.length === 0) return "/";
+  return "/" + segs.map((seg, i) => templateSegment(seg, i === segs.length - 1, segs.length)).join("/");
+}
+
+/** Capability-memory key of a URL: host (lower-cased, sans www.) + path template. */
+export function capabilityKeyOf(url: string): { host: string; pathTemplate: string; path: string } | null {
+  try {
+    const u = new URL(url);
+    return { host: u.hostname.toLowerCase().replace(/^www\./, ""), pathTemplate: pathTemplateOf(u.pathname), path: u.pathname };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which tier the climb starts on. `remembered` is capability memory's choice
+ * (cheapest rung with a good recent success rate) or the cold-start heuristic;
+ * `learned` are the tiers of verified, non-demoted artifacts for this path
+ * template (replay → 1, extractor → 2). A learned artifact pulls the start DOWN to
+ * its rung — that is the point of learning — and never up. The result is the
+ * cheapest available tier >= that candidate (the most capable tier when none is).
+ */
+export function selectStartTier(
+  available: number[],
+  s: { remembered: number; learned?: number[] },
+): number {
+  if (available.length === 0) return s.remembered;
+  const sorted = [...available].sort((a, b) => a - b);
+  let candidate = s.remembered;
+  for (const t of s.learned ?? []) if (sorted.includes(t) && t < candidate) candidate = t;
+  return sorted.find((t) => t >= candidate) ?? sorted[sorted.length - 1]!;
 }
 
 /**
@@ -304,10 +575,17 @@ export async function acquire(
   const attempts: AttemptRecord[] = [];
   let totalUsd = 0;
   let totalSlotSeconds = 0;
-  let highestTier: Tier = deps.ladder[0]?.tier ?? 0;
+  let ladder = deps.ladder;
+  if (deps.startTier !== undefined && ladder.length > 0) {
+    const sliced = ladder.filter((r) => r.tier >= deps.startTier!);
+    ladder = sliced.length > 0 ? sliced : [ladder[ladder.length - 1]!];
+  }
+  let highestTier: Tier = ladder[0]?.tier ?? 0;
   let lastFailReason: string | undefined;
+  // Network captured by the browser rungs of THIS acquisition (single-pass learning).
+  const captured: CapturedResponse[] = [];
 
-  for (const rung of deps.ladder) {
+  for (const rung of ladder) {
     // Budget short-circuits the climb BEFORE running the next (possibly expensive
     // or slow) rung — this is what makes cost first-class, not observed. Both
     // axes are checked: USD and Hermes slot-seconds (finding F2).
@@ -334,7 +612,19 @@ export async function acquire(
       r = await rung.run(url, intent, remaining);
     } catch (err) {
       const reason = `error: ${err instanceof Error ? err.message : String(err)}`;
-      attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason });
+      // A rung that spent money before throwing attaches it (attachPartialCost);
+      // charge it so the budget and the ledger see the real spend.
+      const partial = partialCostOf(err);
+      totalUsd += partial.costUsd;
+      totalSlotSeconds += partial.slotSeconds;
+      attempts.push({
+        tier: rung.tier,
+        via: "skip",
+        costUsd: partial.costUsd,
+        slotSeconds: partial.slotSeconds,
+        ok: false,
+        reason,
+      });
       // A refused proxy tunnel stops the climb only when no later rung can draw a
       // different exit: the host is on the bypass list (the vendor refuses it on every
       // exit), or at most one exit is configured. Climbing there re-collects one error per
@@ -374,6 +664,7 @@ export async function acquire(
     const slot = r.slotSeconds ?? 0;
     totalUsd += r.costUsd;
     totalSlotSeconds += slot;
+    if (r.captured) captured.push(...r.captured);
     const ok = succeeded(intent, r);
     attempts.push({
       tier: rung.tier,
@@ -383,9 +674,12 @@ export async function acquire(
       ok,
       reason: ok ? undefined : (r.reason ?? "intent_not_satisfied"),
       ...(!ok && r.detail ? { detail: r.detail } : {}),
+      // A learned artifact is only good when it produced the data AND the intent accepted it.
+      ...(r.artifact ? { artifact: { kind: r.artifact.kind, ok: r.artifact.ok && ok } } : {}),
     });
 
     if (ok) {
+      const learned = deps.learning ? await learnFromWin(url, intent, r, captured, deps.learning) : undefined;
       return {
         data: r.data,
         markdown: r.markdown,
@@ -395,6 +689,7 @@ export async function acquire(
         blocked: false,
         via: r.via,
         attempts,
+        ...(learned ? { learned } : {}),
       };
     }
 
@@ -411,4 +706,41 @@ export async function acquire(
     totalSlotSeconds,
     lastFailReason ?? "no_rung_satisfied_intent",
   );
+}
+
+/** Vias whose win came from an expensive model-driven browser rung. */
+const MODEL_VIAS: ReadonlySet<AcquireVia> = new Set(["agent", "som", "vision"]);
+/** Vias that already ARE a learned/cheap artifact (nothing to learn from them). */
+const NO_API_LEARN_VIAS: ReadonlySet<AcquireVia> = new Set(["api-replay", "extract", "specialist"]);
+
+/**
+ * Learn from a winning rung: a replay template from the captured network (any
+ * browser win that did not already come from a replay/extractor), and an
+ * extractor after a model-driven win. Only data/extract intents learn. Never throws.
+ */
+async function learnFromWin(
+  url: string,
+  intent: Intent,
+  r: RungResult,
+  captured: CapturedResponse[],
+  hooks: LearningHooks,
+): Promise<{ api: boolean; extractor: boolean }> {
+  const out = { api: false, extractor: false };
+  if (intent.kind !== "data" && intent.kind !== "extract") return out;
+  if (hooks.learnApi && captured.length > 0 && !NO_API_LEARN_VIAS.has(r.via)) {
+    try {
+      out.api = await hooks.learnApi(url, captured, intent, r.data);
+    } catch {
+      out.api = false;
+    }
+  }
+  if (hooks.learnExtractor && MODEL_VIAS.has(r.via)) {
+    try {
+      const html = r.html ?? (hooks.pageHtml ? await hooks.pageHtml(url) : null);
+      if (html) out.extractor = await hooks.learnExtractor(url, html, r.data, intent);
+    } catch {
+      out.extractor = false;
+    }
+  }
+  return out;
 }

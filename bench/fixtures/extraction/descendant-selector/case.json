@@ -1,0 +1,36 @@
+{
+  "url": "https://beantools.example/p/precision-64",
+  "note": "Descendant selector whose subject is span; wrapper classes renamed.",
+  "tool": {
+    "name": "extract_descendant_selector",
+    "description": "Extract fields from beantools.example/p/precision-64",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "beantools.example",
+      "url_pattern": "beantools.example/p/precision-64",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "div.price-box span.amount",
+            "confidence": 0.9,
+            "fingerprint": "body/div/div/div/span>54096f18>none>1"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "price": {
+      "single": true,
+      "gold": "$449.00"
+    }
+  }
+}

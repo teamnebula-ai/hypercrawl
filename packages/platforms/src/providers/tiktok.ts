@@ -1,3 +1,4 @@
+import { egressFetch } from "@hypercrawl/core/egress";
 import type {
   PlatformCapability,
   PlatformProvider,
@@ -181,7 +182,7 @@ function userDetailUrl(username: string): string {
 async function signedJson(url: string, ctx: PlatformContext): Promise<unknown | null> {
   if (!ctx.sign) return null; // no signer configured -> INAPPLICABLE
   const signed = await ctx.sign(url);
-  const f = ctx.fetch ?? fetch;
+  const f = ctx.fetch ?? egressFetch;
   const res = await f(signed, {
     headers: { accept: "application/json", ...(ctx.cookieHeader ? { cookie: ctx.cookieHeader } : {}) },
   });

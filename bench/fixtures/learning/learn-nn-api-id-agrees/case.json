@@ -1,0 +1,101 @@
+{
+  "note": "No needle, true positive. The record echoes the page id (itemId, url): identity relations are learned on run 1 and hold for the sibling page, so run 2 is a browserless replay.",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://n7.test/api/items/8813?expand=price",
+      "status": 200,
+      "response": {
+        "data": {
+          "item": {
+            "itemId": 8813,
+            "title": "Canvas Tote",
+            "url": "https://n7.test/shop/item/8813",
+            "price": 28
+          }
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://n7.test/shop/item/8812",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://n7.test/api/items/8812?expand=price",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "data": {
+              "item": {
+                "itemId": 8812,
+                "title": "Linen Apron",
+                "url": "https://n7.test/shop/item/8812",
+                "price": 32
+              }
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "title": "Linen Apron",
+        "price": 32
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Linen Apron"
+        ]
+      }
+    },
+    {
+      "url": "https://n7.test/shop/item/8813",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://n7.test/api/items/8813?expand=price",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "data": {
+              "item": {
+                "itemId": 8813,
+                "title": "Canvas Tote",
+                "url": "https://n7.test/shop/item/8813",
+                "price": 28
+              }
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "title": "Canvas Tote",
+        "price": 28
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Canvas Tote"
+        ]
+      }
+    }
+  ]
+}

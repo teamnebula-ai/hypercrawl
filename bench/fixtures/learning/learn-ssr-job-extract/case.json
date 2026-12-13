@@ -1,0 +1,53 @@
+{
+  "note": "Server-rendered job page, no embedded data, no API. Agent wins run 1; a generated extractor validated against that page answers run 2.",
+  "category": "learnable",
+  "llmTools": [
+    {
+      "name": "extract_job",
+      "selectors": {
+        "title": {
+          "primary": "h1.job-title"
+        },
+        "company": {
+          "primary": ".meta .company"
+        },
+        "location": {
+          "primary": ".meta .location"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://jobs-three.test/jobs/4511",
+      "html": "run1.html",
+      "agentData": {
+        "title": "Senior Data Engineer",
+        "company": "Acme Corp",
+        "location": "Remote"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Senior Data Engineer"
+        ]
+      }
+    },
+    {
+      "url": "https://jobs-three.test/jobs/4512",
+      "html": "run2.html",
+      "agentData": {
+        "title": "Staff Product Designer",
+        "company": "Globex",
+        "location": "Berlin"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Staff Product Designer",
+          "Globex"
+        ]
+      }
+    }
+  ]
+}

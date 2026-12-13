@@ -1,0 +1,49 @@
+{
+  "url": "https://audioshop.example/p/quietline-700",
+  "note": "Element ids replaced with data-qa attributes; tags and text unchanged.",
+  "tool": {
+    "name": "extract_id_removed",
+    "description": "Extract fields from audioshop.example/p/quietline-700",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "audioshop.example",
+      "url_pattern": "audioshop.example/p/quietline-700",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "name": {
+          "primary": {
+            "method": "by_context",
+            "selector": "#product-name",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/h1>a062d74b>main>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "#product-price",
+            "confidence": 0.9,
+            "fingerprint": "body/main/div/div/span>4fb9985b>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "name": {
+      "single": true,
+      "gold": "Quietline 700 Headphones"
+    },
+    "price": {
+      "single": true,
+      "gold": "$299.00"
+    }
+  }
+}

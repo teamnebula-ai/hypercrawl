@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rate limits and 429 Too Many Requests · Orbitpay API Reference</title>
+<meta name="description" content="How Orbitpay rate limits API requests, what a 429 Too Many Requests response looks like, and how to retry safely.">
+<meta property="og:title" content="Rate limits · Orbitpay API Reference">
+<link rel="preload" href="/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/_next/static/css/docs.8b1c.css">
+<script>!function(){try{var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t}catch(e){}}()</script>
+</head>
+<body>
+<div id="__docs">
+  <div class="topbar">
+    <a href="/" class="topbar-logo">Orbitpay <b>Docs</b></a>
+    <div class="topbar-tabs"><a href="/guides">Guides</a><a class="active" href="/api">API Reference</a><a href="/changelog">Changelog</a></div>
+    <a class="topbar-cta" href="https://dashboard.orbitpay.example">Dashboard</a>
+  </div>
+  <div class="docs-grid">
+    <nav class="sidenav" aria-label="API sections">
+      <p class="sidenav-h">Basics</p>
+      <a href="/api/authentication">Authentication</a>
+      <a href="/api/errors">Errors</a>
+      <a class="current" href="/api/rate-limits">Rate limits</a>
+      <a href="/api/pagination">Pagination</a>
+      <a href="/api/idempotency">Idempotency</a>
+      <p class="sidenav-h">Resources</p>
+      <a href="/api/payments">Payments</a>
+      <a href="/api/refunds">Refunds</a>
+      <a href="/api/customers">Customers</a>
+    </nav>
+    <main class="doc">
+      <h1 id="rate-limits">Rate limits</h1>
+      <p class="lead">Orbitpay limits how many API requests each account can make so that one integration can't degrade the service for everyone else.</p>
+      <h2 id="limits">Default limits</h2>
+      <table class="doc-table">
+        <thead><tr><th>Mode</th><th>Read requests</th><th>Write requests</th></tr></thead>
+        <tbody>
+          <tr><td>Live</td><td>100 / second</td><td>50 / second</td></tr>
+          <tr><td>Test</td><td>25 / second</td><td>25 / second</td></tr>
+        </tbody>
+      </table>
+      <h2 id="429">429 Too Many Requests</h2>
+      <p>When you go over a limit, the API responds with HTTP status <code>429 Too Many Requests</code> and the following body:</p>
+      <pre class="code"><code>HTTP/1.1 429 Too Many Requests
+Retry-After: 2
+X-RateLimit-Limit: 100
+X-RateLimit-Remaining: 0
+
+{
+  "error": {
+    "type": "rate_limit_error",
+    "message": "Too many requests. Please slow down and retry after 2 seconds."
+  }
+}</code></pre>
+      <p>The <code>Retry-After</code> header tells you how many seconds to wait. Requests rejected with 429 are never processed, so it is always safe to retry them.</p>
+      <h2 id="backoff">Retrying with backoff</h2>
+      <p>We recommend exponential backoff with jitter. Our official SDKs do this automatically for up to three retries.</p>
+      <pre class="code"><code>async function withRetry(fn, attempts = 4) {
+  for (let i = 0; i &lt; attempts; i++) {
+    const res = await fn();
+    if (res.status !== 429) return res;
+    const wait = Number(res.headers.get('retry-after') ?? 2 ** i);
+    await new Promise(r =&gt; setTimeout(r, wait * 1000 + Math.random() * 250));
+  }
+  throw new Error('rate limited');
+}</code></pre>
+      <h2 id="not-429">Other "blocked" responses</h2>
+      <p>A 429 from the API is different from a <code>403 Forbidden</code> with the message <q>Request blocked</q>. That 403 comes from our web application firewall and usually means a request matched a security rule, for example a body that looks like an SQL injection attempt. If you see it from a legitimate integration, contact support with the <code>request-id</code> header value.</p>
+      <div class="doc-callout warn"><strong>Do not</strong> parallelise retries. Ten workers all retrying at once will keep you rate limited.</div>
+      <h2 id="increase">Requesting a higher limit</h2>
+      <p>Accounts processing more than 1M payments a month can request higher limits from the dashboard under <em>Settings &rarr; API</em>.</p>
+      <div class="doc-pager"><a href="/api/errors">&larr; Errors</a><a href="/api/pagination">Pagination &rarr;</a></div>
+    </main>
+    <aside class="toc"><p>On this page</p><a href="#limits">Default limits</a><a href="#429">429 Too Many Requests</a><a href="#backoff">Retrying with backoff</a><a href="#not-429">Other "blocked" responses</a><a href="#increase">Requesting a higher limit</a></aside>
+  </div>
+  <div class="docs-footer">© 2026 Orbitpay · <a href="/status">Status</a> · <a href="/legal">Legal</a></div>
+</div>
+<script src="/_next/static/chunks/docs-app.js" defer></script>
+</body>
+</html>

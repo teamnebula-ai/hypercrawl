@@ -1,0 +1,49 @@
+{
+  "url": "https://harbor-gazette.example/local/bridge",
+  "note": "Headline moved from h1 to h2; the site logo became the only h1.",
+  "tool": {
+    "name": "extract_headline_tag_change",
+    "description": "Extract fields from harbor-gazette.example/local/bridge",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "harbor-gazette.example",
+      "url_pattern": "harbor-gazette.example/local/bridge",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "headline": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.article-title",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/article/h1>16e466fd>article>0"
+          },
+          "fallbacks": []
+        },
+        "dek": {
+          "primary": {
+            "method": "by_context",
+            "selector": "p.dek",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/article/p>66956418>article>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "headline": {
+      "single": true,
+      "gold": "Harbor bridge reopens after two-year rebuild"
+    },
+    "dek": {
+      "single": true,
+      "gold": "The new span adds protected bike lanes and a pedestrian overlook."
+    }
+  }
+}

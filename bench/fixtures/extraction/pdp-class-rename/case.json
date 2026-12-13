@@ -1,0 +1,62 @@
+{
+  "url": "https://fieldcraft.example/p/canvas-weekender",
+  "note": "Pure class rename (BEM migration); structure and text unchanged.",
+  "tool": {
+    "name": "extract_pdp_class_rename",
+    "description": "Extract fields from fieldcraft.example/p/canvas-weekender",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "fieldcraft.example",
+      "url_pattern": "fieldcraft.example/p/canvas-weekender",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.product-title",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/h1>8c2bb805>main>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.price-now",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/span>4d0968d4>main>0"
+          },
+          "fallbacks": []
+        },
+        "sku": {
+          "primary": {
+            "method": "by_context",
+            "selector": "div.sku",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/div>1bda5ed9>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Canvas Weekender Bag"
+    },
+    "price": {
+      "single": true,
+      "gold": "$148.00"
+    },
+    "sku": {
+      "single": true,
+      "gold": "FG-CWB-OLV"
+    }
+  }
+}

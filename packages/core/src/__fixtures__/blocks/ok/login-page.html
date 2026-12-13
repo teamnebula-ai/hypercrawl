@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sign in · Ledgerly</title>
+  <script src="https://www.google.com/recaptcha/api.js" async defer></script>
+</head>
+<body>
+  <div class="login-card">
+    <img src="/logo.svg" alt="Ledgerly">
+    <form action="/session" method="post">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password">
+      <div class="g-recaptcha" data-sitekey="6LcTESTKEYv2cccccccccccccccccccccccccccc"></div>
+      <button type="submit">Sign in</button>
+    </form>
+    <a href="/password/reset">Forgot password?</a>
+    <span class="hint">Access denied? Ask your workspace admin to re-invite you. Too many attempts will lock the captcha for a few minutes.</span>
+  </div>
+</body>
+</html>

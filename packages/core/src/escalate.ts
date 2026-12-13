@@ -18,70 +18,340 @@ import { admitIpRoyalProxy, requiresIpRoyalProxy } from "./iproyal-budget.js";
 import { runWithProxyWorkload, setProxyReason } from "./proxy-usage.js";
 import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
+import { shouldBypassProxy } from "./proxy.js";
+import { isDocumentHtml } from "./documents/html.js";
 
-/** Anti-bot challenge phrases/markers seen in block/interstitial pages (lowercased). */
-const BLOCK_MARKERS = [
-  "just a moment", // Cloudflare interstitial title
-  "enable javascript and cookies", // Cloudflare
-  "checking your browser", // Cloudflare (legacy)
-  // Cloudflare challenge paths — NOT `/cdn-cgi/challenge-platform/scripts/jsd/`,
-  // which Bot Management injects into ordinary successful pages (Graco / #230).
+/*
+ * Block detection.
+ *
+ * A page is "blocked" when an anti-bot layer answered instead of the origin. The old
+ * detector substring-matched words like `captcha`, `datadome` or `access denied`
+ * anywhere in the raw HTML, scripts included, so ordinary pages carrying a reCAPTCHA
+ * badge or a DataDome tag escalated to metered proxies and were reported BLOCKED.
+ *
+ * Signals now come in four strengths:
+ *
+ * 1. HTTP status (403/429/503/999) blocks on its own.
+ * 2. Structural signals block on their own: markup only a challenge or denial page
+ *    carries (Cloudflare challenge-platform paths and `_cf_chl_opt`, the PerimeterX
+ *    `#px-captcha` element, a DataDome captcha-delivery iframe, an Imperva incident
+ *    iframe, Akamai's "Reference #" denial line, a LinkedIn authwall form).
+ * 3. Challenge phrases ("checking your browser", "pardon our interruption", ...) read
+ *    from the title, h1 and visible text (script/style/noscript/template removed)
+ *    block unless the page also carries rich readable content.
+ * 4. Weak phrases ("captcha", "access denied", "are you a human") block only on a
+ *    thin page with no origin evidence at all. Vendor challenge scripts and
+ *    meta-refresh interstitials need thin content.
+ *
+ * Phrase signals (3, 4) are read as USE, not MENTION: text inside quotation marks,
+ * `<q>`, `<blockquote>`, `<code>`, `<pre>`, `<kbd>` and `<samp>` is a page talking
+ * about a challenge ("If you see “Just a moment...”, ..."), so it is masked before
+ * matching. And they, plus vendor scripts and meta refresh, are ignored on a page
+ * that shows ORIGIN STRUCTURE: vendor interstitials are flat, single-purpose
+ * documents, while an origin page carries site landmarks (header/nav/main/article/
+ * aside/footer), navigation links and publisher metadata (Open Graph, JSON-LD,
+ * canonical). Any one of those kinds of evidence makes an origin page (originScore).
+ *
+ * One phrase signal survives origin structure: a refusal addressed to the visitor
+ * ("your request was blocked", "you have been blocked", "access ... denied") next to
+ * a support reference ("Reference ID", "Ray ID", "incident ID", "support ID"). That
+ * pair is what every denial page shows, including branded soft blocks served with
+ * HTTP 200 inside the full site template.
+ *
+ * The contentless-shell heuristics (empty-title SPA shells, tiny stubs) are unchanged.
+ * HYPERCRAWL_BLOCK_DETECTION=legacy restores the old substring detector for a release.
+ */
+
+/** HTTP statuses that mean a WAF or the origin refused the request (999: LinkedIn). */
+const BLOCK_STATUSES = new Set([403, 429, 503, 999]);
+
+/** Visible text below this many characters is "thin": weak markers may decide. */
+const THIN_TEXT_CHARS = 500;
+/** Visible text at or above this many characters is "rich": text markers alone never block. */
+const RICH_TEXT_CHARS = 1500;
+/** A title/h1 longer than this is a headline, not a challenge banner. */
+const SHORT_HEADING_CHARS = 80;
+
+/** The pre-W2 substring markers, kept for HYPERCRAWL_BLOCK_DETECTION=legacy. */
+const LEGACY_BLOCK_MARKERS = [
+  "just a moment",
+  "enable javascript and cookies",
+  "checking your browser",
+  // NOT `/cdn-cgi/challenge-platform/scripts/jsd/`, which Bot Management injects into
+  // ordinary successful pages (Graco / #230).
   "/cdn-cgi/challenge-platform/h/",
   "/cdn-cgi/challenge-platform/orchestrate/",
   "cf-browser-verification",
   "cf-challenge-running",
-  "pardon our interruption", // PerimeterX / HUMAN
-  "px-captcha", // PerimeterX
-  "access denied", // Akamai
-  "you don't have permission to access", // Akamai
-  "request unsuccessful. incapsula", // Imperva/Incapsula
-  "datadome", // DataDome
-  "gokuprops", // AWS WAF challenge SDK
-  "awswafcookie", // AWS WAF challenge
+  "pardon our interruption",
+  "px-captcha",
+  "access denied",
+  "you don't have permission to access",
+  "request unsuccessful. incapsula",
+  "datadome",
+  "gokuprops",
+  "awswafcookie",
   "captcha",
   "are you a human",
   "enable js and cookies",
   "enable javascript to continue",
-  "authwall", // LinkedIn / generic auth wall (high-signal, profile-specialist domain)
+  "authwall",
+];
+
+interface Signal {
+  id: string;
+  test: (html: string) => boolean;
+}
+
+const re = (id: string, pattern: RegExp): Signal => ({ id, test: (html) => pattern.test(html) });
+
+/** Markup only a challenge/denial page carries. Matched on raw HTML; blocks alone. */
+const STRUCTURAL_SIGNALS: Signal[] = [
+  // Cloudflare challenge paths. NOT `/cdn-cgi/challenge-platform/scripts/jsd/`, the Bot
+  // Management beacon on ordinary successful pages (Graco / #230).
+  re("cloudflare:challenge-platform", /\/cdn-cgi\/challenge-platform\/(?:h\/|orchestrate\/)/i),
+  re("cloudflare:chl-opt", /\b_cf_chl_opt\b/),
+  re("cloudflare:verification", /\bcf-browser-verification\b|\bcf-challenge-running\b|\bcf-error-details\b/i),
+  re("cloudflare:challenge-form", /<form\b[^>]*\b(?:id=["']challenge-form["']|action=["'][^"']*__cf_chl_)/i),
+  re("cloudflare:challenge-element", /<[a-z][^>]*\b(?:id|class)=["'](?:[^"']*\s)?cf-challenge(?:["'\s])/i),
+  re("perimeterx:px-captcha", /<[a-z][^>]*\bid=["']px-captcha["']/i),
+  re("datadome:captcha-iframe", /<iframe\b[^>]*\bsrc=["'][^"']*captcha-delivery\.com/i),
+  {
+    id: "datadome:interstitial",
+    test: (html) => /\bvar\s+dd\s*=\s*\{/.test(html) && /captcha-delivery\.com/i.test(html),
+  },
+  re("imperva:incident-iframe", /<iframe\b[^>]*\bsrc=["'][^"']*\/_incapsula_resource/i),
+  re("akamai:edgesuite-error", /errors\.edgesuite\.net/i),
+  re("akamai:bot-manager-challenge", /\/_sec\/cp_challenge\/|\bsec-if-cpt-container\b/i),
+  re("linkedin:authwall-element", /<[a-z][^>]*\b(?:id|class)=["'](?:[^"']*\s)?authwall[\w-]*(?:["'\s])/i),
+  re("linkedin:authwall-redirect", /<(?:link|meta)\b[^>]*\b(?:href|content)=["'][^"']*\/authwall\b/i),
+];
+
+/** Vendor challenge SDKs. Ordinary pages load some of these too, so they need thin content. */
+const VENDOR_SCRIPT_SIGNALS: Signal[] = [
+  re("awswaf:goku", /\bgokuprops\b/i),
+  re("awswaf:captcha", /captcha\.awswaf\.com|\bawswafcookie\b/i),
+  re("perimeterx:captcha-script", /captcha\.px-cdn\.net|captcha\.px-cloud\.net/i),
+  re("imperva:resource", /\/_incapsula_resource\b/i),
+  re("datadome:captcha-delivery", /captcha-delivery\.com/i),
+];
+
+/** Phrases a challenge page shows in its title or h1 (never in prose of a rich page). */
+const HEADING_PHRASES = [
+  "just a moment",
+  "attention required",
+  "one more step",
+  "security check",
+  "ddos-guard",
+  "sucuri website firewall",
+  "request rejected",
+  "bot verification",
+  "human verification",
+  "403 forbidden",
+];
+
+/** Challenge phrases: block from title, h1 or visible text unless content is rich. */
+const STRONG_PHRASES = [
+  "checking your browser",
+  "checking if the site connection is secure",
+  "enable javascript and cookies to continue",
+  "enable js and cookies",
+  "verify you are human",
+  "verify that you are human",
+  "please verify you are a human",
+  "pardon our interruption",
+  "press & hold",
+  "press and hold to confirm",
+  "have permission to access", // Akamai "You don't have permission to access ..."
+  "why have i been blocked",
+  "you have been blocked",
+  "access to this page has been denied",
+  "incapsula incident id",
+  "request unsuccessful. incapsula",
+  "the requested url was rejected",
+  "please complete the security check",
+  "ddos protection by",
+];
+
+/** Weak phrases: only on thin pages, or in a short title/h1 of a non-rich page. */
+const WEAK_PHRASES: Array<{ id: string; pattern: RegExp }> = [
+  // `captcha` as a word, not the "reCAPTCHA"/"hCaptcha" brand in a badge or footer.
+  { id: "captcha", pattern: /(?<![a-z-])captcha\b/ },
+  { id: "access denied", pattern: /\baccess denied\b/ },
+  { id: "are you a human", pattern: /\bare you a human\b/ },
+  { id: "are you a robot", pattern: /\bare you a robot\b/ },
+  { id: "robot or human", pattern: /\brobot or human\b/ },
+  { id: "unusual traffic", pattern: /\bunusual traffic\b/ },
+  { id: "request blocked", pattern: /\brequest blocked\b/ },
+  { id: "too many requests", pattern: /\btoo many requests\b/ },
+  { id: "enable javascript to continue", pattern: /\benable javascript to continue\b/ },
 ];
 
 /**
- * Heuristic: does this response look like an anti-bot block rather than real content?
- * True when the status is a blocking code (403/429/503), the body carries a known
- * challenge marker, or the body is a tiny contentless stub (no heading and no embedded
- * structured data — the shape of a challenge page like IMDb's ~2KB stub).
+ * Cheap pre-filter: when none of these tokens is in the raw HTML no text marker can
+ * match, so the DOM parse for markers is skipped.
  */
-import { shouldBypassProxy } from "./proxy.js";
+const CANDIDATE_TOKENS = [
+  "captcha", "denied", "blocked", "human", "robot", "javascript", "js and cookies", "moment",
+  "checking", "permission", "incapsula", "rejected", "interruption", "verif", "security",
+  "attention", "forbidden", "too many", "traffic", "one more step", "ddos", "sucuri", "hold",
+  "refresh", "limited", "restricted", "gokuprops", "awswaf", "px-cdn", "px-cloud",
+];
 
-/**
- * True when the body is specifically an Akamai/edge "Access Denied" refusal
- * (not a generic Cloudflare interstitial). Used to skip the residential rung
- * when a managed unblocker is configured — residential IPs almost never clear
- * these fortresses, and a full Chromium session through IProyal still bills
- * multi‑MB before Bright Data (markdown) gets a turn.
- */
-export function isWafAccessDenied(html: string): boolean {
-  const lower = html.toLowerCase();
-  return (
-    lower.includes("access denied") ||
-    lower.includes("you don't have permission to access")
-  );
+/** A refusal addressed to the visitor (matched on unquoted visible text). */
+const DENIAL_STATEMENT =
+  /\b(?:your|this) (?:request|access|ip(?: address)?|connection|visit|session|device)\b[^.!?]{0,60}?\b(?:has been|have been|was|is|were) (?:temporarily |permanently )?(?:blocked|denied|rejected|limited|restricted)\b|\byou(?:'ve| have) been (?:temporarily |permanently )?(?:blocked|denied|limited|rate[- ]limited)\b|\baccess (?:to this (?:page|site|website|resource) )?(?:has been |is |was )?(?:temporarily )?(?:denied|blocked|restricted)\b|\b(?:request|access) (?:was |has been )?(?:blocked|rejected)\b/;
+/** A support reference a denial page asks the visitor to quote: an ID with a digit. */
+const SUPPORT_REFERENCE =
+  /\b(?:reference|ray|incident|support|event|block|transaction)(?: id| number| code| no\.?| #|#)?\s*(?:is)?\s*[:#]\s*(?=[\w.-]*\d)[\w.-]{6,}|\b(?:reference|ray|incident|support) id\s+(?=[\w.-]*\d)[\w.-]{6,}/;
+
+/** Why a page was judged blocked (or not). */
+export interface BlockAssessment {
+  blocked: boolean;
+  /** Signals that fired, e.g. `status:403`, `structural:perimeterx:px-captcha`, `weak:captcha`. */
+  reasons: string[];
 }
 
-/** The known challenge markers present in a page, for explaining a block to a router. */
-export function blockMarkersIn(html: string): string[] {
-  const lower = html.toLowerCase();
-  return BLOCK_MARKERS.filter((m) => lower.includes(m));
+const norm = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
+
+function legacyMode(): boolean {
+  return (process.env.HYPERCRAWL_BLOCK_DETECTION ?? "").trim().toLowerCase() === "legacy";
 }
 
-export function looksBlocked(html: string, status?: number): boolean {
-  if (status === 403 || status === 429 || status === 503) return true;
+interface PageText {
+  /** Title, h1s and visible text with quotations and code masked (see maskQuoted). */
+  title: string;
+  headings: string[];
+  visible: string;
+  /** Length of the visible text before masking (how much the page has to say). */
+  visibleLen: number;
+  /** An unquoted support reference ("Reference ID: ...", "Ray ID: ...") is shown. */
+  supportReference: boolean;
+  hasPasswordField: boolean;
+  metaRefresh: boolean;
+  /** Kinds of origin-page evidence present (landmarks, navigation, publisher metadata). */
+  originScore: number;
+}
 
-  const lower = html.toLowerCase();
-  for (const m of BLOCK_MARKERS) {
-    if (lower.includes(m)) return true;
+/** Quoted spans: a page quoting a phrase is mentioning it, not showing it. */
+const QUOTED_SPAN = /"[^"]{1,200}"|\u201c[^\u201d]{1,200}\u201d|\u2018[^\u2019]{1,200}\u2019|\u00ab[^\u00bb]{1,200}\u00bb|\u201e[^\u201c\u201d]{1,200}[\u201c\u201d]/g;
+const maskQuoted = (s: string): string => s.replace(QUOTED_SPAN, " \u2026 ");
+
+const LANDMARKS = ["header", "nav", "main", "article", "aside", "footer"];
+
+function readPageText(html: string): PageText {
+  // Separate adjacent elements so text from sibling blocks does not run together
+  // ("Home</a><h1>Access denied" would otherwise read "homeaccess denied").
+  const $ = load(html.replace(/>(?=<)/g, "> "));
+  const title = norm($("title").first().text());
+  const metaRefresh = $("meta[http-equiv]")
+    .toArray()
+    .some((m) => ($(m).attr("http-equiv") ?? "").toLowerCase() === "refresh" &&
+      /^\s*\d{1,2}(?:\.\d+)?\s*(?:[;,]|$)/.test($(m).attr("content") ?? ""));
+  const hasPasswordField = $("input[type='password'], input[type='PASSWORD']").length > 0;
+
+  // Origin structure. Vendor interstitials are flat documents without site chrome or
+  // publisher metadata; each kind of evidence below counts once.
+  let originScore = 0;
+  for (const tag of LANDMARKS) if ($(tag).length > 0) originScore++;
+  const navLinks = $("a[href]").toArray().filter((a) => {
+    const href = ($(a).attr("href") ?? "").trim().toLowerCase();
+    return href.length > 0 && !href.startsWith("#") && !href.startsWith("javascript:");
+  }).length;
+  if (navLinks >= 3) originScore++;
+  if ($("meta[property^='og:'], meta[name^='twitter:'], link[rel='canonical'], script[type='application/ld+json']").length > 0) {
+    originScore++;
   }
 
+  $("script, style, noscript, template, [hidden], [aria-hidden='true']").remove();
+  const visibleAll = norm($("body").text());
+  // Denial pages often set their reference ID in <code>; read it before code goes.
+  const supportReference = SUPPORT_REFERENCE.test(maskQuoted(visibleAll));
+  // Code samples and quotations talk ABOUT challenge pages.
+  $("code, pre, q, blockquote, kbd, samp").remove();
+  const headings = $("h1").toArray().map((h) => maskQuoted(norm($(h).text()))).filter(Boolean);
+  const visible = maskQuoted(norm($("body").text()));
+  return {
+    title: maskQuoted(title), headings, visible, visibleLen: visibleAll.length, supportReference,
+    hasPasswordField, metaRefresh, originScore,
+  };
+}
+
+/** Origin evidence kinds at or above which a page is the origin's, not a vendor's. */
+const ORIGIN_MIN_SCORE = 1;
+
+/**
+ * Score a response for anti-bot blocking. See the module comment for the signal
+ * strengths. Pure and synchronous; `status` is the HTTP status of the final document
+ * when the caller knows it.
+ */
+export function assessBlock(html: string, status?: number): BlockAssessment {
+  const reasons: string[] = [];
+  if (status !== undefined && BLOCK_STATUSES.has(status)) reasons.push(`status:${status}`);
+
+  // Code samples in docs and blog posts quote challenge markup; they are mentions.
+  const markup = /<(?:code|pre)\b/i.test(html) ? html.replace(/<(code|pre)\b[\s\S]*?<\/\1\s*>/gi, " ") : html;
+  for (const s of STRUCTURAL_SIGNALS) if (s.test(markup)) reasons.push(`structural:${s.id}`);
+
+  const lower = html.toLowerCase();
+  if (CANDIDATE_TOKENS.some((t) => lower.includes(t))) {
+    const page = readPageText(html);
+    const visibleLen = page.visibleLen;
+    const thin = visibleLen < THIN_TEXT_CHARS;
+    const rich = visibleLen >= RICH_TEXT_CHARS;
+    const origin = page.originScore >= ORIGIN_MIN_SCORE;
+    const shortHeadings = [page.title, ...page.headings].filter(
+      (h) => h.length > 0 && h.length <= SHORT_HEADING_CHARS,
+    );
+
+    if (/reference\s*#\s*\d+\.[0-9a-f]+\.\d+\.[0-9a-f]+/i.test(page.visible)) {
+      reasons.push("structural:akamai:reference");
+    }
+
+    // A refusal plus a reference to quote to support: a denial page, even one
+    // rendered inside the full site template with HTTP 200. Denial messages are
+    // short; a rich page listing error codes is documentation.
+    if (!rich && page.supportReference && DENIAL_STATEMENT.test(page.visible)) {
+      reasons.push("text:denial-with-reference");
+    }
+
+    if (!rich && !origin) {
+      for (const p of HEADING_PHRASES) {
+        if (shortHeadings.some((h) => h.includes(p))) reasons.push(`heading:${p}`);
+      }
+      for (const p of STRONG_PHRASES) {
+        if (page.visible.includes(p) || shortHeadings.some((h) => h.includes(p))) reasons.push(`text:${p}`);
+      }
+      // Weak phrases are ordinary words; alone they decide only on a thin page with no
+      // origin evidence at all (a bare "Access denied" / "Captcha" stub). A login form
+      // legitimately mentions captchas and access; only stronger signals block it.
+      if (!page.hasPasswordField && thin && page.originScore === 0) {
+        for (const w of WEAK_PHRASES) {
+          if (w.pattern.test(page.visible) || shortHeadings.some((h) => w.pattern.test(h))) {
+            reasons.push(`weak:${w.id}`);
+          }
+        }
+      }
+    }
+
+    if (thin && !origin) {
+      for (const s of VENDOR_SCRIPT_SIGNALS) if (s.test(markup)) reasons.push(`vendor:${s.id}`);
+      if (page.metaRefresh) reasons.push("interstitial:meta-refresh");
+    }
+  }
+
+  if (reasons.length === 0) {
+    const shell = contentlessShell(html, lower);
+    if (shell) reasons.push(`shell:${shell}`);
+  }
+  return { blocked: reasons.length > 0, reasons };
+}
+
+/**
+ * Contentless shells: empty-title SPA chrome and tiny stubs with no heading, article,
+ * hydration payload or readable paragraph. Returns the rule that fired, or null.
+ */
+function contentlessShell(html: string, lower: string): string | null {
   // Empty-title SPA/chrome shells (Kennametal-class): tens of KB of markup with
   // `<title></title>` and almost no readable copy. Treating them as success
   // short-circuits residential + unblocker, then soft-404 EMPTY downstream (#230).
@@ -93,7 +363,7 @@ export function looksBlocked(html: string, status?: number): boolean {
       const $ = load(html);
       $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
       const readable = $("body").text().replace(/\s+/g, " ").trim();
-      if (readable.length < 200) return true;
+      if (readable.length < 200) return "empty-title";
     }
   }
 
@@ -110,6 +380,9 @@ export function looksBlocked(html: string, status?: number): boolean {
       lower.includes("__apollo_state__");
     if (!hasContent) {
       const $ = load(html);
+      // A sign-in or input form (password, email, free text) is the page itself, not a
+      // stub in front of it: embeds and widgets are legitimately text-light.
+      if (!legacyMode() && $("input[type='password' i], input[type='email' i], textarea").length > 0) return null;
       $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
       const readable = $("body").text().replace(/\s+/g, " ").trim();
       // Small informational pages need not have a heading. A substantial visible
@@ -117,10 +390,67 @@ export function looksBlocked(html: string, status?: number): boolean {
       const readableParagraph = $("body p").toArray().some((p) =>
         $(p).text().replace(/\s+/g, " ").trim().length >= 80,
       );
-      if (!readableParagraph && readable.length < 150) return true;
+      if (!readableParagraph && readable.length < 150) return "thin-stub";
     }
   }
-  return false;
+  return null;
+}
+
+function legacyLooksBlocked(html: string, status?: number): boolean {
+  if (status === 403 || status === 429 || status === 503) return true;
+  const lower = html.toLowerCase();
+  if (LEGACY_BLOCK_MARKERS.some((m) => lower.includes(m))) return true;
+  return contentlessShell(html, lower) !== null;
+}
+
+/**
+ * True when the body is specifically an Akamai/edge "Access Denied" refusal
+ * (not a generic Cloudflare interstitial). Used to skip the residential rung
+ * when a managed unblocker is configured — residential IPs almost never clear
+ * these fortresses, and a full Chromium session through the metered proxy still bills
+ * multi‑MB before Bright Data (markdown) gets a turn.
+ */
+export function isWafAccessDenied(html: string): boolean {
+  if (legacyMode()) {
+    const lower = html.toLowerCase();
+    return lower.includes("access denied") || lower.includes("you don't have permission to access");
+  }
+  return assessBlock(html).reasons.some(
+    (r) => r.startsWith("structural:akamai:") || r === "weak:access denied" || r === "text:have permission to access",
+  );
+}
+
+/** The block signals present in a page, for explaining a block to a router. */
+export function blockMarkersIn(html: string): string[] {
+  if (legacyMode()) {
+    const lower = html.toLowerCase();
+    return LEGACY_BLOCK_MARKERS.filter((m) => lower.includes(m));
+  }
+  return assessBlock(html).reasons.filter((r) => !r.startsWith("shell:"));
+}
+
+/**
+ * Heuristic: does this response look like an anti-bot block rather than real content?
+ * True for a blocking HTTP status, a challenge/denial page (see {@link assessBlock}),
+ * or a contentless shell. Set HYPERCRAWL_BLOCK_DETECTION=legacy for the old
+ * whole-document substring detector.
+ */
+export function looksBlocked(html: string, status?: number): boolean {
+  // An extracted PDF/Office document is content, whatever words it contains.
+  if (isDocumentHtml(html) && (status === undefined || status < 400)) return false;
+  if (legacyMode()) return legacyLooksBlocked(html, status);
+  return assessBlock(html, status).blocked;
+}
+
+/**
+ * What a fetch rung may return: bare HTML (status unknown), or the HTML with the HTTP
+ * status of the final document so a 403/429/503 with a normal-looking body still counts
+ * as blocked.
+ */
+export type FetchedHtml = string | { html: string; status?: number };
+
+function asPage(v: FetchedHtml): { html: string; status?: number } {
+  return typeof v === "string" ? { html: v } : v;
 }
 
 export interface EscalateDeps {
@@ -129,7 +459,7 @@ export interface EscalateDeps {
    * time left before the ladder's deadline (absent when no deadline is set); an
    * implementation should cap its own navigation to it.
    */
-  fetchHtml: (url: string, proxy?: string, timeoutMs?: number) => Promise<string>;
+  fetchHtml: (url: string, proxy?: string, timeoutMs?: number) => Promise<FetchedHtml>;
   /** Residential proxy URL to escalate to. Defaults to HYPERCRAWL_RESIDENTIAL_PROXY env. */
   residentialProxy?: string;
   /** Environment lookup (injectable for tests). */
@@ -143,7 +473,7 @@ export interface EscalateDeps {
    * Tried on the current IP before residential, since rotating the exit does not
    * remove a captcha widget. Omit to disable the rung.
    */
-  captchaFetch?: (url: string, timeoutMs?: number) => Promise<string | null>;
+  captchaFetch?: (url: string, timeoutMs?: number) => Promise<FetchedHtml | null>;
   /**
    * Await politeness before EACH request the ladder sends: the direct fetch and every
    * escalation rung. The ladder can make up to four requests to the same host, and it
@@ -164,7 +494,7 @@ export interface EscalateDeps {
    * provider/key configured, or the request failed). Tried after the residential
    * retry, before giving up. Omit to disable the tier.
    */
-  unblockerFetch?: (url: string, timeoutMs?: number) => Promise<string | null>;
+  unblockerFetch?: (url: string, timeoutMs?: number) => Promise<FetchedHtml | null>;
   /**
    * Decides whether a blocked page is worth the metered residential retry. Asked
    * only after the direct fetch failed or looked blocked, and only when a proxy is
@@ -274,6 +604,8 @@ export interface EscalateResult {
   via?: EscalateVia;
   /** Rungs not attempted because the ladder deadline left too little time. */
   skipped?: EscalateVia[];
+  /** HTTP status of the document in `html`, when the producing rung reported one. */
+  status?: number;
 }
 
 /**
@@ -331,7 +663,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     return Promise.race([work, cutoff]).finally(() => clearTimeout(timer));
   };
   // Run a rung, reporting rather than swallowing a failure.
-  const rung = async (name: EscalateVia, run: (timeoutMs?: number) => Promise<string | null>): Promise<string | null> => {
+  const rung = async <T>(name: EscalateVia, run: (timeoutMs?: number) => Promise<T | null>): Promise<T | null> => {
     if (!canRun(name)) return null;
     try {
       return await timed(name, run);
@@ -341,6 +673,7 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     }
   };
   const withSkipped = (r: EscalateResult): EscalateResult => (skipped.length ? { ...r, skipped: [...skipped] } : r);
+  const withStatus = (status: number | undefined) => (status !== undefined ? { status } : {});
 
   // Tier 3: specialist short-circuit (LinkedIn etc.) — no point trying the browser.
   if (deps.specialistFetch) {
@@ -354,22 +687,26 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // configured transport. Previously this exception escaped before residential or the
   // unblocker could run, so an intermittent page.goto timeout failed the whole crawl.
   let direct: string | undefined;
+  let directStatus: number | undefined;
   let lastError: unknown;
   // Paced like every other rung, so every request this ladder sends to a host shares
   // one per-host schedule, including the site's own robots.txt Crawl-delay.
   if (canRun("direct")) {
     try {
-      direct = await timed("direct", (t) => deps.fetchHtml(url, undefined, t));
+      const page = asPage(await timed("direct", (t) => deps.fetchHtml(url, undefined, t)));
+      direct = page.html;
+      directStatus = page.status;
     } catch (err) {
       lastError = err;
       deps.onRungError?.("direct", err);
     }
   }
-  if (direct !== undefined && !looksBlocked(direct)) {
-    return { html: direct, escalated: false, blocked: false, via: "direct" };
+  if (direct !== undefined && !looksBlocked(direct, directStatus)) {
+    return { html: direct, escalated: false, blocked: false, via: "direct", ...withStatus(directStatus) };
   }
 
   let best = direct ?? "";
+  let bestStatus = directStatus;
   let hasResult = direct !== undefined;
   let escalated = false;
   let via: EscalateVia = "direct";
@@ -379,14 +716,16 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // spending residential bandwidth. Gated on detectCaptcha so the paid solver never
   // fires on a plain IP-reputation or JS-challenge block.
   if (direct !== undefined && deps.captchaFetch && detectCaptcha(direct)) {
-    const viaCaptcha = await rung("captcha", (t) => deps.captchaFetch!(url, t));
+    const raw = await rung("captcha", (t) => deps.captchaFetch!(url, t));
+    const viaCaptcha = raw ? asPage(raw) : null;
     if (viaCaptcha) {
       escalated = true;
       via = "captcha";
-      if (!looksBlocked(viaCaptcha)) {
-        return { html: viaCaptcha, escalated: true, blocked: false, via: "captcha" };
+      if (!looksBlocked(viaCaptcha.html, viaCaptcha.status)) {
+        return { html: viaCaptcha.html, escalated: true, blocked: false, via: "captcha", ...withStatus(viaCaptcha.status) };
       }
-      best = viaCaptcha;
+      best = viaCaptcha.html;
+      bestStatus = viaCaptcha.status;
     }
   }
 
@@ -443,10 +782,10 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
       // auth failure is reported before the ladder falls through to the unblocker.
       // The error is also kept as `lastError`, so a run where no tier returns HTML
       // still throws the most recent transport failure.
-      return { html: await rung("residential", async (t) => {
+      return { page: await rung("residential", async (t) => {
         try {
           await admitIpRoyalProxy(proxy, env);
-          return await deps.fetchHtml(url, proxy, t);
+          return asPage(await deps.fetchHtml(url, proxy, t));
         } catch (err) {
           lastError = err;
           throw err;
@@ -456,14 +795,18 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     : undefined;
   if (residential) {
     escalated = true;
-    const viaResidential = residential.html;
+    const viaResidential = residential.page;
     if (viaResidential !== null) {
       hasResult = true;
       via = "residential";
-      if (!looksBlocked(viaResidential)) {
-        return { html: viaResidential, escalated: true, blocked: false, via: "residential" };
+      if (!looksBlocked(viaResidential.html, viaResidential.status)) {
+        return {
+          html: viaResidential.html, escalated: true, blocked: false, via: "residential",
+          ...withStatus(viaResidential.status),
+        };
       }
-      best = viaResidential;
+      best = viaResidential.html;
+      bestStatus = viaResidential.status;
     }
   }
 
@@ -475,15 +818,17 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
   // `via` must reflect that the unblocker actually ran. `null` means the tier was
   // unavailable (no provider/key or a failed request) — leave the prior best untouched.
   if (deps.unblockerFetch) {
-    const viaUnblocker = await rung("unblocker", (t) => deps.unblockerFetch!(url, t));
+    const raw = await rung("unblocker", (t) => deps.unblockerFetch!(url, t));
+    const viaUnblocker = raw ? asPage(raw) : null;
     if (viaUnblocker) {
       escalated = true;
       via = "unblocker";
       hasResult = true;
-      if (!looksBlocked(viaUnblocker)) {
-        return { html: viaUnblocker, escalated: true, blocked: false, via: "unblocker" };
+      if (!looksBlocked(viaUnblocker.html, viaUnblocker.status)) {
+        return { html: viaUnblocker.html, escalated: true, blocked: false, via: "unblocker", ...withStatus(viaUnblocker.status) };
       }
-      best = viaUnblocker;
+      best = viaUnblocker.html;
+      bestStatus = viaUnblocker.status;
     }
   }
 
@@ -502,5 +847,5 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
 
   // Exhausted every configured tier (or the time for them) — return the best
   // (still-blocked) attempt.
-  return withSkipped({ html: best, escalated, blocked: true, via });
+  return withSkipped({ html: best, escalated, blocked: true, via, ...withStatus(bestStatus) });
 }

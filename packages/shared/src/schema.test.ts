@@ -18,6 +18,20 @@ describe("SelectorSetSchema", () => {
     const set = SelectorSetSchema.parse({ primary: validSet.primary });
     expect(set.fallbacks).toEqual([]);
   });
+  it("keeps optional heal hints and leaves them absent on legacy sets", () => {
+    const legacy = SelectorSetSchema.parse(validSet);
+    expect(legacy.textHint).toBeUndefined();
+    expect(legacy.multiple).toBeUndefined();
+    const set = SelectorSetSchema.parse({
+      ...validSet,
+      primary: { ...validSet.primary, fingerprint: "main/div/span>abcd1234>main>0" },
+      textHint: "$19.99",
+      ariaHint: "Price",
+      multiple: false,
+    });
+    expect(set).toMatchObject({ textHint: "$19.99", ariaHint: "Price", multiple: false });
+    expect(set.primary.fingerprint).toBe("main/div/span>abcd1234>main>0");
+  });
 });
 
 describe("ToolDefSchema", () => {

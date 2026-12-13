@@ -1,0 +1,49 @@
+{
+  "note": "After a redesign the learned selectors match a recommendation widget instead of the product. The needle check rejects the extractor's data; it is demoted and the agent answers.",
+  "category": "stale",
+  "llmTools": [
+    {
+      "name": "extract_product",
+      "selectors": {
+        "title": {
+          "primary": "h1.title"
+        },
+        "price": {
+          "primary": "span.price"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://twelve.test/lamps/orbit-lamp-classic",
+      "html": "run1.html",
+      "needle": "Orbit Lamp",
+      "agentData": {
+        "title": "Orbit Lamp Classic",
+        "price": "$79.00"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Orbit Lamp Classic"
+        ]
+      }
+    },
+    {
+      "url": "https://twelve.test/lamps/orion-lamp-mini",
+      "html": "run2.html",
+      "needle": "Orion Lamp",
+      "agentData": {
+        "title": "Orion Lamp Mini",
+        "price": "$49.00"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Orion Lamp Mini"
+        ]
+      }
+    }
+  ]
+}

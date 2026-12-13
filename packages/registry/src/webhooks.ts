@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, getTableColumns, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb, runs, tenants, webhooks, webhookDeliveries, type Db, type WebhookRow, type WebhookDeliveryRow } from "@hypercrawl/db";
 import { validateWebhookUrl, type ValidatedWebhookUrl } from "./webhook-url-guard.js";
+import { openText, sealText } from "./crypto.js";
+
+/** AEAD binding for a webhook signing secret: tenant + subscription id. */
+export const webhookSecretBinding = (tenantId: string, webhookId: string) =>
+  ({ purpose: "webhooks.secret", tenantId, recordId: webhookId });
 
 export type WebhookEvent = "run.succeeded" | "run.failed";
 export type PublicWebhook = Omit<WebhookRow, "secret">;
@@ -98,10 +103,13 @@ export class WebhookStore {
     const prepared = preparedWebhooks.get(receipt);
     if (!prepared || prepared.tenantId !== tenantId) throw new Error("Invalid prepared webhook for tenant");
     const { event, url, secret, enabled } = prepared;
+    // The id is chosen here so the stored secret can be sealed to it (AAD).
+    const id = randomUUID();
+    const sealed = sealText(secret, webhookSecretBinding(tenantId, id));
     return this.db.transaction(async (tx) => {
       await this.lockLiveTenant(tx as unknown as Db, tenantId);
       try {
-        const [row] = await tx.insert(webhooks).values({ tenantId, event, url, secret, enabled })
+        const [row] = await tx.insert(webhooks).values({ id, tenantId, event, url, secret: sealed, enabled })
           .returning(publicColumns);
         return row!;
       } catch {
@@ -122,10 +130,11 @@ export class WebhookStore {
   /** Worker subscriptions include the signing secret and remain tenant-scoped. */
   async forEvent(tenantId: string, event: string): Promise<WebhookRow[]> {
     validateTenant(tenantId);
-    return this.db.select(getTableColumns(webhooks)).from(webhooks)
+    const rows = await this.db.select(getTableColumns(webhooks)).from(webhooks)
       .innerJoin(tenants, eq(tenants.id, webhooks.tenantId))
       .where(and(eq(webhooks.tenantId, tenantId), eq(webhooks.event, event),
         eq(webhooks.enabled, true), isNull(tenants.deletedAt)));
+    return rows.map((row) => ({ ...row, secret: openText(row.secret, webhookSecretBinding(row.tenantId, row.id)) }));
   }
 
   /** Public subscription listing hides secrets and deleted tenants. */
@@ -221,9 +230,9 @@ export class WebhookStore {
     return this.db.transaction(async (tx) => {
       // Row marks follow relation order: tenant SHARE → webhook SHARE → delivery UPDATE.
       const picked = await tx.execute<{
-        id: string; tenant_id: string; event: string; url: string; secret: string;
+        id: string; tenant_id: string; webhook_id: string; event: string; url: string; secret: string;
       }>(sql`
-        SELECT d.id,d.tenant_id,w.event,w.url,w.secret FROM hypercrawl.tenants t
+        SELECT d.id,d.tenant_id,d.webhook_id,w.event,w.url,w.secret FROM hypercrawl.tenants t
         JOIN hypercrawl.webhooks w ON w.tenant_id=t.id
         JOIN hypercrawl.webhook_deliveries d ON d.tenant_id=w.tenant_id AND d.webhook_id=w.id
         WHERE t.deleted_at IS NULL AND w.enabled=true AND
@@ -233,6 +242,15 @@ export class WebhookStore {
         FOR SHARE OF t SKIP LOCKED FOR SHARE OF w SKIP LOCKED FOR UPDATE OF d SKIP LOCKED`);
       const claimed: PendingDelivery[] = [];
       for (const candidate of picked.rows) {
+        let secret: string;
+        try {
+          secret = openText(candidate.secret, webhookSecretBinding(candidate.tenant_id, candidate.webhook_id));
+        } catch {
+          // Unreadable secret (missing key id, or a row copied across tenants): never
+          // sign with it, and never log it. The delivery stays pending.
+          console.warn(`[hypercrawl:webhooks] delivery ${candidate.id}: signing secret does not decrypt; skipped`);
+          continue;
+        }
         const token = randomUUID();
         const [row] = await tx.update(webhookDeliveries).set({ status: "processing",
           claimToken: token, claimExpiresAt: sql`${clock} + ${leaseMs} * interval '1 millisecond'` })
@@ -243,7 +261,7 @@ export class WebhookStore {
             webhookId: webhookDeliveries.webhookId, runId: webhookDeliveries.runId,
             attempt: webhookDeliveries.attempt, claimToken: webhookDeliveries.claimToken });
         if (row) claimed.push({ ...row, claimToken: row.claimToken!,
-          event: candidate.event, url: candidate.url, secret: candidate.secret });
+          event: candidate.event, url: candidate.url, secret });
       }
       return claimed;
     });

@@ -14,7 +14,7 @@
  * lean on so the seven rungs report a single, comparable result shape.
  */
 
-import { succeeded } from "@hypercrawl/core";
+import { succeeded, selectRelevantRecords, relevanceDisabled } from "@hypercrawl/core";
 import type { RungResult, Intent, AcquireResult, ExtractResult } from "@hypercrawl/core";
 import type { CapabilityOutcome } from "@hypercrawl/registry";
 import type { AgentResult, VisionLoopResult, SomRungResult } from "@hypercrawl/agent";
@@ -22,12 +22,23 @@ import type { PlatformResult } from "@hypercrawl/platforms";
 
 /**
  * Map waterfall.acquireData's result (rungs 0/1) into a RungResult. `source`
- * doubles as the via ("api-replay" | "hydration" | "markdown"); embedded records
- * become the data when there is no top-level `data`. The markdown floor is
- * carried as markdown — succeeded() rejects it for a data/extract intent (F5).
+ * doubles as the via ("api-replay" | "hydration" | "markdown"). When there is no
+ * top-level `data`, only the RELEVANT embedded records become the data — the
+ * waterfall's `relevant` list when present, else the embedded records scored
+ * here — so site-wide boilerplate (breadcrumbs, org/site JSON-LD, i18n/config
+ * blobs) never passes for the page's data. `HYPERCRAWL_DATA_RELEVANCE=0`
+ * restores the old all-records behaviour. The markdown floor is carried as
+ * markdown — succeeded() rejects it for a data/extract intent (F5).
  */
-export function normalizeWaterfall(r: AcquireResult): RungResult {
-  const data = r.data ?? (r.embedded && r.embedded.length > 0 ? r.embedded : undefined);
+export function normalizeWaterfall(
+  r: AcquireResult,
+  env: Record<string, string | undefined> = process.env,
+): RungResult {
+  let records = r.relevant;
+  if (records === undefined && r.embedded && r.embedded.length > 0) {
+    records = relevanceDisabled(env) ? r.embedded : selectRelevantRecords(r.embedded);
+  }
+  const data = r.data ?? (records && records.length > 0 ? records : undefined);
   return { via: r.source, data, markdown: r.markdown, costUsd: 0, slotSeconds: 0 };
 }
 
@@ -96,16 +107,22 @@ export function normalizeVision(
  * Map runSomRung's result (rung 4) into a RungResult, or null. A `fallthrough`
  * (no markable elements / an out-of-range mark) returns null so acquire() SKIPS
  * this rung and climbs to pure vision (rung 5) — the documented SoM->vision
- * escalation. `finished` is a success carrying the data; `blocked` (max_steps) is
- * a hard block. slotSeconds (SoM agent wall-time) is measured by the runner.
+ * escalation — unless the rung already spent money, in which case it is a failed
+ * (blocked) attempt carrying that spend so the ledger and budget see it.
+ * `finished` is a success carrying the data; `blocked` (max_steps / max_usd) is a
+ * hard block. Cost is the rung's own `usdSpent` unless the runner overrides it;
+ * slotSeconds (SoM agent wall-time) is measured by the runner.
  */
 export function normalizeSomRung(
   r: SomRungResult,
   opts: { costUsd?: number; slotSeconds?: number } = {},
 ): RungResult | null {
-  if (r.kind === "fallthrough") return null;
-  const costUsd = opts.costUsd ?? 0;
+  const costUsd = opts.costUsd ?? r.usdSpent ?? 0;
   const slotSeconds = opts.slotSeconds ?? 0;
+  if (r.kind === "fallthrough") {
+    if (costUsd <= 0) return null;
+    return { via: "som", data: undefined, costUsd, slotSeconds, blocked: true, reason: r.reason };
+  }
   if (r.kind === "finished") {
     return { via: "som", data: r.data, costUsd, slotSeconds, blocked: false };
   }

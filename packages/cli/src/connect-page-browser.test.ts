@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { createServer } from "node:http";
 import { withDrivablePage } from "@hypercrawl/core";
 import { createPlaywrightDriver } from "@hypercrawl/agent";
@@ -10,7 +10,12 @@ import { withFirebaseAuth } from "./auth-gate.js";
 import { serveConnectPage } from "./connect-page.js";
 
 describe("phone login flow through a real HyperCrawl browser", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("opens, types, saves domain cookies through MCP, and closes without an extension", async () => {
+    // The viewer opens the connect page on 127.0.0.1, a local destination the
+    // egress guard refuses by design; the guarded login page itself is routed below.
+    vi.stubEnv("HYPERCRAWL_ALLOW_PRIVATE_NETWORK", "1");
     let saved: { domain: string; cookies: unknown[] } | undefined;
     const store = new BrowserSessionStore({ open: async (opts) => {
       const drivable = await withDrivablePage(opts);

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Contact us | Bramblecote Pottery</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://www.google.com/recaptcha/api.js" async defer></script>
+</head>
+<body>
+<header><a href="/">Bramblecote Pottery</a> <nav><a href="/shop">Shop</a> <a href="/classes">Classes</a></nav></header>
+<main>
+<h1>Contact us</h1>
+<p>Questions about an order or a wheel-throwing class? Send us a note and we reply within two working days.</p>
+<form action="/contact" method="post">
+<label>Name <input name="name" required></label>
+<label>Email <input name="email" type="email" required></label>
+<label>Message <textarea name="message" rows="5" required></textarea></label>
+<p class="hint">To help us cut down on spam, please verify you are human below.</p>
+<div class="g-recaptcha" data-sitekey="6LcQ2k8pAAAAAK9xVb3tYcRmWn7hJdLe0sPqAzUf"></div>
+<button type="submit">Send message</button>
+</form>
+</main>
+<footer>Bramblecote Pottery, 4 Mill Lane &middot; Open Tue&ndash;Sat</footer>
+</body>
+</html>
