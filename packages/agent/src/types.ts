@@ -358,7 +358,12 @@ export interface AgentModel {
 
 /** Caller-supplied safety policy. All limits are hard caps. */
 export interface GuardConfig {
-  /** Hostnames the agent may navigate to (exact host match). Default-deny off-list. */
+  /**
+   * Hostnames the agent may be on. Exact host match (www-insensitive); use an
+   * explicit `*.example.com` entry to allow example.com and all its subdomains.
+   * Checked on navigate/open_tab AND against the driver's current URL after every
+   * action. Default-deny off-list.
+   */
   allowDomains: string[];
   /** Which tool types are permitted. Off-list calls are refused. */
   allowActions: ToolType[];
@@ -410,6 +415,8 @@ export interface Guard {
  *  - "max_usd"         — maxUsd budget tripped.
  *  - "timeout"         — wall-clock timeout tripped.
  *  - "schema_invalid"  — finish data failed schema after the one corrective retry.
+ *  - "off_domain"      — after an action the browser was on a URL outside allowDomains
+ *                        (e.g. a click or redirect left the site); the run is stopped.
  *  - "error"           — an unrecoverable error stopped the run.
  */
 export type StoppedReason =
@@ -418,6 +425,7 @@ export type StoppedReason =
   | "max_usd"
   | "timeout"
   | "schema_invalid"
+  | "off_domain"
   | "error";
 
 /** One recorded step in the run transcript (one model turn + its tool outcomes). */
@@ -458,6 +466,17 @@ export interface AgentRunConfig {
    * driver factory. Optional — omit for an unauthed run.
    */
   storageState?: unknown;
+  /**
+   * Max characters of page markdown included per read_page tool result (the rest
+   * is replaced by a truncation note). Default 12000. Does not affect
+   * AgentResult.finalMarkdown.
+   */
+  maxMarkdownChars?: number;
+  /**
+   * How many of the most recent screenshots and page snapshots to keep in the
+   * model history; older ones are replaced by a short placeholder. Default 2.
+   */
+  keepRecentSnapshots?: number;
 }
 
 /** The structured result of a run. */
@@ -477,7 +496,9 @@ export interface AgentResult {
   /** Total USD spent. */
   usdSpent: number;
   /**
-   * Why the run failed, when `stoppedReason` is "error".
+   * Why the run failed, when `stoppedReason` is "error" (also set for
+   * "off_domain" with the offending location, and for a "timeout" during the
+   * initial navigation).
    *
    * Without this a total failure reported `stoppedReason: "error"`, `steps: 0`
    * and nothing else — the model call had thrown and the message was
@@ -486,6 +507,12 @@ export interface AgentResult {
    * agent. Absent for every other stopped reason.
    */
   error?: string;
+  /**
+   * Why the initial navigation to startUrl failed, when it did. The run still
+   * continues (the model is told and may recover), so this can be present with
+   * any stoppedReason.
+   */
+  navigationError?: string;
   /**
    * The model's final text answer, when it ended its turn with text and no
    * tool calls. Without a schema this is also `data`; with a schema it is kept

@@ -57,6 +57,7 @@ import {
 import { buildReadRouting, type ReadRouting } from "./read-route.js";
 import {
   ALL_TOOL_TYPES,
+  defaultAllowActions,
   createGuard,
   createDriver,
   createPlaywrightDriver,
@@ -730,7 +731,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         startUrl: u,
         guard: {
           allowDomains: [host],
-          allowActions: [...ALL_TOOL_TYPES],
+          // Data intent: read-only (no type/click/key/solve_captcha).
+          allowActions: defaultAllowActions("data"),
           maxSteps: 20,
           // Cap on the budget LEFT after cheaper rungs (acquire threads it), not the
           // full per-acquire total — else agent + vision each spend up to maxUsd and

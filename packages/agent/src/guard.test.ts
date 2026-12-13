@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createGuard, check } from "./guard.js";
+import {
+  createGuard,
+  check,
+  checkLocation,
+  defaultAllowActions,
+  hostAllowed,
+  READ_ONLY_ACTIONS,
+} from "./guard.js";
+import { ALL_TOOL_TYPES } from "./tools.js";
 import type { GuardConfig, GuardState, ToolCall } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -273,5 +281,94 @@ describe("createGuard", () => {
     const guard = createGuard(makeConfig({ allowActions: ["read_page"] }));
     const decision = guard.check(navCall("https://example.com/"), makeState());
     expect(decision.allow).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Explicit wildcard subdomains
+// ---------------------------------------------------------------------------
+
+describe("allowDomains wildcard", () => {
+  it("plain entries do NOT match subdomains", () => {
+    expect(hostAllowed("shop.example.com", ["example.com"])).toBe(false);
+    expect(check(navCall("https://shop.example.com/"), makeState(), makeConfig()).allow).toBe(false);
+  });
+
+  it("`*.example.com` matches the apex and subdomains at any depth", () => {
+    const cfg = makeConfig({ allowDomains: ["*.example.com"] });
+    expect(check(navCall("https://example.com/"), makeState(), cfg).allow).toBe(true);
+    expect(check(navCall("https://shop.example.com/x"), makeState(), cfg).allow).toBe(true);
+    expect(check(navCall("https://a.b.example.com/"), makeState(), cfg).allow).toBe(true);
+    expect(hostAllowed("SHOP.Example.com", ["*.example.com"])).toBe(true);
+  });
+
+  it("`*.example.com` does not match look-alike hosts", () => {
+    const cfg = makeConfig({ allowDomains: ["*.example.com"] });
+    expect(check(navCall("https://evilexample.com/"), makeState(), cfg).allow).toBe(false);
+    expect(check(navCall("https://example.com.evil.net/"), makeState(), cfg).allow).toBe(false);
+  });
+
+  it("a bare `*` is not a wildcard", () => {
+    expect(hostAllowed("example.com", ["*"])).toBe(false);
+    expect(hostAllowed("example.com", ["*."])).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Post-action location check
+// ---------------------------------------------------------------------------
+
+describe("checkLocation", () => {
+  const cfg = { allowDomains: ["example.com", "*.docs.test"] };
+  it("allows on-list http(s) locations (www-insensitive, wildcard)", () => {
+    expect(checkLocation("https://www.example.com/a", cfg).allow).toBe(true);
+    expect(checkLocation("http://api.docs.test/", cfg).allow).toBe(true);
+  });
+  it("denies an off-list location with a reason naming the host", () => {
+    const d = checkLocation("https://evil.test/phish", cfg);
+    expect(d.allow).toBe(false);
+    if (!d.allow) expect(d.reason).toContain("evil.test");
+  });
+  it("treats about:blank and the browser error page as neutral", () => {
+    expect(checkLocation("about:blank", cfg).allow).toBe(true);
+    expect(checkLocation("chrome-error://chromewebdata/", cfg).allow).toBe(true);
+  });
+  it("denies other schemes and unparseable URLs", () => {
+    expect(checkLocation("file:///etc/passwd", cfg).allow).toBe(false);
+    expect(checkLocation("data:text/html,hi", cfg).allow).toBe(false);
+    expect(checkLocation("not a url", cfg).allow).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Intent-based default action sets
+// ---------------------------------------------------------------------------
+
+describe("defaultAllowActions", () => {
+  it("data and extract intents are read-only", () => {
+    for (const intent of ["data", "extract"] as const) {
+      const actions = defaultAllowActions(intent);
+      expect(actions).toEqual([...READ_ONLY_ACTIONS]);
+      for (const mutating of ["type", "click", "key", "solve_captcha"] as const) {
+        expect(actions).not.toContain(mutating);
+      }
+    }
+  });
+
+  it("the read-only set still lets the agent look around and finish", () => {
+    expect(READ_ONLY_ACTIONS).toEqual(["navigate", "read_page", "scroll", "screenshot", "finish"]);
+  });
+
+  it("interact keeps every action", () => {
+    expect(defaultAllowActions("interact")).toEqual([...ALL_TOOL_TYPES]);
+  });
+
+  it("the guard refuses a click under the data-intent allowlist", () => {
+    const cfg = makeConfig({ allowActions: defaultAllowActions("data") });
+    const click: ToolCall = { id: "c", name: "click", input: { ref: "e1" } };
+    const typeCall: ToolCall = { id: "t", name: "type", input: { ref: "e1", text: "x" } };
+    expect(check(click, makeState(), cfg).allow).toBe(false);
+    expect(check(typeCall, makeState(), cfg).allow).toBe(false);
+    expect(check(readCall(), makeState(), cfg).allow).toBe(true);
   });
 });

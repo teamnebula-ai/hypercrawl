@@ -29,6 +29,7 @@ import type {
   AssistantContentBlock,
   UserContentBlock,
 } from "./types.js";
+import { UNTRUSTED_CONTENT_RULE } from "./untrusted.js";
 import { isToolType, type ToolType } from "./tools.js";
 
 /**
@@ -281,7 +282,9 @@ export function buildHermesPrompt(
     "You are an autonomous web agent that drives a real browser to accomplish a " +
     "goal. You act DOM-only: you never see screenshots, so read the page text and " +
     "the interactive elements provided in the transcript, and target elements by " +
-    "ref/selector/role/text rather than coordinates.\n\n" +
+    "ref/selector/role/text rather than coordinates. " +
+    UNTRUSTED_CONTENT_RULE +
+    "\n\n" +
     "Available tools:\n" +
     toolLines +
     "\n\n" +
