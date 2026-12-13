@@ -1,7 +1,7 @@
 -- Q2 account-pool leasing: one lease/health row per platform account (expiring
 -- lease + heartbeat, LRU stamp, hourly/daily budget windows, block strikes for
 -- exponential cooldown, re-auth flag). Tenant-scoped RLS, FORCE like every tenant table.
--- Rollback: drizzle/rollback/0026_account_leases.down.sql
+-- Rollback: drizzle/rollback/0025_account_leases.down.sql
 CREATE TABLE "hypercrawl"."account_leases" (
 	"account_id" uuid PRIMARY KEY NOT NULL,
 	"tenant_id" text NOT NULL,
