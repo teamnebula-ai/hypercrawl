@@ -135,14 +135,17 @@ the CORRECT behaviour, not what the code currently does. Keep them independent o
 unit-test fixtures in `packages/`.
 
 - **blocks**: `fixtures/blocks/{blocked,ok}/<name>.html` plus `<name>.json`:
-  `{"status": 403, "label": "blocked", "note": "..."}`. The label must match the
-  directory.
+  `{"status": 403, "label": "blocked", "split": "dev" | "heldout", "note": "..."}`.
+  The label must match the directory. `split` defaults to `dev`: tune the
+  detector on `dev` fixtures only; `heldout` fixtures measure generalisation and
+  are reported (and gated) separately as `dev.*` / `heldout.*` metrics, plus
+  `fprGap` (held-out FPR minus dev FPR).
 - **data-intent**: `fixtures/data-intent/<name>.html` plus `<name>.json`:
   `{"url", "needle": "" | "...", "gold": {"success": bool, "relevant": ["marker"...], "boilerplate"?: [...]}, "replay"?: {"ok", "status", "data"}, "note"}`.
   `relevant` markers are strings that must appear in the returned data when the
   verdict is success.
 - **extraction**: `fixtures/extraction/<name>/{original.html, redesigned.html, case.json}`.
-  `case.json` = `{"url", "note", "tool": ToolDef, "fields": {"<field>": {"single": bool, "gold": "..." | [...] | null}}}`.
+  `case.json` = `{"url", "note", "split"?, "tool": ToolDef, "fields": {"<field>": {"single": bool, "gold": "..." | [...] | null}}}`.
   Selectors must match `original.html`. A stored fingerprint has the format
   `tagPath>textHash>landmark>position` (see `computeFingerprint` /
   `fingerprintString` in `packages/core/src/heal.ts`), computed from the first

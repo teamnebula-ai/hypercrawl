@@ -23,11 +23,17 @@ const EPS = 1e-9;
 export const GATED: GateSpec[] = [
   // block detection
   { suite: "block-detection", key: "accuracy", better: "higher", tol: EPS },
-  // Recall may give up at most one of the 22 blocked fixtures if accuracy and FPR
+  // Recall may give up at most one or two of the blocked fixtures if accuracy and FPR
   // do not regress (a stricter detector trading one miss for many fewer FPs).
   { suite: "block-detection", key: "recall", better: "higher", tol: 0.05 },
   { suite: "block-detection", key: "fpr", better: "lower", tol: EPS },
   { suite: "block-detection", key: "errors", better: "lower", tol: 0 },
+  // Per split (P6): dev fixtures may be tuned on, heldout ones only measured. The
+  // held-out FPR and recall are gated on their own so a dev-only gain cannot hide
+  // a held-out regression.
+  { suite: "block-detection", key: "dev.fpr", better: "lower", tol: EPS },
+  { suite: "block-detection", key: "heldout.fpr", better: "lower", tol: EPS },
+  { suite: "block-detection", key: "heldout.recall", better: "higher", tol: EPS },
   // data intent
   { suite: "data-intent", key: "verdictCorrectRate", better: "higher", tol: EPS },
   { suite: "data-intent", key: "irrelevantSuccess", better: "lower", tol: 0 },
@@ -37,6 +43,7 @@ export const GATED: GateSpec[] = [
   { suite: "extraction-heal", key: "wrong", better: "lower", tol: 0 },
   { suite: "extraction-heal", key: "netCorrect", better: "higher", tol: 0 },
   { suite: "extraction-heal", key: "errors", better: "lower", tol: 0 },
+  { suite: "extraction-heal", key: "heldout.wrong", better: "lower", tol: 0 },
   // toolgen
   { suite: "toolgen-validity", key: "badSelectors", better: "lower", tol: 0 },
   { suite: "toolgen-validity", key: "fieldRecall", better: "higher", tol: EPS },
