@@ -489,6 +489,48 @@ export const instagramActionReceipts = hypercrawlSchema.table(
   ]
 ).enableRLS();
 
+/**
+ * One row per platform account: who holds it right now (an expiring lease, so a
+ * crashed holder is reclaimed once `lease_expires_at` passes), when it was last
+ * handed out (least-recently-used fairness), its rate-budget windows, its
+ * consecutive block strikes (exponential cooldown) and whether it needs a new
+ * login. Acquired with SELECT ... FOR UPDATE SKIP LOCKED on THIS row, so two
+ * workers never hold one account at once (registry/src/account-leases.ts).
+ */
+export const accountLeases = hypercrawlSchema.table(
+  "account_leases",
+  {
+    accountId: uuid("account_id").primaryKey().references(() => platformAccounts.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+    leaseId: uuid("lease_id"),
+    holder: text("holder"),
+    purpose: text("purpose"),
+    leasedAt: timestamp("leased_at", { withTimezone: true }),
+    heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastLeasedAt: timestamp("last_leased_at", { withTimezone: true }),
+    hourWindowStart: timestamp("hour_window_start", { withTimezone: true }),
+    hourCount: integer("hour_count").notNull().default(0),
+    dayWindowStart: timestamp("day_window_start", { withTimezone: true }),
+    dayCount: integer("day_count").notNull().default(0),
+    strikes: integer("strikes").notNull().default(0),
+    lastBlockReason: text("last_block_reason"),
+    reauthRequired: boolean("reauth_required").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_account_leases_tenant").on(table.tenantId, table.leaseExpiresAt),
+    pgPolicy("hc_account_leases", {
+      as: "permissive",
+      for: "all",
+      to: hypercrawlApp,
+      using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+      withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+    }),
+  ]
+).enableRLS();
+
 // =============================================================================
 // TYPE EXPORTS
 // =============================================================================

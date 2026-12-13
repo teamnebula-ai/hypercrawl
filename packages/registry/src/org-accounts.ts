@@ -22,6 +22,9 @@ import {
 import { inTenant, serviceDb } from "./tenant-db.js";
 import type { StorageState } from "./sessions.js";
 import type { AccountHealth } from "./accounts.js";
+import {
+  AccountLeaseStore, clearReauth, type AccountLease, type LeaseAcquireResult, type LeaseOutcome, type LeaseRequest,
+} from "./account-leases.js";
 
 export interface OrgAccount {
   id: string;
@@ -60,6 +63,21 @@ export class OrgAccountStore {
   constructor(private _db?: Db) {}
   private scope<T>(tenantId: string, fn: (db: Db) => Promise<T>): Promise<T> {
     return inTenant(this._db, tenantId, fn);
+  }
+  private _leases: AccountLeaseStore | undefined;
+  private get leases(): AccountLeaseStore {
+    return (this._leases ??= new AccountLeaseStore(this._db));
+  }
+
+  /** Hold this account until release or TTL expiry (same table as the pool's leases). */
+  acquireLease(req: LeaseRequest): Promise<LeaseAcquireResult> {
+    return this.leases.acquireLease(req);
+  }
+  heartbeatLease(lease: AccountLease, ttlMs: number, now: number): Promise<boolean> {
+    return this.leases.heartbeatLease(lease, ttlMs, now);
+  }
+  releaseLease(lease: AccountLease, outcome: LeaseOutcome, now: number): Promise<void> {
+    return this.leases.releaseLease(lease, outcome, now);
   }
 
   /**
@@ -134,6 +152,7 @@ export class OrgAccountStore {
       const rows = await db.update(platformAccounts)
         .set({ storageStateEncrypted: sealJson(state, accountStateBinding(tenantId, id)), health: "unverified", updatedAt: new Date() })
         .where(this.owned(tenantId, id)).returning({ id: platformAccounts.id });
+      if (rows.length) await clearReauth(db, tenantId, id);
       return rows.length;
     });
   }

@@ -34,6 +34,7 @@ const FIXTURES: Record<string, Fixture> = {
   crawl_snapshots: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.crawl_snapshots(tenant_id, stream_key, intent, seed_url, hashes) VALUES ($1, $2, 'markdown', 'https://x.test', '{}')" },
   platform_accounts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.platform_accounts(tenant_id, platform, label, storage_state_encrypted) VALUES ($1, 'instagram', $2, '\\x00')" },
   instagram_action_receipts: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.instagram_action_receipts(tenant_id, account_id, idempotency_key, request_hash, action, target) VALUES ($1, ${P("platform_accounts")}, $2, 'h', 'like', 't')` },
+  account_leases: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.account_leases(account_id, tenant_id, purpose) VALUES (${P("platform_accounts")}, $1, 'lease-' || $2)` },
   runs: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.runs(tenant_id, kind) VALUES ($1, 'crawl' || $2)" },
   datasets: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.datasets(tenant_id, name, run_id) VALUES ($1, $2, ${P("runs")})` },
   dataset_items: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.dataset_items(tenant_id, dataset_id, seq, data) VALUES ($1, ${P("datasets")}, length($2) + floor(random() * 1000000)::int, '{}')` },
