@@ -194,6 +194,23 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     }
     hostLoadModes.set(host, { mode, until: Date.now() + HOST_LOAD_MODE_TTL_MS[mode] });
   };
+  // Render and keep the final document's HTTP status, so the ladder's block check sees
+  // a 403/429/503 behind a normal-looking body. A renderHtml that never reports a
+  // status (injected test fetchers) leaves it undefined: HTML-only judgement.
+  const renderWithStatus = async (
+    uu: string,
+    ropts: Parameters<typeof renderHtml>[1],
+  ): Promise<{ html: string; status?: number }> => {
+    let status: number | undefined;
+    const html = await renderHtml(uu, {
+      ...ropts,
+      onDocumentStatus: (s: number) => {
+        status = s;
+        ropts?.onDocumentStatus?.(s);
+      },
+    });
+    return status === undefined ? { html } : { html, status };
+  };
   const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
     const routedOnly = staysOnRoutedRead(u, fopts);
     const r = await fetchWithEscalation(u, {
@@ -219,9 +236,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       fetchHtml: async (uu, proxy, timeLeft) => {
         if (routedOnly) throw new Error(X_PAGE_REFUSED);
         if (!proxy) {
-          return timeLeft === undefined
-            ? renderHtml(uu, fopts)
-            : renderHtml(uu, { ...fopts, timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) });
+          return renderWithStatus(uu, timeLeft === undefined
+            ? fopts
+            : { ...fopts, timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) });
         }
         const proxied = {
           ...fopts,
@@ -234,14 +251,14 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
         // visuals the caller needs (actions drive it) loads in full.
         const host = hostOf(uu);
         const known = hostLoadMode(host);
-        if (fopts?.actions?.length || known === "full") return renderHtml(uu, proxied);
-        const lean = await renderHtml(uu, { ...proxied, leanLoad: true });
+        if (fopts?.actions?.length || known === "full") return renderWithStatus(uu, proxied);
+        const lean = await renderWithStatus(uu, { ...proxied, leanLoad: true });
         // A filter can break a challenge that needs a blocked request. Retry once
         // unfiltered when the lean page still looks blocked, unless this host's
         // last retry was blocked too, and remember what the retry showed.
-        if (!looksBlocked(lean) || known === "lean") return lean;
-        const full = await renderHtml(uu, proxied);
-        rememberHostLoadMode(host, looksBlocked(full) ? "lean" : "full");
+        if (!looksBlocked(lean.html, lean.status) || known === "lean") return lean;
+        const full = await renderWithStatus(uu, proxied);
+        rememberHostLoadMode(host, looksBlocked(full.html, full.status) ? "lean" : "full");
         return full;
       },
       env,
@@ -284,7 +301,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
             captchaFetch: (uu: string, timeLeft?: number) =>
               isMeteredProxyPaused(env) && requiresResidentialProxy(uu)
                 ? Promise.resolve(null)
-                : renderHtml(uu, {
+                : renderWithStatus(uu, {
                     ...fopts,
                     solveCaptcha: true,
                     ...(timeLeft !== undefined ? { timeoutMs: Math.min(fopts?.timeoutMs ?? 30_000, timeLeft) } : {}),

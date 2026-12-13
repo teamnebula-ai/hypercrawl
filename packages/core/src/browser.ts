@@ -179,6 +179,28 @@ export interface FetchOptions {
    * never set it on a load whose screenshot or visuals matter.
    */
   leanLoad?: boolean;
+  /**
+   * Called with the HTTP status of each main-frame document response. The last call
+   * is the status of the captured document (after a solved JS challenge reloads, that
+   * is the reload's status, not the challenge's 403). Lets block detection see a
+   * 403/429/503 behind a normal-looking body.
+   */
+  onDocumentStatus?: (status: number) => void;
+}
+
+/** Report main-frame document statuses to `onStatus`; never throws into the page's event loop. */
+function observeDocumentStatus(page: unknown, onStatus: ((status: number) => void) | undefined): void {
+  if (!onStatus) return;
+  const p = page as Partial<ProxyFeedbackPage>;
+  if (typeof p.on !== "function" || typeof p.mainFrame !== "function") return;
+  p.on("response", (response: ProxyFeedbackResponse) => {
+    try {
+      const request = response.request();
+      if (request.isNavigationRequest() && request.frame() === p.mainFrame!()) onStatus(response.status());
+    } catch {
+      // A detached frame or a backend without these accessors: status stays unknown.
+    }
+  });
 }
 
 /** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
@@ -501,6 +523,7 @@ async function withContextPage<T>(
     await applyEvalShim(context as unknown as InitScriptTarget);
     const page = await context.newPage();
     finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
+    observeDocumentStatus(page, opts.onDocumentStatus);
     if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
     await gotoWithFallback(page as unknown as NavigablePage, url, goto);
     const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
@@ -544,6 +567,7 @@ async function withBackendPage<T>(
   const backend = getBackend(resolveBackend(opts.backend));
   const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
   const finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
+  observeDocumentStatus(page, opts.onDocumentStatus);
   const abort = () => { void close().catch(() => {}); };
   opts.signal?.addEventListener("abort", abort, { once: true });
   try {
