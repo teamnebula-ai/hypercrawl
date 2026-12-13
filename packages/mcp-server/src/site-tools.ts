@@ -6,7 +6,7 @@ import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
-import { crawlBudgetMs, looksBlocked, type SerpRelevanceJudge, shouldDiscardForRelevance } from "@hypercrawl/core";
+import { crawlBudgetMs, documentFromHtml, looksBlocked, type SerpRelevanceJudge, shouldDiscardForRelevance } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv, serpHttpFetch } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
@@ -265,6 +265,13 @@ function looksSoft404(lower: string): boolean {
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
 export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
+  // An extracted PDF/Office document: judge its text, never its words as markers.
+  const doc = documentFromHtml(html);
+  if (doc) {
+    return doc.markdown.trim()
+      ? undefined
+      : { code: "EMPTY", retryable: false, error: "the document has no extractable text" };
+  }
   const lower = html.toLowerCase();
   if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) {
     return {

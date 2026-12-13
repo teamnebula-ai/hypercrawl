@@ -22,6 +22,7 @@ import { runLiveCorpus } from "./live/suite.js";
 import { runScale } from "./suites/scale.js";
 import { runToolSurface } from "./suites/tool-surface.js";
 import { runLearningSuite, loadLearningFixtures } from "./suites/learning.js";
+import { runDocuments } from "./suites/documents.js";
 import {
   loadBlockFixtures,
   loadDataIntentFixtures,
@@ -74,6 +75,7 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   perf: runPerf,
   scale: runScale,
   "tool-surface": runToolSurface,
+  documents: runDocuments,
   live: () => runLiveCorpus(),
   "live-smoke": runLiveSmoke,
 };

@@ -2704,6 +2704,178 @@
         }
       ],
       "durationMs": 670
+    },
+    "documents": {
+      "name": "documents",
+      "metrics": {
+        "recall.pdf": 1,
+        "recall.docx": 1,
+        "recall.xlsx": 1,
+        "recall.pptx": 1,
+        "recallMin": 1,
+        "spanRecall": 1,
+        "tableCellAccuracy": 1,
+        "orderCorrect": 1,
+        "scannedCorrect": 1,
+        "metadataCorrect": 1,
+        "capsRespected": 1,
+        "crawlMarkdownOk": 1,
+        "needleFound": 1,
+        "ariaTokenRatio": 0.4451,
+        "ariaCharRatio": 0.5946,
+        "ariaPages": 6,
+        "targetsMet": 1,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "report.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "two-column.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "markdown"
+        },
+        {
+          "id": "ledger.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "scanned.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": true,
+          "crawlRecall": 1,
+          "dataSource": "markdown"
+        },
+        {
+          "id": "memo.docx",
+          "kind": "docx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "inventory.xlsx",
+          "kind": "xlsx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "29/29",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "transit.pptx",
+          "kind": "pptx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "9/9",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "cap/maxBytes",
+          "ok": true
+        },
+        {
+          "id": "cap/maxPages",
+          "ok": true
+        },
+        {
+          "id": "cap/maxSheetRows",
+          "ok": true
+        },
+        {
+          "id": "cap/maxSheetCols",
+          "ok": true
+        },
+        {
+          "id": "cap/maxChars",
+          "ok": true
+        },
+        {
+          "id": "cap/zipBomb",
+          "ok": true,
+          "detail": "40903 bytes compressed"
+        },
+        {
+          "id": "cap/timeout",
+          "ok": true,
+          "detail": "51 ms"
+        },
+        {
+          "id": "aria/checkout.html",
+          "ariaTokens": 439,
+          "domTokens": 874,
+          "ratio": 0.5023
+        },
+        {
+          "id": "aria/login.html",
+          "ariaTokens": 360,
+          "domTokens": 752,
+          "ratio": 0.4787
+        },
+        {
+          "id": "aria/orders.html",
+          "ariaTokens": 1021,
+          "domTokens": 2411,
+          "ratio": 0.4235
+        },
+        {
+          "id": "aria/product.html",
+          "ariaTokens": 545,
+          "domTokens": 988,
+          "ratio": 0.5516
+        },
+        {
+          "id": "aria/search-results.html",
+          "ariaTokens": 891,
+          "domTokens": 2321,
+          "ratio": 0.3839
+        },
+        {
+          "id": "aria/settings.html",
+          "ariaTokens": 550,
+          "domTokens": 1204,
+          "ratio": 0.4568
+        },
+        {
+          "id": "aria/capturedWith",
+          "playwright": "1.61.1",
+          "chromium": "159.0.8154.6"
+        }
+      ],
+      "durationMs": 1056
     }
   }
 }

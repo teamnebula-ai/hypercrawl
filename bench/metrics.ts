@@ -79,6 +79,13 @@ export const GATED: GateSpec[] = [
   { suite: "scale", key: "sessionContinues", better: "higher", tol: 0 },
   { suite: "scale", key: "routingAdded.p50Ms", better: "lower", ratio: 10, floorMs: 5 },
   { suite: "scale", key: "quotaAdmit.p50Ms", better: "lower", ratio: 10, floorMs: 1 },
+  // documents (Q4): deterministic extraction; the aria ratio is a ceiling, not a trend
+  ...["recallMin", "spanRecall", "tableCellAccuracy", "orderCorrect", "scannedCorrect", "metadataCorrect",
+    "capsRespected", "crawlMarkdownOk", "needleFound", "targetsMet"].map(
+    (key): GateSpec => ({ suite: "documents", key, better: "higher", tol: EPS }),
+  ),
+  { suite: "documents", key: "ariaTokenRatio", better: "lower", tol: 0.02 },
+  { suite: "documents", key: "errors", better: "lower", tol: 0 },
   // perf (gross regressions only)
   ...["htmlToMarkdown", "extractEmbeddedData", "looksBlocked", "runExtractTool"].map(
     (fn): GateSpec => ({ suite: "perf", key: `${fn}.p50Ms`, better: "lower", ratio: 10, floorMs: 2 }),

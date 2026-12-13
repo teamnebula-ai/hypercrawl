@@ -162,15 +162,34 @@ export interface ElementRef {
 }
 
 /** Compact interactive-element snapshot returned by read_page. */
+/**
+ * How read_page shows the page to the model. "dom" (default): page markdown plus an
+ * interactive-element list. "aria": the accessibility tree (Playwright
+ * `ariaSnapshot({mode:"ai"})`) with inline `[ref=eN]` refs the actions target.
+ */
+export type SnapshotMode = "aria" | "dom";
+
 export interface PageSnapshot {
   /** Current page URL at capture time. */
   url: string;
   /** Page title. */
   title: string;
-  /** Markdown rendering of the page's visible content (via core htmlToMarkdown). */
+  /**
+   * Markdown rendering of the page's visible content (via core htmlToMarkdown).
+   * Empty for an aria snapshot, whose tree already carries the text.
+   */
   markdown: string;
   /** Interactive elements with stable refs, in DOM order. */
   elements: ElementRef[];
+  /** Which mode produced this snapshot (absent = "dom"). */
+  mode?: SnapshotMode;
+  /** Aria snapshot text with inline refs (mode "aria" only). */
+  aria?: string;
+}
+
+export interface ReadPageOptions {
+  /** Snapshot mode; falls back to "dom" on a backend without aria snapshots. */
+  snapshot?: SnapshotMode;
 }
 
 export interface NavigateParams {
@@ -326,7 +345,7 @@ export interface PageDriver {
   /** Close a tab by index. Refuses to close the last remaining tab. */
   closeTab(params: CloseTabParams): Promise<DriverResult>;
   /** Build a compact interactive-element snapshot with stable refs. */
-  readPage(): Promise<PageSnapshot>;
+  readPage(opts?: ReadPageOptions): Promise<PageSnapshot>;
   /** Capture a PNG of the current viewport (base64, no data: prefix). */
   screenshot(): Promise<string>;
   /**
@@ -477,6 +496,12 @@ export interface AgentRunConfig {
    * model history; older ones are replaced by a short placeholder. Default 2.
    */
   keepRecentSnapshots?: number;
+  /**
+   * read_page snapshot mode: "dom" (default) or "aria" (accessibility tree with
+   * refs; Playwright only, falls back to "dom" elsewhere). Does not affect
+   * AgentResult.finalMarkdown.
+   */
+  snapshot?: SnapshotMode;
 }
 
 /** The structured result of a run. */

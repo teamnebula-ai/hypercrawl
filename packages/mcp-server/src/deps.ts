@@ -15,6 +15,7 @@ import { isLinkedInUrl } from "@hypercrawl/core";
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  withDocumentRouting,
   isMeteredProxyPaused,
   requiresResidentialProxy,
   crawlThrottleFromEnv,
@@ -145,7 +146,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // unchanged (no wasted work, no accidental paid solves). When present, a blocked
   // page carrying a solvable captcha widget is re-fetched with solving enabled.
   const captchaSolverConfigured = solverFromEnv(env) !== null;
-  const renderHtml = opts.renderHtml ?? fetchRenderedHtml;
+  // PDF/Office URLs are fetched and extracted instead of rendered (core/documents).
+  const renderHtml = withDocumentRouting(opts.renderHtml ?? fetchRenderedHtml, { env });
   // One throttle for the whole server. Every request the fetch pipeline sends waits on
   // it: the direct fetch and each escalation rung inside fetchWithEscalation, and the
   // injected fetch below. Callers such as the site crawl do not wait again. The rungs

@@ -310,6 +310,11 @@ export const ENV_VARS = {
   HYPERCRAWL_CRAWL_BUDGET_MS: v({ group: "crawl", schema: int(55_000, 1), default: "55000", description: "Per-page escalation ladder time budget." }),
   HYPERCRAWL_CRAWL_DELAY_MS: v({ group: "crawl", schema: intOpt(0), default: "250 (serve), 0 (library)", description: "Minimum delay between requests to one host. 0 turns it off." }),
   HYPERCRAWL_CRAWL_JITTER_MS: v({ group: "crawl", schema: intOpt(0), default: "25% of the delay", description: "Random jitter added to the per-host delay." }),
+  HYPERCRAWL_DOCUMENTS: v({ group: "crawl", schema: flag(true), default: "1", description: "Fetch and extract PDF/DOCX/XLSX/PPTX URLs as markdown in crawl and acquire. 0 renders them like any page." }),
+  HYPERCRAWL_DOC_MAX_BYTES: v({ group: "crawl", schema: int(26_214_400, 1), default: "26214400", description: "Largest document (bytes) downloaded and parsed." }),
+  HYPERCRAWL_DOC_MAX_PAGES: v({ group: "crawl", schema: int(200, 1), default: "200", description: "Most PDF pages, slides or sheets extracted from one document." }),
+  HYPERCRAWL_DOC_TIMEOUT_MS: v({ group: "crawl", schema: int(20_000, 1), default: "20000", description: "Parse time budget for one document; the PDF worker is terminated past it." }),
+  HYPERCRAWL_DOC_WORKER: v({ group: "crawl", schema: flag(true), default: "1", description: "Parse PDFs in a terminable worker thread. 0 parses in-process under a timeout." }),
 
   // ---- search
   HYPERCRAWL_SEARXNG_URL: v({ group: "search", schema: url(HTTP), description: "Base URL of your SearXNG instance." }),

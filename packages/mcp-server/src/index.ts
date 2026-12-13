@@ -1941,9 +1941,12 @@ export function createServer(deps: ServerDeps): McpServer {
         // Omitted => playwright (unchanged default). headless:false opens a real window.
         backend: z.enum(["playwright", "puppeteer"]).optional(),
         headless: z.boolean().optional(),
+        // DOM driver read_page mode: "dom" (default) or "aria" (accessibility tree with refs,
+        // far fewer tokens; Playwright only, Puppeteer keeps dom).
+        snapshot: z.enum(["aria", "dom"]).optional(),
       },
     },
-    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless }) => {
+    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless, snapshot }) => {
       if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       let host: string;
       try {
@@ -2013,6 +2016,7 @@ export function createServer(deps: ServerDeps): McpServer {
           timeoutMs: 300000,
         },
         ...(schema ? { schema } : {}),
+        ...(snapshot ? { snapshot } : {}),
       };
       // Injected runAgent (tests) takes only config; the real default path also honors the
       // per-job backend/headless selection (it actually opens a browser).

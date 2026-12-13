@@ -196,11 +196,12 @@ export const FACADES: Facade[] = [
     name: "hypercrawl_agent",
     description:
       "Let an LLM drive a browser toward a goal from url, within allowDomains and maxSteps/maxUsd. " +
-      "driver=dom (default, supports schema/allowActions) or vision (screenshots, for canvas-like UIs).",
+      "driver=dom (default, supports schema/allowActions) or vision (screenshots, for canvas-like UIs). " +
+      "snapshot=aria reads pages as a compact accessibility tree with refs (dom driver).",
     shape: {
       url: z.string(), goal: z.string(), driver: z.enum(["dom", "vision"]).optional(),
       schema: record("JSON schema for the returned data"), allowDomains: strings(), allowActions: strings(),
-      maxSteps: num(), maxUsd: num(), backend, headless: bool(),
+      maxSteps: num(), maxUsd: num(), backend, headless: bool(), snapshot: z.enum(["aria", "dom"]).optional(),
     },
     targets: ["hypercrawl_agent"],
   },
