@@ -52,6 +52,16 @@ export interface EgressOptions {
   unresolved?: "allow" | "deny";
   /** DNS deadline. Default 5000 ms. */
   timeoutMs?: number;
+  /**
+   * Address literals accepted even though they classify as non-public. For tests and
+   * for operator-pinned upstreams only; never fill this from caller input.
+   */
+  trustedAddresses?: readonly string[];
+}
+
+function isTrusted(address: string, options: EgressOptions): boolean {
+  const bare = address.replace(/^\[|\]$/g, "").toLowerCase();
+  return options.trustedAddresses?.some((a) => a.replace(/^\[|\]$/g, "").toLowerCase() === bare) ?? false;
 }
 
 export class EgressDeniedError extends Error {
@@ -271,7 +281,7 @@ export function assertAllowedUrlSync(raw: string | URL, options: EgressOptions =
   if (isLocalName(hostname)) deny(`${hostname} is a loopback name`, url.href);
   if (isIP(hostname)) {
     const reason = classifyAddress(hostname);
-    if (reason) deny(`${hostname} is a ${reason} address`, url.href);
+    if (reason && !isTrusted(hostname, options)) deny(`${hostname} is a ${reason} address`, url.href);
   }
   return { url, hostname };
 }
@@ -302,7 +312,7 @@ export async function resolveAllowedUrl(raw: string | URL, options: EgressOption
   for (const { address, family: fam } of addresses) {
     if (isIP(address) !== fam) deny(`hostname '${hostname}' returned a malformed answer`, url.href);
     const reason = classifyAddress(address);
-    if (reason) deny(`hostname '${hostname}' resolves to a ${reason} address (${address})`, url.href);
+    if (reason && !isTrusted(address, options)) deny(`hostname '${hostname}' resolves to a ${reason} address (${address})`, url.href);
   }
   return { url, hostname, addresses };
 }
@@ -325,6 +335,177 @@ export async function isAllowedUrl(raw: string | URL, options: EgressOptions = {
 
 /** Alias kept for the PRD's name. */
 export const assertPublicUrl = assertAllowedUrl;
+
+// ---------------------------------------------------------------------------
+// Server-side fetch
+
+export interface EgressFetchOptions extends EgressOptions {
+  /** Most redirect hops followed when `redirect` is "follow". Default 5. */
+  maxRedirects?: number;
+}
+
+/** `fetch` init plus the egress options for this one call. */
+export type EgressFetchInit = RequestInit & { egress?: EgressFetchOptions };
+
+const DEFAULT_MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
+
+type LookupCallback = (err: NodeJS.ErrnoException | null, address: string | Array<{ address: string; family: number }>, family?: number) => void;
+
+/** A `lookup` for node:net that only ever answers with the vetted addresses. */
+function pinnedLookup(addresses: EgressAddress[]) {
+  return (_hostname: string, opts: { all?: boolean; family?: number | string } | number | LookupCallback, cb?: LookupCallback): void => {
+    const callback = (typeof opts === "function" ? opts : cb) as LookupCallback;
+    const o = typeof opts === "object" && opts ? opts : {};
+    const want = o.family === 4 || o.family === "IPv4" ? 4 : o.family === 6 || o.family === "IPv6" ? 6 : 0;
+    const pool = want ? addresses.filter((a) => a.family === want) : addresses;
+    if (pool.length === 0) {
+      callback(Object.assign(new Error("no vetted address for requested family"), { code: "ENOTFOUND" }), "", 0);
+      return;
+    }
+    if (o.all) callback(null, pool.map(({ address, family }) => ({ address, family })));
+    else callback(null, pool[0]!.address, pool[0]!.family);
+  };
+}
+
+function decoded(stream: import("node:stream").Readable, encoding: string | undefined, zlib: typeof import("node:zlib")) {
+  const codings = (encoding ?? "").toLowerCase().split(",").map((c) => c.trim()).filter((c) => c && c !== "identity");
+  let out: import("node:stream").Readable = stream;
+  // Content codings are listed in the order applied; undo them in reverse.
+  for (const coding of codings.reverse()) {
+    if (coding === "gzip" || coding === "x-gzip") out = out.pipe(zlib.createGunzip({ flush: zlib.constants.Z_SYNC_FLUSH, finishFlush: zlib.constants.Z_SYNC_FLUSH }));
+    else if (coding === "deflate") out = out.pipe(zlib.createInflate({ flush: zlib.constants.Z_SYNC_FLUSH, finishFlush: zlib.constants.Z_SYNC_FLUSH }));
+    else if (coding === "br") out = out.pipe(zlib.createBrotliDecompress());
+    else return stream; // unknown coding: hand back the raw bytes, as fetch does
+  }
+  return out;
+}
+
+/** One HTTP exchange pinned to the vetted addresses. No redirect handling. */
+async function pinnedExchange(
+  target: EgressTarget,
+  method: string,
+  headers: Headers,
+  body: Buffer | null,
+  signal: AbortSignal | null | undefined,
+): Promise<Response> {
+  const [{ request: httpRequest }, { request: httpsRequest }, zlib, { Readable }] = await Promise.all([
+    import("node:http"), import("node:https"), import("node:zlib"), import("node:stream"),
+  ]);
+  signal?.throwIfAborted();
+  const { url, hostname, addresses } = target;
+  const outgoing: Record<string, string | string[]> = {};
+  headers.forEach((value, key) => { outgoing[key] = value; });
+  if (!headers.has("accept")) outgoing.accept = "*/*";
+  if (!headers.has("accept-encoding")) outgoing["accept-encoding"] = "gzip, deflate, br";
+  if (!headers.has("user-agent")) outgoing["user-agent"] = "node";
+  if (body && !headers.has("content-length")) outgoing["content-length"] = String(body.length);
+  const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+  return await new Promise<Response>((resolve, reject) => {
+    const req = send({
+      protocol: url.protocol,
+      hostname,
+      port: url.port || undefined,
+      path: `${url.pathname}${url.search}`,
+      method,
+      headers: outgoing,
+      ...(addresses.length > 0 ? { lookup: pinnedLookup(addresses) as never } : {}),
+      ...(url.protocol === "https:" && !isIP(hostname) ? { servername: hostname } : {}),
+    });
+    const onAbort = (): void => {
+      req.destroy(signal?.reason instanceof Error ? signal.reason : new DOMException("This operation was aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    req.on("error", (err) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(signal?.aborted ? (signal.reason ?? err) : Object.assign(new TypeError("fetch failed"), { cause: err }));
+    });
+    req.on("response", (res) => {
+      const status = res.statusCode ?? 0;
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(res.headers)) {
+        if (Array.isArray(value)) for (const v of value) responseHeaders.append(key, v);
+        else if (value !== undefined) responseHeaders.append(key, value);
+      }
+      res.on("close", () => signal?.removeEventListener("abort", onAbort));
+      const noBody = method === "HEAD" || NULL_BODY_STATUSES.has(status);
+      let stream: ReadableStream<Uint8Array> | null = null;
+      if (noBody) res.resume();
+      else stream = Readable.toWeb(decoded(res, res.headers["content-encoding"], zlib)) as ReadableStream<Uint8Array>;
+      try {
+        const response = new Response(stream, { status, statusText: res.statusMessage ?? "", headers: responseHeaders });
+        Object.defineProperty(response, "url", { value: url.href });
+        resolve(response);
+      } catch (err) {
+        res.destroy();
+        reject(err);
+      }
+    });
+    if (body) req.end(body);
+    else req.end();
+  });
+}
+
+/**
+ * `fetch` for server-side requests to caller-influenced URLs. Every hop is held to
+ * the egress policy:
+ *
+ * - the scheme must be http: or https:, and the host must resolve only to public
+ *   addresses (or be allowed by `HYPERCRAWL_ALLOW_PRIVATE_NETWORK=1`);
+ * - the connection is pinned to the addresses that were vetted, so a DNS answer that
+ *   changes between the check and the dial (rebinding) cannot reach a private host;
+ * - redirects are followed by hand (at most `maxRedirects`, default 5). Each
+ *   `Location` is re-checked, a redirect to any other scheme is refused, and
+ *   credentials are dropped when the origin changes.
+ *
+ * `init.redirect` keeps its fetch meaning ("follow", "manual", "error"). Pass
+ * `init.egress` for per-call options (resolver, allowPrivate, maxRedirects). A refused
+ * hop rejects with {@link EgressDeniedError}; network failures reject with a
+ * `TypeError` like fetch does. The signature matches `typeof fetch`, so it drops in
+ * wherever a fetch is injected.
+ */
+export async function egressFetch(input: string | URL | Request, init: EgressFetchInit = {}): Promise<Response> {
+  const { egress = {}, ...rest } = init;
+  const request = new Request(input, rest);
+  const mode = rest.redirect ?? (input instanceof Request ? input.redirect : "follow");
+  const maxRedirects = egress.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const signal = rest.signal ?? request.signal;
+  let method = request.method.toUpperCase();
+  const headers = new Headers(request.headers);
+  let body: Buffer | null = request.body ? Buffer.from(await request.arrayBuffer()) : null;
+  let current = new URL(request.url);
+  for (let hop = 0; ; hop++) {
+    const target = await resolveAllowedUrl(current, egress);
+    const response = await pinnedExchange(target, method, headers, body, signal);
+    const location = response.headers.get("location");
+    if (!REDIRECT_STATUSES.has(response.status) || location === null || mode === "manual") {
+      if (hop > 0) Object.defineProperty(response, "redirected", { value: true });
+      return response;
+    }
+    await response.body?.cancel().catch(() => {});
+    if (mode === "error") throw new TypeError(`fetch failed: unexpected redirect from ${current.href}`);
+    if (hop >= maxRedirects) throw new TypeError(`fetch failed: more than ${maxRedirects} redirects from ${request.url}`);
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      throw new TypeError(`fetch failed: invalid redirect location from ${current.href}`);
+    }
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      deny(`redirect to scheme ${next.protocol} is not allowed`, next.href);
+    }
+    if (next.origin !== current.origin) {
+      for (const h of ["authorization", "cookie", "proxy-authorization"]) headers.delete(h);
+    }
+    if (response.status === 303 ? method !== "HEAD" : (response.status === 301 || response.status === 302) && method === "POST") {
+      method = "GET";
+      body = null;
+      for (const h of ["content-type", "content-length", "content-encoding", "content-language", "content-location"]) headers.delete(h);
+    }
+    current = next;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Browser route guard
@@ -361,13 +542,37 @@ export function createEgressRequestCheck(options: EgressOptions = {}): (url: str
 /** The structural Playwright route surface the guard needs. */
 interface PlaywrightRoutable {
   route: (url: string, handler: (route: PlaywrightRouteLike) => unknown) => Promise<unknown>;
+  routeWebSocket?: (url: RegExp, handler: (ws: PlaywrightWebSocketRouteLike) => unknown) => Promise<unknown>;
   on?: (event: "request", listener: (request: PlaywrightRequestLike) => void) => unknown;
 }
 interface PlaywrightRouteLike {
-  request(): { url(): string };
+  request(): {
+    url(): string;
+    isNavigationRequest?(): boolean;
+    method?(): string;
+    headers?(): Record<string, string>;
+  };
   abort(errorCode?: string): Promise<void>;
   continue(): Promise<void>;
   fallback?(): Promise<void>;
+  fetch?(options?: {
+    url?: string;
+    method?: string;
+    headers?: Record<string, string>;
+    postData?: string;
+    maxRedirects?: number;
+  }): Promise<PlaywrightApiResponseLike>;
+  fulfill?(options: { response: PlaywrightApiResponseLike }): Promise<void>;
+}
+interface PlaywrightApiResponseLike {
+  status(): number;
+  headers(): Record<string, string>;
+  dispose?(): Promise<void>;
+}
+interface PlaywrightWebSocketRouteLike {
+  url(): string;
+  connectToServer(): unknown;
+  close(options?: { code?: number; reason?: string }): Promise<void>;
 }
 interface PlaywrightRequestLike {
   url(): string;
@@ -396,6 +601,119 @@ export interface EgressRouteGuardOptions extends EgressOptions {
   allowWith?: "continue" | "fallback";
 }
 
+const guarded = new WeakSet<object>();
+
+/**
+ * True when {@link installEgressRouteGuard} is active on this page or context. Code
+ * that registers its own Puppeteer interception uses it to tell whether turning
+ * interception off would also switch the guard off.
+ */
+export function hasEgressRouteGuard(target: unknown): boolean {
+  return typeof target === "object" && target !== null && guarded.has(target);
+}
+
+/** Map a Node/Playwright network error onto the closest Chromium abort code. */
+function abortCodeFor(error: unknown): string {
+  const text = error instanceof Error ? `${error.message} ${String((error as { code?: unknown }).code ?? "")}` : String(error);
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(text)) return "namenotresolved";
+  if (/ECONNREFUSED/i.test(text)) return "connectionrefused";
+  if (/ECONNRESET|socket hang up/i.test(text)) return "connectionreset";
+  if (/timed? ?out|Timeout/i.test(text)) return "timedout";
+  if (/EHOSTUNREACH|ENETUNREACH/i.test(text)) return "addressunreachable";
+  return "failed";
+}
+
+/** Most redirect hops a guarded navigation may take (Chromium's own limit is 20). */
+const MAX_NAVIGATION_REDIRECTS = 10;
+
+/**
+ * Playwright's `route` sees only the first request of a redirect chain: the browser
+ * follows a 3xx internally (Playwright continues redirected requests without calling
+ * route handlers, even after `fulfill` with a 3xx), so later hops would be sent
+ * unchecked. For navigations the guard therefore walks the chain itself first, with
+ * `route.fetch({ maxRedirects: 0 })` per hop, checking each `Location` before the
+ * next hop is requested. If every hop is allowed, the first response is handed to the
+ * browser with `fulfill` and the browser follows the (now vetted) chain natively, so
+ * page.url(), history and the redirect chain look as they would without the guard. A
+ * refused hop aborts the navigation before that hop is ever sent.
+ *
+ * Cost: a navigation that redirects requests hops 2..n twice (once in the walk, once
+ * by the browser). A navigation that does not redirect costs one request, as before.
+ */
+async function fetchThroughNavigation(
+  route: Required<PlaywrightRouteLike>,
+  url: string,
+  check: (url: string) => Promise<string | null>,
+  options: EgressRouteGuardOptions,
+): Promise<void> {
+  const request = route.request();
+  let first: PlaywrightApiResponseLike;
+  try {
+    first = await route.fetch({ maxRedirects: 0 });
+  } catch (error) {
+    await route.abort(abortCodeFor(error));
+    return;
+  }
+  let response = first;
+  let current = url;
+  let method = (request.method?.() ?? "GET").toUpperCase();
+  const baseHeaders = { ...(request.headers?.() ?? {}) };
+  delete baseHeaders["cookie"]; // the context's cookie jar supplies cookies per hop
+  const release = async (r: PlaywrightApiResponseLike): Promise<void> => {
+    if (r !== first) await r.dispose?.().catch(() => {});
+  };
+  for (let hop = 0; ; hop++) {
+    const status = response.status();
+    const location = response.headers()["location"];
+    if (status < 300 || status >= 400 || !location) break;
+    let next: string | null = null;
+    try {
+      next = new URL(location, current).href;
+    } catch {
+      next = null;
+    }
+    const reason = next === null ? "egress denied: invalid redirect location" : await check(next);
+    if (reason || next === null) {
+      options.onBlocked?.(next ?? location, reason ?? "egress denied");
+      await release(response);
+      await first.dispose?.().catch(() => {});
+      await route.abort("blockedbyclient");
+      return;
+    }
+    if (!/^https?:$/.test(new URL(next).protocol)) break; // data:/about: — the browser handles it
+    if (hop + 1 >= MAX_NAVIGATION_REDIRECTS) {
+      await release(response);
+      await first.dispose?.().catch(() => {});
+      await route.abort("failed");
+      return;
+    }
+    if (status === 303 ? method !== "HEAD" : (status === 301 || status === 302) && method === "POST") method = "GET";
+    const headers = { ...baseHeaders };
+    if (new URL(next).origin !== new URL(current).origin) delete headers["authorization"];
+    if (method === "GET" || method === "HEAD") {
+      delete headers["content-type"];
+      delete headers["content-length"];
+    }
+    await release(response);
+    try {
+      response = await route.fetch({
+        url: next,
+        method,
+        headers,
+        maxRedirects: 0,
+        ...(method === "GET" || method === "HEAD" ? { postData: "" } : {}),
+      });
+    } catch (error) {
+      await first.dispose?.().catch(() => {});
+      await route.abort(abortCodeFor(error));
+      return;
+    }
+    current = next;
+  }
+  await release(response);
+  await route.fulfill({ response: first });
+}
+
 /**
  * Install the egress policy on a Playwright BrowserContext/Page (`route`) or a
  * Puppeteer Page (`setRequestInterception`). Every request the browser makes —
@@ -403,10 +721,13 @@ export interface EgressRouteGuardOptions extends EgressOptions {
  * requests are aborted with `blockedbyclient`.
  *
  * HTTP 3xx redirects: Puppeteer intercepts each hop. Playwright's `route` only sees
- * the first URL of a redirect chain, so the guard also watches `request` events and
- * closes the page when a redirect lands on a refused destination, so its response is
- * never read. Returns false (no-op) when the escape hatch is on or the target has no
- * interception surface.
+ * the first URL of a redirect chain, so for navigations the guard walks the chain
+ * itself with redirects off, checking every hop before it is sent, and only then
+ * hands the response to the browser (see fetchThroughNavigation). Subresources stay on the cheap `continue` path; for
+ * them the guard also watches `request` events and closes the page when a redirect
+ * lands on a refused destination. Playwright WebSockets (`routeWebSocket`) are checked
+ * at the handshake. Returns false (no-op) when the escape hatch is on or the target
+ * has no interception surface.
  */
 export async function installEgressRouteGuard(target: unknown, options: EgressRouteGuardOptions = {}): Promise<boolean> {
   const allowPrivate = options.allowPrivate ?? isPrivateNetworkAllowed();
@@ -415,12 +736,19 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
   const t = target as Partial<PlaywrightRoutable & PuppeteerInterceptable>;
   if (typeof t.route === "function") {
     await t.route("**/*", async (route) => {
-      const url = route.request().url();
+      const request = route.request();
+      const url = request.url();
       const reason = await check(url);
       try {
         if (reason) {
           options.onBlocked?.(url, reason);
           await route.abort("blockedbyclient");
+        } else if (
+          request.isNavigationRequest?.() === true &&
+          typeof route.fetch === "function" &&
+          typeof route.fulfill === "function"
+        ) {
+          await fetchThroughNavigation(route as Required<PlaywrightRouteLike>, url, check, options);
         } else if (options.allowWith === "fallback" && typeof route.fallback === "function") {
           await route.fallback();
         } else {
@@ -430,6 +758,19 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
         // The page or context closed mid-request; nothing left to guard.
       }
     });
+    if (typeof t.routeWebSocket === "function") {
+      await t.routeWebSocket(/.*/, async (ws) => {
+        const url = ws.url();
+        // A WebSocket handshake is an HTTP request to the same host: check it as one.
+        const reason = await check(url.replace(/^ws(s?):/i, "http$1:"));
+        if (reason) {
+          options.onBlocked?.(url, reason);
+          await ws.close({ code: 1008, reason: "egress denied" }).catch(() => {});
+        } else {
+          ws.connectToServer();
+        }
+      });
+    }
     if (typeof t.on === "function") {
       t.on("request", (request: PlaywrightRequestLike) => {
         if (typeof request.redirectedFrom !== "function" || !request.redirectedFrom()) return;
@@ -441,6 +782,7 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
         });
       });
     }
+    guarded.add(target);
     return true;
   }
   if (typeof t.setRequestInterception === "function" && typeof t.on === "function") {
@@ -466,6 +808,7 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
       if (typeof request.enqueueInterceptAction === "function") request.enqueueInterceptAction(decide);
       else void decide();
     });
+    guarded.add(target);
     return true;
   }
   return false;
