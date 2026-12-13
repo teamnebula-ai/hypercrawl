@@ -1,0 +1,1 @@
+{"status": 200, "label": "blocked", "split": "heldout", "note": "Bare nginx 403 Forbidden error body served with HTTP 200 by a misconfigured CDN edge. No site content at all; the origin refused the request and the status code is wrong, so only the body reveals the block."}

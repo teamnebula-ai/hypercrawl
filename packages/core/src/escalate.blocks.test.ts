@@ -76,11 +76,59 @@ describe("looksBlocked — false-positive traps", () => {
     }
   });
 
-  it("blocks a weak marker in a short title/h1 of a non-rich page, but not of a rich one", () => {
-    const thinish = `<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>${"Your request could not be completed at this time. ".repeat(12)}</p></body></html>`;
-    expect(looksBlocked(thinish)).toBe(true);
+  it("blocks a weak marker on a thin flat page, but not on a page with content or origin structure", () => {
+    const thin = `<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>${"Your request could not be completed at this time. ".repeat(6)}</p></body></html>`;
+    expect(looksBlocked(thin)).toBe(true);
+    // The same words on an origin page (site header, navigation, footer) are content.
+    const origin = `<html><head><title>Access denied when signing in?</title></head><body><header><a href="/">Acme</a> <a href="/help">Help</a> <a href="/account">Account</a></header><main><h1>Access denied when signing in?</h1><p>Reset your password from the sign-in page, then try again.</p></main><footer>Acme Inc.</footer></body></html>`;
+    expect(looksBlocked(origin)).toBe(false);
     const rich = `<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1>${"<p>A long-form review of the film Access Denied, its cast, its plot and its reception among critics and audiences alike.</p>".repeat(30)}</body></html>`;
     expect(looksBlocked(rich)).toBe(false);
+  });
+});
+
+describe("looksBlocked — use vs mention and origin structure", () => {
+  const flat = (body: string, title = "Notice") =>
+    `<html><head><title>${title}</title></head><body><div class="box">${body}` +
+    `<p>This notice was generated automatically for the request you just made to this address.</p></div></body></html>`;
+  const site = (body: string, title = "Help") =>
+    `<html><head><title>${title}</title><meta property="og:type" content="article"></head><body>` +
+    `<header><a href="/">Acme</a> <a href="/help">Help</a> <a href="/shop">Shop</a></header>` +
+    `<main>${body}</main><footer>Acme Inc.</footer></body></html>`;
+
+  it("reads quoted challenge phrases as mentions, unquoted ones as the page speaking", () => {
+    expect(looksBlocked(flat("<p>Checking your browser before accessing the site.</p>"))).toBe(true);
+    expect(looksBlocked(flat("<p>Seeing \u201cChecking your browser before accessing\u201d? Clear your cookies.</p>"))).toBe(false);
+    expect(looksBlocked(flat('<p>If a page says "Pardon our interruption", allow scripts.</p>'))).toBe(false);
+    expect(looksBlocked(flat("<blockquote>Pardon our interruption</blockquote><p>That is what our users saw.</p>"))).toBe(false);
+  });
+
+  it("ignores challenge markup quoted in code samples", () => {
+    const docs = site("<h1>Detecting challenges</h1><p>Challenge pages load a script from <code>/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1</code>.</p><pre>window._cf_chl_opt = {cType: 'managed'}</pre>");
+    expect(assessBlock(docs, 200).reasons).toEqual([]);
+  });
+
+  it("ignores phrases and vendor scripts on a page with origin structure", () => {
+    expect(looksBlocked(site("<h1>Verify you are human</h1><p>Our HumanCheck component renders a verification prompt.</p>"))).toBe(false);
+    const withImperva = site("<h1>Compare quotes</h1><p>Answer a few questions.</p>") .replace("</body>", '<script src="/_Incapsula_Resource?SWJIYLWA=abc"></script></body>');
+    expect(looksBlocked(withImperva)).toBe(false);
+    // The same vendor script on a flat, near-empty document is an interstitial.
+    expect(looksBlocked(flat('<p>One moment.</p><script src="/_Incapsula_Resource?SWJIYLWA=abc"></script>'))).toBe(true);
+  });
+
+  it("blocks a refusal with a support reference even inside the site template at HTTP 200", () => {
+    const soft = site("<h1>Access to this page has been blocked</h1><p>We detected unusual activity from your connection.</p><p>Support ID: <code>HR-7731-0b9e44c2</code></p>", "Hollins Reed | Home");
+    const a = assessBlock(soft, 200);
+    expect(a.blocked).toBe(true);
+    expect(a.reasons).toContain("text:denial-with-reference");
+    // Quoting such a message in a support thread is a mention.
+    const thread = site('<h1>Blocked at checkout?</h1><p>I got "Your request was blocked. Reference ID: 18.2f3a.1700" — any ideas?</p>');
+    expect(looksBlocked(thread, 200)).toBe(false);
+  });
+
+  it("does not treat a text-light embed with an input form as a contentless stub", () => {
+    const embed = `<html><head><title>Leave a review</title></head><body><form method="post"><textarea name="body"></textarea><button>Post</button></form></body></html>`;
+    expect(looksBlocked(embed, 200)).toBe(false);
   });
 });
 

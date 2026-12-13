@@ -38,10 +38,24 @@ import { shouldBypassProxy } from "./proxy.js";
  * 3. Challenge phrases ("checking your browser", "pardon our interruption", ...) read
  *    from the title, h1 and visible text (script/style/noscript/template removed)
  *    block unless the page also carries rich readable content.
- * 4. Weak phrases ("captcha", "access denied", "are you a human") block only when the
- *    visible content is thin, or they sit in a short title/h1 of a page without rich
- *    content. Vendor challenge scripts and meta-refresh interstitials likewise need
- *    thin content.
+ * 4. Weak phrases ("captcha", "access denied", "are you a human") block only on a
+ *    thin page with no origin evidence at all. Vendor challenge scripts and
+ *    meta-refresh interstitials need thin content.
+ *
+ * Phrase signals (3, 4) are read as USE, not MENTION: text inside quotation marks,
+ * `<q>`, `<blockquote>`, `<code>`, `<pre>`, `<kbd>` and `<samp>` is a page talking
+ * about a challenge ("If you see “Just a moment...”, ..."), so it is masked before
+ * matching. And they, plus vendor scripts and meta refresh, are ignored on a page
+ * that shows ORIGIN STRUCTURE: vendor interstitials are flat, single-purpose
+ * documents, while an origin page carries site landmarks (header/nav/main/article/
+ * aside/footer), navigation links and publisher metadata (Open Graph, JSON-LD,
+ * canonical). Any one of those kinds of evidence makes an origin page (originScore).
+ *
+ * One phrase signal survives origin structure: a refusal addressed to the visitor
+ * ("your request was blocked", "you have been blocked", "access ... denied") next to
+ * a support reference ("Reference ID", "Ray ID", "incident ID", "support ID"). That
+ * pair is what every denial page shows, including branded soft blocks served with
+ * HTTP 200 inside the full site template.
  *
  * The contentless-shell heuristics (empty-title SPA shells, tiny stubs) are unchanged.
  * HYPERCRAWL_BLOCK_DETECTION=legacy restores the old substring detector for a release.
@@ -180,8 +194,15 @@ const CANDIDATE_TOKENS = [
   "captcha", "denied", "blocked", "human", "robot", "javascript", "js and cookies", "moment",
   "checking", "permission", "incapsula", "rejected", "interruption", "verif", "security",
   "attention", "forbidden", "too many", "traffic", "one more step", "ddos", "sucuri", "hold",
-  "refresh",
+  "refresh", "limited", "restricted", "gokuprops", "awswaf", "px-cdn", "px-cloud",
 ];
+
+/** A refusal addressed to the visitor (matched on unquoted visible text). */
+const DENIAL_STATEMENT =
+  /\b(?:your|this) (?:request|access|ip(?: address)?|connection|visit|session|device)\b[^.!?]{0,60}?\b(?:has been|have been|was|is|were) (?:temporarily |permanently )?(?:blocked|denied|rejected|limited|restricted)\b|\byou(?:'ve| have) been (?:temporarily |permanently )?(?:blocked|denied|limited|rate[- ]limited)\b|\baccess (?:to this (?:page|site|website|resource) )?(?:has been |is |was )?(?:temporarily )?(?:denied|blocked|restricted)\b|\b(?:request|access) (?:was |has been )?(?:blocked|rejected)\b/;
+/** A support reference a denial page asks the visitor to quote: an ID with a digit. */
+const SUPPORT_REFERENCE =
+  /\b(?:reference|ray|incident|support|event|block|transaction)(?: id| number| code| no\.?| #|#)?\s*(?:is)?\s*[:#]\s*(?=[\w.-]*\d)[\w.-]{6,}|\b(?:reference|ray|incident|support) id\s+(?=[\w.-]*\d)[\w.-]{6,}/;
 
 /** Why a page was judged blocked (or not). */
 export interface BlockAssessment {
@@ -197,26 +218,66 @@ function legacyMode(): boolean {
 }
 
 interface PageText {
+  /** Title, h1s and visible text with quotations and code masked (see maskQuoted). */
   title: string;
   headings: string[];
   visible: string;
+  /** Length of the visible text before masking (how much the page has to say). */
+  visibleLen: number;
+  /** An unquoted support reference ("Reference ID: ...", "Ray ID: ...") is shown. */
+  supportReference: boolean;
   hasPasswordField: boolean;
   metaRefresh: boolean;
+  /** Kinds of origin-page evidence present (landmarks, navigation, publisher metadata). */
+  originScore: number;
 }
 
+/** Quoted spans: a page quoting a phrase is mentioning it, not showing it. */
+const QUOTED_SPAN = /"[^"]{1,200}"|\u201c[^\u201d]{1,200}\u201d|\u2018[^\u2019]{1,200}\u2019|\u00ab[^\u00bb]{1,200}\u00bb|\u201e[^\u201c\u201d]{1,200}[\u201c\u201d]/g;
+const maskQuoted = (s: string): string => s.replace(QUOTED_SPAN, " \u2026 ");
+
+const LANDMARKS = ["header", "nav", "main", "article", "aside", "footer"];
+
 function readPageText(html: string): PageText {
-  const $ = load(html);
+  // Separate adjacent elements so text from sibling blocks does not run together
+  // ("Home</a><h1>Access denied" would otherwise read "homeaccess denied").
+  const $ = load(html.replace(/>(?=<)/g, "> "));
   const title = norm($("title").first().text());
   const metaRefresh = $("meta[http-equiv]")
     .toArray()
     .some((m) => ($(m).attr("http-equiv") ?? "").toLowerCase() === "refresh" &&
       /^\s*\d{1,2}(?:\.\d+)?\s*(?:[;,]|$)/.test($(m).attr("content") ?? ""));
   const hasPasswordField = $("input[type='password'], input[type='PASSWORD']").length > 0;
+
+  // Origin structure. Vendor interstitials are flat documents without site chrome or
+  // publisher metadata; each kind of evidence below counts once.
+  let originScore = 0;
+  for (const tag of LANDMARKS) if ($(tag).length > 0) originScore++;
+  const navLinks = $("a[href]").toArray().filter((a) => {
+    const href = ($(a).attr("href") ?? "").trim().toLowerCase();
+    return href.length > 0 && !href.startsWith("#") && !href.startsWith("javascript:");
+  }).length;
+  if (navLinks >= 3) originScore++;
+  if ($("meta[property^='og:'], meta[name^='twitter:'], link[rel='canonical'], script[type='application/ld+json']").length > 0) {
+    originScore++;
+  }
+
   $("script, style, noscript, template, [hidden], [aria-hidden='true']").remove();
-  const headings = $("h1").toArray().map((h) => norm($(h).text())).filter(Boolean);
-  const visible = norm($("body").text());
-  return { title, headings, visible, hasPasswordField, metaRefresh };
+  const visibleAll = norm($("body").text());
+  // Denial pages often set their reference ID in <code>; read it before code goes.
+  const supportReference = SUPPORT_REFERENCE.test(maskQuoted(visibleAll));
+  // Code samples and quotations talk ABOUT challenge pages.
+  $("code, pre, q, blockquote, kbd, samp").remove();
+  const headings = $("h1").toArray().map((h) => maskQuoted(norm($(h).text()))).filter(Boolean);
+  const visible = maskQuoted(norm($("body").text()));
+  return {
+    title: maskQuoted(title), headings, visible, visibleLen: visibleAll.length, supportReference,
+    hasPasswordField, metaRefresh, originScore,
+  };
 }
+
+/** Origin evidence kinds at or above which a page is the origin's, not a vendor's. */
+const ORIGIN_MIN_SCORE = 1;
 
 /**
  * Score a response for anti-bot blocking. See the module comment for the signal
@@ -227,14 +288,17 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
   const reasons: string[] = [];
   if (status !== undefined && BLOCK_STATUSES.has(status)) reasons.push(`status:${status}`);
 
-  for (const s of STRUCTURAL_SIGNALS) if (s.test(html)) reasons.push(`structural:${s.id}`);
+  // Code samples in docs and blog posts quote challenge markup; they are mentions.
+  const markup = /<(?:code|pre)\b/i.test(html) ? html.replace(/<(code|pre)\b[\s\S]*?<\/\1\s*>/gi, " ") : html;
+  for (const s of STRUCTURAL_SIGNALS) if (s.test(markup)) reasons.push(`structural:${s.id}`);
 
   const lower = html.toLowerCase();
   if (CANDIDATE_TOKENS.some((t) => lower.includes(t))) {
     const page = readPageText(html);
-    const visibleLen = page.visible.length;
+    const visibleLen = page.visibleLen;
     const thin = visibleLen < THIN_TEXT_CHARS;
     const rich = visibleLen >= RICH_TEXT_CHARS;
+    const origin = page.originScore >= ORIGIN_MIN_SCORE;
     const shortHeadings = [page.title, ...page.headings].filter(
       (h) => h.length > 0 && h.length <= SHORT_HEADING_CHARS,
     );
@@ -243,26 +307,34 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
       reasons.push("structural:akamai:reference");
     }
 
-    if (!rich) {
+    // A refusal plus a reference to quote to support: a denial page, even one
+    // rendered inside the full site template with HTTP 200. Denial messages are
+    // short; a rich page listing error codes is documentation.
+    if (!rich && page.supportReference && DENIAL_STATEMENT.test(page.visible)) {
+      reasons.push("text:denial-with-reference");
+    }
+
+    if (!rich && !origin) {
       for (const p of HEADING_PHRASES) {
         if (shortHeadings.some((h) => h.includes(p))) reasons.push(`heading:${p}`);
       }
       for (const p of STRONG_PHRASES) {
         if (page.visible.includes(p) || shortHeadings.some((h) => h.includes(p))) reasons.push(`text:${p}`);
       }
-      // A login form legitimately mentions captchas and access; only stronger signals
-      // block it.
-      if (!page.hasPasswordField) {
+      // Weak phrases are ordinary words; alone they decide only on a thin page with no
+      // origin evidence at all (a bare "Access denied" / "Captcha" stub). A login form
+      // legitimately mentions captchas and access; only stronger signals block it.
+      if (!page.hasPasswordField && thin && page.originScore === 0) {
         for (const w of WEAK_PHRASES) {
-          if ((thin && w.pattern.test(page.visible)) || shortHeadings.some((h) => w.pattern.test(h))) {
+          if (w.pattern.test(page.visible) || shortHeadings.some((h) => w.pattern.test(h))) {
             reasons.push(`weak:${w.id}`);
           }
         }
       }
     }
 
-    if (thin) {
-      for (const s of VENDOR_SCRIPT_SIGNALS) if (s.test(html)) reasons.push(`vendor:${s.id}`);
+    if (thin && !origin) {
+      for (const s of VENDOR_SCRIPT_SIGNALS) if (s.test(markup)) reasons.push(`vendor:${s.id}`);
       if (page.metaRefresh) reasons.push("interstitial:meta-refresh");
     }
   }
@@ -307,8 +379,9 @@ function contentlessShell(html: string, lower: string): string | null {
       lower.includes("__apollo_state__");
     if (!hasContent) {
       const $ = load(html);
-      // A sign-in form is the page itself, not a stub in front of it.
-      if (!legacyMode() && $("input[type='password'], input[type='PASSWORD']").length > 0) return null;
+      // A sign-in or input form (password, email, free text) is the page itself, not a
+      // stub in front of it: embeds and widgets are legitimately text-light.
+      if (!legacyMode() && $("input[type='password' i], input[type='email' i], textarea").length > 0) return null;
       $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
       const readable = $("body").text().replace(/\s+/g, " ").trim();
       // Small informational pages need not have a heading. A substantial visible

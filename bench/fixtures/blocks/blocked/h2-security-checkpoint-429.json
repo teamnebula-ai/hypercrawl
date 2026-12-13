@@ -1,0 +1,1 @@
+{"status": 429, "label": "blocked", "split": "heldout", "note": "Hosting-platform (Vercel/Netlify-style) Security Checkpoint interstitial at 429: We are verifying your browser, spinner, proof-of-work JS challenge that POSTs to a verify endpoint then reloads, edge request ID. No application content."}
