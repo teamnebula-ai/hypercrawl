@@ -1,0 +1,103 @@
+name: Sync from OSS
+
+# Pulls new commits from the public repo (teamnebula-ai/hypercrawl-oss) into this
+# private repo once a week, as a pull request. Public commits merge in as ordinary
+# diffs because main records the public repo's first commit as already absorbed.
+#
+# Clean merge: opens (or refreshes) one "Sync from OSS" pull request.
+# Conflicts: opens (or updates) one issue listing the conflicting files, for a person
+# to merge by hand with the commands in the issue.
+#
+# A pull request opened with the default GITHUB_TOKEN does not start CI. Add a repo
+# secret OSS_SYNC_TOKEN (a fine-grained token or GitHub App token with contents,
+# pull requests and issues write on this repo) to have CI run on sync pull requests.
+
+on:
+  schedule:
+    - cron: "17 16 * * 1" # Mondays 16:17 UTC (08:17 Pacific)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sync-oss
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/teamnebula-ai/hypercrawl-oss.git
+  SYNC_BRANCH: sync/oss-main
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.OSS_SYNC_TOKEN || github.token }}
+
+      - name: Fetch upstream
+        run: |
+          git remote add oss "$UPSTREAM"
+          git fetch --no-tags oss main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Check for new upstream commits
+        id: check
+        run: |
+          count=$(git rev-list --count origin/main..oss/main)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "New upstream commits: $count"
+
+      - name: Merge upstream
+        id: merge
+        if: steps.check.outputs.count != '0'
+        run: |
+          git checkout -B "$SYNC_BRANCH" origin/main
+          if git merge --no-ff --no-edit oss/main -m "Sync from hypercrawl-oss $(git rev-parse --short oss/main)"; then
+            echo "result=clean" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U > /tmp/conflicts.txt
+            git merge --abort
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or refresh the sync pull request
+        if: steps.merge.outputs.result == 'clean'
+        env:
+          GH_TOKEN: ${{ secrets.OSS_SYNC_TOKEN || github.token }}
+        run: |
+          git push --force-with-lease origin "$SYNC_BRANCH"
+          gh label create no-ticket --color ededed --description "PR needs no Linear ticket" 2>/dev/null || true
+          body=$(printf '%s\n\n%s\n\n%s\n' \
+            "Automated sync of new commits from the public repo teamnebula-ai/hypercrawl-oss." \
+            "$(git log --oneline origin/main..oss/main)" \
+            "no-ticket: routine upstream sync; each upstream change is tracked in the public repo.")
+          existing=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --body "$body"
+          else
+            gh pr create --base main --head "$SYNC_BRANCH" --title "Sync from OSS" --label no-ticket --body "$body"
+          fi
+
+      - name: Report conflicts
+        if: steps.merge.outputs.result == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.OSS_SYNC_TOKEN || github.token }}
+        run: |
+          body=$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
+            "The weekly sync from teamnebula-ai/hypercrawl-oss hit merge conflicts in these files:" \
+            "$(sed 's/^/    /' /tmp/conflicts.txt)" \
+            "To merge by hand:" \
+            "    git remote add oss $UPSTREAM; git fetch oss main; git checkout -b $SYNC_BRANCH main; git merge oss/main")
+          existing=$(gh issue list --state open --search "Sync from OSS needs a manual merge in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Sync from OSS needs a manual merge" --body "$body"
+          fi
