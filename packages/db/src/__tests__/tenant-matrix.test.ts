@@ -41,6 +41,11 @@ const FIXTURES: Record<string, Fixture> = {
   webhooks: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.webhooks(tenant_id, event, url, secret) VALUES ($1, 'run.failed', 'https://' || $2 || '.test', 's')" },
   webhook_deliveries: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.webhook_deliveries(tenant_id, webhook_id) VALUES ($1, ${P("webhooks")})` },
   oauth_tokens: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.oauth_tokens(tenant_id, user_id, client_id, resource, family_id, kind, token_hash, expires_at) VALUES ($1, 'user-' || $1, 'c', 'r', gen_random_uuid(), 'access', 'th' || $1 || $2, now() + interval '1 hour')" },
+  // One row per tenant: the own-row write upserts, and the WITH CHECK still refuses another tenant.
+  tenant_quotas: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_quotas(tenant_id, requests_per_minute) VALUES ($1, 60) ON CONFLICT (tenant_id) DO UPDATE SET requests_per_minute = excluded.requests_per_minute" },
+  tenant_rate_buckets: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_rate_buckets(tenant_id, tokens) VALUES ($1, 1) ON CONFLICT (tenant_id) DO UPDATE SET tokens = excluded.tokens" },
+  tenant_spend_daily: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_spend_daily(tenant_id, day, usd) VALUES ($1, current_date, 0.01) ON CONFLICT (tenant_id, day) DO UPDATE SET usd = excluded.usd" },
+  mcp_session_owners: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.mcp_session_owners(session_id, tenant_id, owner_url, expires_at) VALUES ($1 || $2 || gen_random_uuid(), $1, 'http://replica.test', now() + interval '1 hour')" },
 };
 const ORDER = Object.keys(FIXTURES);
 /** Bind values for a fixture insert (some fixtures need no suffix). */

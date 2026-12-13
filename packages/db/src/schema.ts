@@ -29,6 +29,8 @@ import {
   customType,
   foreignKey,
   check,
+  primaryKey,
+  date,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -717,3 +719,66 @@ export const oauthTokens = hypercrawlSchema.table("oauth_tokens", {
 ]).enableRLS();
 
 export type OauthTokenRow = typeof oauthTokens.$inferSelect;
+
+// =============================================================================
+// SCALE AND QUOTAS (Phase 3 Q1)
+// =============================================================================
+
+const tenantRowPolicy = (name: string) => pgPolicy(name, {
+  as: "permissive", for: "all", to: hypercrawlApp,
+  using: sql`tenant_id = hypercrawl.current_tenant_id()`,
+  withCheck: sql`tenant_id = hypercrawl.current_tenant_id()`,
+});
+
+/**
+ * Per-tenant quota overrides. A NULL column falls back to the environment
+ * default (HYPERCRAWL_QUOTA_*); 0 means unlimited. Operators write these rows
+ * with the service role; the request path only reads them.
+ */
+export const tenantQuotas = hypercrawlSchema.table("tenant_quotas", {
+  tenantId: text("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  requestsPerMinute: integer("requests_per_minute"),
+  burst: integer("burst"),
+  maxBrowserContexts: integer("max_browser_contexts"),
+  usdPerDay: doublePrecision("usd_per_day"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, () => [
+  check("tenant_quotas_nonnegative", sql`coalesce(requests_per_minute, 0) >= 0 AND coalesce(burst, 0) >= 0 AND coalesce(max_browser_contexts, 0) >= 0 AND coalesce(usd_per_day, 0) >= 0`),
+  tenantRowPolicy("hc_tenant_quotas"),
+]).enableRLS();
+
+/** Shared token bucket for the requests/minute quota, one row per tenant. */
+export const tenantRateBuckets = hypercrawlSchema.table("tenant_rate_buckets", {
+  tenantId: text("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  tokens: doublePrecision("tokens").notNull(),
+  refilledAt: timestamp("refilled_at", { withTimezone: true }).notNull().defaultNow(),
+}, () => [tenantRowPolicy("hc_tenant_rate_buckets")]).enableRLS();
+
+/** Synchronous (non-run) spend per tenant per UTC day, fed by the acquire metric. */
+export const tenantSpendDaily = hypercrawlSchema.table("tenant_spend_daily", {
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  day: date("day").notNull(),
+  usd: doublePrecision("usd").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ name: "tenant_spend_daily_pk", columns: [table.tenantId, table.day] }),
+  check("tenant_spend_daily_nonnegative", sql`usd >= 0`),
+  tenantRowPolicy("hc_tenant_spend_daily"),
+]).enableRLS();
+
+/**
+ * Which replica owns a live MCP browser session. A request for that session
+ * landing on another replica is forwarded to `owner_url`.
+ */
+export const mcpSessionOwners = hypercrawlSchema.table("mcp_session_owners", {
+  sessionId: text("session_id").primaryKey(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  ownerUrl: text("owner_url").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_mcp_session_owners_expires").on(table.expiresAt),
+  tenantRowPolicy("hc_mcp_session_owners"),
+]).enableRLS();
+
+export type TenantQuotaRow = typeof tenantQuotas.$inferSelect;

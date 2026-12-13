@@ -390,6 +390,12 @@ export interface ServerDeps {
    */
   emitAcquireMetric?: (record: AcquireRecord) => void;
   /**
+   * USD the current tenant may still spend today (per-tenant daily quota), or
+   * undefined when uncapped. Throws a QuotaExceededError when nothing is left.
+   * The acquire runner clamps each acquire's maxUsd to it.
+   */
+  spendBudget?: () => Promise<number | undefined>;
+  /**
    * Run the Batch 4 "execute application" orchestrator — the `hypercrawl_apply` tool's
    * worker. Injectable for tests (a fake avoids any browser/network, and crucially lets the
    * gate suite assert no real submit fires); when omitted, a real path opens a page on the
@@ -467,6 +473,7 @@ export { verifyStoredLogin, type LoginCheckPage, type SessionVerifyResult } from
 export { buildReadRouting, type ReadRouting } from "./read-route.js";
 export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
+export * from "./quota.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
 interface RunAgentBackendOpts {
@@ -691,7 +698,10 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         blocked: !matched, via: "markdown", attempts: [],
         ...(!matched ? { reason: "Requested content was not found in the current Chrome page; no browser fallback was attempted." } : {}) };
     }
-    const { needle, maxUsd, maxSlotSeconds, backend, headless } = opts;
+    const { needle, maxSlotSeconds, backend, headless } = opts;
+    // Daily spend quota: refuse when exhausted, else never let one acquire exceed what is left.
+    const leftToday = deps.spendBudget ? await deps.spendBudget() : undefined;
+    const maxUsd = leftToday === undefined ? opts.maxUsd : Math.min(opts.maxUsd ?? defaultAcquireMaxUsd(), leftToday);
     const visionEnv = { ...process.env };
     const visionProvider = resolveVisionProvider(visionEnv);
     const captureOpts: FetchOpts = {

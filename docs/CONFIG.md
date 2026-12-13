@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-122 variables in 19 groups.
+132 variables in 20 groups.
 
 ## Core
 
@@ -36,6 +36,21 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_DOMAIN` |  |  | Public hostname, used as https://<domain> when HYPERCRAWL_PUBLIC_URL is unset. |
 | `HYPERCRAWL_ALLOWED_HOSTS` |  |  | Extra Host header values to accept (comma-separated). `*` disables the Host check. |
 | `HYPERCRAWL_MAX_SESSIONS` | `4` |  | Maximum concurrent interactive browser sessions. |
+
+## Scale, replicas and quotas
+
+| Variable | Default | Secret | Description |
+| --- | --- | --- | --- |
+| `HYPERCRAWL_QUOTA_REQUESTS_PER_MINUTE` | `0` |  | Default per-tenant request rate (token bucket refill per minute) for HTTP MCP, /v1 and stdio tool calls. 0 disables the limit. |
+| `HYPERCRAWL_QUOTA_BURST` |  |  | Default token bucket capacity. Unset uses the requests/minute value. |
+| `HYPERCRAWL_QUOTA_BROWSER_CONTEXTS` | `0` |  | Default per-tenant limit on concurrent browser contexts (interactive sessions plus rendered fetches) on each replica. 0 disables the limit. |
+| `HYPERCRAWL_QUOTA_USD_PER_DAY` | `0` |  | Default per-tenant spend cap per UTC day in USD (acquire spend plus async run cost). 0 disables the cap. |
+| `HYPERCRAWL_QUOTA_OVERRIDES` |  |  | JSON map of tenant id to quota overrides (requestsPerMinute, burst, maxBrowserContexts, usdPerDay). A hypercrawl.tenant_quotas row takes precedence. |
+| `HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS` | `10000` |  | How long a rendered fetch waits for a free browser-context slot before failing with a quota error. |
+| `HYPERCRAWL_QUOTA_STORE` | `auto` |  | Where request buckets and daily spend live. auto uses Postgres when DATABASE_URL is set (correct across replicas), else process memory. |
+| `HYPERCRAWL_SESSION_STORE` | `auto` |  | Where MCP browser-session ownership is recorded. auto uses Postgres when DATABASE_URL is set, else process memory (single replica). |
+| `HYPERCRAWL_REPLICA_URL` |  |  | This replica's internal base URL. Other replicas forward requests for browser sessions this replica owns to it. Unset uses http://<bind host>:<port>. |
+| `HYPERCRAWL_REPLICA_SECRET` |  | yes | Shared secret replicas attach to forwarded requests so the owner does not count them against quotas twice. |
 
 ## Authentication
 
