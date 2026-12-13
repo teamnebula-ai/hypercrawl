@@ -18,6 +18,7 @@ import { runExtractionHeal } from "./suites/extraction-heal.js";
 import { runToolgenValidity } from "./suites/toolgen-validity.js";
 import { runPerf } from "./suites/perf.js";
 import { runLive } from "./suites/live.js";
+import { runToolSurface } from "./suites/tool-surface.js";
 import {
   loadBlockFixtures,
   loadDataIntentFixtures,
@@ -67,6 +68,7 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   "extraction-heal": runExtractionHeal,
   "toolgen-validity": runToolgenValidity,
   perf: runPerf,
+  "tool-surface": runToolSurface,
   live: runLive,
 };
 

@@ -1084,6 +1084,67 @@
       "metrics": {},
       "cases": [],
       "durationMs": 0
+    },
+    "tool-surface": {
+      "name": "tool-surface",
+      "metrics": {
+        "defaultToolCount": 11,
+        "defaultListBytes": 10142,
+        "defaultBytesRatio": 0.2184,
+        "allToolCount": 69,
+        "allListBytes": 39648,
+        "phase1ToolCount": 66,
+        "phase1AllListBytes": 46446,
+        "phase1Missing": 0,
+        "targetsMet": 1
+      },
+      "cases": [
+        {
+          "id": "default/hypercrawl_linkedin_read",
+          "bytes": 487
+        },
+        {
+          "id": "default/hypercrawl_crawl",
+          "bytes": 1923
+        },
+        {
+          "id": "default/hypercrawl_data",
+          "bytes": 598
+        },
+        {
+          "id": "default/hypercrawl_acquire",
+          "bytes": 711
+        },
+        {
+          "id": "default/hypercrawl_extract",
+          "bytes": 770
+        },
+        {
+          "id": "default/hypercrawl_agent",
+          "bytes": 898
+        },
+        {
+          "id": "default/hypercrawl_search",
+          "bytes": 786
+        },
+        {
+          "id": "default/hypercrawl_platform",
+          "bytes": 785
+        },
+        {
+          "id": "default/hypercrawl_auth",
+          "bytes": 821
+        },
+        {
+          "id": "default/hypercrawl_browser",
+          "bytes": 1635
+        },
+        {
+          "id": "default/hypercrawl_runs",
+          "bytes": 706
+        }
+      ],
+      "durationMs": 490
     }
   }
 }
