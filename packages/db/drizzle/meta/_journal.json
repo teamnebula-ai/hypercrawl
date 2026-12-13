@@ -169,6 +169,13 @@
       "when": 1797131994010,
       "tag": "0023_capability_artifacts",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797133498319,
+      "tag": "0024_tenancy_key_scopes",
+      "breakpoints": true
     }
   ]
 }

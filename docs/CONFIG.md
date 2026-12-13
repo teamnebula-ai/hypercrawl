@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-117 variables in 19 groups.
+122 variables in 19 groups.
 
 ## Core
 
@@ -47,6 +47,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_API_KEY` |  | yes | Client-side `hc_` API key used by CLI commands that talk to a remote server (`--remote`). |
 | `HYPERCRAWL_OAUTH_ENABLED` | `0` |  | Enable MCP OAuth (needs HYPERCRAWL_PUBLIC_URL, HYPERCRAWL_OAUTH_SECRET and DATABASE_URL). |
 | `HYPERCRAWL_OAUTH_SECRET` |  | yes | Signing secret for OAuth state, at least 32 characters. |
+| `HYPERCRAWL_TENANCY` |  |  | Set to multi to fail closed: the shared token, auth-disabled loopback access and the legacy REST token are refused, and every request needs a tenant-bound credential. |
 
 ## LLM providers
 
@@ -163,6 +164,10 @@ Run `hypercrawl doctor` to validate the current environment.
 | `DATABASE_URL` |  | yes | Postgres (service role) for API keys, sessions, account pool, runs and tracking. |
 | `APP_DATABASE_URL` |  | yes | Postgres connection as the row-level-security app role. |
 | `SESSION_ENC_KEY` |  | yes | 32-byte key (hex or base64) encrypting stored sessions and account secrets. |
+| `HYPERCRAWL_ENC_KEYS` |  | yes | Encryption keyring as kid:key pairs, comma-separated. The first key encrypts; every key decrypts. SESSION_ENC_KEY is always key k0. Rotate by putting the new key first, then run npm run db:reencrypt. |
+| `HYPERCRAWL_DB_TLS_INSECURE` | `0` |  | Skip database TLS certificate verification. Local development only; logs a warning. |
+| `HYPERCRAWL_DB_CA_CERT` |  |  | PEM text of the CA that signed the database server certificate. |
+| `HYPERCRAWL_DB_CA_FILE` |  |  | Path to a PEM file with the CA that signed the database server certificate. |
 
 ## Extension bridge
 

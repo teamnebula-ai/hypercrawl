@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client, Pool } from "pg";
 import type { PoolClient } from "pg";
-import { isSupabaseConnectionString } from "../src/connection.js";
+import { pgTlsConfig } from "../src/tls.js";
 
 export interface RuntimeSeedOptions {
   tenantId: string;
@@ -93,10 +93,7 @@ async function main(): Promise<void> {
   requireNonempty(databaseUrl, "DATABASE_URL");
   requireNonempty(tenantId, "HYPERCRAWL_TENANT_ID");
   const bootstrapUserId = process.env.HYPERCRAWL_BOOTSTRAP_USER_ID || undefined;
-  const pool = new Pool({
-    connectionString: databaseUrl,
-    ssl: isSupabaseConnectionString(databaseUrl) ? { rejectUnauthorized: false } : undefined,
-  });
+  const pool = new Pool(pgTlsConfig(databaseUrl));
   try {
     await seedRuntime(pool, { tenantId, bootstrapUserId });
     console.log("Runtime database seed complete.");

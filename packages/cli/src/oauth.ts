@@ -10,11 +10,15 @@
  *   resolved to tenant + user; it is never stored, echoed, logged or put in a URL.
  *   Pending consents live in memory, expire after 10 minutes and are single use.
  * - /oauth/token and /oauth/revoke delegate to OAuthTokenStore.
+ * - Scopes: the client may request `read`, `run`, `admin` (space separated);
+ *   `mcp` or no scope asks for everything. The grant is bound to the approving
+ *   key's id and gets the requested scopes intersected with that key's scopes,
+ *   so an OAuth token can never do more than the key that approved it.
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { OAuthTokenStore, ResolvedTenant } from "@hypercrawl/registry";
+import type { ApiKeyScope, OAuthTokenStore, ResolvedTenant } from "@hypercrawl/registry";
 import { CliError } from "./errors.js";
 
 export interface OAuthConfig { publicUrl: string; secret: string }
@@ -61,7 +65,21 @@ const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 interface Client { redirectUris: string[]; name: string }
-interface Pending { clientId: string; client: Client; redirectUri: string; codeChallenge: string; state?: string; expires: number }
+interface Pending {
+  clientId: string; client: Client; redirectUri: string; codeChallenge: string; state?: string; expires: number;
+  /** Scopes the client asked for; undefined = every scope the approving key holds. */
+  requested?: ApiKeyScope[];
+}
+
+const SCOPE_VALUES = new Set(["mcp", "read", "run", "admin"]);
+
+/** Parse an OAuth `scope` parameter. null = invalid; undefined = everything the key allows. */
+export function parseRequestedScopes(raw: string | null): ApiKeyScope[] | undefined | null {
+  const parts = (raw ?? "").split(/\s+/).filter(Boolean);
+  if (parts.some((p) => !SCOPE_VALUES.has(p))) return null;
+  if (parts.length === 0 || parts.includes("mcp")) return undefined;
+  return (["read", "run", "admin"] as const).filter((s) => parts.includes(s));
+}
 
 export function createOAuthHandler(cfg: OAuthConfig, deps: OAuthDeps): (req: IncomingMessage, res: ServerResponse) => Promise<boolean> {
   const issuer = cfg.publicUrl, resource = oauthResource(cfg);
@@ -122,6 +140,7 @@ export function createOAuthHandler(cfg: OAuthConfig, deps: OAuthDeps): (req: Inc
     const id = randomBytes(32).toString("base64url");
     pending.set(id, { ...p, expires: now + PENDING_TTL_MS });
     html(res, error ? 400 : 200, `<h1>Connect ${esc(p.client.name)} to HyperCrawl</h1>
+<p>Access requested: <b>${esc((p.requested ?? ["read", "run", "admin"]).join(", "))}</b> (never more than your key allows).</p>
 <p>After you approve, HyperCrawl sends you back to <b>${esc(new URL(p.redirectUri).host)}</b>.</p>
 ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
 <form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="${id}">
@@ -141,7 +160,9 @@ ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
     if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge)) return fail("invalid_request");
     const asked = q.get("resource");
     if (asked && asked.replace(/\/+$/, "") !== resource) return fail("invalid_target");
-    consentPage(res, { clientId, client, redirectUri, codeChallenge, state, expires: 0 });
+    const requested = parseRequestedScopes(q.get("scope"));
+    if (requested === null) return fail("invalid_scope");
+    consentPage(res, { clientId, client, redirectUri, codeChallenge, state, expires: 0, ...(requested ? { requested } : {}) });
   }
 
   async function authorizePost(req: IncomingMessage, res: ServerResponse) {
@@ -156,9 +177,12 @@ ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
     if (/^hc_[a-f0-9]{48}$/.test(key)) identity = await deps.resolveApiKey(key).catch(() => null);
     const permitted = identity && (identity.permissions.length === 0 || identity.permissions.includes("mcp"));
     if (!identity?.tenantId || !permitted) return consentPage(res, p, "That key was not accepted. Use an active key with the mcp permission.");
+    const keyScopes = identity.scopes ?? [];
+    const scopes = (p.requested ?? keyScopes).filter((s) => keyScopes.includes(s));
+    if (scopes.length === 0) return redirect(res, p.redirectUri, { error: "invalid_scope", state: p.state, iss: issuer });
     const code = await deps.store.createCode({
       tenantId: identity.tenantId, userId: identity.userId, clientId: p.clientId, resource,
-      codeChallenge: p.codeChallenge, redirectUri: p.redirectUri,
+      codeChallenge: p.codeChallenge, redirectUri: p.redirectUri, apiKeyId: identity.keyId, scopes,
     });
     redirect(res, p.redirectUri, { code, state: p.state, iss: issuer });
   }
@@ -176,7 +200,7 @@ ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
       : undefined;
     if (pair === undefined) return json(res, 400, { error: "unsupported_grant_type" });
     if (!pair) return json(res, 400, { error: "invalid_grant" });
-    json(res, 200, { access_token: pair.accessToken, token_type: "Bearer", expires_in: pair.expiresIn, refresh_token: pair.refreshToken, scope: "mcp" });
+    json(res, 200, { access_token: pair.accessToken, token_type: "Bearer", expires_in: pair.expiresIn, refresh_token: pair.refreshToken, scope: pair.scopes.join(" ") });
   }
 
   async function register(req: IncomingMessage, res: ServerResponse) {
@@ -195,12 +219,12 @@ ${error ? `<p role="alert"><b>${esc(error)}</b></p>` : ""}
     });
   }
 
-  const resourceMetadata = { resource, authorization_servers: [issuer], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] };
+  const resourceMetadata = { resource, authorization_servers: [issuer], bearer_methods_supported: ["header"], scopes_supported: ["mcp", "read", "run", "admin"] };
   const serverMetadata = {
     issuer, authorization_endpoint: `${issuer}/oauth/authorize`, token_endpoint: `${issuer}/oauth/token`,
     registration_endpoint: `${issuer}/oauth/register`, revocation_endpoint: `${issuer}/oauth/revoke`,
     response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
-    code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"],
+    code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp", "read", "run", "admin"],
     authorization_response_iss_parameter_supported: true,
   };
 

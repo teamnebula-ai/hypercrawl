@@ -116,11 +116,13 @@ export const users = hypercrawlSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   () => [
+    // A tenant sees only its own users: the active-tenant mapping, or a user
+    // holding a key in the tenant. Foreign-key checks do not need this policy.
     pgPolicy("hc_users_read", {
       as: "permissive",
       for: "select",
       to: hypercrawlApp,
-      using: sql`true`,
+      using: sql`active_tenant_id = hypercrawl.current_tenant_id() OR EXISTS (SELECT 1 FROM hypercrawl.api_keys k WHERE k.user_id = users.id AND k.tenant_id = hypercrawl.current_tenant_id())`,
     }),
   ]
 ).enableRLS();
@@ -128,6 +130,10 @@ export const users = hypercrawlSchema.table(
 // =============================================================================
 // API KEYS
 // =============================================================================
+
+/** Coarse authorization scopes carried by API keys and OAuth grants. */
+export const API_KEY_SCOPES = ["read", "run", "admin"] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 export const apiKeys = hypercrawlSchema.table(
   "api_keys",
@@ -143,11 +149,14 @@ export const apiKeys = hypercrawlSchema.table(
     name: text("name").notNull(),
     isActive: boolean("is_active").notNull().default(true),
     permissions: jsonb("permissions").$type<string[]>().default([]),
+    /** Coarse scopes (read, run, admin). Keys that predate scopes migrated to all three. */
+    scopes: text("scopes").array().$type<ApiKeyScope[]>().notNull().default(sql`'{read,run,admin}'::text[]`),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   () => [
+    check("api_keys_scopes_check", sql`scopes <@ ARRAY['read','run','admin']::text[]`),
     pgPolicy("hc_api_keys", {
       as: "permissive",
       for: "all",
@@ -688,12 +697,17 @@ export const oauthTokens = hypercrawlSchema.table("oauth_tokens", {
   tokenHash: text("token_hash").notNull().unique(),
   codeChallenge: text("code_challenge"),
   redirectUri: text("redirect_uri"),
+  /** The API key the consent was approved with; revoking that key ends the grant. NULL for pre-scope grants. */
+  apiKeyId: uuid("api_key_id").references(() => apiKeys.id, { onDelete: "cascade" }),
+  /** Scopes granted at consent, a subset of the key's scopes at that time. */
+  scopes: text("scopes").array().$type<ApiKeyScope[]>().notNull().default(sql`'{read,run,admin}'::text[]`),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   check("oauth_tokens_kind_check", sql`kind IN ('code', 'access', 'refresh')`),
+  check("oauth_tokens_scopes_check", sql`scopes <@ ARRAY['read','run','admin']::text[]`),
   index("idx_oauth_tokens_tenant_family").on(table.tenantId, table.familyId),
   pgPolicy("hc_oauth_tokens", {
     as: "permissive", for: "all", to: hypercrawlApp,

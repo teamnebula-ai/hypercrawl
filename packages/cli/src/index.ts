@@ -22,7 +22,7 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
-import { withAuth, authorizeLegacyRest } from "./auth-gate.js";
+import { withAuth, authorizeLegacyRest, authorizeRestScope } from "./auth-gate.js";
 import { hostAllowed, isHealthProbe, isJsonContentType, loadHostGuardConfig, originAllowed } from "./http-guard.js";
 import { serveConnectPage } from "./connect-page.js";
 import { CliError, formatCliFailure } from "./errors.js";
@@ -683,6 +683,12 @@ async function main(): Promise<void> {
           }
           // Tenant-aware REST façade — API-key auth, per-request tenant.
           if ((req.url ?? "").split("?")[0]?.startsWith("/v1/")) {
+            // Coarse key scope (read/run/admin) and multi-tenant fail-closed, before the façade.
+            const refusal = await authorizeRestScope(legacyAuth, req);
+            if (refusal) {
+              sendJson(res, refusal.status, { error: refusal.error });
+              return;
+            }
             await restFacade(req, res);
             return;
           }

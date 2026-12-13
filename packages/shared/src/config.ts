@@ -316,6 +316,11 @@ export const ENV_VARS = {
   DATABASE_URL: v({ group: "db", schema: url(POSTGRES), secret: true, example: "postgres://hypercrawl:change-me@localhost:5432/hypercrawl", description: "Postgres (service role) for API keys, sessions, account pool, runs and tracking." }),
   APP_DATABASE_URL: v({ group: "db", schema: url(POSTGRES), secret: true, description: "Postgres connection as the row-level-security app role." }),
   SESSION_ENC_KEY: v({ group: "db", schema: key32(), secret: true, description: "32-byte key (hex or base64) encrypting stored sessions and account secrets." }),
+  HYPERCRAWL_ENC_KEYS: v({ group: "db", schema: str(), secret: true, example: "k1:<32-byte key>,k0:<old key>", description: "Encryption keyring as kid:key pairs, comma-separated. The first key encrypts; every key decrypts. SESSION_ENC_KEY is always key k0. Rotate by putting the new key first, then run npm run db:reencrypt." }),
+  HYPERCRAWL_TENANCY: v({ group: "auth", schema: str(), example: "multi", description: "Set to multi to fail closed: the shared token, auth-disabled loopback access and the legacy REST token are refused, and every request needs a tenant-bound credential." }),
+  HYPERCRAWL_DB_TLS_INSECURE: v({ group: "db", schema: flag(false), default: "0", description: "Skip database TLS certificate verification. Local development only; logs a warning." }),
+  HYPERCRAWL_DB_CA_CERT: v({ group: "db", schema: str(), description: "PEM text of the CA that signed the database server certificate." }),
+  HYPERCRAWL_DB_CA_FILE: v({ group: "db", schema: str(), description: "Path to a PEM file with the CA that signed the database server certificate." }),
 
   // ---- bridge
   HYPERCRAWL_WS_HOST: v({ group: "bridge", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the extension bridge WebSocket binds to." }),
