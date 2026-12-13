@@ -43,7 +43,7 @@ export function renderSummary(r: BenchResults, opts: { details?: boolean } = {})
   }
   if (opts.details !== false) {
     for (const s of Object.values(r.suites)) {
-      if (s.skipped || s.name === "perf" || s.name === "live") continue;
+      if (s.skipped || s.name === "perf" || s.name === "live" || s.name === "live-smoke") continue;
       const fails = failingCases(s);
       if (fails.length === 0) continue;
       lines.push("");

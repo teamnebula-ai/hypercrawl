@@ -19,6 +19,8 @@
     "doctor": "tsx packages/cli/src/index.ts doctor",
     "serve": "tsx packages/cli/src/index.ts serve",
     "bench": "tsx bench/run.ts",
+    "bench:capture": "tsx bench/capture.ts",
+    "bench:report": "tsx bench/report/generate.ts",
     "gen:env": "tsx scripts/gen-env-example.ts"
   },
   "dependencies": {

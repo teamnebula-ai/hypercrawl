@@ -13,7 +13,8 @@ npm run bench -- --suite block-detection        # one suite (repeatable)
 npm run bench -- --compare bench/results/baseline.json bench/results/after.json
 npm run bench -- --gate                         # fail (exit 1) on regression vs bench/baseline.json
 npm run bench -- --label baseline --write-baseline   # refresh the committed baseline
-BENCH_LIVE=1 npm run bench -- --suite live      # opt-in live smoke check (never in CI)
+BENCH_LIVE=1 npm run bench -- --suite live      # blind real-page corpus (needs the local corpus; never in CI)
+npm run bench:report                            # static results page + docs/benchmark.md
 ```
 
 A markdown summary (metrics plus failing fixtures) goes to stdout; the full
@@ -30,6 +31,10 @@ CI runs `npm run ci:bench` (`scripts/ci/bench.sh`), which is
 bench/
   run.ts            CLI: run suites, write results, summary, --compare, --gate
   adapters.ts       the ONLY file that imports HyperCrawl internals (stable contracts)
+  capture.ts        polite real-page capture for the corpus (npm run bench:capture)
+  live/             corpus types, scrubber, labeller, live corpus suite, live smoke
+  corpus/           manifest.json + label-overrides.json + URL lists (raw/ is gitignored)
+  report/           static results page generator (npm run bench:report; out/ is gitignored)
   metrics.ts        gated metrics, direction and tolerance
   suites/*.ts       one file per suite
   lib/              fixture loaders, report rendering, helpers
@@ -145,11 +150,49 @@ and with `all`. Bytes are `JSON.stringify({tools})` of the list a client receive
 | phase1Missing | Phase 1 tool names (`packages/mcp-server/src/phase1-tool-names.json`) absent from `all` |
 | targetsMet | 1 when both default targets hold |
 
-### 7. live (opt-in)
+### 7. live — the blind real-page corpus (opt-in)
 
-Only with `BENCH_LIVE=1`. Plain `fetch` of a fixed URL list, then block detection
-with the real status and the data waterfall. Reports status, tier, data success,
-USD (0 for these rungs) and wall time. A smoke check, not a benchmark.
+Only with `BENCH_LIVE=1` and the corpus captured locally. Reads the snapshots in
+`bench/corpus/raw/` (gitignored: third-party HTML is never committed) and scores
+the cheap rungs against the gold labels in the committed
+`bench/corpus/manifest.json`. No network at run time. Reported separately from
+the fixture suites; see `docs/benchmark.md` for results and methodology.
+
+| Metric | Definition |
+| --- | --- |
+| block.{accuracy,precision,recall,fpr,fp,fn} | `looksBlocked(html, status)` vs `gold.blocked`, overall and `block.<category>.*` per category |
+| block.rendered.* | the same on real-browser renders (SPAs), vs `gold.renderedBlocked` |
+| dataIntent.verdictCorrectRate | acquireData → normalizeWaterfall → succeeded({kind:"data", needle}) matches `gold.dataIntent.expectSuccess` (success must also contain the needle) |
+| dataIntent.irrelevantSuccess / missedSuccess | as in the data-intent suite |
+| extraction.cheapRungFieldRecall | LLM-free: gold field values present in the cheap data rung's output |
+| extraction.toolgen.* | only when an LLM is configured (`ANTHROPIC_API_KEY` / `HYPERCRAWL_LLM_PROVIDER`): toolgen + `runExtractTool` correct / wrong / abstained per gold field |
+| corpus.* | pages scored, missing snapshots, unlabelled entries, labels written against an older capture, skipped URLs |
+
+Without the corpus (CI, fresh clones) the suite reports `skipped`. The gate checks
+live metrics only when the baseline and the current run both ran it over the same
+corpus (`corpus.pages` equal).
+
+```sh
+npm run bench:capture -- --list bench/corpus/lists/discovered.txt          # polite plain-HTTP capture
+npm run bench:capture -- --list bench/corpus/lists/curated.txt
+npm run bench:capture -- --list bench/corpus/lists/spa.txt --render        # + real-browser render
+npm run bench:capture -- --validate                                       # manifest + snapshot check
+npm run bench:capture -- --rescrub                                        # re-apply the PII scrubber to stored snapshots
+npx tsx bench/live/label.ts --review /tmp/review.tsv                      # label proposals for manual review
+npx tsx bench/live/label.ts --write                                       # write gold once (+ bench/corpus/label-overrides.json)
+BENCH_LIVE=1 npm run bench -- --suite live --label live-corpus
+npm run bench:report                                                      # bench/report/out/index.html + docs/benchmark.md
+```
+
+Re-capturing gives different pages (sites change): labels are kept per URL and
+flagged as stale (`corpus.staleLabels`) when the content hash moved.
+`BENCH_CORPUS_DIR` points the capture tool and the suite at another corpus directory.
+
+### 8. live-smoke (opt-in)
+
+Only with `BENCH_LIVE=1`. Real network: plain `fetch` of a fixed URL list, then
+block detection with the real status and the data waterfall. A smoke check, not a
+benchmark.
 
 ## The gate
 

@@ -17,7 +17,8 @@ import { runDataIntentSuite } from "./suites/data-intent.js";
 import { runExtractionHeal } from "./suites/extraction-heal.js";
 import { runToolgenValidity } from "./suites/toolgen-validity.js";
 import { runPerf } from "./suites/perf.js";
-import { runLive } from "./suites/live.js";
+import { runLiveSmoke } from "./live/smoke.js";
+import { runLiveCorpus } from "./live/suite.js";
 import { runToolSurface } from "./suites/tool-surface.js";
 import { runLearningSuite, loadLearningFixtures } from "./suites/learning.js";
 import {
@@ -71,7 +72,8 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   learning: runLearningSuite,
   perf: runPerf,
   "tool-surface": runToolSurface,
-  live: runLive,
+  live: () => runLiveCorpus(),
+  "live-smoke": runLiveSmoke,
 };
 
 async function runAll(args: Args): Promise<BenchResults> {

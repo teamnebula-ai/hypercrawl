@@ -1,11 +1,13 @@
 /**
- * Suite 6 — live (opt-in, BENCH_LIVE=1 only; never in CI). Fetches a small fixed
+ * Suite live-smoke (opt-in, BENCH_LIVE=1 only; never in CI). The real-page corpus
+ * benchmark is the `live` suite (bench/live/suite.ts); this one does real network. Fetches a small fixed
  * URL list with plain HTTP and runs the cheap rungs on it: block detection with
  * the real status, then the data waterfall + intent check. Reports success, the
  * tier reached, USD (always 0 for these rungs) and wall time. This is a smoke
  * check of real-world pages, not a statistically meaningful benchmark.
  */
 import { detectBlock, runDataIntent } from "../adapters.js";
+import { CAPTURE_UA } from "./corpus.js";
 import type { SuiteResult } from "../lib/types.js";
 import { errMsg, ratio } from "../lib/util.js";
 
@@ -17,9 +19,9 @@ const LIVE_URLS: Array<{ url: string; needle: string }> = [
   { url: "https://httpbin.org/status/403", needle: "" },
 ];
 
-export async function runLive(): Promise<SuiteResult> {
+export async function runLiveSmoke(): Promise<SuiteResult> {
   if (process.env.BENCH_LIVE !== "1") {
-    return { name: "live", skipped: true, skipReason: "set BENCH_LIVE=1 to run", metrics: {}, cases: [], durationMs: 0 };
+    return { name: "live-smoke", skipped: true, skipReason: "set BENCH_LIVE=1 to run", metrics: {}, cases: [], durationMs: 0 };
   }
   const t0 = performance.now();
   const cases: SuiteResult["cases"] = [];
@@ -28,7 +30,7 @@ export async function runLive(): Promise<SuiteResult> {
     const s = performance.now();
     try {
       const res = await fetch(url, {
-        headers: { "user-agent": "Mozilla/5.0 (compatible; hypercrawl-bench)" },
+        headers: { "user-agent": CAPTURE_UA },
         signal: AbortSignal.timeout(15_000),
       });
       const html = await res.text();
@@ -47,7 +49,7 @@ export async function runLive(): Promise<SuiteResult> {
     }
   }
   return {
-    name: "live",
+    name: "live-smoke",
     metrics: {
       urls: LIVE_URLS.length,
       okRate: ratio(ok, LIVE_URLS.length),
