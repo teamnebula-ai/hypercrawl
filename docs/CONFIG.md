@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-115 variables in 19 groups.
+116 variables in 19 groups.
 
 ## Core
 
@@ -178,6 +178,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | Variable | Default | Secret | Description |
 | --- | --- | --- | --- |
 | `HYPERCRAWL_ALLOW_PRIVATE_NETWORK` | `0` |  | Allow fetches to private, loopback and link-local addresses. Local development only. |
+| `HYPERCRAWL_EGRESS_NAVIGATION_FETCH` | `1` |  | Walk navigation redirect chains from Node so every hop is checked before it is sent. Set 0 to let Chrome send navigations itself (keeps Chrome's TLS fingerprint; later hops are only caught after they are sent). |
 
 ## Platform integrations
 
