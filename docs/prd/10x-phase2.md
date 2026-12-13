@@ -1,6 +1,6 @@
 # PRD: HyperCrawl 10x, Phase 2 — learn, slim, configure, isolate
 
-Status: in progress · Base: `claude/10x-phase1` (870ee18) · Branch: `claude/10x-phase2`
+Status: phase 2 complete · Base: `claude/10x-phase1` (870ee18) · Branch: `claude/10x-phase2`
 
 ## 1. Problem
 
@@ -112,3 +112,31 @@ before/after table appended here, push to the private repo only.
   demoted on failure; bench suite has stale cases.
 - Tool diet breaking existing clients → `HYPERCRAWL_TOOLSETS=all` restores the old list; aliases kept.
 - RLS changes locking out legitimate requests → test matrix covers each route; migration is reversible.
+
+## 7. Phase 2 results (2026-12-12)
+
+All six workstreams merged on `claude/10x-phase2`. Node 22: typecheck clean; bench gate PASS; full suite
+4,847 passed / 10 failed / 44 skipped (main: 4,225 / 10 / 41). The same 7 test files fail on main and on this
+branch (missing Playwright headless shell, sqlite cookie DB, and pre-existing failures); no new failures.
+
+| Metric | Phase 1 | Phase 2 | Target |
+| --- | --- | --- | --- |
+| Learning: run 2 takes a cheap rung (learnable cases) | 0% | 100% (8/8) | ≥ 80% |
+| Learning: run 2 cost vs run 1 | 1.0× | 0.02× | ≤ 0.2× |
+| Learning: wrong answers from stale artifacts | n/a | 0 of 4 | 0 |
+| Default MCP tools | 66 | 11 | ≤ 12 |
+| Default tools/list size | 46,446 B | 10,142 B (21.8%) | ≤ 30% |
+| Env vars read but undeclared | unknown (54 undocumented) | 0, test-enforced | 0 |
+| Non-browser fetch sites bypassing egress | ≥ 4 | 0 | 0 |
+| Cross-tenant reads/writes (17 RLS tables) | untested | 0 (88-test matrix) | 0 |
+| Block FPR / recall (112 fixtures) | 30.7% / 96% | 1.6% / 100% | ≤ 5% / 100% |
+| Extraction wrong values | 1 | 0 | 0 |
+
+Merge notes: P1 and P5 both created migration 0023; P5 is now `0024_tenancy_key_scopes` with a regenerated
+snapshot. New settings from P1/P4/P5 were declared in the P3 schema.
+
+Carried to Phase 3: subresource redirect hops are caught only after they are sent; Puppeteer WebSocket guard;
+TLS fingerprint impact of navigation fetch-through (`HYPERCRAWL_EGRESS_NAVIGATION_FETCH`); learning cannot catch a
+stale API returning a well-shaped wrong record when no needle is given; scope mapping is name-based; capability
+store not yet routed through `inTenant`; handler help strings still name old tool names; block-detection held-out
+split is partly contaminated (blind run: 3 FP / 10, 1 miss / 10 before fixes).
