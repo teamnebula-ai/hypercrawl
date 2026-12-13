@@ -7,9 +7,10 @@
  * KEYRING
  *   HYPERCRAWL_ENC_KEYS = "<kid>:<key>,<kid>:<key>,..."   first entry encrypts,
  *                                                         every entry decrypts
- *   SESSION_ENC_KEY     = "<key>"   legacy single key. Alone, it is the ring
- *                                   (kid "k0"); next to HYPERCRAWL_ENC_KEYS it
- *                                   stays readable as kid "legacy".
+ *   SESSION_ENC_KEY     = "<key>"   legacy single key, always key id "k0". Alone,
+ *                                   it is the ring; next to HYPERCRAWL_ENC_KEYS
+ *                                   it stays readable (decrypt only, unless
+ *                                   listed first as k0).
  *   A key is 64 hex chars or base64 of 32 bytes; a kid is [A-Za-z0-9_-]{1,32}.
  *   Rotation: prepend a new kid, deploy, run `npm run db:reencrypt`
  *   (packages/db/scripts/reencrypt.ts), then drop the old kid.
@@ -95,10 +96,12 @@ export function loadKeyring(env: Env = process.env): Keyring {
     entries.push({ kid, key: parseKey(item.slice(at + 1), `HYPERCRAWL_ENC_KEYS[${kid}]`) });
   }
   if (env.SESSION_ENC_KEY) {
+    // SESSION_ENC_KEY is ALWAYS key id "k0", so blobs it sealed stay addressable
+    // after HYPERCRAWL_ENC_KEYS is introduced in front of it.
     const legacy = parseKey(env.SESSION_ENC_KEY, "SESSION_ENC_KEY");
-    if (!entries.some((e) => e.key.equals(legacy))) {
-      entries.push({ kid: entries.length === 0 ? "k0" : "legacy", key: legacy });
-    }
+    const k0 = entries.find((e) => e.kid === "k0");
+    if (k0 && !k0.key.equals(legacy)) throw new Error("HYPERCRAWL_ENC_KEYS key id k0 is reserved for SESSION_ENC_KEY and must match it");
+    if (!k0) entries.push({ kid: "k0", key: legacy });
   }
   if (entries.length === 0) {
     throw new Error("HYPERCRAWL_ENC_KEYS or SESSION_ENC_KEY environment variable is required to read/write encrypted credentials");
