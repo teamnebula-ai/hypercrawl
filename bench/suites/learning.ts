@@ -11,6 +11,9 @@
  *   costRatio     Σ run-2 simulated cost / Σ run-1 simulated cost over learnable cases
  *   staleWrong    runs (any case) that claimed success with data lacking a gold
  *                 marker, or succeeded where gold says no rung can — must be 0
+ *   staleWrongNoNeedle  the staleWrong runs made WITHOUT a needle: a stale artifact
+ *                 returning a well-shaped record for a different entity, caught
+ *                 only by the record-identity check — must be 0
  *   staleRecovered stale cases whose run 2 still returned the correct data
  *   run2Correct   cases whose run 2 verdict + data match gold
  */
@@ -128,7 +131,7 @@ function judge(run: RunSpec, r: LearningRunResult): { correct: boolean; wrong: b
 export async function runLearningSuite(): Promise<SuiteResult> {
   const t0 = performance.now();
   const fixtures = loadLearningFixtures();
-  let learnable = 0, learned = 0, staleCases = 0, staleRecovered = 0, staleWrong = 0;
+  let learnable = 0, learned = 0, staleCases = 0, staleRecovered = 0, staleWrong = 0, staleWrongNoNeedle = 0;
   let run2Correct = 0, unlearnableReplayed = 0, errors = 0;
   let cost1 = 0, cost2 = 0;
   const cases: SuiteResult["cases"] = [];
@@ -156,6 +159,7 @@ export async function runLearningSuite(): Promise<SuiteResult> {
         const v = judge(run, r);
         verdicts.push(v);
         if (v.wrong) staleWrong++;
+        if (v.wrong && !run.needle) staleWrongNoNeedle++;
       }
       const [r1, r2] = results as [LearningRunResult, LearningRunResult];
       const ok2 = verdicts[1]!.correct;
@@ -193,6 +197,7 @@ export async function runLearningSuite(): Promise<SuiteResult> {
       learnedRate: ratio(learned, learnable),
       costRatio: cost1 === 0 ? 1 : round(cost2 / cost1),
       staleWrong,
+      staleWrongNoNeedle,
       staleCases,
       staleRecovered,
       run2CorrectRate: ratio(run2Correct, fixtures.length),

@@ -203,6 +203,15 @@ describe.skipIf(!RUN)("CapabilityMemory (default client: inTenant, RLS-bound)", 
     expect(await mem.startRung("B", "rls.test", tmpl, {}, { now })).toBe(0);
   });
 
+  it("round-trips an artifact's identity relations through Postgres", async () => {
+    const mem = new CapabilityMemory();
+    const identity = [{ field: "id", anchor: { kind: "urlVar", index: 0 }, match: "exact" }];
+    await mem.putArtifact("A", "ident.test", "/p/:id", newArtifact("api", { request: { url: "u" } }, NOW, { identity }));
+    expect((await mem.getArtifacts("A", "ident.test", "/p/:id"))[0]!.identity).toEqual(identity);
+    await mem.verifyArtifact("A", "ident.test", "/p/:id", "api", true, { now });
+    expect((await mem.getArtifacts("A", "ident.test", "/p/:id"))[0]!.identity).toEqual(identity);
+  });
+
   it("fails closed without a tenant", async () => {
     await expect(new CapabilityMemory().getStats("", "x.test", "/")).rejects.toThrow(/tenantId/);
   });

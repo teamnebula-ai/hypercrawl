@@ -133,6 +133,13 @@ export interface LearnedArtifact {
   exactPath?: string;
   /** The rung/via whose win taught this artifact (e.g. "agent"). */
   learnedFrom?: string;
+  /**
+   * Record-identity relations learned with the artifact (core `IdentityRelation[]`,
+   * opaque here): which record fields agreed with the page's own identifiers. Every
+   * reuse re-checks them so a well-shaped record for a different entity is caught
+   * without a needle. Absent on artifacts learned before Phase 3.
+   */
+  identity?: unknown[];
   /** Epoch ms when learned. */
   learnedAt: number;
   /** Epoch ms of the last re-verification on a live page, or null. */
@@ -197,7 +204,7 @@ export function newArtifact(
   kind: LearnedArtifact["kind"],
   payload: unknown,
   nowMs: number,
-  opts: { exactPath?: string; learnedFrom?: string } = {},
+  opts: { exactPath?: string; learnedFrom?: string; identity?: unknown[] } = {},
 ): LearnedArtifact {
   return {
     kind,
@@ -205,6 +212,7 @@ export function newArtifact(
     payload,
     ...(opts.exactPath !== undefined ? { exactPath: opts.exactPath } : {}),
     ...(opts.learnedFrom !== undefined ? { learnedFrom: opts.learnedFrom } : {}),
+    ...(opts.identity !== undefined && opts.identity.length > 0 ? { identity: opts.identity } : {}),
     learnedAt: nowMs,
     lastVerifiedAt: nowMs,
     lastVerifyOk: true,
@@ -239,6 +247,7 @@ function parseArtifact(v: unknown): LearnedArtifact | null {
     payload: a.payload,
     ...(typeof a.exactPath === "string" ? { exactPath: a.exactPath } : {}),
     ...(typeof a.learnedFrom === "string" ? { learnedFrom: a.learnedFrom } : {}),
+    ...(Array.isArray(a.identity) && a.identity.length > 0 ? { identity: a.identity } : {}),
     learnedAt: typeof a.learnedAt === "number" ? a.learnedAt : 0,
     lastVerifiedAt: typeof a.lastVerifiedAt === "number" ? a.lastVerifiedAt : null,
     lastVerifyOk: typeof a.lastVerifyOk === "boolean" ? a.lastVerifyOk : null,
