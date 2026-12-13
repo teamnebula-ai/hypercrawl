@@ -5,7 +5,8 @@
  *   segments (cells or columns);
  * - a page whose lines consistently split at one gutter into two long segments is
  *   read as two columns (left column first);
- * - consecutive lines with the same number of aligned segments become a table;
+ * - consecutive lines with aligned segments become a table (a row may leave cells of
+ *   the first row's columns empty);
  * - larger-than-body lines become headings, bullet/number prefixes become lists,
  *   and close lines merge into paragraphs (de-hyphenated);
  * - each page starts with a `[page N]` marker; image-only pages are reported as
@@ -91,16 +92,34 @@ function orderedLines(page: RawPdfPage): Line[] {
   return [...head, ...leftOnly, ...R, ...tail];
 }
 
+function sameColumn(s: Segment, t: Segment, tol: number): boolean {
+  return Math.abs(s.x0 - t.x0) <= tol || Math.abs(s.x1 - t.x1) <= tol ||
+    (t.x0 < s.x1 && s.x0 < t.x1); // overlapping column ranges
+}
+
 function aligned(a: Line, b: Line): boolean {
   if (a.segments.length !== b.segments.length || a.segments.length < 2) return false;
   const tol = 2.5 * Math.max(a.h, b.h);
-  return a.segments.every((s, j) => {
-    const t = b.segments[j]!;
-    return Math.abs(s.x0 - t.x0) <= tol || Math.abs(s.x1 - t.x1) <= tol ||
-      (t.x0 < s.x1 && s.x0 < t.x1); // overlapping column ranges
-  });
+  return a.segments.every((s, j) => sameColumn(s, b.segments[j]!, tol));
 }
 
+/**
+ * Map each segment of `b` to a column of `head` (a table's widest row), in order and
+ * one segment per column: rows with empty cells have fewer segments. Returns the
+ * cells (empty strings for missing ones) or null when `b` does not fit the columns.
+ */
+function fitColumns(head: Line, b: Line): string[] | null {
+  if (head.segments.length < 3 || b.segments.length < 2 || b.segments.length > head.segments.length) return null;
+  const tol = 2.5 * Math.max(head.h, b.h);
+  const cells: string[] = head.segments.map(() => "");
+  let col = 0;
+  for (const t of b.segments) {
+    while (col < head.segments.length && !sameColumn(head.segments[col]!, t, tol)) col++;
+    if (col >= head.segments.length) return null;
+    cells[col++] = t.text;
+  }
+  return cells;
+}
 const BULLET = /^([•◦▪▫‣⁃●○■□–\-*])\s+/;
 const NUMBERED = /^(\d{1,3}|[a-z])[.)]\s+/i;
 
@@ -120,10 +139,18 @@ function pageBlocks(lines: Line[], bodyH: number): DocBlock[] {
     const line = lines[i]!;
     // Table: a run of >= 2 aligned multi-segment lines.
     let j = i;
-    while (j + 1 < lines.length && aligned(lines[i]!, lines[j + 1]!)) j++;
+    const rows: string[][] = [line.segments.map((s) => s.text)];
+    while (j + 1 < lines.length) {
+      const next = lines[j + 1]!;
+      const cells = aligned(line, next) ? next.segments.map((s) => s.text) : fitColumns(line, next);
+      // Rows of a table sit close together (no paragraph-sized gaps).
+      if (!cells || lines[j]!.y - next.y > 3 * Math.max(lines[j]!.h, next.h)) break;
+      rows.push(cells);
+      j++;
+    }
     if (j > i) {
       flush();
-      blocks.push({ type: "table", rows: lines.slice(i, j + 1).map((l) => l.segments.map((s) => s.text)) });
+      blocks.push({ type: "table", rows });
       i = j + 1;
       continue;
     }

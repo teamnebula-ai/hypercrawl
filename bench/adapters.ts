@@ -16,6 +16,8 @@
  *   createServer(deps) + tools/list        packages/mcp-server/src/index.ts (tool-surface suite)
  *   runDataAcquire(url, opts, deps)        packages/mcp-server/src/acquire-tool.ts (learning loop)
  *   InMemoryCapabilityMemory               packages/registry/src/capability.ts
+ *   extractDocument / withDocumentRouting  packages/core/src/documents (documents suite)
+ *   createDriver + snapshotToText          packages/agent/src (aria capture script)
  *
  * Source is imported by relative path with `.js` specifiers (the repo uses
  * moduleResolution "Bundler"; tsx maps `.js` to the `.ts` source).
@@ -272,3 +274,68 @@ export async function runLearningAcquire(opts: {
 }
 
 export type { CapturedResponse, CapturedRequest };
+
+// ---------------------------------------------------------------------------
+// documents suite (Q4)
+// ---------------------------------------------------------------------------
+
+import { extractDocument as coreExtractDocument } from "../packages/core/src/documents/extract.js";
+import { withDocumentRouting, type DocumentFetcher } from "../packages/core/src/documents/fetch.js";
+import { DocumentError, type DocumentLimits } from "../packages/core/src/documents/types.js";
+export { documentFixtures, bigXlsx, manyPagesPdf, type DocFixture } from "../packages/core/src/documents/__fixtures__/generate.js";
+export { tokenRecall, spanRecall, inOrder, tableCellAccuracy } from "../packages/core/src/documents/__fixtures__/score.js";
+export { writeZip as writeZipForBench } from "../packages/core/src/documents/zip.js";
+
+export interface DocRun {
+  ok: boolean;
+  errorCode?: string;
+  kind?: string;
+  markdown: string;
+  text: string;
+  tables: string[][][];
+  scanned?: boolean;
+  pages?: number;
+  pagesExtracted?: number;
+  truncatedReasons: string[];
+  title?: string;
+  author?: string;
+}
+
+export async function runDocument(bytes: Uint8Array, limits: Partial<DocumentLimits> = {}): Promise<DocRun> {
+  try {
+    const { extraction: e } = await coreExtractDocument(bytes, { limits });
+    return {
+      ok: true, kind: e.kind, markdown: e.markdown, text: e.text, tables: e.tables,
+      ...(e.scanned !== undefined ? { scanned: e.scanned } : {}),
+      ...(e.pages !== undefined ? { pages: e.pages } : {}),
+      ...(e.pagesExtracted !== undefined ? { pagesExtracted: e.pagesExtracted } : {}),
+      truncatedReasons: e.truncatedReasons,
+      ...(e.title ? { title: e.title } : {}),
+      ...(e.author ? { author: e.author } : {}),
+    };
+  } catch (err) {
+    return { ok: false, errorCode: err instanceof DocumentError ? err.code : "ERROR", markdown: "", text: "", tables: [], truncatedReasons: [] };
+  }
+}
+
+/**
+ * The crawl/acquire path for a document URL, with fake IO: the renderer would fail
+ * as a download, the fetcher returns the bytes. Returns the crawl markdown and the
+ * data-intent verdict for `needle`.
+ */
+export async function runDocumentAcquire(url: string, bytes: Uint8Array, contentType: string, needle: string): Promise<{
+  crawlMarkdown: string;
+  dataSource: string;
+  needleFound: boolean;
+}> {
+  const fetchBytes: DocumentFetcher = async (u) => ({ url: u, status: 200, contentType, bytes });
+  const render = async (): Promise<string> => { throw new Error("page.goto: Download is starting"); };
+  const routed = withDocumentRouting(render, { fetchBytes, env: {} });
+  const crawlMarkdown = htmlToMarkdown(await routed(url));
+  const r = await acquireData(url, needle, { fetchHtml: (u) => routed(u) });
+  const intent: Intent = { kind: "data", needle };
+  const verdict = succeeded(intent, normalizeWaterfall(r));
+  return { crawlMarkdown, dataSource: r.source, needleFound: verdict };
+}
+
+export { createDriver, createPlaywrightDriverPage, snapshotToText } from "../packages/agent/src/index.js";

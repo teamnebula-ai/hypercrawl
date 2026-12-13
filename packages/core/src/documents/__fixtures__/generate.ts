@@ -193,6 +193,61 @@ function scannedPdf(): DocFixture {
   };
 }
 
+// Helvetica advance widths (per 1000 em) for the characters the fixtures use.
+const HELV: Record<string, number> = Object.fromEntries([
+  ..."abdeghnopqu".split("").map((c) => [c, 556]), ["c", 500], ["f", 278], ["i", 222], ["j", 222], ["k", 500],
+  ["l", 222], ["m", 833], ["r", 333], ["s", 500], ["t", 278], ["v", 500], ["w", 722], ["x", 500], ["y", 500], ["z", 500],
+  ..."0123456789".split("").map((c) => [c, 556]), [",", 278], [".", 278], [" ", 278],
+  ["M", 833], ["T", 611], ["R", 722], ["C", 722], ["N", 722],
+]);
+const helvWidth = (t: string, size: number): number => [...t].reduce((a, c) => a + (HELV[c] ?? 600), 0) * size / 1000;
+
+/** One Tj per word at measured positions, as many PDF producers write text. */
+function wordRuns(text: string, x: number, y: number, size: number): PdfRun[] {
+  const runs: PdfRun[] = [];
+  let at = x;
+  for (const w of text.split(" ")) {
+    runs.push({ x: Math.round(at * 100) / 100, y, size, text: w });
+    at += helvWidth(w + " ", size);
+  }
+  return runs;
+}
+
+const LEDGER_INTRO = "Membership dues were collected from forty two households this season, and the boat shed repairs came in under the agreed estimate.";
+const LEDGER_TABLE = [
+  ["Item", "Budget", "Actual"],
+  ["Boat shed roof", "1,200.00", "1,085.40"],
+  ["Slipway winch", "650.00", ""],
+  ["Safety boat fuel", "300.00", "312.75"],
+];
+
+/** Word-by-word text, right-aligned numbers, an empty cell, and a running footer. */
+function ledgerPdf(): DocFixture {
+  const runs: PdfRun[] = [{ x: 72, y: 740, size: 18, text: "Rowing Club Treasurer Notes" }];
+  runs.push(...wordRuns("Membership dues were collected from forty two households this season,", 72, 705, 11));
+  runs.push(...wordRuns("and the boat shed repairs came in under the agreed estimate.", 72, 690, 11));
+  let y = 650;
+  for (const row of LEDGER_TABLE) {
+    runs.push({ x: 72, y, size: 11, text: row[0]! });
+    // Right-align the numeric columns on x = 330 and x = 450.
+    if (row[1]) runs.push({ x: 330 - helvWidth(row[1], 11), y, size: 11, text: row[1] });
+    if (row[2]) runs.push({ x: 450 - helvWidth(row[2], 11), y, size: 11, text: row[2] });
+    y -= 18;
+  }
+  runs.push(...wordRuns("The winch invoice is still outstanding and will be settled at the spring meeting.", 72, y - 14, 11));
+  runs.push({ x: 72, y: 40, size: 8, text: "Treasurer notes, page 1" });
+  return {
+    name: "ledger.pdf",
+    kind: "pdf",
+    bytes: makePdf([{ runs }]),
+    goldText: ["Rowing Club Treasurer Notes", LEDGER_INTRO, "The winch invoice is still outstanding and will be settled at the spring meeting.", ...LEDGER_TABLE.flat().filter(Boolean)],
+    goldTables: [LEDGER_TABLE],
+    goldOrder: ["Membership dues", "Boat shed roof", "The winch invoice"],
+    pages: 1,
+    needle: "1,085.40",
+  };
+}
+
 export function manyPagesPdf(n = 30): Buffer {
   return makePdf(Array.from({ length: n }, (_, i) => ({ runs: [{ x: 72, y: 700, size: 12, text: `Ledger page ${i + 1} of ${n}: entries reconciled.` }] })));
 }
@@ -383,5 +438,5 @@ function transitPptx(): DocFixture {
 
 /** The scored fixture set (one or more per format). */
 export function documentFixtures(): DocFixture[] {
-  return [reportPdf(), twoColumnPdf(), scannedPdf(), memoDocx(), inventoryXlsx(), transitPptx()];
+  return [reportPdf(), twoColumnPdf(), ledgerPdf(), scannedPdf(), memoDocx(), inventoryXlsx(), transitPptx()];
 }

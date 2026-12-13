@@ -20,6 +20,7 @@ import { runPerf } from "./suites/perf.js";
 import { runLive } from "./suites/live.js";
 import { runToolSurface } from "./suites/tool-surface.js";
 import { runLearningSuite, loadLearningFixtures } from "./suites/learning.js";
+import { runDocuments } from "./suites/documents.js";
 import {
   loadBlockFixtures,
   loadDataIntentFixtures,
@@ -71,6 +72,7 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   learning: runLearningSuite,
   perf: runPerf,
   "tool-surface": runToolSurface,
+  documents: runDocuments,
   live: runLive,
 };
 

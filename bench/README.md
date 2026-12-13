@@ -145,6 +145,24 @@ and with `all`. Bytes are `JSON.stringify({tools})` of the list a client receive
 | phase1Missing | Phase 1 tool names (`packages/mcp-server/src/phase1-tool-names.json`) absent from `all` |
 | targetsMet | 1 when both default targets hold |
 
+### 8. documents — `extractDocument`, document routing, aria vs DOM `read_page`
+
+Fixture documents (PDF with a table, a two-column PDF, a word-by-word PDF with
+right-aligned numbers and an empty cell, an image-only PDF, DOCX, XLSX, PPTX) are
+generated in-process from original content by
+`packages/core/src/documents/__fixtures__/generate.ts`; each carries gold text, gold
+tables, a reading order and a needle. Metrics: `recall.<format>` (lowest token recall
+per format, target >= 0.95), `recallMin`, `spanRecall`, `tableCellAccuracy`,
+`orderCorrect`, `scannedCorrect`, `metadataCorrect`, `capsRespected` (bytes, pages,
+sheet rows/cols, chars, zip bomb, timeout), `crawlMarkdownOk` (a download-aborted
+render routed to the document fetch), `needleFound` (data intent finds a needle inside
+the document), and `ariaTokenRatio`: total aria `read_page` tokens over DOM
+`read_page` tokens on six saved agent pages (target <= 0.5). The page texts are
+captured from real Chromium by `bench/fixtures/documents/capture-aria.ts` into
+`bench/fixtures/documents/aria/snapshots.json` (Chromium version recorded there); the
+bench scores that file and never starts a browser. Re-run the capture after changing
+the snapshot code.
+
 ### 7. live (opt-in)
 
 Only with `BENCH_LIVE=1`. Plain `fetch` of a fixed URL list, then block detection
