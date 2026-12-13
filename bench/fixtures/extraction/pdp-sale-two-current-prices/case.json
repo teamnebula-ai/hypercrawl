@@ -1,0 +1,50 @@
+{
+  "url": "https://saltmarsh.example/p/linen-duvet",
+  "note": "Trap: the old single price is now struck through and the redesign lists two current prices, one per size. A single-value price field has no single answer, so abstaining is right.",
+  "split": "dev",
+  "tool": {
+    "name": "extract_pdp_sale_two_current_prices",
+    "description": "Extract fields from saltmarsh.example/p/linen-duvet",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "saltmarsh.example",
+      "url_pattern": "saltmarsh.example/p/linen-duvet",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.pdp-name",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/h1>17b8ca1e>section>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.pdp-price",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/section/span>4d4d67d0>section>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Washed Linen Duvet Cover"
+    },
+    "price": {
+      "single": true,
+      "gold": null
+    }
+  }
+}

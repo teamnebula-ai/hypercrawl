@@ -423,3 +423,55 @@ describe("heal confidence and uniqueness", () => {
     expect($(r!.selector).text()).toBe("22");
   });
 });
+
+describe("superseded values (sale redesigns)", () => {
+  const original = `<main><section><h1>Sweater</h1><span class="price">$120.00</span></section></main>`;
+  const fpOf = (html: string, sel: string) => {
+    const $ = cheerio.load(html);
+    return fingerprintString(computeFingerprint($, $(sel)[0] as Element));
+  };
+  const fp = fpOf(original, "span.price");
+  const heal = (html: string) => healSelector(cheerio.load(html), { primary: { selector: "span.price" }, fingerprint: fp });
+
+  it("heals to the current price when the stored price is now struck through", () => {
+    const html = `<main><section><h1>Sweater</h1><span class="was-price">$120.00</span><span class="sale-price">$84.00</span></section></main>`;
+    const r = heal(html);
+    expect(r?.selector).toBe("span.sale-price");
+    expect(r!.confidence).toBeGreaterThanOrEqual(0.7);
+  });
+
+  it("recognises <del>, line-through styles and compare-at classes as previous values", () => {
+    for (const was of [
+      `<span style="text-decoration: line-through">$120.00</span>`,
+      `<span class="price-item price-item--compare">$120.00</span>`,
+      `<del><span>$120.00</span></del>`,
+    ]) {
+      const r = heal(`<main><section><h1>Sweater</h1>${was}<span class="now">$84.00</span></section></main>`);
+      expect(r?.selector).toBe("span.now");
+    }
+  });
+
+  it("stays below the extract floor when no single current value exists", () => {
+    const soldOut = `<main><section><h1>Sweater</h1><span class="was">$120.00</span><span class="badge">Sold out</span></section></main>`;
+    expect(heal(soldOut)!.confidence).toBeLessThan(0.7);
+    const twoPrices = `<main><section><h1>Sweater</h1><span class="was">$120.00</span><span class="a">$84.00</span><span class="b">$94.00</span></section></main>`;
+    expect(heal(twoPrices)!.confidence).toBeLessThan(0.7);
+  });
+
+  it("keeps the text match when the stored value is not marked as superseded", () => {
+    const html = `<main><section><h1>Sweater</h1><span class="cost">$120.00</span><span class="member">Members $96.00</span></section></main>`;
+    const r = heal(html);
+    expect(r?.selector).toBe("span.cost");
+    expect(r!.confidence).toBeGreaterThanOrEqual(0.7);
+  });
+
+  it("does not redirect a field that was recorded on a <del> element itself", () => {
+    const orig = `<main><section><del class="was">$120.00</del><span>$84.00</span></section></main>`;
+    const delFp = fpOf(orig, "del.was");
+    const r = healSelector(cheerio.load(`<main><section><del class="old">$120.00</del><span>$80.00</span></section></main>`), {
+      primary: { selector: "del.was" },
+      fingerprint: delFp,
+    });
+    expect(r?.selector).toBe("del.old");
+  });
+});

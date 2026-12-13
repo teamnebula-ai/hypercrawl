@@ -402,6 +402,78 @@ function buildSelector($: CheerioAPI, el: Element): string {
 // equally well). Kept below the default extract floor (0.7) on purpose.
 const AMBIGUOUS_CONFIDENCE = 0.5;
 
+// Superseded values. A text-hash match is strong evidence of identity for stable
+// text (a name, a headline) but not for a volatile value: when a sale redesign
+// keeps the old price on the page as a struck-through "was" price, the stored
+// text hash lands on THAT element, and the cascade would confidently return the
+// stale value (pdp-price-changed). Elements marked as a previous value — <s>,
+// <del>, <strike>, a line-through style, or class/id tokens such as `was`, `old`,
+// `compare`, `rrp` — are therefore not trusted as the field itself.
+const SUPERSEDED_TAGS = new Set(["s", "del", "strike"]);
+const SUPERSEDED_TOKENS = new Set([
+  "was", "old", "original", "orig", "compare", "compareat", "strike", "strikethrough", "struck",
+  "crossed", "previous", "prev", "rrp", "msrp", "before",
+]);
+
+function marksSuperseded(el: Element): boolean {
+  if (SUPERSEDED_TAGS.has(tagOf(el))) return true;
+  if (/line-through/i.test(attr(el, "style") ?? "")) return true;
+  const tokens = `${attr(el, "class") ?? ""} ${attr(el, "id") ?? ""}`.toLowerCase().split(/[^a-z0-9]+/);
+  return tokens.some((t) => SUPERSEDED_TOKENS.has(t));
+}
+
+// The element, or one of its two nearest ancestors, marks a previous value.
+function isSuperseded(el: Element): boolean {
+  let cur: Element | undefined = el;
+  for (let hops = 0; cur && hops < 3; hops++) {
+    if (marksSuperseded(cur)) return true;
+    cur = parentElement(cur);
+  }
+  return false;
+}
+
+// Shape of a short value: digits collapsed, so "$120.00" and "$84.00" share
+// "$9.9" while "4.6 stars" or "Only 3 left" do not. Null for non-numeric text.
+function valueShape(text: string): string | null {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!/\d/.test(t) || t.length > 40) return null;
+  return t.replace(/\d+/g, "9");
+}
+
+// Given a superseded element that carries the stored value, find the CURRENT
+// value it was paired with: the one element near it (same parent, else
+// grandparent) whose text has the same value shape but a different value and
+// is not itself superseded. Confidence is that element's structural match plus a
+// bonus for the verified pairing (shape agreement with the stored value), capped
+// below a direct match. Several candidates, or none, mean we cannot tell.
+function currentCounterpart(
+  $: CheerioAPI,
+  stale: Element,
+  fp: Fingerprint,
+): { el: Element; confidence: number } | null {
+  const staleText = $(stale).text().replace(/\s+/g, " ").trim();
+  const shape = valueShape(staleText);
+  if (!shape) return null;
+  let scope = parentElement(stale);
+  for (let level = 0; scope && level < 2; level++) {
+    const matches = ($(scope).find("*").toArray() as Element[]).filter((el) => {
+      if (el === stale || isDescendantOf(el, stale) || isDescendantOf(stale, el)) return false;
+      if (isSuperseded(el)) return false;
+      const text = $(el).text().replace(/\s+/g, " ").trim();
+      return text !== staleText && valueShape(text) === shape;
+    });
+    const inner = matches.filter((el) => !matches.some((o) => o !== el && isDescendantOf(o, el)));
+    if (inner.length > 1) return null;
+    const found = inner[0];
+    if (found) {
+      const confidence = Math.min(scoreCandidate($, found, fp) + 0.15, 0.85);
+      return { el: found, confidence };
+    }
+    scope = parentElement(scope);
+  }
+  return null;
+}
+
 export function healSelector($: CheerioAPI, input: HealInput): HealResult | null {
   const baseTag = baseTagOf(input.primary.selector);
   // NOTE: cheerio has no visibility/getBoundingClientRect, so every parsed
@@ -439,6 +511,17 @@ export function healSelector($: CheerioAPI, input: HealInput): HealResult | null
       ranked = rank($(leafTag).toArray() as Element[]);
     }
     const { best, bestScore, runnerUp } = ranked;
+    // The stored text now sits on a previous-value element (a struck-through
+    // "was" price): heal to its current counterpart, or report low confidence.
+    // Skipped when the field itself was recorded on a <s>/<del> element.
+    if (
+      best && bestScore >= 0.5 && fp.textHash !== "00000000" && !SUPERSEDED_TAGS.has(leafTag) &&
+      computeFingerprint($, best).textHash === fp.textHash && isSuperseded(best)
+    ) {
+      const current = currentCounterpart($, best, fp);
+      if (current) return { strategy: "by_fingerprint", selector: buildSelector($, current.el), confidence: current.confidence };
+      return { strategy: "by_fingerprint", selector: buildSelector($, best), confidence: AMBIGUOUS_CONFIDENCE };
+    }
     if (best && bestScore >= 0.5) {
       let confidence = Math.min(bestScore, 0.95);
       if (runnerUp >= bestScore - 0.1) confidence = Math.min(confidence, AMBIGUOUS_CONFIDENCE);

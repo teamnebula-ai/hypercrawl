@@ -1,0 +1,50 @@
+{
+  "url": "https://fjordline.example/products/wool-beanie",
+  "note": "Sale redesign in a European store: the old price stays on the page as a compare-at price (class token `compare`) with the stored text; the current price is its sibling with the same currency/number shape.",
+  "split": "heldout",
+  "tool": {
+    "name": "extract_pdp_compare_at_sale",
+    "description": "Extract fields from fjordline.example/products/wool-beanie",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "fjordline.example",
+      "url_pattern": "fjordline.example/products/wool-beanie",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.product-single__title",
+            "confidence": 0.9,
+            "fingerprint": "body/main/div/div/h1>0c16bc32>main>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.product-price",
+            "confidence": 0.9,
+            "fingerprint": "main/div/div/div/span>41f76f78>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Ribbed Wool Beanie"
+    },
+    "price": {
+      "single": true,
+      "gold": "€39,95"
+    }
+  }
+}
