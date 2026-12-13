@@ -14,6 +14,8 @@ import { z } from "zod";
 import {
   htmlToMarkdown,
   runExtractTool,
+  rankExtractTools,
+  isExtractResultUsable,
   extractPageData,
   withDrivablePage,
   acquireData,
@@ -701,18 +703,26 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       ". Call finish with the data as JSON.";
     const runExtract = async (u: string): Promise<RungResult | null> => {
       const templates = await deps.registry.findByDomain(deps.tenantId, host);
-      const tool = templates.flatMap((t) => t.tools).find((t) => "selectors" in t._ghost_meta);
-      if (!tool) return null; // no learned extract tool for this domain -> skip
-      const { result } = await extractWithCache({
-        ...(deps.extractCache ? { cache: deps.extractCache } : {}),
-        tenantId: deps.tenantId,
-        domain: host,
-        tool: tool.name,
-        url: u,
-        fetchHtml: () => deps.fetchHtml(u, captureOpts),
-        run: (html) => runExtractTool(tool, html),
-      });
-      return normalizeExtract(result);
+      // Templates whose url_pattern matches this path (exact, then path template)
+      // first, then the domain's other extract tools as a fallback. A tool whose
+      // fields mostly fail to resolve is the wrong tool (or a page redesigned past
+      // healing) and does not answer; with none usable the rung is skipped.
+      const tools = rankExtractTools(templates, u);
+      if (tools.length === 0) return null; // no learned extract tool for this domain -> skip
+      let page: Promise<string> | undefined;
+      for (const tool of tools) {
+        const { result } = await extractWithCache({
+          ...(deps.extractCache ? { cache: deps.extractCache } : {}),
+          tenantId: deps.tenantId,
+          domain: host,
+          tool: tool.name,
+          url: u,
+          fetchHtml: () => (page ??= deps.fetchHtml(u, captureOpts)),
+          run: (html) => runExtractTool(tool, html),
+        });
+        if (isExtractResultUsable(result)) return normalizeExtract(result);
+      }
+      return null;
     };
     const runAgentRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
       const cfg: AgentRunConfig = {

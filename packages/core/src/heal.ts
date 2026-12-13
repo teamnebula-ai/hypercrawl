@@ -161,10 +161,60 @@ export interface HealInput {
   ariaHint?: string;
 }
 
-// Leading tag of a CSS selector, e.g. "li.item" -> "li", "#id" -> "*".
-function baseTagOf(selector: string): string {
-  const m = selector.trim().match(/^([a-zA-Z][\w-]*)/);
-  return m?.[1] ? m[1].toLowerCase() : "*";
+// Split a selector on top-level occurrences of the given separator predicate,
+// ignoring anything inside [...], (...) or quotes.
+function splitTopLevel(selector: string, isSep: (ch: string) => boolean): string[] {
+  const parts: string[] = [];
+  let depthBracket = 0;
+  let depthParen = 0;
+  let quote: string | null = null;
+  let cur = "";
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i]!;
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < selector.length) {
+        cur += selector[++i];
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < selector.length) {
+      cur += ch + selector[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "[") depthBracket++;
+    else if (ch === "]") depthBracket = Math.max(0, depthBracket - 1);
+    else if (ch === "(") depthParen++;
+    else if (ch === ")") depthParen = Math.max(0, depthParen - 1);
+    if (depthBracket === 0 && depthParen === 0 && !quote && isSep(ch)) {
+      parts.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
+}
+
+// Tag of a selector's SUBJECT — the last compound, i.e. the element the
+// selector actually selects: "div.card > span.price" -> "span", "li.item" ->
+// "li", "#id" / "[data-x]" -> "*". For a selector list ("a, b") the subjects
+// must agree, else "*".
+export function baseTagOf(selector: string): string {
+  const alternatives = splitTopLevel(selector, (ch) => ch === ",");
+  const tags = new Set<string>();
+  for (const alt of alternatives) {
+    const compounds = splitTopLevel(alt, (ch) => /[\s>+~]/.test(ch));
+    const subject = compounds[compounds.length - 1] ?? "";
+    const m = subject.match(/^([a-zA-Z][\w-]*)/);
+    tags.add(m?.[1] ? m[1].toLowerCase() : "*");
+  }
+  if (tags.size !== 1) return "*";
+  return [...tags][0]!;
 }
 
 function attr(el: Element, name: string): string | undefined {
@@ -182,7 +232,7 @@ function isDescendantOf(el: Element, ancestor: Element): boolean {
   return false;
 }
 
-// Among the candidates satisfying `pred`, return the MOST SPECIFIC match: the one
+// Among the candidates satisfying `pred`, prefer the MOST SPECIFIC matches: those
 // that contains no other matching candidate (the innermost). text_match/aria_fuzzy
 // scan candidates in document order, but when the stored selector has no leading
 // tag (`#id`, `[data-x]`, `[ref=...]` — including everything learn.ts emits)
@@ -194,16 +244,18 @@ function isDescendantOf(el: Element, ancestor: Element): boolean {
 // matches in separate subtrees the first in document order still wins (the original
 // tie-break), so single-match cases (a specific base tag like `button`) are
 // unchanged.
-function mostSpecificMatch(
-  candidates: Element[],
-  pred: (el: Element) => boolean,
-): Element | undefined {
+// Every innermost match (no other match nested inside it), in document order.
+// More than one means the hint is ambiguous on this page: several separate
+// elements bear it, and picking the first is a guess.
+function innermostMatches(candidates: Element[], pred: (el: Element) => boolean): Element[] {
   const matches = candidates.filter(pred);
-  if (matches.length <= 1) return matches[0];
-  return (
-    matches.find((el) => !matches.some((other) => other !== el && isDescendantOf(other, el))) ??
-    matches[0]
-  );
+  if (matches.length <= 1) return matches;
+  const inner = matches.filter((el) => !matches.some((other) => other !== el && isDescendantOf(other, el)));
+  return inner.length ? inner : [matches[0]!];
+}
+
+function normText(s: string): string {
+  return s.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 // Count matches for a candidate selector, treating a malformed selector (which
@@ -286,9 +338,36 @@ function isSafeClassToken(token: string): boolean {
   return /^-?[A-Za-z_][A-Za-z0-9_-]*$/.test(token);
 }
 
+// Positional selector for `el`: `tag:nth-of-type(k)` steps walked up from the
+// element until the chain is unique, anchoring on the nearest ancestor with an
+// id when there is one. Returns undefined when no unique chain is found.
+function positionalSelector($: CheerioAPI, el: Element): string | undefined {
+  const steps: string[] = [];
+  let cur: Element | undefined = el;
+  let hops = 0;
+  while (cur && hops < 12) {
+    const parent = parentElement(cur);
+    const tag = cssEscapeIdent(tagOf(cur));
+    const id = cur !== el ? attr(cur, "id") : undefined;
+    if (id) {
+      steps.unshift(`#${cssEscapeIdent(id)}`);
+    } else {
+      steps.unshift(parent ? `${tag}:nth-of-type(${positionOf(cur) + 1})` : tag);
+    }
+    const sel = steps.join(" > ");
+    if (uniqueMatchCount($, sel) === 1) return sel;
+    if (id || !parent) return undefined;
+    cur = parent;
+    hops++;
+  }
+  return undefined;
+}
+
 // Build a stable selector for a recovered element. Mirrors Ghost's f() helper:
-// prefer #id, then data-* hooks, then aria-label, then a unique class selector,
-// else the bare tag.
+// prefer #id, then data-* hooks, then aria-label, then a unique class selector.
+// Every emitted selector should match exactly this one element: a hook or class
+// shared by several elements falls through, then a positional chain, and only
+// as a last resort the bare tag (callers check the match count).
 function buildSelector($: CheerioAPI, el: Element): string {
   const tag = tagOf(el);
   // The tag name is dropped into every type-selector position below; a namespaced
@@ -297,12 +376,14 @@ function buildSelector($: CheerioAPI, el: Element): string {
   const escTag = cssEscapeIdent(tag);
   const id = attr(el, "id");
   if (id) return `#${cssEscapeIdent(id)}`;
+  const hooks: string[] = [];
   const testid = attr(el, "data-testid");
-  if (testid) return `${escTag}[data-testid="${escapeAttrValue(testid)}"]`;
+  if (testid) hooks.push(`${escTag}[data-testid="${escapeAttrValue(testid)}"]`);
   const dataId = attr(el, "data-id");
-  if (dataId) return `${escTag}[data-id="${escapeAttrValue(dataId)}"]`;
+  if (dataId) hooks.push(`${escTag}[data-id="${escapeAttrValue(dataId)}"]`);
   const aria = attr(el, "aria-label");
-  if (aria) return `${escTag}[aria-label="${escapeAttrValue(aria)}"]`;
+  if (aria) hooks.push(`${escTag}[aria-label="${escapeAttrValue(aria)}"]`);
+  for (const sel of hooks) if (uniqueMatchCount($, sel) === 1) return sel;
   // Only class tokens that are bare CSS identifiers are usable in a `.class`
   // selector. Tailwind-style utilities (`md:flex`, `w-1/2`, `hover:bg-blue`)
   // carry `:` / `/`, which css-select reads as a pseudo-class / combinator and
@@ -313,8 +394,13 @@ function buildSelector($: CheerioAPI, el: Element): string {
     const sel = `${escTag}.${cls.join(".")}`;
     if (uniqueMatchCount($, sel) === 1) return sel;
   }
-  return escTag;
+  if (uniqueMatchCount($, escTag) === 1) return escTag;
+  return positionalSelector($, el) ?? hooks[0] ?? escTag;
 }
+
+// Confidence cap for a heal whose evidence is ambiguous (several elements fit
+// equally well). Kept below the default extract floor (0.7) on purpose.
+const AMBIGUOUS_CONFIDENCE = 0.5;
 
 export function healSelector($: CheerioAPI, input: HealInput): HealResult | null {
   const baseTag = baseTagOf(input.primary.selector);
@@ -323,46 +409,71 @@ export function healSelector($: CheerioAPI, input: HealInput): HealResult | null
   // This is the cheerio-vs-browser divergence from Ghost.
   const candidates = $(baseTag).toArray() as Element[];
 
-  // a) by_fingerprint
+  // a) by_fingerprint. Confidence is the match score itself (0..1), capped when
+  // the runner-up scores within 0.1 of the winner (ambiguous structure). A
+  // structural-only match (no text-hash agreement) tops out at 0.65, below the
+  // default extract floor, so it never fills a field on its own.
   if (input.fingerprint) {
     const fp = parseFingerprint(input.fingerprint);
-    let best: Element | null = null;
-    let bestScore = -1;
-    for (const el of candidates) {
-      const score = scoreCandidate($, el, fp);
-      if (score > bestScore) {
-        bestScore = score;
-        best = el;
+    const rank = (pool: Element[]) => {
+      let best: Element | null = null;
+      let bestScore = -1;
+      let runnerUp = -1;
+      for (const el of pool) {
+        const score = scoreCandidate($, el, fp);
+        if (score > bestScore) {
+          runnerUp = bestScore;
+          bestScore = score;
+          best = el;
+        } else if (score > runnerUp) {
+          runnerUp = score;
+        }
       }
+      return { best, bestScore, runnerUp };
+    };
+    let ranked = rank(candidates);
+    // The redesign may have changed the subject's tag; retry with the tag the
+    // fingerprint recorded.
+    const leafTag = fp.tagPath.split("/").pop() ?? "";
+    if (ranked.bestScore < 0.5 && /^[a-z][\w-]*$/.test(leafTag) && leafTag !== baseTag) {
+      ranked = rank($(leafTag).toArray() as Element[]);
     }
+    const { best, bestScore, runnerUp } = ranked;
     if (best && bestScore >= 0.5) {
-      return {
-        strategy: "by_fingerprint",
-        selector: buildSelector($, best),
-        confidence: Math.min(bestScore * 0.8, 0.65),
-      };
+      let confidence = Math.min(bestScore, 0.95);
+      if (runnerUp >= bestScore - 0.1) confidence = Math.min(confidence, AMBIGUOUS_CONFIDENCE);
+      return { strategy: "by_fingerprint", selector: buildSelector($, best), confidence };
     }
   }
 
-  // b) text_match
-  if (input.textHint) {
-    const hint = input.textHint.toLowerCase();
-    const el = mostSpecificMatch(candidates, (e) => $(e).text().toLowerCase().includes(hint));
+  // b) text_match. An element whose whole text equals the hint beats one that
+  // merely contains it; several equally good matches are ambiguous.
+  if (input.textHint && normText(input.textHint)) {
+    const hint = normText(input.textHint);
+    const inner = innermostMatches(candidates, (e) => normText($(e).text()).includes(hint));
+    const exact = inner.filter((e) => normText($(e).text()) === hint);
+    const pool = exact.length ? exact : inner;
+    const el = pool[0];
     if (el) {
-      return { strategy: "text_match", selector: buildSelector($, el), confidence: 0.8 };
+      const confidence = pool.length === 1 ? 0.8 : AMBIGUOUS_CONFIDENCE;
+      return { strategy: "text_match", selector: buildSelector($, el), confidence };
     }
   }
 
   // c) aria_fuzzy
-  if (input.ariaHint) {
-    const hint = input.ariaHint.toLowerCase();
-    const el = mostSpecificMatch(candidates, (e) => (attr(e, "aria-label") ?? "").toLowerCase().includes(hint));
+  if (input.ariaHint && normText(input.ariaHint)) {
+    const hint = normText(input.ariaHint);
+    const inner = innermostMatches(candidates, (e) => normText(attr(e, "aria-label") ?? "").includes(hint));
+    const el = inner[0];
     if (el) {
-      return { strategy: "aria_fuzzy", selector: buildSelector($, el), confidence: 0.85 };
+      const confidence = inner.length === 1 ? 0.85 : AMBIGUOUS_CONFIDENCE;
+      return { strategy: "aria_fuzzy", selector: buildSelector($, el), confidence };
     }
   }
 
-  // d) sibling_proximity
+  // d) sibling_proximity — a guess (first element of the subject tag). Its
+  // confidence sits below the extract floor, so it is reported but never used
+  // to fill a field by runExtractTool.
   const first = candidates[0];
   if (baseTag !== "*" && first) {
     return { strategy: "sibling_proximity", selector: buildSelector($, first), confidence: 0.4 };
