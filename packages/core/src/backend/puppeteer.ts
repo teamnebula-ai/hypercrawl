@@ -23,6 +23,7 @@ import { parseProxyUrl } from "../proxy.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
 import type { OpenedDrivablePage } from "./driver-types.js";
 import { setTimeout as delay } from "node:timers/promises";
+import { installEgressRouteGuard } from "../egress.js";
 
 // `puppeteer-extra` is a plugin host that wraps the base `puppeteer` module. The stealth
 // plugin is registered ONCE at module load for the default (stealth-on) path; when a job
@@ -289,6 +290,10 @@ export class PuppeteerBackend implements BrowserBackend {
     await page.evaluateOnNewDocument(
       "globalThis.__name=globalThis.__name||function(f){return f};",
     );
+
+    // Egress policy: refuse private/loopback/metadata destinations on every request and
+    // redirect hop this tab makes (no-op under HYPERCRAWL_ALLOW_PRIVATE_NETWORK=1).
+    await installEgressRouteGuard(page);
 
     // Child tabs share cookies and origin localStorage. Reseeding either would overwrite
     // changes made by the live session, so only the initial page loads saved storage.

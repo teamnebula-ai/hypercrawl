@@ -3,6 +3,7 @@ import { createLinkedInVmProfiles } from "./guided-login.js";
 import { createDriver, createPlaywrightDriverPage } from "@hypercrawl/agent";
 import type { DrivablePage } from "@hypercrawl/core";
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PageDriver } from "@hypercrawl/agent";
 import {
@@ -97,7 +98,7 @@ export function registerBrowserTools(
         "A URL with a saved session also seeds the browser before navigation. " +
         "The auth field reports the selected source, not whether the site accepted the login.",
       inputSchema: {
-        url: z.string().url().optional().describe("Navigate here immediately after opening."),
+        url: egressUrl().optional().describe("Navigate here immediately after opening."),
         headless: z.boolean().optional(),
         proxy: z.string().optional(),
         authDomain: z.string().trim().min(1).optional().describe("Stored session host; refuses a missing or unavailable session before opening."),
@@ -208,7 +209,7 @@ export function registerBrowserTools(
       description: "Navigate a session's active tab to a URL.",
       inputSchema: {
         sessionId,
-        url: z.string().url(),
+        url: egressUrl(),
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
       },
     },
@@ -375,7 +376,7 @@ export function registerBrowserTools(
     {
       description:
         "Fetch a URL from inside the session so its cookies apply, and report the byte count.",
-      inputSchema: { sessionId, url: z.string().url(), filename: z.string().optional() },
+      inputSchema: { sessionId, url: egressUrl(), filename: z.string().optional() },
     },
     async ({ sessionId: id, url, filename }) =>
       isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.download({ url, filename })))),
@@ -385,7 +386,7 @@ export function registerBrowserTools(
     "hypercrawl_browser_tab_open",
     {
       description: "Open a new tab in the session and make it active.",
-      inputSchema: { sessionId, url: z.string().url().optional() },
+      inputSchema: { sessionId, url: egressUrl().optional() },
     },
     async ({ sessionId: id, url }) =>
       url && isLinkedInUrl(url) && !store.get(id, tenantId())?.linkedInProfile ? text(LINKEDIN_PROFILE_REQUIRED) : withSession(id, async (d) => text(JSON.stringify(await d.openTab({ url })))),

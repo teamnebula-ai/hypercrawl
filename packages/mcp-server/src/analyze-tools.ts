@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -118,7 +119,7 @@ export function registerAnalyzeTools(server: McpServer, deps: AnalyzeDeps): void
         "Report a page's structure without extracting from it: a reduced DOM (interactive " +
         "and content-bearing elements only) plus a structural digest. Use this to decide " +
         "what is worth generating a tool for before calling hypercrawl_generate.",
-      inputSchema: { url: z.string().url(), maxChars: z.number().int().positive().optional() },
+      inputSchema: { url: egressUrl(), maxChars: z.number().int().positive().optional() },
     },
     async ({ url, maxChars }) => {
       const html = await deps.fetchHtml(url);
@@ -152,7 +153,7 @@ export function registerAnalyzeTools(server: McpServer, deps: AnalyzeDeps): void
         "A tool surviving only on fallbacks is one redesign from breaking — check this " +
         "before trusting a template that has not run recently. Saved API-request tools " +
         "are listed with kind \"api-replay\" and no fields; check those with hypercrawl_data.",
-      inputSchema: { url: z.string().url(), domain: z.string() },
+      inputSchema: { url: egressUrl(), domain: z.string() },
     },
     async ({ url, domain }) => {
       const [html, tools] = await Promise.all([deps.fetchHtml(url), deps.listTools(domain)]);

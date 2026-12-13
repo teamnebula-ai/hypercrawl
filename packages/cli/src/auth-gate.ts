@@ -28,7 +28,7 @@ export const SERVICE_UID = "svc:shared-token";
  * timingSafeEqual THROWS on unequal lengths, so the length check has to come
  * first — and length is not a secret worth protecting here.
  */
-function sharedTokenMatches(presented: string, expected: string): boolean {
+export function sharedTokenMatches(presented: string, expected: string): boolean {
   if (!expected) return false;
 
   const a = Buffer.from(presented, "utf8");
@@ -82,6 +82,47 @@ function extractBearer(req: IncomingMessage): string | null {
   return match?.[1] ?? null;
 }
 
+/** Who a request authenticated as. `tenantId` is absent for the shared token and auth-disabled loopback. */
+export interface AuthIdentity {
+  tenantId?: string;
+  uid?: string;
+}
+
+/**
+ * The credential check behind {@link withAuth}, without a response: resolves the
+ * caller's identity or null. Auth disabled admits LOOPBACK PEERS ONLY.
+ */
+export async function authenticateRequest(
+  opts: AuthGateOptions,
+  req: IncomingMessage,
+  parsedBody: unknown,
+): Promise<AuthIdentity | null> {
+  if (opts.disabled) return isLoopbackPeer(req) ? {} : null;
+  const token = extractBearer(req);
+  if (!token) return null;
+  // OAuth access tokens never fall through either. The resolver binds the
+  // token to this resource; the handler runs only under the grant's tenant.
+  if (token.startsWith("hco_")) {
+    if (!/^hco_[a-f0-9]{64}$/.test(token) || !opts.resolveOAuthToken) return null;
+    let grant;
+    try { grant = await opts.resolveOAuthToken(token); } catch { return null; }
+    return grant?.tenantId ? { tenantId: grant.tenantId, uid: grant.userId } : null;
+  }
+  // API keys never fall through to the shared service identity.
+  if (token.startsWith("hc_")) {
+    if (!/^hc_[a-f0-9]{48}$/.test(token) || !opts.resolveApiKey) return null;
+    let identity;
+    try { identity = await opts.resolveApiKey(token); } catch { return null; }
+    if (!identity?.tenantId || (identity.permissions.length > 0 && !identity.permissions.includes("mcp") &&
+      !permitsResearchRequest(identity.permissions, req.method, parsedBody))) {
+      return null;
+    }
+    return { tenantId: identity.tenantId, uid: identity.userId };
+  }
+  if (opts.sharedToken && sharedTokenMatches(token, opts.sharedToken)) return { uid: SERVICE_UID };
+  return null;
+}
+
 /**
  * Wraps a node:http handler with bearer-token auth. Accepted credentials are a
  * per-user API key (`hc_`), an OAuth access token (`hco_`), or the optional
@@ -96,66 +137,31 @@ function extractBearer(req: IncomingMessage): string | null {
  */
 export function withAuth(opts: AuthGateOptions, handler: GatedHandler): GatedHandler {
   return async (req, res, parsedBody) => {
-    const deny = (): void => sendUnauthorized(res, opts.resourceMetadataUrl);
-    if (opts.disabled) {
-      if (!isLoopbackPeer(req)) {
-        deny();
-        return;
-      }
-      await handler(req, res, parsedBody);
+    const identity = await authenticateRequest(opts, req, parsedBody);
+    if (!identity) {
+      sendUnauthorized(res, opts.resourceMetadataUrl);
       return;
     }
-    const token = extractBearer(req);
-    if (!token) {
-      deny();
+    if (identity.tenantId) {
+      const tenantId = identity.tenantId;
+      await runWithTenant(tenantId, () => handler(req, res, parsedBody, identity.uid));
       return;
     }
-    // OAuth access tokens never fall through either. The resolver binds the
-    // token to this resource; the handler runs only under the grant's tenant.
-    if (token.startsWith("hco_")) {
-      if (!/^hco_[a-f0-9]{64}$/.test(token) || !opts.resolveOAuthToken) {
-        deny();
-        return;
-      }
-      let grant;
-      try {
-        grant = await opts.resolveOAuthToken(token);
-      } catch {
-        deny();
-        return;
-      }
-      if (!grant?.tenantId) {
-        deny();
-        return;
-      }
-      await runWithTenant(grant.tenantId, () => handler(req, res, parsedBody, grant.userId));
-      return;
-    }
-    // API keys never fall through to the shared service identity.
-    if (token.startsWith("hc_")) {
-      if (!/^hc_[a-f0-9]{48}$/.test(token) || !opts.resolveApiKey) {
-        deny();
-        return;
-      }
-      let identity;
-      try {
-        identity = await opts.resolveApiKey(token);
-      } catch {
-        deny();
-        return;
-      }
-      if (!identity?.tenantId || (identity.permissions.length > 0 && !identity.permissions.includes("mcp") &&
-        !permitsResearchRequest(identity.permissions, req.method, parsedBody))) {
-        deny();
-        return;
-      }
-      await runWithTenant(identity.tenantId, () => handler(req, res, parsedBody, identity.userId));
-      return;
-    }
-    if (opts.sharedToken && sharedTokenMatches(token, opts.sharedToken)) {
-      await handler(req, res, parsedBody, SERVICE_UID);
-      return;
-    }
-    deny();
+    await handler(req, res, parsedBody, identity.uid);
   };
+}
+
+/**
+ * Auth for the legacy plain-REST routes (`POST /crawl`, `POST /apply`). There is no
+ * loopback trust: a caller presents HYPERCRAWL_REST_TOKEN (constant-time compare) or
+ * any credential the MCP gate accepts (API key, OAuth token, HYPERCRAWL_MCP_TOKEN).
+ * HYPERCRAWL_AUTH_DISABLED=1 behaves as everywhere else: loopback peers only.
+ */
+export async function authorizeLegacyRest(
+  opts: AuthGateOptions & { restToken?: string },
+  req: IncomingMessage,
+): Promise<AuthIdentity | null> {
+  const token = extractBearer(req);
+  if (token && opts.restToken && sharedTokenMatches(token, opts.restToken)) return { uid: "svc:rest-token" };
+  return authenticateRequest(opts, req, undefined);
 }

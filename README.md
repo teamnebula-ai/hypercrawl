@@ -74,6 +74,13 @@ authenticate with one of:
 `HYPERCRAWL_AUTH_DISABLED=1` turns auth off for loopback callers only; remote peers are
 still refused.
 
+The server only answers requests whose `Host` is a loopback name, the host of
+`HYPERCRAWL_PUBLIC_URL`, or one listed in `HYPERCRAWL_ALLOWED_HOSTS` (comma-separated;
+`*` turns the check off), refuses browser `Origin`s outside that list, and requires
+`Content-Type: application/json` on JSON POSTs. Crawls and browser navigations refuse
+loopback, private, link-local (cloud metadata) and other non-public destinations;
+set `HYPERCRAWL_ALLOW_PRIVATE_NETWORK=1` only for local development against local pages.
+
 ## Documentation
 
 - [Usage and tools](docs/USAGE.md): CLI commands, the MCP tool list and configuration

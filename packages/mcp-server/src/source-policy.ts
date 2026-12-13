@@ -1,7 +1,8 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { BlockList, isIP } from "node:net";
+import { isIP } from "node:net";
+import { isPublicAddress as isEgressPublicAddress } from "@hypercrawl/core/egress";
 
 type LookupAddress = { address: string; family: number };
 type LookupAll = (
@@ -29,40 +30,9 @@ type RequestPinned = (
   opts: { timeoutMs: number; maxBodyBytes: number; signal?: AbortSignal },
 ) => Promise<PinnedResponse>;
 
-const blockedAddresses = new BlockList();
-
-for (const [network, prefix] of [
-  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
-  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
-  ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
-  ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
-] as const) {
-  blockedAddresses.addSubnet(network, prefix, "ipv4");
-}
-
-for (const [network, prefix] of [
-  ["::", 128], ["::1", 128], ["100::", 64],
-  ["64:ff9b::", 96], ["64:ff9b:1::", 48],
-  ["2001::", 32], ["2001:db8::", 32], ["2002::", 16],
-  ["fc00::", 7], ["fec0::", 10], ["fe80::", 10], ["ff00::", 8],
-] as const) {
-  blockedAddresses.addSubnet(network, prefix, "ipv6");
-}
-
+/** The shared egress classifier (core/src/egress.ts); anonymous sources never use the escape hatch. */
 export function isPublicAddress(address: string): boolean {
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
-  if (mapped) return isPublicAddress(mapped[1]!);
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address);
-  if (mappedHex) {
-    const high = Number.parseInt(mappedHex[1]!, 16);
-    const low = Number.parseInt(mappedHex[2]!, 16);
-    return isPublicAddress(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`);
-  }
-  if (/^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(address)) return false;
-  const family = isIP(address);
-  if (family === 4) return !blockedAddresses.check(address, "ipv4");
-  if (family === 6) return !blockedAddresses.check(address, "ipv6");
-  return false;
+  return isEgressPublicAddress(address);
 }
 
 async function publicAddresses(value: string, lookup: LookupAll): Promise<LookupAddress[] | null> {

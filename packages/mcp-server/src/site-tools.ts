@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fetchPublicText, UnsafePublicUrl } from "./public-fetch.js";
 import { SearchMeasurement } from "./search-measurement.js";
@@ -66,7 +67,7 @@ export interface SiteToolDeps {
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
 const scopeShape = {
-  url: z.string().url(),
+  url: egressUrl(),
   maxPages: z.number().int().positive().optional().describe("Max pages fetched; also caps the returned URL list. Default 50."),
   maxDepth: z.number().int().min(0).optional(),
   sameOrigin: z.boolean().optional(),

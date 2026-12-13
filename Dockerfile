@@ -18,11 +18,10 @@ FROM mcr.microsoft.com/playwright:v1.61.1-jammy
 # the two are bridged in the entrypoint, not here.
 ENV HYPERCRAWL_HTTP_HOST=0.0.0.0
 
-# packages/cli/src/browser-cookies.ts imports node:sqlite at the top level to read
-# cookies out of a local browser profile. That is a laptop feature and `serve`
-# never exercises it, but the import still resolves at startup and Node 22 gates
-# node:sqlite behind this flag, so without it the process dies before binding a
-# port. Making that import lazy upstream would remove the need for the flag.
+# packages/cli/src/browser-cookies.ts loads node:sqlite lazily (only when reading a
+# local browser profile, a laptop feature `serve` never exercises), so startup no
+# longer depends on it. The flag stays so that feature still works on Node 22
+# releases that gate node:sqlite behind it; it is a no-op where it is unflagged.
 ENV NODE_OPTIONS=--experimental-sqlite
 
 # Chromium ships in the base image, so npm must not fetch its own copy during
@@ -68,25 +67,30 @@ COPY . .
 # the same compiled entry the systemd unit runs.
 RUN npm run typecheck && npm run build:serve
 
+# tini as PID 1: forwards SIGTERM to Node and reaps Xvfb and browser zombies.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 0755 /app/deploy/docker-entrypoint.sh
+
 # Run as the non-root user the Playwright image already provisions.
 USER pwuser
 
 EXPOSE 8080
 
-# `serve --transport http` mounts the tenant-aware REST facade at /v1/* and a
-# /health probe. Exec form so the process gets SIGTERM directly and Cloud Run
-# can drain it.
 ENV NODE_ENV=production
 
-# Wrapped in xvfb-run because the acquire ladder deliberately escalates to a
-# HEADED browser: headed Chromium is markedly harder to fingerprint as a bot
-# than headless, which is the whole point of the escalation. PlaywrightBackend
-# says as much at packages/core/src/backend/playwright.ts:29 — "opens a real
-# window (under Xvfb on the headless server)". Without an X server those rungs
-# die with "launched a headed browser without having a XServer running" and
-# every escalation is reported as blocked.
+# `serve --transport http` mounts the tenant-aware REST facade at /v1/* and a
+# /health probe.
 #
-# -a picks a free display number so a restart cannot collide with a stale lock.
-# Resolve the executable from the installed Playwright version at runtime so a
-# lockfile/browser update cannot silently strand Puppeteer's account capture.
-CMD ["sh", "-c", "export PUPPETEER_EXECUTABLE_PATH=$(node -p 'require(\"playwright\").chromium.executablePath()'); HYPERCRAWL_HTTP_PORT=${PORT:-8080} xvfb-run -a /usr/bin/node packages/cli/dist/serve.mjs serve --transport http"]
+# Signal path: tini (PID 1) -> docker-entrypoint.sh, which starts Xvfb in the
+# background, exports PUPPETEER_EXECUTABLE_PATH and the port, then `exec`s Node.
+# Node is therefore tini's direct child and gets SIGTERM, so the serve drain runs
+# and Cloud Run / `docker stop` shut it down cleanly.
+#
+# Xvfb is needed because the acquire ladder deliberately escalates to a HEADED
+# browser: headed Chromium is markedly harder to fingerprint as a bot than
+# headless. Without an X server those rungs die with "launched a headed browser
+# without having a XServer running" and every escalation is reported as blocked.
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/deploy/docker-entrypoint.sh"]
+CMD ["node", "packages/cli/dist/serve.mjs", "serve", "--transport", "http"]

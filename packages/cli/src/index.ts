@@ -2,7 +2,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { verifyImportedLogin } from "./verify-import.js";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
@@ -21,7 +21,8 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
-import { withAuth, isLoopbackPeer } from "./auth-gate.js";
+import { withAuth, authorizeLegacyRest } from "./auth-gate.js";
+import { hostAllowed, isHealthProbe, isJsonContentType, loadHostGuardConfig, originAllowed } from "./http-guard.js";
 import { serveConnectPage } from "./connect-page.js";
 import { CliError, formatCliFailure } from "./errors.js";
 import { parseCliArgs, usageText } from "./args.js";
@@ -600,20 +601,27 @@ async function main(): Promise<void> {
           },
           mcpHandler,
         );
-        // Optional shared-secret for the REST shim (the plain-HTTP `/crawl` route
-        // below, used by non-MCP clients like the cliqk apply driver). When set,
-        // require `Authorization: Bearer <token>`; when unset, the loopback/local
-        // dev case is open (same spirit as HYPERCRAWL_AUTH_DISABLED).
+        // Legacy plain-REST shims (`/crawl`, `/apply`, used by non-MCP clients).
+        // Always authenticated: HYPERCRAWL_REST_TOKEN (constant-time compare) or
+        // any credential the MCP gate accepts. No loopback trust; only
+        // HYPERCRAWL_AUTH_DISABLED=1 admits loopback peers, exactly as for /mcp.
         const restToken = process.env.HYPERCRAWL_REST_TOKEN ?? "";
-        // Fail closed. `if (restToken)` left /crawl and /apply open to anything
-        // that reached the process whenever the secret was unset or empty —
-        // the inverse of the guard's intent, and the same shape as the
-        // HYPERCRAWL_AUTH_DISABLED bypass. With no token configured only
-        // loopback may call these routes.
-        const restAllowed = (req: IncomingMessage): boolean => {
-          const auth = (req.headers["authorization"] as string | undefined) ?? "";
-          if (restToken) return auth === `Bearer ${restToken}`;
-          return isLoopbackPeer(req);
+        const legacyAuth = {
+          disabled: authDisabled,
+          sharedToken: mcpSharedToken,
+          restToken,
+          resolveApiKey: apiKeyStore ? (key: string) => apiKeyStore.resolveTenant(key) : undefined,
+          ...(oauthConfig && oauthStore
+            ? { resolveOAuthToken: (token: string) => oauthStore.resolveAccess(token, oauthResource(oauthConfig)) }
+            : {}),
+        };
+        // DNS-rebinding / cross-site guard: Host must name this server and a browser
+        // Origin must be one of its hosts.
+        const hostGuard = loadHostGuardConfig(process.env, serveOpts.httpHost);
+        const sendJson = (res: import("node:http").ServerResponse, status: number, json: unknown): void => {
+          res.statusCode = status;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(json));
         };
         // Tenant-aware REST façade at /v1/* (API-key auth). The key store needs a
         // database; without one, authed routes fail closed (no key can resolve).
@@ -654,9 +662,17 @@ async function main(): Promise<void> {
           requests.add(req);
           void lifetime.run(async () => {
           if (req.destroyed) return;
+          if (!isHealthProbe(req) && !hostAllowed(req, hostGuard)) {
+            sendJson(res, 421, { error: "host not allowed (set HYPERCRAWL_PUBLIC_URL or HYPERCRAWL_ALLOWED_HOSTS)" });
+            return;
+          }
           if (serveConnectPage(req, res)) return;
           // OAuth discovery and sign-in endpoints, unauthenticated by design.
           if (oauthHandler && (await oauthHandler(req, res))) return;
+          if (!originAllowed(req, hostGuard)) {
+            sendJson(res, 403, { error: "origin not allowed" });
+            return;
+          }
           // Guided-login live view; the unguessable token in the path is its only credential.
           if ((req.url ?? "").startsWith("/live/") && (await handleLiveRequest(guidedLogin, req, res))) {
             return;
@@ -704,10 +720,13 @@ async function main(): Promise<void> {
           if (req.method === "POST" && (req.url === "/crawl" || (req.url ?? "").startsWith("/crawl?"))) {
               try {
                 const crawlBody = await bodies.read(req);
-                if (!restAllowed(req)) {
-                  res.statusCode = 401;
-                  res.setHeader("content-type", "application/json");
-                  res.end(JSON.stringify({ error: "unauthorized" }));
+                const caller = await authorizeLegacyRest(legacyAuth, req);
+                if (!caller) {
+                  sendJson(res, 401, { error: "unauthorized" });
+                  return;
+                }
+                if (crawlBody && !isJsonContentType(req.headers["content-type"])) {
+                  sendJson(res, 415, { error: "request body must be application/json" });
                   return;
                 }
                 const input = (crawlBody ? JSON.parse(crawlBody) : {}) as {
@@ -720,6 +739,11 @@ async function main(): Promise<void> {
                   res.statusCode = 400;
                   res.setHeader("content-type", "application/json");
                   res.end(JSON.stringify({ error: "url is required" }));
+                  return;
+                }
+                const refusal = await egressRefusal(input.url);
+                if (refusal) {
+                  sendJson(res, 400, { error: refusal });
                   return;
                 }
                 const html = await fetchHtml(input.url, {
@@ -749,10 +773,13 @@ async function main(): Promise<void> {
           if (req.method === "POST" && (req.url === "/apply" || (req.url ?? "").startsWith("/apply?"))) {
               try {
                 const applyBody = await bodies.read(req);
-                if (!restAllowed(req)) {
-                  res.statusCode = 401;
-                  res.setHeader("content-type", "application/json");
-                  res.end(JSON.stringify({ error: "unauthorized" }));
+                const caller = await authorizeLegacyRest(legacyAuth, req);
+                if (!caller) {
+                  sendJson(res, 401, { error: "unauthorized" });
+                  return;
+                }
+                if (applyBody && !isJsonContentType(req.headers["content-type"])) {
+                  sendJson(res, 415, { error: "request body must be application/json" });
                   return;
                 }
                 const input = (applyBody ? JSON.parse(applyBody) : {}) as Partial<
@@ -768,6 +795,11 @@ async function main(): Promise<void> {
                   res.statusCode = 400;
                   res.setHeader("content-type", "application/json");
                   res.end(JSON.stringify({ error: "profile is required (CreatorProfile { fields, answers? })" }));
+                  return;
+                }
+                const applyRefusal = await egressRefusal(input.url);
+                if (applyRefusal) {
+                  sendJson(res, 400, { error: applyRefusal });
                   return;
                 }
                 const result = await defaultExecuteApplication(
@@ -787,6 +819,10 @@ async function main(): Promise<void> {
             return;
           }
           const body = await bodies.read(req);
+            if (req.method === "POST" && body && !isJsonContentType(req.headers["content-type"])) {
+              sendJson(res, 415, { jsonrpc: "2.0", error: { code: -32600, message: "Content-Type must be application/json" }, id: null });
+              return;
+            }
             let parsed: unknown;
             try { parsed = body ? JSON.parse(body) : undefined; } catch { parsed = undefined; }
             try {

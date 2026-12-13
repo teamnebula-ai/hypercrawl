@@ -1,6 +1,11 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, afterAll } from "vitest";
 import { startBridgeServer } from "./server.js";
 import { connectBridgeClient } from "./client.js";
+
+// These suites exercise transport lifetime, not access control (bridge-access.test.ts):
+// their Node clients send no Origin, which the bridge admits only when allowed.
+beforeAll(() => { process.env.HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN = "1"; });
+afterAll(() => { delete process.env.HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN; });
 
 const stops: Array<() => Promise<void>> = [];
 afterEach(async () => { while (stops.length) { const s = stops.pop()!; await s(); } });
