@@ -6,6 +6,7 @@ import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED 
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { isIP } from "node:net";
 import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
+import { installEgressRouteGuard } from "./egress.js";
 import {
   parseProxyUrl,
   resolveProxyUrl,
@@ -499,6 +500,7 @@ async function withContextPage<T>(
     opts.signal?.throwIfAborted();
     await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
     await applyEvalShim(context as unknown as InitScriptTarget);
+    await installEgressRouteGuard(context);
     const page = await context.newPage();
     finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
     if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
@@ -644,6 +646,7 @@ type ResourceBlockPage = {
     request(): { resourceType(): string };
     abort(): Promise<void>;
     continue(): Promise<void>;
+    fallback?(): Promise<void>;
   }) => void) => Promise<unknown>;
   createCDPSession?: () => Promise<{
     send: (method: string, params?: unknown) => Promise<unknown>;
@@ -662,7 +665,7 @@ export async function applyResourceBlocking(
   if (blocked.length === 0) return;
   if (typeof page.route === "function") {
     await page.route("**/*", (route) =>
-      blocked.includes(route.request().resourceType()) ? route.abort() : route.continue(),
+      blocked.includes(route.request().resourceType()) ? route.abort() : (route.fallback ? route.fallback() : route.continue()),
     );
     return;
   }
@@ -753,6 +756,7 @@ type LeanLoadPage = {
     request(): { url(): string; resourceType(): string };
     abort(): Promise<void>;
     continue(): Promise<void>;
+    fallback?(): Promise<void>;
   }) => unknown) => Promise<unknown>;
   createCDPSession?: () => Promise<{ send: (method: string, params?: unknown) => Promise<unknown> }>;
 };
@@ -768,7 +772,8 @@ async function applyLeanLoad(page: LeanLoadPage, pageUrl: string): Promise<void>
     if (typeof page.route === "function") {
       await page.route("**/*", (route) => {
         const req = route.request();
-        return (leanLoadBlocks(req.url(), req.resourceType(), pageUrl) ? route.abort() : route.continue()).catch(() => {});
+        // fallback (not continue) so the context-level egress guard still sees the request.
+        return (leanLoadBlocks(req.url(), req.resourceType(), pageUrl) ? route.abort() : (route.fallback ? route.fallback() : route.continue())).catch(() => {});
       });
       return;
     }
@@ -1039,6 +1044,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       await applyEvalShim(context as unknown as InitScriptTarget);
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      // Page-level (not the person's shared context); registered last so it runs
+      // first and defers allowed requests to the resource filter.
+      await installEgressRouteGuard(page, { allowWith: "fallback" });
       const close = async (): Promise<void> => {
         // Close only the tab we opened, then disconnect. The browser and every
         // tab the person already had stay exactly as they left them.
@@ -1070,6 +1078,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
       // (required under tsx in production; e.g. the agent's read_page snapshot).
       await applyEvalShim(context as unknown as InitScriptTarget);
+      await installEgressRouteGuard(context);
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
@@ -1113,6 +1122,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       }
       // A persistent context opens with one page already; reuse it rather than
       // leaving an orphan blank tab behind.
+      await installEgressRouteGuard(context);
       const page = context.pages()[0] ?? (await context.newPage());
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");

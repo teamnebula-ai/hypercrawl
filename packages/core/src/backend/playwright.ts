@@ -23,6 +23,7 @@ import type { ResponseEmitter } from "../network.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
 import type { OpenedDrivablePage } from "./driver-types.js";
 import { BrowserPool } from "../browser-pool.js";
+import { installEgressRouteGuard } from "../egress.js";
 
 /**
  * One bounded pool per distinct launch signature.
@@ -88,6 +89,8 @@ export class PlaywrightBackend implements BrowserBackend {
       // navigation, then the esbuild __name eval shim — same order as before.
       await applyStealth(context as unknown as InitScriptTarget, spec.stealth);
       await applyEvalShim(context as unknown as InitScriptTarget);
+      // Egress policy on the whole context (every tab, popup and subresource).
+      await installEgressRouteGuard(context);
       const page = await context.newPage();
       const enginePage = page as unknown as EnginePage &
         ActionablePage &
@@ -139,6 +142,8 @@ export class PlaywrightBackend implements BrowserBackend {
       // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
       // (the agent's read_page snapshot needs this under tsx).
       await applyEvalShim(context as unknown as InitScriptTarget);
+      // Egress policy on the whole context (every tab, popup and subresource).
+      await installEgressRouteGuard(context);
       const page = await context.newPage();
       const enginePage = page as unknown as EnginePage;
       return {

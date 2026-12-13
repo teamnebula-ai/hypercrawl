@@ -11,6 +11,7 @@ import { registerTrackTools } from "./track-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
 import { z } from "zod";
+import { egressUrl } from "./egress-url.js";
 import {
   htmlToMarkdown,
   runExtractTool,
@@ -999,7 +1000,7 @@ export function createServer(deps: ServerDeps): McpServer {
       "(/jobs/view/<id>/, /jobs/search/ including currentJobId, and /jobs/collections/). " +
       "A job page adds job with title, company, location, workplaceType, employmentType, pay, postedDate, description, easyApply, and applyUrl. " +
       "No browser actions or cookie replay.",
-    inputSchema: { url: z.string().url().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
+    inputSchema: { url: egressUrl().optional().describe("Defaults to https://www.linkedin.com/feed/.") },
   }, async ({ url }) => {
     try {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
@@ -1378,7 +1379,7 @@ export function createServer(deps: ServerDeps): McpServer {
           .record(z.string(), z.unknown())
           .optional()
           .describe("Provider-specific input, e.g. {q:'...'} for a Reddit search."),
-        url: z.string().url().optional().describe("Address a specific page instead of `input`."),
+        url: egressUrl().optional().describe("Address a specific page instead of `input`."),
         limit: z.number().int().positive().optional(),
         purpose: z.string().max(300).optional().describe(
           "Why you want this. On X it helps choose between a free logged-out read of the newest posts " +
@@ -1480,7 +1481,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
         "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
       inputSchema: z.object({
-        url: z.string().url(),
+        url: egressUrl(),
         format: z.enum(["markdown", "html"]).optional(),
         waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
         actions: z.array(actionSchema).optional(),
@@ -1591,7 +1592,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "Pass learn=true to open a one-time recording browser pass that discovers and persists the " +
         "page's data API, so every subsequent call short-circuits to browserless replay.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         needle: z.string().optional(),
         learn: z.boolean().optional(),
         backend: backendSchema,
@@ -1685,7 +1686,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "result with a full per-rung cost ledger; a page no rung can satisfy is a LOUD blocked " +
         "outcome, not a quiet floor.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         needle: z.string().optional(),
         maxUsd: z.number().positive().optional(),
         maxSlotSeconds: z.number().positive().optional(),
@@ -1729,7 +1730,7 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       description: "Run a generated extract tool against a URL and return matched fields.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         domain: z.string(),
         tool: z.string(),
         backend: backendSchema,
@@ -1807,7 +1808,7 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_generate",
     {
       description: "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry.",
-      inputSchema: { url: z.string().url() },
+      inputSchema: { url: egressUrl() },
     },
     async ({ url }) => {
       if (!deps.generate) {
@@ -1877,7 +1878,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "for targets where DOM snapshots fail (canvas UIs, heavy obfuscation, visual-only " +
         "controls). `schema` and `allowActions` apply to the DOM driver only.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         goal: z.string().min(1),
         // Driving modality. "dom" (default) = the Batch 2 DOM agent; "vision" = the
         // Batch 3 Computer-Use loop. Omitted => "dom", so existing callers are unchanged.
@@ -1996,7 +1997,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "confirm:true, the submission result ({ mode:'submitted', plan, result }). `backend` " +
         "('playwright'|'puppeteer'), `headless`, and `driver` ('dom'|'vision') select the engine.",
       inputSchema: {
-        url: z.string().url(),
+        url: egressUrl(),
         // The creator profile. `fields` is the keyed identity/contact map the field-map matches
         // against form labels; `answers` is free-form Q→A the long-tail agent can draw on.
         profile: z.object({
@@ -2065,6 +2066,7 @@ export function createServer(deps: ServerDeps): McpServer {
 }
 
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
+export { egressRefusal, egressUrl } from "./egress-url.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
 export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";

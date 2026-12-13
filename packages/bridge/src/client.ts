@@ -7,8 +7,19 @@ export interface BridgeClient {
   close(): Promise<void>;
 }
 
-export async function connectBridgeClient(url: string, handlers: BridgeHandlers = {}): Promise<BridgeClient> {
-  const ws = new WebSocket(url);
+export interface BridgeClientOptions {
+  /** Pairing token sent as `Authorization: Bearer`. Default HYPERCRAWL_BRIDGE_TOKEN. */
+  token?: string;
+  /** Origin header to send (e.g. a chrome-extension:// origin in tests). Default none. */
+  origin?: string;
+}
+
+export async function connectBridgeClient(url: string, handlers: BridgeHandlers = {}, opts: BridgeClientOptions = {}): Promise<BridgeClient> {
+  const token = (opts.token ?? process.env.HYPERCRAWL_BRIDGE_TOKEN ?? "").trim();
+  const ws = new WebSocket(url, {
+    ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+    ...(opts.origin ? { origin: opts.origin } : {}),
+  });
   let closing = false;
   let stopped: Promise<void> | undefined;
   const active = new Set<Promise<void>>();

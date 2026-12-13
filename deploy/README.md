@@ -37,12 +37,23 @@ reverse proxy (Caddy, nginx) in front and configure auth: per-user API keys
 (`DATABASE_URL`), MCP OAuth (`HYPERCRAWL_OAUTH_ENABLED=1` with `HYPERCRAWL_PUBLIC_URL` and
 `HYPERCRAWL_OAUTH_SECRET`), or a shared `HYPERCRAWL_MCP_TOKEN`. The server refuses to
 start the HTTP transport with none of these unless `HYPERCRAWL_AUTH_DISABLED=1`, which only
-admits loopback callers.
+admits loopback callers. Behind a proxy, set `HYPERCRAWL_PUBLIC_URL` (or
+`HYPERCRAWL_ALLOWED_HOSTS`) to the public host name: requests whose `Host` is not a
+loopback name or on that list are refused with 421 (health probes excepted). The legacy
+`POST /crawl` and `POST /apply` routes always require auth: `HYPERCRAWL_REST_TOKEN` or any
+credential `/mcp` accepts.
+
+The browser bridge (`ws://127.0.0.1:9867`) accepts only `chrome-extension://` origins
+(pin ids with `HYPERCRAWL_EXTENSION_IDS`). Set `HYPERCRAWL_BRIDGE_TOKEN` to require a
+pairing token, entered in the extension's Settings; Origin-less local tools need that
+token or `HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN=1`.
 
 ## Docker
 
 The root [`Dockerfile`](../Dockerfile) builds on the Playwright image, typechecks, emits
-`packages/cli/dist/serve.mjs` and runs it as a non-root user.
+`packages/cli/dist/serve.mjs` and runs it as a non-root user. `tini` is PID 1 and
+[`docker-entrypoint.sh`](docker-entrypoint.sh) starts Xvfb, then `exec`s Node, so
+`docker stop` / Cloud Run's SIGTERM reaches Node and the request drain runs.
 
 ## Database
 
