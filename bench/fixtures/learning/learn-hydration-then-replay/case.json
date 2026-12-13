@@ -1,0 +1,93 @@
+{
+  "note": "Run 1 is answered by hydration (one render); the same render's XHR is learned, so run 2 is a browserless replay.",
+  "category": "learnable",
+  "api": [
+    {
+      "method": "GET",
+      "url": "https://six.test/api/listing/7702",
+      "status": 200,
+      "response": {
+        "product": {
+          "name": "Walnut Shelf",
+          "price": 189,
+          "rating": 4.2,
+          "reviews": 57
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://six.test/listing/7701",
+      "html": "run1.html",
+      "captured": [
+        {
+          "url": "https://six.test/api/listing/7701",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "product": {
+              "name": "Oak Desk",
+              "price": 349,
+              "rating": 4.6,
+              "reviews": 128
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Oak Desk"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Oak Desk"
+        ]
+      }
+    },
+    {
+      "url": "https://six.test/listing/7702",
+      "html": "run2.html",
+      "captured": [
+        {
+          "url": "https://six.test/api/listing/7702",
+          "method": "GET",
+          "status": 200,
+          "contentType": "application/json",
+          "resourceType": "fetch",
+          "body": {
+            "product": {
+              "name": "Walnut Shelf",
+              "price": 189,
+              "rating": 4.2,
+              "reviews": 57
+            }
+          },
+          "requestHeaders": {
+            "accept": "application/json",
+            "user-agent": "Mozilla/5.0",
+            "sec-fetch-mode": "cors",
+            "cookie": "sid=secret"
+          }
+        }
+      ],
+      "agentData": {
+        "name": "Walnut Shelf"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Walnut Shelf"
+        ]
+      }
+    }
+  ]
+}

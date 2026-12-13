@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-116 variables in 19 groups.
+117 variables in 19 groups.
 
 ## Core
 
@@ -22,6 +22,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_EVENT_RING` | `500` |  | Per-tenant event and session-notice ring size. |
 | `HYPERCRAWL_RUNS_ENABLED` | `0` |  | Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL). |
 | `HYPERCRAWL_ACQUIRE_MAX_USD` | `0.5` |  | Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap. |
+| `HYPERCRAWL_LEARNING` | `1` |  | Learn and reuse API replays and extractors per host and page pattern, so repeat runs start at the cheapest rung known to work. Set 0 to turn learning off (routing stats are still recorded). |
 | `HYPERCRAWL_DATA_RELEVANCE` | `1` |  | Require extracted records to be relevant to the request. 0 restores the old any-record behaviour. |
 | `HYPERCRAWL_HEAL_MIN_CONFIDENCE` | `0.7` |  | Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor. |
 

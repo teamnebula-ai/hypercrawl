@@ -47,6 +47,12 @@ export const GATED: GateSpec[] = [
   { suite: "tool-surface", key: "defaultListBytes", better: "lower", tol: 1000 },
   { suite: "tool-surface", key: "allToolCount", better: "higher", tol: 0 },
   { suite: "tool-surface", key: "phase1Missing", better: "lower", tol: 0 },
+  // learning loop: run 2 on the same path template is cheap, and a stale artifact never answers
+  { suite: "learning", key: "learnedRate", better: "higher", tol: EPS },
+  { suite: "learning", key: "costRatio", better: "lower", tol: 0.01 },
+  { suite: "learning", key: "staleWrong", better: "lower", tol: 0 },
+  { suite: "learning", key: "staleRecovered", better: "higher", tol: 0 },
+  { suite: "learning", key: "errors", better: "lower", tol: 0 },
   // perf (gross regressions only)
   ...["htmlToMarkdown", "extractEmbeddedData", "looksBlocked", "runExtractTool"].map(
     (fn): GateSpec => ({ suite: "perf", key: `${fn}.p50Ms`, better: "lower", ratio: 10, floorMs: 2 }),
@@ -59,7 +65,7 @@ export function directionOf(key: string): "higher" | "lower" | undefined {
     if (/wrongRate|badRate/.test(key)) return "lower";
     return "higher";
   }
-  if (/(fpr|errors|wrong|irrelevant|missed|noisy|bad|zeroMatch|overBroad|Ms$|abstained|Filled|^fp$|^fn$)/.test(key)) return "lower";
+  if (/(fpr|errors|wrong|Wrong|irrelevant|missed|noisy|bad|zeroMatch|overBroad|Ms$|abstained|Filled|costRatio|^fp$|^fn$)/.test(key)) return "lower";
   return undefined;
 }
 

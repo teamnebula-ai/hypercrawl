@@ -209,6 +209,7 @@ export const ENV_VARS = {
   HYPERCRAWL_EVENT_RING: v({ group: "core", schema: int(500, 1), default: "500", description: "Per-tenant event and session-notice ring size." }),
   HYPERCRAWL_RUNS_ENABLED: v({ group: "core", schema: flag(false), default: "0", description: "Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL)." }),
   HYPERCRAWL_ACQUIRE_MAX_USD: v({ group: "core", schema: num(0.5, 0, undefined, true), default: "0.5", description: "Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap." }),
+  HYPERCRAWL_LEARNING: v({ group: "core", schema: flag(true), default: "1", description: "Learn and reuse API replays and extractors per host and page pattern, so repeat runs start at the cheapest rung known to work. Set 0 to turn learning off (routing stats are still recorded)." }),
   HYPERCRAWL_DATA_RELEVANCE: v({ group: "core", schema: flag(true), default: "1", description: "Require extracted records to be relevant to the request. 0 restores the old any-record behaviour." }),
   HYPERCRAWL_HEAL_MIN_CONFIDENCE: v({ group: "core", schema: num(0.7, 0, 1), default: "0.7", description: "Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor." }),
 

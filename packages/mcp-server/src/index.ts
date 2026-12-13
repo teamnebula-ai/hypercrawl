@@ -30,6 +30,7 @@ import {
   type DrivablePage,
   type CrawlAction,
   type CapturedRequest,
+  pathTemplateOf,
   type RungResult,
   type RemainingBudget,
   toAcquireRecord,
@@ -162,7 +163,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl, linkedInJobFields } from "@hypercrawl/bridge";
-import { runDataAcquire, defaultAcquireMaxUsd } from "./acquire-tool.js";
+import { runDataAcquire, defaultAcquireMaxUsd, capabilityStoreFor, createPageMemo } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
 export interface FetchOpts {
@@ -190,6 +191,8 @@ export interface FetchOpts {
    * `budgetMs` sets one deadline for the page, including the EMPTY-shell retry.
    */
   deadlineAt?: number | null;
+  /** Receive the JSON/XHR traffic a browser render captured (core FetchOptions.onApiResponses). */
+  onApiResponses?: (captured: import("@hypercrawl/core").CapturedResponse[]) => void;
 }
 
 /** Host (sans leading www.) for the registry api-template lookup. Mirrors the
@@ -286,7 +289,7 @@ export interface ServerDeps {
    */
   tenantId: string;
   version: string;
-  generate?: (input: { url: string; html: string }) => Promise<Template>;
+  generate?: (input: { url: string; html: string; fields?: string[] }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
   /**
    * Capture / inspect stored authenticated sessions. INJECTED rather than
@@ -696,14 +699,15 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       ...(headless !== undefined ? { headless } : {}),
     };
     const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
-    const acquireMemory = process.env.DATABASE_URL
-      ? {
-          store: new CapabilityMemory(),
-          tenantId: deps.tenantId,
-          domain: hostOfApi(url),
-          pageType: "",
-        }
-      : undefined;
+    // Capability memory keyed by host + path template (Postgres, else process-local).
+    const acquireMemory = {
+      store: capabilityStoreFor(process.env, () => new CapabilityMemory()),
+      tenantId: deps.tenantId,
+      domain: hostOfApi(url),
+      pageType: pathTemplateOf(url),
+    };
+    // One render per URL for every rung, recording its API traffic (single-pass learning).
+    const pages = createPageMemo((u, onApiResponses) => deps.fetchHtml(u, { ...captureOpts, onApiResponses }));
     const host = hostOfApi(url);
     const dataGoal =
       "Find and return the structured data on this page" +
@@ -725,7 +729,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           domain: host,
           tool: tool.name,
           url: u,
-          fetchHtml: () => (page ??= deps.fetchHtml(u, captureOpts)),
+          fetchHtml: () => (page ??= pages.render(u)),
           run: (html) => runExtractTool(tool, html),
         });
         if (isExtractResultUsable(result)) return normalizeExtract(result);
@@ -797,12 +801,13 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       url,
       { ...(needle !== undefined ? { needle } : {}) },
       {
-        runWaterfall: (u, n) =>
+        runWaterfall: (u, n, learned) =>
           acquireData(u, n, {
             replay: deps.replayApi ?? defaultReplayApi,
-            fetchHtml: (uu) => deps.fetchHtml(uu, captureOpts),
+            fetchHtml: (uu) => pages.render(uu),
             findApiTemplate: (d, p) => {
-              if (!preApi) return null;
+              if (learned?.api) return { request: learned.api };
+              if (learned?.noReplay || !preApi) return null;
               if (preApi.meta.domain !== d) return null;
               if (p !== undefined && preApi.template.url_pattern !== p) return null;
               return { request: preApi.meta.request };
@@ -813,7 +818,19 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                 .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
             },
             ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
-          }),
+          }).then((r) => ({ ...r, ...(pages.captured(u) ? { captured: pages.captured(u) } : {}) })),
+        pageHtml: pages.pageHtml,
+        ...(deps.generate
+          ? {
+              generateExtractor: async (u: string, html: string, fields?: string[]) =>
+                (await deps.generate!({ url: u, html, ...(fields ? { fields } : {}) })).tools,
+            }
+          : {}),
+        onApiLearned: (u, req) => {
+          void deps.registry
+            .upsertApiTemplate(deps.tenantId, toApiTemplateMeta(hostOfApi(u), pathOfApi(u), req, () => new Date()))
+            .catch((err) => console.error("hypercrawl_acquire: upsertApiTemplate failed (non-fatal)", err));
+        },
         runSpecialist: (u) =>
           platformFetchDefault(u, {
             ...(browserCapture ? { browserCapture } : {}),
@@ -833,7 +850,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         hasSpecialist: resolveProviderByUrl(url)?.shortCircuits === true,
         ...(maxUsd !== undefined ? { maxUsd } : {}),
         ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
-        ...(acquireMemory ? { memory: acquireMemory } : {}),
+        memory: acquireMemory,
       },
     );
     const emitMetric =

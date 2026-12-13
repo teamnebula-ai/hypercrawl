@@ -162,6 +162,13 @@
       "when": 1792102364248,
       "tag": "0022_sessions_profile",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797131994010,
+      "tag": "0023_capability_artifacts",
+      "breakpoints": true
     }
   ]
 }

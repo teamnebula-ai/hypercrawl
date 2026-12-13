@@ -14,6 +14,7 @@ import {
   pickStartRung,
   coldStartRung,
   CapabilityMemory,
+  newArtifact,
   DEFAULT_START_RUNG_CONFIG,
   type TierStats,
 } from "./capability.js";
@@ -150,5 +151,15 @@ describe.skipIf(!RUN)("CapabilityMemory (Postgres)", () => {
   it("tenant isolation: tenant A's stats are invisible to tenant B", async () => {
     await mem.record("local", "iso.test", "", 2, { kind: "success", costUsd: 0 }, { now });
     expect(await mem.getStats("other", "iso.test", "")).toHaveLength(0);
+  });
+  it("stores, verifies and demotes learned artifacts per path template", async () => {
+    const tmpl = "/p/:id";
+    await mem.putArtifact("local", "learn.test", tmpl, newArtifact("api", { request: { url: "https://learn.test/api/{{p0}}" } }, NOW));
+    // Storing an artifact must not count as an attempt.
+    expect((await mem.getStats("local", "learn.test", tmpl))[0]).toMatchObject({ tier: 1, attemptCount: 0 });
+    expect(await mem.getArtifacts("local", "learn.test", tmpl)).toMatchObject([{ kind: "api", demoted: false }]);
+    expect(await mem.getArtifacts("other", "learn.test", tmpl)).toHaveLength(0);
+    await mem.verifyArtifact("local", "learn.test", tmpl, "api", false, { now });
+    expect(await mem.getArtifacts("local", "learn.test", tmpl)).toMatchObject([{ kind: "api", demoted: true, failures: 1, lastVerifyOk: false }]);
   });
 });

@@ -1,0 +1,52 @@
+{
+  "note": "News article; extractor generated from the agent's headline/author.",
+  "category": "learnable",
+  "llmTools": [
+    {
+      "name": "extract_article",
+      "selectors": {
+        "headline": {
+          "primary": "article h1.headline"
+        },
+        "author": {
+          "primary": ".byline .author"
+        },
+        "published": {
+          "primary": ".byline time.published"
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "url": "https://news-seven.test/2026/05/city-council-approves-bike-lanes",
+      "html": "run1.html",
+      "agentData": {
+        "headline": "City council approves bike lanes",
+        "author": "Dana Reyes",
+        "published": "May 3, 2026"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "City council approves bike lanes"
+        ]
+      }
+    },
+    {
+      "url": "https://news-seven.test/2026/05/harbor-festival-returns-this-summer",
+      "html": "run2.html",
+      "agentData": {
+        "headline": "Harbor festival returns this summer",
+        "author": "Sam Okafor",
+        "published": "May 9, 2026"
+      },
+      "gold": {
+        "success": true,
+        "relevant": [
+          "Harbor festival returns this summer"
+        ]
+      }
+    }
+  ]
+}
