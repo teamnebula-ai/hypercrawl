@@ -105,7 +105,23 @@ Per-call latency over the whole corpus (one warm-up pass, then
 `BENCH_PERF_ITERATIONS`, default 30): p50/p95 ms and calls/s for
 `htmlToMarkdown`, `extractEmbeddedData`, `looksBlocked`, `runExtractTool`.
 
-### 6. live (opt-in)
+### 6. tool-surface — `createServer` + `tools/list`
+
+Builds the MCP server in-process (run tools wired with inert stubs; no network,
+browser or database) and reads `tools/list` with the default `HYPERCRAWL_TOOLSETS`
+and with `all`. Bytes are `JSON.stringify({tools})` of the list a client receives.
+
+| Metric | Definition |
+| --- | --- |
+| defaultToolCount | tools listed by default (target ≤ 12) |
+| defaultListBytes | size of the default list |
+| defaultBytesRatio | defaultListBytes / the Phase 1 `all` size, 46446 bytes (target ≤ 0.30) |
+| allToolCount | tools listed with `all` (Phase 1: 66) |
+| allListBytes | size of the `all` list (informational) |
+| phase1Missing | Phase 1 tool names (`packages/mcp-server/src/phase1-tool-names.json`) absent from `all` |
+| targetsMet | 1 when both default targets hold |
+
+### 7. live (opt-in)
 
 Only with `BENCH_LIVE=1`. Plain `fetch` of a fixed URL list, then block detection
 with the real status and the data waterfall. Reports status, tier, data success,
@@ -123,6 +139,9 @@ so fixes always pass:
 - extraction gates `wrong` (may not rise) and `netCorrect` (may not fall), so
   abstaining instead of a lucky guess is allowed;
 - perf fails only on gross slowdowns: p50 > 10x baseline and > 2 ms slower;
+- tool-surface fails when `targetsMet` drops, the default tool count rises, the
+  default list grows by more than 1000 bytes, `all` loses a tool, or a Phase 1
+  name goes missing;
 - a suite that crashes reports no metrics, which fails the gate.
 
 After an intended improvement lands, refresh the baseline

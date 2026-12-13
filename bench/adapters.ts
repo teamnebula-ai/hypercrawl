@@ -13,6 +13,7 @@
  *   generateTemplate(input, llm)           packages/toolgen/src/generate.ts
  *   htmlToMarkdown(html)                   packages/core/src/markdown.ts
  *   extractEmbeddedData(html, opts?)       packages/core/src/hydration.ts
+ *   createServer(deps) + tools/list        packages/mcp-server/src/index.ts (tool-surface suite)
  *
  * Source is imported by relative path with `.js` specifiers (the repo uses
  * moduleResolution "Bundler"; tsx maps `.js` to the `.ts` source).
@@ -100,4 +101,56 @@ export function markdownOf(html: string): string {
 
 export function embeddedOf(html: string): unknown[] {
   return extractEmbeddedData(html);
+}
+
+export interface ListedTool {
+  name: string;
+  /** JSON.stringify of the tool entry exactly as tools/list returns it. */
+  bytes: number;
+}
+
+/**
+ * Build the MCP server in-process and read tools/list, as a client would see it.
+ * Run tools are wired with inert stubs (they need a database otherwise), so the
+ * surface matches a `hypercrawl serve` with runs enabled. `toolsets` is the
+ * HYPERCRAWL_TOOLSETS value; undefined measures the default surface.
+ * Imported lazily: the server pulls in browser and database modules the other
+ * suites do not need.
+ */
+export async function listToolSurface(
+  toolsets: string | undefined,
+  opts: { evaluate?: boolean } = {},
+): Promise<{ tools: ListedTool[]; listBytes: number }> {
+  const [{ createServer }, { Client }, { InMemoryTransport }] = await Promise.all([
+    import("../packages/mcp-server/src/index.js"),
+    import("@modelcontextprotocol/sdk/client/index.js"),
+    import("@modelcontextprotocol/sdk/inMemory.js"),
+  ]);
+  const inert = async () => { throw new Error("bench: inert run store"); };
+  const runTools = new Proxy({ tenantId: () => "bench", knownKinds: ["crawl"] } as Record<string, unknown>, {
+    get: (target, key) => (typeof key === "string" && key in target ? target[key] : inert),
+  });
+  const saved = { toolsets: process.env.HYPERCRAWL_TOOLSETS, evaluate: process.env.HYPERCRAWL_EVALUATE };
+  delete process.env.HYPERCRAWL_TOOLSETS;
+  if (opts.evaluate) process.env.HYPERCRAWL_EVALUATE = "1";
+  else delete process.env.HYPERCRAWL_EVALUATE;
+  try {
+    const server = createServer({
+      registry: {} as never, tenantId: "bench", version: "bench", fetchHtml: async () => "",
+      runTools: runTools as never, ...(toolsets !== undefined ? { toolsets } : {}),
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "bench", version: "0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const { tools } = await client.listTools();
+    await Promise.all([client.close(), server.close()]);
+    return {
+      tools: tools.map((t) => ({ name: t.name, bytes: JSON.stringify(t).length })),
+      listBytes: JSON.stringify({ tools }).length,
+    };
+  } finally {
+    if (saved.toolsets !== undefined) process.env.HYPERCRAWL_TOOLSETS = saved.toolsets;
+    if (saved.evaluate !== undefined) process.env.HYPERCRAWL_EVALUATE = saved.evaluate;
+    else delete process.env.HYPERCRAWL_EVALUATE;
+  }
 }

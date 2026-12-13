@@ -40,6 +40,13 @@ export const GATED: GateSpec[] = [
   // toolgen
   { suite: "toolgen-validity", key: "badSelectors", better: "lower", tol: 0 },
   { suite: "toolgen-validity", key: "fieldRecall", better: "higher", tol: EPS },
+  // tool surface: deterministic. Hard targets via targetsMet; the byte budget
+  // tolerates small schema edits (~one short parameter) before failing.
+  { suite: "tool-surface", key: "targetsMet", better: "higher", tol: 0 },
+  { suite: "tool-surface", key: "defaultToolCount", better: "lower", tol: 0 },
+  { suite: "tool-surface", key: "defaultListBytes", better: "lower", tol: 1000 },
+  { suite: "tool-surface", key: "allToolCount", better: "higher", tol: 0 },
+  { suite: "tool-surface", key: "phase1Missing", better: "lower", tol: 0 },
   // perf (gross regressions only)
   ...["htmlToMarkdown", "extractEmbeddedData", "looksBlocked", "runExtractTool"].map(
     (fn): GateSpec => ({ suite: "perf", key: `${fn}.p50Ms`, better: "lower", ratio: 10, floorMs: 2 }),
