@@ -1,6 +1,6 @@
 # PRD: HyperCrawl 10x, Phase 1 — honest results, safe surface, measured performance
 
-Status: in progress · Date: 2026-12-12 · Review source: competitive teardown and code review of commit 86022c4
+Status: phase 1 complete · Date: 2026-12-12 · Review source: competitive teardown and code review of commit 86022c4
 
 ## 1. Problem
 
@@ -170,3 +170,26 @@ relevance) ship with env overrides to restore old behaviour for one release.
 5. Scale: per-tenant quotas, shared session state or sticky routing, multi-stage Docker image.
 6. Account-pool leasing, stealth derived from real browser version, PDF/Office extraction, aria-snapshot mode.
 7. Live benchmark at scale (≥ 200 real anonymised snapshots) and a public results page.
+
+## 9. Phase 1 results (2026-12-12)
+
+All six workstreams merged on `claude/10x-phase1` without conflicts. Node 22: typecheck clean; bench gate PASS;
+full suite 4,563 passed / 12 failed / 41 skipped (main: 4,225 / 10 / 41). Every failure also fails on main or
+needs a real browser, except two Postgres-backed tests (`registry/src/executor.test.ts`,
+`webhook-outcomes.test.ts`) that hit the 5 s timeout under full-suite load and pass in isolation.
+
+| Bench metric | Baseline | After | Target |
+| --- | --- | --- | --- |
+| Block-detection accuracy | 71.4% | 88.1% | ≥ 95% (not met) |
+| Block-detection false-positive rate | 60% | 25% | ≤ 3% (not met) |
+| Data-intent correct verdicts | 54.2% | 100% | met |
+| Data-intent irrelevant successes | 7 | 0 | 0, met |
+| Extraction wrong values after redesign | 9 / 26 | 1 / 26 | 0 (1 left) |
+| Extraction abstentions | 1 | 7 | expected trade-off |
+| Toolgen bad selectors shipped | 14 / 34 | 0 | 0, met |
+| Toolgen field recall | 66.7% | 66.7% | no regression, met |
+
+Open items carried to Phase 2: the remaining block false positives (very short pages quoting challenge phrases;
+an Imperva resource script on a normal page), one wrong heal (`pdp-price-changed`), egress policy for
+non-browser fetches (sitemap, robots, API replay) and first-hop redirects, `toolgen/src/chain.ts` failover
+latch, CLI `allowActions` defaults, Instagram pages that disable Puppeteer interception.
