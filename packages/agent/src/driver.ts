@@ -44,6 +44,7 @@ import type {
   OpenTabParams,
   PageDriver,
   PageSnapshot,
+  ReadPageOptions,
   ScrollParams,
   SwitchTabParams,
   TypeParams,
@@ -153,13 +154,185 @@ export function asExpression(script: string, arg?: unknown): string {
   return `(${script})(${JSON.stringify(arg ?? null)})`;
 }
 
-export function createDriver(initialPage: DriverPage): PageDriver {
+/**
+ * A `DriverPage` that can also capture an aria snapshot with element refs. The
+ * Playwright adapter implements it (`page.ariaSnapshot({ mode: "ai" })`, whose
+ * `[ref=eN]` refs resolve through Playwright's `aria-ref=` selector engine). Backends
+ * without it (Puppeteer) keep the DOM snapshot when aria is asked for.
+ */
+export interface AriaCapablePage extends DriverPage {
+  ariaSnapshot?(): Promise<string>;
+}
+
+interface AriaNode {
+  role: string;
+  name?: string;
+  attrs: string[];
+  ref?: string;
+  value?: string;
+  /** `/url`, `/placeholder` ... property lines. */
+  prop?: string;
+  raw: string;
+  children: AriaNode[];
+}
+
+/** Roles a model can act on; only these keep their `[ref=...]` in the compact tree. */
+const ACTIONABLE_ROLES = new Set([
+  "link", "button", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox",
+  "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "switch", "slider", "spinbutton", "treeitem",
+]);
+/** Unnamed wrappers that only group: dropped, their children hoisted. */
+const WRAPPER_ROLES = new Set(["generic", "list", "listitem", "group", "none", "presentation", "rowgroup", "table", "tablist", "menu", "menubar", "toolbar", "radiogroup", "directory", "form"]);
+/** Unnamed page landmarks: orientation the tree order already gives; hoisted. */
+const LANDMARK_ROLES = new Set(["banner", "main", "contentinfo", "search", "complementary", "region", "article", "section"]);
+const NODE_LINE = /^([A-Za-z]+)(?: "((?:[^"\\]|\\.)*)")?((?: \[[^\]]*\])*)(?:: ?(.*))?$/;
+
+function parseAriaLine(content: string): Omit<AriaNode, "children"> {
+  let c = content;
+  // YAML single-quoted scalars ('option "Price: low to high"').
+  if (c.length > 1 && c.startsWith("'") && c.endsWith("'")) c = c.slice(1, -1).replace(/''/g, "'");
+  if (c.startsWith("/")) {
+    const i = c.indexOf(":");
+    return { role: "", attrs: [], prop: i > 0 ? c.slice(1, i) : c.slice(1), value: i > 0 ? c.slice(i + 1).trim() : "", raw: content };
+  }
+  const m = NODE_LINE.exec(c);
+  if (!m) return { role: "", attrs: [], raw: content };
+  const attrs = (m[3] ?? "").match(/\[[^\]]*\]/g) ?? [];
+  const ref = attrs.find((a) => a.startsWith("[ref="))?.slice(5, -1);
+  let value = m[4]?.trim();
+  if (value && value.length > 1 && value.startsWith('"') && value.endsWith('"')) {
+    try { value = JSON.parse(value) as string; } catch { /* keep as written */ }
+  }
+  return {
+    role: m[1]!,
+    ...(m[2] !== undefined ? { name: m[2].replace(/\\(.)/g, "$1") } : {}),
+    attrs: attrs.filter((a) => !a.startsWith("[ref=") && a !== "[cursor=pointer]"),
+    ...(ref ? { ref } : {}),
+    ...(value ? { value } : {}),
+    raw: content,
+  };
+}
+
+function parseAria(raw: string): AriaNode[] {
+  const root: AriaNode = { role: "root", attrs: [], raw: "", children: [] };
+  const stack: Array<{ indent: number; node: AriaNode }> = [{ indent: -1, node: root }];
+  for (const line of raw.split("\n")) {
+    const m = /^(\s*)- (.*)$/.exec(line);
+    if (!m) continue;
+    const indent = m[1]!.length;
+    const node: AriaNode = { ...parseAriaLine(m[2]!), children: [] };
+    while (stack.length > 1 && stack[stack.length - 1]!.indent >= indent) stack.pop();
+    stack[stack.length - 1]!.node.children.push(node);
+    stack.push({ indent, node });
+  }
+  return root.children;
+}
+
+const textOf = (n: AriaNode): string =>
+  [n.name ?? "", n.value ?? "", ...n.children.filter((c) => !c.prop).map(textOf)].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+const hasActionable = (n: AriaNode): boolean => ACTIONABLE_ROLES.has(n.role) || n.children.some(hasActionable);
+const same = (a: string | undefined, b: string | undefined): boolean =>
+  a !== undefined && b !== undefined && a.trim().toLowerCase() === b.trim().toLowerCase();
+const q = (s: string): string => JSON.stringify(s);
+/** "Trail jacket 1 Trail Jacket 1" (image alt + heading in one link) -> "Trail jacket 1". */
+function dedupeName(name: string): string {
+  const words = name.split(" ");
+  if (words.length % 2 === 0) {
+    const half = words.length / 2;
+    if (same(words.slice(0, half).join(" "), words.slice(half).join(" "))) return words.slice(0, half).join(" ");
+  }
+  return name;
+}
+
+function renderAria(nodes: AriaNode[], depth: number, parent: AriaNode | null, out: string[]): void {
+  const pad = "  ".repeat(depth);
+  const siblingNames = nodes.map((n) => n.name).filter((x): x is string => Boolean(x));
+  for (const n of nodes) {
+    if (n.prop !== undefined) continue; // /url, /placeholder: refs make them redundant
+    if (!n.role) { out.push(`${pad}${n.raw}`); continue; }
+    if (n.role === "text" || ((n.role === "generic" || n.role === "paragraph") && n.value && !n.children.length && !n.name)) {
+      const t = n.value ?? n.name ?? "";
+      // A label echoed next to the control it names, or a legend echoing its group.
+      if (!t || siblingNames.some((x) => same(x, t)) || same(parent?.name, t)) continue;
+      out.push(`${pad}${t}`);
+      continue;
+    }
+    if (n.role === "row") {
+      // One line per row, cells in column order; an actionable cell is written inline.
+      const cells = n.children.filter((c) => !c.prop).map((c) => {
+        if (!hasActionable(c)) return textOf(c);
+        const inner: string[] = [];
+        renderAria([c], 0, n, inner);
+        return inner.map((l) => l.trim()).filter((l) => !/^(cell|gridcell|columnheader)\b/.test(l)).join(", ");
+      });
+      out.push(`${pad}row: ${cells.filter(Boolean).join(" | ")}`);
+      continue;
+    }
+    if (!n.name && LANDMARK_ROLES.has(n.role)) {
+      if (n.value) out.push(`${pad}${n.value}`);
+      renderAria(n.children, depth, parent, out);
+      continue;
+    }
+    if (!n.name && WRAPPER_ROLES.has(n.role) && !n.attrs.some((a) => /checked|selected|expanded|pressed|current/.test(a))) {
+      if (n.value && !siblingNames.some((x) => same(x, n.value)) && !same(parent?.name, n.value)) out.push(`${pad}${n.value}`);
+      renderAria(n.children, depth, parent, out);
+      continue;
+    }
+    if (n.role === "img" && !n.children.length) {
+      if (n.name) out.push(`${pad}img ${q(n.name)}`);
+      continue;
+    }
+    const actionable = ACTIONABLE_ROLES.has(n.role);
+    const attrs = n.attrs.filter((a) => a !== "[active]").join(" ");
+    const value = n.value && !(n.name && n.name.includes(n.value)) ? `: ${n.value}` : "";
+    out.push(`${pad}${n.role}${n.name ? ` ${q(dedupeName(n.name))}` : ""}${attrs ? ` ${attrs}` : ""}${actionable && n.ref ? ` [${n.ref}]` : ""}${value}`);
+    // A named control's own descendants (its label text, icons, nested heading) repeat
+    // its name; keep only descendants that are themselves actionable or add text.
+    const kids = actionable && n.name
+      ? n.children.filter((c) => hasActionable(c) || (c.role === "option") || !n.name!.includes(textOf(c)))
+      : n.children;
+    renderAria(kids, depth + 1, n, out);
+  }
+}
+
+/**
+ * Compact an AI-mode aria snapshot for the model, keeping every ref a model can act
+ * on. Output is one node per line, indented by depth: `role "name" [states] [eN]`
+ * (refs only on actionable roles), bare text for text nodes, and
+ * `row: a | b | c` for table rows (actionable cells inline). Unnamed wrappers
+ * (generic, list, listitem, rowgroup...) and unnamed landmarks are dropped and their
+ * children hoisted; `/url` and `/placeholder` lines, labels echoed beside their
+ * control, and children that repeat a control's name are dropped.
+ */
+export function compactAriaSnapshot(raw: string): string {
+  const out: string[] = [];
+  renderAria(parseAria(raw), 0, null, out);
+  return out.join("\n");
+}
+
+/** `role "name" [state]... [eN]` anywhere in a line (rows carry several). */
+const ARIA_REF_ITEM = /([a-z][\w-]*)(?: "((?:[^"\\]|\\.)*)")?((?: \[[^\]]*\])*?) \[(?:ref=)?((?:f\d+)?e\d+)\]/gi;
+
+/** Elements (role, name, ref) listed in a compact aria snapshot, in tree order. */
+export function ariaElements(aria: string): ElementRef[] {
+  const out: ElementRef[] = [];
+  const seen = new Set<string>();
+  for (const m of aria.matchAll(ARIA_REF_ITEM)) {
+    const ref = m[4]!;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    out.push({ ref, role: m[1]!, name: (m[2] ?? "").replace(/\\(.)/g, "$1"), selector: `aria-ref=${ref}` });
+  }
+  return out;
+}
+
+export function createDriver(initialPage: AriaCapablePage): PageDriver {
   // Tabs tracked in open order; `page` always points at the active tab. `newTab()` on the
   // DriverPage opens another page on the same browser/context (the backend's seam), so the
   // driver can drive many pages while exposing one active surface.
-  const tabs: DriverPage[] = [initialPage];
+  const tabs: AriaCapablePage[] = [initialPage];
   let active = 0;
-  let page: DriverPage = initialPage;
+  let page: AriaCapablePage = initialPage;
 
   // Keep `tabs` in sync if a tab is closed out from under us (e.g. window.close()).
   function syncClosed(): void {
@@ -175,6 +348,8 @@ export function createDriver(initialPage: DriverPage): PageDriver {
 
   // ref id -> resolution data, rebuilt on every readPage().
   let refs = new Map<string, RefEntry>();
+  // True after an aria snapshot of the active tab (refs resolve via aria-ref=).
+  let ariaMode = false;
 
   async function snapshotElements(): Promise<ElementRef[]> {
     // Collect interactive elements in DOM order with role/name/selector/center,
@@ -333,9 +508,14 @@ export function createDriver(initialPage: DriverPage): PageDriver {
    * Build the selector-only refs map `DriverPage.resolve` consumes (it only needs the
    * stable selector per ref, not the full ElementRef the loop keeps for the snapshot).
    */
-  function selectorRefs(): Map<string, { selector: string }> {
+  function selectorRefs(wanted?: string): Map<string, { selector: string }> {
     const out = new Map<string, { selector: string }>();
     for (const [k, v] of refs) out.set(k, { selector: v.selector });
+    // Aria refs stay valid across snapshots of a page, so a ref from an earlier
+    // aria snapshot still resolves through the aria-ref engine.
+    if (ariaMode && wanted && !out.has(wanted) && /^(f\d+)?e\d+$/.test(wanted)) {
+      out.set(wanted, { selector: `aria-ref=${wanted}` });
+    }
     return out;
   }
 
@@ -348,7 +528,7 @@ export function createDriver(initialPage: DriverPage): PageDriver {
     },
 
     async click(params: ClickParams): Promise<DriverResult> {
-      const handle = await page.resolve(params, selectorRefs());
+      const handle = await page.resolve(params, selectorRefs(params.ref));
       if (handle) {
         await handle.click();
         return { text: "clicked" };
@@ -361,7 +541,7 @@ export function createDriver(initialPage: DriverPage): PageDriver {
     },
 
     async type(params: TypeParams): Promise<DriverResult> {
-      const handle = await page.resolve(params, selectorRefs());
+      const handle = await page.resolve(params, selectorRefs(params.ref));
       const clear = params.clear ?? true;
       if (handle) {
         if (clear) await handle.fill(params.text);
@@ -392,12 +572,13 @@ export function createDriver(initialPage: DriverPage): PageDriver {
     },
 
     async openTab(params: OpenTabParams): Promise<DriverResult> {
-      const newPage = await page.newTab();
+      const newPage: AriaCapablePage = await page.newTab();
       tabs.push(newPage);
       active = tabs.length - 1;
       page = newPage;
       // New active tab → previous refs are stale.
       refs = new Map();
+      ariaMode = false;
       if (params.url) {
         await newPage.goto(params.url, {
           waitUntil: params.waitUntil ?? "domcontentloaded",
@@ -418,6 +599,7 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       page = tabs[active]!;
       // Switching tabs invalidates refs from the previous tab's snapshot.
       refs = new Map();
+      ariaMode = false;
       await page.bringToFront();
       return { text: `switched to tab ${active} (${page.url()})` };
     },
@@ -529,11 +711,26 @@ export function createDriver(initialPage: DriverPage): PageDriver {
       page = tabs[active]!;
       // The removed tab's snapshot refs no longer resolve.
       refs = new Map();
+      ariaMode = false;
       return { ok: true, detail: `closed tab ${index}; ${tabs.length} remain` };
     },
 
-    async readPage(): Promise<PageSnapshot> {
+    async readPage(opts?: ReadPageOptions): Promise<PageSnapshot> {
+      if (opts?.snapshot === "aria" && typeof page.ariaSnapshot === "function") {
+        try {
+          const [raw, title] = await Promise.all([page.ariaSnapshot(), page.title()]);
+          const aria = compactAriaSnapshot(raw);
+          const elements = ariaElements(aria);
+          // Refs resolve through the backend's aria-ref engine, not data-hc-ref marks.
+          refs = new Map(elements.map((e) => [e.ref, { ref: e, selector: e.selector! }]));
+          ariaMode = true;
+          return { url: page.url(), title, markdown: "", elements, mode: "aria", aria };
+        } catch {
+          // A page the aria snapshot cannot read (e.g. mid-navigation): use the DOM snapshot.
+        }
+      }
       const elements = await snapshotElements();
+      ariaMode = false;
       const [url, title, html] = await Promise.all([
         Promise.resolve(page.url()),
         page.title(),

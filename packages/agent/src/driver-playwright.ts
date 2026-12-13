@@ -21,8 +21,9 @@
  */
 
 import type { Locator, Page } from "playwright";
-import type { DriverHandle, DriverPage, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
+import type { DriverHandle, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
+import type { AriaCapablePage } from "./driver.js";
 
 /** Wrap a resolved Playwright Locator as a backend-neutral DriverHandle. */
 function handleFor(loc: Locator): DriverHandle {
@@ -41,9 +42,15 @@ function handleFor(loc: Locator): DriverHandle {
  * the inline calls in today's `createPlaywrightDriver` — this is the seam that keeps
  * the Playwright path unchanged after the loop logic was extracted into `createDriver`.
  */
-export function createPlaywrightDriverPage(page: Page): DriverPage {
+export function createPlaywrightDriverPage(page: Page): AriaCapablePage {
   let navigationResponse: NavigationResponseInfo | undefined;
+  // AI-mode aria snapshots (Playwright >= 1.5x) carry [ref=eN] refs that resolve via
+  // the `aria-ref=` selector engine. Absent on older Playwright: the driver keeps DOM.
+  const ariaSnapshot = typeof (page as { ariaSnapshot?: unknown }).ariaSnapshot === "function"
+    ? { ariaSnapshot: (): Promise<string> => page.ariaSnapshot({ mode: "ai" }) }
+    : {};
   return {
+    ...ariaSnapshot,
     url(): string {
       return page.url();
     },
@@ -132,7 +139,7 @@ export function createPlaywrightDriverPage(page: Page): DriverPage {
     keyboardPress(key: string): Promise<void> {
       return page.keyboard.press(key);
     },
-    async newTab(): Promise<DriverPage> {
+    async newTab(): Promise<AriaCapablePage> {
       // Tabs open on the SAME BrowserContext as the initial page (the old seam), so
       // they share the realistic context/session and the driver can drive many pages.
       const newPage = await page.context().newPage();

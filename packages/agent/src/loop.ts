@@ -39,6 +39,7 @@ import type {
   GuardState,
   ImageBlock,
   PageSnapshot,
+  SnapshotMode,
   StoppedReason,
   ToolCall,
   ToolResultBlock,
@@ -170,6 +171,7 @@ async function runDriver(
   name: ToolType,
   input: unknown,
   maxMarkdownChars: number,
+  snapshot?: SnapshotMode,
 ): Promise<DriverResult> {
   const driver = deps.driver;
   switch (name) {
@@ -188,7 +190,8 @@ async function runDriver(
     case "switch_tab":
       return driver.switchTab(input as Parameters<typeof driver.switchTab>[0]);
     case "read_page": {
-      const snap = await driver.readPage();
+      // Only pass options when a mode was asked for, so default runs call readPage().
+      const snap = snapshot ? await driver.readPage({ snapshot }) : await driver.readPage();
       return {
         text: snapshotToText(snap, maxMarkdownChars),
       };
@@ -217,6 +220,11 @@ export function capMarkdown(markdown: string, maxChars: number): string {
 }
 
 export function snapshotToText(snap: PageSnapshot, maxMarkdownChars = DEFAULT_MAX_MARKDOWN_CHARS): string {
+  if (snap.mode === "aria" && snap.aria !== undefined) {
+    // The tree carries text, roles and refs; the same character cap applies.
+    const tree = capMarkdown(snap.aria, maxMarkdownChars);
+    return `URL: ${snap.url}\nTITLE: ${snap.title}\n\nARIA SNAPSHOT (one node per line, indented by depth: role "name" [state] [eN]; pass eN as \`ref\` to click/type):\n${tree}`;
+  }
   const els = snap.elements
     .map((e) => `[${e.ref}] ${e.role} "${e.name}"${e.selector ? ` (${e.selector})` : ""}`)
     .join("\n");
@@ -579,7 +587,7 @@ export async function runAgent(
       // Normal browser tool: drive it, within the wall-clock budget.
       try {
         const driverResult = await beforeDeadline(
-          runDriver(deps, toolCall.name, parsed, maxMarkdownChars),
+          runDriver(deps, toolCall.name, parsed, maxMarkdownChars, config.snapshot),
           remainingMs(),
         );
         step.results.push({ toolCall, guard: decision, driver: driverResult });
