@@ -1,5 +1,5 @@
 import { DEFAULT_PROXY_BYPASS } from "./proxy.js";
-import { describe, it, expect, afterAll, vi } from "vitest";
+import { describe, it, expect, afterAll, afterEach, vi } from "vitest";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,9 +9,12 @@ import { fetchRenderedHtml, fetchRenderedDocument, runActions, collectPages, wit
 
 const dir = mkdtempSync(join(tmpdir(), "hc-browser-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => vi.unstubAllEnvs());
 
 describe("fetchRenderedHtml", () => {
   it("returns the rendered HTML of a page (incl. JS-set content)", async () => {
+    // A file:// page is a local destination the egress guard refuses by design.
+    vi.stubEnv("HYPERCRAWL_ALLOW_PRIVATE_NETWORK", "1");
     const file = join(dir, "page.html");
     writeFileSync(
       file,
@@ -24,6 +27,7 @@ describe("fetchRenderedHtml", () => {
   it("masks navigator.webdriver via the stealth layer (real browser)", async () => {
     // Headless Chromium reports navigator.webdriver === true; the stealth init script
     // must make it undefined so bot detectors don't fingerprint the headless flag.
+    vi.stubEnv("HYPERCRAWL_ALLOW_PRIVATE_NETWORK", "1");
     const file = join(dir, "wd.html");
     writeFileSync(
       file,
