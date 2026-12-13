@@ -17,6 +17,7 @@
  * TTL rather than one per page.
  */
 
+import { assertAllowedUrl, egressFetch } from "./egress.js";
 import { robotsCrawlDelaySeconds } from "./robots.js";
 import { admitMeteredProxy } from "./metered-proxy-admission.js";
 import { logProxyBodyUsage, runWithProxyWorkload } from "./proxy-usage.js";
@@ -54,10 +55,17 @@ interface CachedDelay {
   expiresAt: number;
 }
 
-/** Plain GET with no proxy. Resolves null for a non-2xx response. */
+/** Redirect hops followed for robots.txt (RFC 9309 asks for at least five). */
+const MAX_ROBOTS_REDIRECTS = 5;
+
+/**
+ * Plain GET with no proxy, held to the egress policy on every hop (pinned DNS,
+ * re-checked redirects). Resolves null for a non-2xx response.
+ */
 async function directGet(url: string): Promise<string | null> {
-  const res = await fetch(url, {
+  const res = await egressFetch(url, {
     redirect: "follow",
+    egress: { maxRedirects: MAX_ROBOTS_REDIRECTS },
     signal: AbortSignal.timeout(ROBOTS_FETCH_TIMEOUT_MS),
   });
   if (!res.ok) {
@@ -67,16 +75,33 @@ async function directGet(url: string): Promise<string | null> {
   return (await res.text()).slice(0, MAX_ROBOTS_BYTES);
 }
 
-/** Plain GET through `proxyUrl`, using Playwright's HTTP client (no browser). */
+/**
+ * Plain GET through `proxyUrl`, using Playwright's HTTP client (no browser).
+ * Redirects are followed by hand so each hop's URL is checked against the egress
+ * policy before it is requested. (The proxy resolves the name, so the address
+ * cannot be pinned here; the check still refuses private literals, loopback names
+ * and names that resolve privately from this host.)
+ */
 async function proxiedGet(url: string, proxyUrl: string): Promise<string | null> {
   const proxy = parseProxyUrl(proxyUrl);
   if (!proxy) return null;
   const { request } = await import("playwright");
   const ctx = await request.newContext({ proxy, timeout: ROBOTS_FETCH_TIMEOUT_MS });
   try {
-    const res = await ctx.get(url, { maxRedirects: 5 });
-    if (!res.ok()) return null;
-    return (await res.text()).slice(0, MAX_ROBOTS_BYTES);
+    let current = url;
+    for (let hop = 0; ; hop++) {
+      await assertAllowedUrl(current);
+      const res = await ctx.get(current, { maxRedirects: 0 });
+      const location = res.headers()["location"];
+      if (res.status() >= 300 && res.status() < 400 && location) {
+        await res.dispose();
+        if (hop >= MAX_ROBOTS_REDIRECTS) return null;
+        current = new URL(location, current).href;
+        continue;
+      }
+      if (!res.ok()) return null;
+      return (await res.text()).slice(0, MAX_ROBOTS_BYTES);
+    }
   } finally {
     await ctx.dispose();
   }

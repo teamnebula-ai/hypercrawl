@@ -1,3 +1,4 @@
+import { egressFetch } from "@hypercrawl/core/egress";
 import type {
   PlatformProvider,
   PlatformRecord,
@@ -103,7 +104,7 @@ export const beehiivProvider: PlatformProvider = {
       return null;
     }
 
-    const f = ctx.fetch ?? fetch;
+    const f = ctx.fetch ?? egressFetch;
     const res = await f(`${origin}/feed`, { headers: { accept: "application/rss+xml" } });
     if (!res.ok) return null;
 

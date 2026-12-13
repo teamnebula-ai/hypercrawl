@@ -1,3 +1,4 @@
+import { egressFetch } from "./egress.js";
 import * as cheerio from "cheerio";
 import { parseCaptionPayload } from "./youtube-captions.js";
 
@@ -31,7 +32,7 @@ export async function fetchHtml5Captions(
   });
   if (srcs.length === 0) return null;
 
-  const doFetch = opts.fetch ?? fetch;
+  const doFetch = opts.fetch ?? egressFetch;
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);

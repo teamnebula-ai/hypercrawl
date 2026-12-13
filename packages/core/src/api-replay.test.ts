@@ -164,3 +164,10 @@ describe("isCacheSafeReplayRequest", () => {
     expect(meta.request.headers).toEqual({ accept: "application/json" });
   });
 });
+
+describe("replayApi: egress policy on the default fetch", () => {
+  it("never dials a private destination (reported as no response)", async () => {
+    const res = await replayApi({ url: "http://169.254.169.254/latest/meta-data/", method: "GET", headers: {} } as CapturedRequest);
+    expect(res).toEqual({ ok: false, status: 0, data: null });
+  });
+});
