@@ -127,10 +127,21 @@ type FieldCheck = { set: SelectorSet } | { failure: string; tried: string[] };
 // match (and, for extract tools, carry visible text; for single-value fields,
 // match exactly one element). The best survivor becomes the primary, and heal
 // hints (fingerprint, textHint, ariaHint) are captured from its element.
-function checkField(page: PageProbe, set: SelectorSet, requireText: boolean): FieldCheck {
+// A field the LLM did not flag either way is treated as a list when its name
+// reads as a plural ("titles", "prices", "items"), so list pages are not
+// rejected as over-broad. An explicit `multiple: false` always wins.
+const NON_PLURAL_ENDINGS = /(ss|us|is|news|status|address|series|species)$/i;
+export function looksLikeListField(field: string): boolean {
+  const name = field.replace(/[_-]?(list|array)$/i, "s").toLowerCase();
+  if (/(^|[_-])(list|items|all)([_-]|$)/.test(field.toLowerCase())) return true;
+  return name.length > 2 && name.endsWith("s") && !NON_PLURAL_ENDINGS.test(name);
+}
+
+function checkField(page: PageProbe, set: SelectorSet, requireText: boolean, field = ""): FieldCheck {
   const ranked: Selector[] = [set.primary, ...[...set.fallbacks].sort((a, b) => b.confidence - a.confidence)];
   const tried = ranked.map((s) => s.selector);
-  const multiple = set.multiple === true;
+  const inferred = set.multiple === undefined && field !== "" && looksLikeListField(field);
+  const multiple = set.multiple === true || inferred;
   const valid: Selector[] = [];
   let firstFailure: string | undefined;
   for (const sel of ranked) {
@@ -150,6 +161,7 @@ function checkField(page: PageProbe, set: SelectorSet, requireText: boolean): Fi
     ...set,
     primary: hints ? { ...primary, fingerprint: hints.fingerprint } : primary,
     fallbacks,
+    ...(inferred ? { multiple: true } : {}),
   };
   delete out.textHint;
   delete out.ariaHint;
@@ -219,7 +231,7 @@ async function validateAndRepair(
     for (const [field, set] of Object.entries(meta.selectors)) {
       if (isExtract && wanted && !wanted.has(field)) continue;
       if (isExtract) presentWanted.add(field);
-      const check = checkField(page, set, isExtract);
+      const check = checkField(page, set, isExtract, field);
       if ("set" in check) good[field] = check.set;
       else {
         failures.push({ tool: tool.name, field, tried: check.tried, reason: check.failure });
@@ -254,7 +266,7 @@ async function validateAndRepair(
       if (!rep) continue;
       const tool = selectorTools.find((t) => t.name === f.tool);
       const isExtract = tool?._ghost_meta.type === "extract";
-      const check = checkField(page, rep, isExtract);
+      const check = checkField(page, rep, isExtract, f.field);
       if ("set" in check) fixed.get(f.tool)![f.field] = check.set;
     }
   }

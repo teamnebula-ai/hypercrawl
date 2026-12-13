@@ -208,8 +208,18 @@ export function isUsefulReplayPayload(data: unknown, needle = ""): boolean {
       if (isEmptyData(o.data)) return false;
     }
   }
+  // An empty result set wrapped in envelopes ({data:{search:{items:[],total:0}}})
+  // carries no content anywhere: treat it as empty too. Requiring an empty array
+  // keeps id-only or flag-only payloads (no list at all) out of this rule.
+  if (hasEmptyArray(data) && contentLeaves(data, 1) === 0) return false;
   if (needle !== "" && !containsNeedle(data, needle)) return false;
   return true;
+}
+
+function hasEmptyArray(v: unknown, depth = 0): boolean {
+  if (depth > 32 || v === null || typeof v !== "object") return false;
+  if (Array.isArray(v)) return v.length === 0 || v.some((x) => hasEmptyArray(x, depth + 1));
+  return Object.values(v as Record<string, unknown>).some((x) => hasEmptyArray(x, depth + 1));
 }
 
 /** Schema.org types that appear site-wide and never ARE the page's data. */

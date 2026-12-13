@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { runExtractTool } from "@hypercrawl/core";
 import { generateTemplate, type LlmClient } from "./index.js";
+import { looksLikeListField } from "./generate.js";
 
 const PAGE = `<html><body><main>
   <div class="card"><h1 class="name">Blue Widget</h1>
@@ -158,5 +159,19 @@ describe("toolgen selector validation", () => {
     expect(r.fields.name).toEqual(["Blue Widget"]);
     expect(r.fields.price).toEqual(["$19.99"]);
     expect(Object.keys(r.healed).sort()).toEqual(["name", "price"]);
+  });
+});
+
+
+describe("looksLikeListField", () => {
+  it("treats plural and list-suffixed names as lists", () => {
+    for (const f of ["titles", "prices", "ratings", "items", "product_list", "all_links", "tags"]) {
+      expect(looksLikeListField(f)).toBe(true);
+    }
+  });
+  it("keeps singular and -ss/-us/-is names single", () => {
+    for (const f of ["price", "title", "address", "status", "news", "analysis", "campus", "sku"]) {
+      expect(looksLikeListField(f)).toBe(false);
+    }
   });
 });

@@ -429,6 +429,12 @@ describe("acquireData — API replay validity (W4)", () => {
     expect(isUsefulReplayPayload({ errors: [{ message: "x" }] })).toBe(false);
     expect(isUsefulReplayPayload([])).toBe(false);
     expect(isUsefulReplayPayload({ name: "Caf\u00e9" }, "café")).toBe(true);
+    // Nested empty result set: no content anywhere, so not data.
+    expect(isUsefulReplayPayload({ data: { search: { items: [], total: 0 } } })).toBe(false);
+    // A list with real rows next to an empty facet array is still data.
+    expect(isUsefulReplayPayload({ items: [{ title: "Alpine Bivy" }], facets: [] })).toBe(true);
+    // Payloads with no array at all are left to the other rules.
+    expect(isUsefulReplayPayload({ id: "abc123", ok: true })).toBe(true);
   });
 });
 
