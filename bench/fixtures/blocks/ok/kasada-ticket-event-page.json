@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "Concert ticketing event page with the Kasada client SDK (KPSDK bootstrap + UUID-path ips.js). Kasada is commonly deployed on ticketing sites and runs on passed pages; event info and price table are fully present."}

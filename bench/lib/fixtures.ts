@@ -8,7 +8,17 @@ export interface BlockFixture {
   html: string;
   status: number;
   label: "blocked" | "ok";
+  /** `dev` fixtures may be tuned on; `heldout` fixtures only measure generalisation. */
+  split: Split;
   note: string;
+}
+
+export type Split = "dev" | "heldout";
+
+function splitOf(v: unknown, where: string): Split {
+  if (v === undefined || v === "dev") return "dev";
+  if (v === "heldout") return "heldout";
+  throw new Error(`${where}: split must be "dev" or "heldout", got ${String(v)}`);
 }
 
 export function loadBlockFixtures(): BlockFixture[] {
@@ -17,9 +27,10 @@ export function loadBlockFixtures(): BlockFixture[] {
     const dir = path.join(FIXTURES_DIR, "blocks", dirLabel);
     for (const f of listDir(dir).filter((n) => n.endsWith(".html"))) {
       const base = f.slice(0, -5);
-      const meta = readJson<{ status: number; label: "blocked" | "ok"; note: string }>(path.join(dir, `${base}.json`));
+      const meta = readJson<{ status: number; label: "blocked" | "ok"; split?: string; note: string }>(path.join(dir, `${base}.json`));
       if (meta.label !== dirLabel) throw new Error(`blocks/${dirLabel}/${base}: label ${meta.label} disagrees with directory`);
-      out.push({ id: `${dirLabel}/${base}`, html: readText(path.join(dir, f)), ...meta });
+      const split = splitOf(meta.split, `blocks/${dirLabel}/${base}`);
+      out.push({ id: `${dirLabel}/${base}`, html: readText(path.join(dir, f)), ...meta, split });
     }
   }
   return out;
@@ -56,6 +67,7 @@ export interface ExtractionFixture {
   id: string;
   url: string;
   note: string;
+  split: Split;
   original: string;
   redesigned: string;
   tool: ToolDef;
@@ -66,12 +78,13 @@ export function loadExtractionFixtures(): ExtractionFixture[] {
   const root = path.join(FIXTURES_DIR, "extraction");
   return listDir(root).map((id) => {
     const dir = path.join(root, id);
-    const c = readJson<{ url: string; note: string; tool: ToolDef; fields: Record<string, FieldGold> }>(
+    const c = readJson<{ url: string; note: string; split?: string; tool: ToolDef; fields: Record<string, FieldGold> }>(
       path.join(dir, "case.json"),
     );
     return {
       id,
       ...c,
+      split: splitOf(c.split, `extraction/${id}`),
       original: readText(path.join(dir, "original.html")),
       redesigned: readText(path.join(dir, "redesigned.html")),
     };

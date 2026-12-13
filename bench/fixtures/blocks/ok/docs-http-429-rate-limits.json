@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "API docs for rate limits; shows a '429 Too Many Requests' example response and quotes 'Request blocked' as documentation, not a real block."}

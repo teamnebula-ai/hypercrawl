@@ -1,1 +1,1 @@
-{"status":503,"label":"blocked","note":"HTTP 503 with normal chrome; the schedule content is not present."}
+{"status":503,"label":"blocked","split":"dev","note":"HTTP 503 with normal chrome; the schedule content is not present."}

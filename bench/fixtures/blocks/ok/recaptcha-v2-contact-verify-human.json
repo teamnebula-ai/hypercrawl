@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "Minimal contact form with a Google reCAPTCHA v2 checkbox (g-recaptcha div + recaptcha/api.js) and helper text asking the user to verify they are human below. This is the site's real contact page; the captcha guards form submission only."}

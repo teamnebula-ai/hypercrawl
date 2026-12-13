@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Hydrated React SPA dashboard using the AWS WAF JavaScript integration SDK (token.awswaf.com / edge.sdk.awswaf.com challenge.js, gokuProps, awsWafCookieDomainList). The app content rendered normally; challenge.js is the token SDK, not an interstitial."}

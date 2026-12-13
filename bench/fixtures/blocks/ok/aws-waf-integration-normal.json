@@ -1,1 +1,1 @@
-{"status":200,"label":"ok","note":"Normal page using the AWS WAF JS integration SDK (awsWafCookieDomainList) without a challenge."}
+{"status":200,"label":"ok","split":"dev","note":"Normal page using the AWS WAF JS integration SDK (awsWafCookieDomainList) without a challenge."}

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Verify you are human - HumanCheck component | Pebble UI</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdn.pebble-ui.example/2.4.0/pebble.css">
+<style>.demo{border:1px dashed #ccd;padding:24px;border-radius:8px}</style>
+</head>
+<body class="pb-docs">
+<header class="pb-top"><a href="/">Pebble UI</a> <span class="pb-ver">v2.4</span></header>
+<section class="pb-section">
+<h1>Verify you are human</h1>
+<p>The <code>HumanCheck</code> component renders a checkbox-style verification prompt. It is purely presentational; wire <code>onVerify</code> to your own backend.</p>
+<div class="demo">
+<pb-human-check label="Verify you are human"></pb-human-check>
+</div>
+<h2>Props</h2>
+<table class="pb-props"><tr><th>label</th><td>string</td></tr><tr><th>onVerify</th><td>() =&gt; Promise&lt;boolean&gt;</td></tr><tr><th>theme</th><td>"light" | "dark"</td></tr></table>
+</section>
+<script type="module" src="https://cdn.pebble-ui.example/2.4.0/pebble.js"></script>
+</body>
+</html>

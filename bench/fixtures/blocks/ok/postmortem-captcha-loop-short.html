@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Postmortem: CAPTCHA loop on checkout (Oct 14)</title>
+<meta name="robots" content="index,follow">
+<style>body{font:16px/1.5 system-ui;max-width:640px;margin:2rem auto}h2{margin-top:1.5rem}</style>
+</head><body>
+<h1>Postmortem: CAPTCHA loop on checkout (Oct 14)</h1>
+<p><em>Kettle &amp; Crate engineering &middot; 4 min read</em></p>
+<h2>Summary</h2>
+<p>For 47 minutes, about 9% of shoppers were stuck in a loop: after solving the "I'm not a robot" puzzle they were sent back to the same challenge. Root cause was a cookie scoped to the wrong subdomain.</p>
+<h2>Timeline</h2>
+<p>13:02 deploy; 13:20 first "can't get past the captcha" ticket; 13:49 rollback complete.</p>
+<h2>Follow-ups</h2>
+<p>Add a synthetic check that completes checkout end to end, and alert when challenge solve rate drops below 80%.</p>
+</body></html>

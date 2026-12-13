@@ -8,43 +8,75 @@
   },
   "durationMs": 1083,
   "fixtureCounts": {
-    "block-detection": 42,
+    "block-detection": 112,
     "data-intent": 24,
-    "extraction-heal": 12,
+    "extraction-heal": 18,
     "toolgen-validity": 12
   },
   "suites": {
     "block-detection": {
       "name": "block-detection",
       "metrics": {
-        "fixtures": 42,
-        "accuracy": 0.7143,
-        "precision": 0.6471,
+        "fixtures": 112,
+        "accuracy": 0.9911,
+        "precision": 0.9804,
         "recall": 1,
-        "fpr": 0.6,
-        "tp": 22,
-        "fp": 12,
-        "tn": 8,
+        "fpr": 0.0161,
+        "tp": 50,
+        "fp": 1,
+        "tn": 61,
         "fn": 0,
-        "errors": 0
+        "errors": 0,
+        "dev.fixtures": 67,
+        "dev.accuracy": 1,
+        "dev.recall": 1,
+        "dev.fpr": 0,
+        "dev.fp": 0,
+        "dev.fn": 0,
+        "heldout.fixtures": 45,
+        "heldout.accuracy": 0.9778,
+        "heldout.recall": 1,
+        "heldout.fpr": 0.0385,
+        "heldout.fp": 1,
+        "heldout.fn": 0,
+        "fprGap": 0.0385
       },
       "cases": [
         {
           "id": "blocked/akamai-access-denied",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/akamai-reference-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
           "id": "blocked/akamai-sec-cpt",
+          "split": "dev",
           "status": 428,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/aws-waf-captcha-405",
+          "split": "heldout",
+          "status": 405,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
           "id": "blocked/aws-waf-captcha",
+          "split": "dev",
           "status": 405,
           "gold": "blocked",
           "predicted": "blocked",
@@ -52,13 +84,47 @@
         },
         {
           "id": "blocked/aws-waf-challenge",
+          "split": "dev",
           "status": 202,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/aws-waf-silent-challenge-202",
+          "split": "dev",
+          "status": 202,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/branded-unusual-activity-soft-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-1015-rate-limited-429",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/cloudflare-1020-soft-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
           "id": "blocked/cloudflare-1020",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
@@ -66,6 +132,7 @@
         },
         {
           "id": "blocked/cloudflare-js-challenge",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
@@ -73,13 +140,31 @@
         },
         {
           "id": "blocked/cloudflare-legacy-iuam",
+          "split": "dev",
           "status": 503,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/cloudflare-managed-challenge-403",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
           "id": "blocked/cloudflare-turnstile",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/datadome-captcha-403",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
@@ -87,6 +172,7 @@
         },
         {
           "id": "blocked/datadome-captcha",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
@@ -94,6 +180,15 @@
         },
         {
           "id": "blocked/datadome-interstitial",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/datadome-soft-200",
+          "split": "heldout",
           "status": 200,
           "gold": "blocked",
           "predicted": "blocked",
@@ -101,13 +196,111 @@
         },
         {
           "id": "blocked/ddos-guard",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/f5-asm-rejected-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/google-sorry-unusual-traffic-429",
+          "split": "dev",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-akamai-access-denied-encoded",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-api-portal-rate-limit-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-cloudflare-attention-required",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-datadome-interstitial-403",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-imperva-request-unsuccessful-403",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-kasada-empty-429",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-nginx-403-served-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-perimeterx-block-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-retail-soft-block-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/h2-security-checkpoint-429",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
           "id": "blocked/hcaptcha-gate-200",
+          "split": "dev",
           "status": 200,
           "gold": "blocked",
           "predicted": "blocked",
@@ -115,6 +308,7 @@
         },
         {
           "id": "blocked/http-403-site-template",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
@@ -122,6 +316,7 @@
         },
         {
           "id": "blocked/http-429-rate-limited",
+          "split": "dev",
           "status": 429,
           "gold": "blocked",
           "predicted": "blocked",
@@ -129,13 +324,31 @@
         },
         {
           "id": "blocked/http-503-busy",
+          "split": "dev",
           "status": 503,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/human-press-hold-403",
+          "split": "dev",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/human-px-captcha-soft-200",
+          "split": "heldout",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
           "id": "blocked/imperva-hcaptcha",
+          "split": "dev",
           "status": 405,
           "gold": "blocked",
           "predicted": "blocked",
@@ -143,6 +356,23 @@
         },
         {
           "id": "blocked/imperva-incapsula",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/imperva-incident-soft-200",
+          "split": "dev",
+          "status": 200,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/js-check-enable-javascript-200",
+          "split": "heldout",
           "status": 200,
           "gold": "blocked",
           "predicted": "blocked",
@@ -150,6 +380,7 @@
         },
         {
           "id": "blocked/kasada-429",
+          "split": "dev",
           "status": 429,
           "gold": "blocked",
           "predicted": "blocked",
@@ -157,6 +388,7 @@
         },
         {
           "id": "blocked/linkedin-authwall",
+          "split": "dev",
           "status": 200,
           "gold": "blocked",
           "predicted": "blocked",
@@ -164,6 +396,7 @@
         },
         {
           "id": "blocked/network-security-block",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
@@ -171,6 +404,7 @@
         },
         {
           "id": "blocked/perimeterx-200",
+          "split": "dev",
           "status": 200,
           "gold": "blocked",
           "predicted": "blocked",
@@ -178,13 +412,55 @@
         },
         {
           "id": "blocked/perimeterx-press-hold",
+          "split": "dev",
           "status": 403,
           "gold": "blocked",
           "predicted": "blocked",
           "correct": true
         },
         {
+          "id": "blocked/plain-429-retry-after",
+          "split": "heldout",
+          "status": 429,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/sucuri-access-denied-403",
+          "split": "heldout",
+          "status": 403,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "blocked/wordfence-access-limited-503",
+          "split": "dev",
+          "status": 503,
+          "gold": "blocked",
+          "predicted": "blocked",
+          "correct": true
+        },
+        {
+          "id": "ok/akamai-bmak-landing-tiny",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
           "id": "ok/akamai-sensor-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/akamai-sensor-product-page",
+          "split": "heldout",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -192,34 +468,79 @@
         },
         {
           "id": "ok/article-access-denied",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/article-captcha-history",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/aws-waf-integration-normal",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/awswaf-challenge-spa-dashboard",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/blog-just-a-moment-explained",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/blog-linkedin-authwall",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/cf-jsd-email-decode-article",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/cf-turnstile-signin-short",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/changelog-verify-human-step",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/cloudflare-jsd-normal",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -227,34 +548,215 @@
         },
         {
           "id": "ok/contact-short",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
           "correct": true
         },
         {
+          "id": "ok/contact-thanks-recaptcha-201",
+          "split": "heldout",
+          "status": 201,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
           "id": "ok/datadome-tag-passed",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/datadome-tags-fashion-product",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/docs-cloudflare-just-a-moment",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/docs-edge-error-code-reference",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/docs-http-429-rate-limits",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/faq-access-denied-login",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/forum-pardon-interruption",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/glossary-what-is-captcha",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-blog-checking-your-browser",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-dashboard-login-hcaptcha-throttle",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-docs-captcha-component",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-embed-widget-turnstile",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-forum-pasted-block-message",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-novel-access-denied",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-spa-product-akamai-sensor",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-sparse-landing-datadome",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/h2-support-too-many-requests",
+          "split": "heldout",
           "status": 200,
           "gold": "ok",
           "predicted": "blocked",
           "correct": false
         },
         {
+          "id": "ok/h2-ui-verify-human-demo",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/hcaptcha-login-complete-captcha",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/hcaptcha-signup-form",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/help-why-am-i-seeing-captcha",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/imperva-404-not-found",
+          "split": "dev",
+          "status": 404,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/imperva-bank-homepage",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
           "id": "ok/incapsula-resource-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/kasada-ticket-event-page",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -262,6 +764,7 @@
         },
         {
           "id": "ok/login-page",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -269,13 +772,31 @@
         },
         {
           "id": "ok/login-with-recaptcha",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/mailing-list-datadome-quote",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/news-bots-solve-press-and-hold",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/news-homepage-cookie-banner",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -283,13 +804,23 @@
         },
         {
           "id": "ok/newsletter-hcaptcha",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/nextjs-spa-shell",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/perimeterx-px-marketplace-listing",
+          "split": "heldout",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -297,6 +828,31 @@
         },
         {
           "id": "ok/perimeterx-sensor-normal",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/postmortem-captcha-loop-short",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/qa-selenium-pardon-interruption",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/recaptcha-v2-contact-verify-human",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
           "predicted": "ok",
@@ -304,27 +860,86 @@
         },
         {
           "id": "ok/recaptcha-v3-badge-product",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/recaptcha-v3-checkout",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/recipe-privacy-vendors",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/status-eu-checking-browser-incident",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         },
         {
           "id": "ok/status-page-503-mention",
+          "split": "dev",
           "status": 200,
           "gold": "ok",
-          "predicted": "blocked",
-          "correct": false
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/support-ticket-permission-denied-thread",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/turnstile-blog-newsletter-footer",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/university-it-unusual-traffic-notice",
+          "split": "dev",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/vendor-human-verification-product",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
+        },
+        {
+          "id": "ok/wp-plugin-captcha-guard",
+          "split": "heldout",
+          "status": 200,
+          "gold": "ok",
+          "predicted": "ok",
+          "correct": true
         }
       ],
-      "durationMs": 7
+      "durationMs": 99
     },
     "data-intent": {
       "name": "data-intent",
@@ -608,22 +1223,31 @@
     "extraction-heal": {
       "name": "extraction-heal",
       "metrics": {
-        "fixtures": 12,
-        "fields": 26,
-        "correct": 16,
-        "wrong": 9,
-        "abstained": 1,
-        "netCorrect": 7,
-        "wrongRate": 0.3462,
-        "recall": 0.6667,
-        "recallWithFingerprint": 0.7143,
-        "removedFieldsFilled": 2,
-        "removedFields": 2,
-        "errors": 0
+        "fixtures": 18,
+        "fields": 38,
+        "correct": 31,
+        "wrong": 0,
+        "abstained": 7,
+        "netCorrect": 31,
+        "wrongRate": 0,
+        "recall": 0.7879,
+        "recallWithFingerprint": 0.8667,
+        "removedFieldsFilled": 0,
+        "removedFields": 5,
+        "errors": 0,
+        "dev.fields": 32,
+        "dev.correct": 25,
+        "dev.wrong": 0,
+        "dev.abstained": 7,
+        "heldout.fields": 6,
+        "heldout.correct": 6,
+        "heldout.wrong": 0,
+        "heldout.abstained": 0
       },
       "cases": [
         {
           "id": "article-byline-redesign",
+          "split": "dev",
           "fields": {
             "author": {
               "outcome": "correct",
@@ -632,15 +1256,13 @@
               ]
             },
             "date": {
-              "outcome": "correct",
-              "got": [
-                "Apr 3, 2026"
-              ]
+              "outcome": "abstained"
             }
           }
         },
         {
           "id": "control-unchanged",
+          "split": "dev",
           "fields": {
             "title": {
               "outcome": "correct",
@@ -667,23 +1289,22 @@
         },
         {
           "id": "descendant-selector",
+          "split": "dev",
           "fields": {
             "price": {
-              "outcome": "wrong",
+              "outcome": "correct",
               "got": [
-                "BeanTools\nPrecision 64 Grinder\nPrice$449.00"
+                "$449.00"
               ]
             }
           }
         },
         {
           "id": "headline-tag-change",
+          "split": "dev",
           "fields": {
             "headline": {
-              "outcome": "wrong",
-              "got": [
-                "Harbor Gazette"
-              ]
+              "outcome": "abstained"
             },
             "dek": {
               "outcome": "correct",
@@ -695,6 +1316,7 @@
         },
         {
           "id": "id-removed",
+          "split": "dev",
           "fields": {
             "name": {
               "outcome": "correct",
@@ -703,16 +1325,16 @@
               ]
             },
             "price": {
-              "outcome": "wrong",
+              "outcome": "correct",
               "got": [
-                "$299.00",
-                "incl. VAT"
+                "$299.00"
               ]
             }
           }
         },
         {
           "id": "job-posting-redesign",
+          "split": "dev",
           "fields": {
             "title": {
               "outcome": "correct",
@@ -727,17 +1349,13 @@
               ]
             },
             "salary": {
-              "outcome": "wrong",
-              "got": [
-                "Hybrid",
-                "Berlin, Germany",
-                "Full-time"
-              ]
+              "outcome": "correct"
             }
           }
         },
         {
           "id": "listing-cards-redesign",
+          "split": "dev",
           "fields": {
             "titles": {
               "outcome": "abstained"
@@ -746,29 +1364,22 @@
         },
         {
           "id": "no-fingerprint-rename",
+          "split": "dev",
           "fields": {
             "name": {
-              "outcome": "correct",
-              "got": [
-                "Folding Camp Chair"
-              ]
+              "outcome": "abstained"
             },
             "stock": {
-              "outcome": "wrong",
-              "got": [
-                "Cart (0)"
-              ]
+              "outcome": "abstained"
             },
             "price": {
-              "outcome": "wrong",
-              "got": [
-                "Cart (0)"
-              ]
+              "outcome": "abstained"
             }
           }
         },
         {
           "id": "pdp-class-rename",
+          "split": "dev",
           "fields": {
             "title": {
               "outcome": "correct",
@@ -791,7 +1402,44 @@
           }
         },
         {
+          "id": "pdp-compare-at-sale",
+          "split": "heldout",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Ribbed Wool Beanie"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "€39,95"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-member-price-added",
+          "split": "heldout",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Carbon Trekking Poles (pair)"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$149.00"
+              ]
+            }
+          }
+        },
+        {
           "id": "pdp-price-changed",
+          "split": "dev",
           "fields": {
             "title": {
               "outcome": "correct",
@@ -800,15 +1448,79 @@
               ]
             },
             "price": {
-              "outcome": "wrong",
+              "outcome": "correct",
               "got": [
-                "$120.00"
+                "$84.00"
               ]
             }
           }
         },
         {
+          "id": "pdp-price-unchanged-restructure",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "A5 Leather Notebook"
+              ]
+            },
+            "price": {
+              "outcome": "correct",
+              "got": [
+                "$35.00"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pdp-sale-two-current-prices",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Washed Linen Duvet Cover"
+              ]
+            },
+            "price": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
+          "id": "pdp-was-price-sold-out",
+          "split": "dev",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Enamel Stovetop Kettle"
+              ]
+            },
+            "price": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
+          "id": "rating-removed-coincident-review",
+          "split": "heldout",
+          "fields": {
+            "title": {
+              "outcome": "correct",
+              "got": [
+                "Carbon Steel Wok 14in"
+              ]
+            },
+            "rating": {
+              "outcome": "correct"
+            }
+          }
+        },
+        {
           "id": "removed-rating",
+          "split": "dev",
           "fields": {
             "title": {
               "outcome": "correct",
@@ -817,10 +1529,7 @@
               ]
             },
             "rating": {
-              "outcome": "wrong",
-              "got": [
-                "Bestseller"
-              ]
+              "outcome": "correct"
             },
             "price": {
               "outcome": "correct",
@@ -832,17 +1541,15 @@
         },
         {
           "id": "specs-list-to-dl",
+          "split": "dev",
           "fields": {
             "specs": {
-              "outcome": "wrong",
-              "got": [
-                "Two 500 ml soft flasksReflective trim"
-              ]
+              "outcome": "abstained"
             }
           }
         }
       ],
-      "durationMs": 7
+      "durationMs": 11
     },
     "toolgen-validity": {
       "name": "toolgen-validity",

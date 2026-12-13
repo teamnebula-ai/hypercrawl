@@ -10,7 +10,7 @@
  * return the gold list in order.
  */
 import { runExtract } from "../adapters.js";
-import { loadExtractionFixtures, type FieldGold } from "../lib/fixtures.js";
+import { loadExtractionFixtures, type FieldGold, type Split } from "../lib/fixtures.js";
 import type { SuiteResult } from "../lib/types.js";
 import { errMsg, norm, ratio } from "../lib/util.js";
 
@@ -31,6 +31,10 @@ export function runExtractionHeal(): SuiteResult {
   let correct = 0, wrong = 0, abstained = 0, errors = 0, fields = 0;
   let goldFields = 0, goldCorrect = 0, fpGold = 0, fpCorrect = 0, absentFields = 0, absentWrong = 0;
   const cases: SuiteResult["cases"] = [];
+  const bySplit: Record<Split, { fields: number; correct: number; wrong: number; abstained: number }> = {
+    dev: { fields: 0, correct: 0, wrong: 0, abstained: 0 },
+    heldout: { fields: 0, correct: 0, wrong: 0, abstained: 0 },
+  };
   for (const f of fixtures) {
     const meta = f.tool._ghost_meta;
     const selectors = "selectors" in meta ? meta.selectors : {};
@@ -52,6 +56,9 @@ export function runExtractionHeal(): SuiteResult {
       if (outcome === "correct") correct++;
       else if (outcome === "wrong") wrong++;
       else abstained++;
+      const sp = bySplit[f.split];
+      sp.fields++;
+      sp[outcome]++;
       if (gold.gold === null) {
         absentFields++;
         if (outcome === "wrong") absentWrong++;
@@ -64,7 +71,7 @@ export function runExtractionHeal(): SuiteResult {
         }
       }
     }
-    cases.push({ id: f.id, fields: perField, ...(error ? { error } : {}) });
+    cases.push({ id: f.id, split: f.split, fields: perField, ...(error ? { error } : {}) });
   }
   return {
     name: "extraction-heal",
@@ -81,6 +88,12 @@ export function runExtractionHeal(): SuiteResult {
       removedFieldsFilled: absentWrong,
       removedFields: absentFields,
       errors,
+      ...Object.fromEntries((["dev", "heldout"] as const).flatMap((sp) => [
+        [`${sp}.fields`, bySplit[sp].fields],
+        [`${sp}.correct`, bySplit[sp].correct],
+        [`${sp}.wrong`, bySplit[sp].wrong],
+        [`${sp}.abstained`, bySplit[sp].abstained],
+      ])),
     },
     cases,
     durationMs: Math.round(performance.now() - t0),

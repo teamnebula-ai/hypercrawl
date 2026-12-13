@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html itemscope itemtype="https://schema.org/QAPage" lang="en">
+<head>
+<meta charset="utf-8">
+<title>python - Getting "Pardon Our Interruption" with Selenium ChromeDriver - Stackforge</title>
+<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Getting &quot;Pardon Our Interruption&quot; with Selenium ChromeDriver">
+<meta property="og:description" content="I'm automating a login flow on a site I own a staging copy of, and with Selenium I always land on a page titled Pardon Our Interruption.">
+<link rel="canonical" href="https://stackforge.example/questions/80312277/getting-pardon-our-interruption-with-selenium-chromedriver">
+<link rel="stylesheet" href="/cdn/css/primary.css?v=7a1c">
+<script>StackforgeConfig={locale:'en',routeName:'Questions/Show',questionId:80312277};</script>
+</head>
+<body class="question-page">
+<header class="s-topbar">
+  <div class="s-topbar--container">
+    <a class="s-topbar--logo" href="/">Stackforge</a>
+    <form id="search" class="s-topbar--searchbar" action="/search"><input name="q" type="text" placeholder="Search…" class="s-input"></form>
+    <ol class="s-topbar--content"><li><a href="/users/login">Log in</a></li><li><a href="/users/signup" class="s-btn">Sign up</a></li></ol>
+  </div>
+</header>
+<div class="container">
+  <div id="left-sidebar"><nav><a href="/">Home</a><a href="/questions">Questions</a><a href="/tags">Tags</a><a href="/users">Users</a></nav></div>
+  <div id="content">
+    <div id="question-header"><h1 itemprop="name"><a href="/questions/80312277">Getting "Pardon Our Interruption" with Selenium ChromeDriver</a></h1></div>
+    <div class="question-meta">Asked 3 days ago &middot; Modified today &middot; Viewed 412 times</div>
+    <div class="question" id="question" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+      <div class="votecell"><div class="js-vote-count" itemprop="upvoteCount">6</div></div>
+      <div class="postcell">
+        <div class="s-prose" itemprop="text">
+          <p>I'm writing end-to-end tests for our checkout. Locally everything works, but in CI with headless Chrome the first navigation lands on a page whose title is <code>Pardon Our Interruption</code> and the body says:</p>
+          <blockquote><p>As you were browsing something about your browser made us think you were a bot. There are a few reasons this might happen...</p></blockquote>
+          <p>My code is basically:</p>
+<pre><code>from selenium import webdriver
+opts = webdriver.ChromeOptions()
+opts.add_argument("--headless=new")
+driver = webdriver.Chrome(options=opts)
+driver.get("https://staging.myshop.example/checkout")
+print(driver.title)  # Pardon Our Interruption
+</code></pre>
+          <p>How do I get our own staging environment to stop treating the test runner as a bot?</p>
+        </div>
+        <div class="post-taglist"><a class="post-tag" href="/tags/python">python</a><a class="post-tag" href="/tags/selenium">selenium</a><a class="post-tag" href="/tags/bot-detection">bot-detection</a></div>
+        <div class="user-info">asked by <a href="/users/22091/marisol-t">marisol_t</a> <span class="reputation-score">1,203</span></div>
+      </div>
+    </div>
+    <div id="answers">
+      <h2 class="answers-header">2 Answers</h2>
+      <div class="answer accepted-answer" itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+        <div class="votecell"><div class="js-vote-count" itemprop="upvoteCount">11</div><span class="accepted" title="Accepted">&#10003;</span></div>
+        <div class="s-prose" itemprop="text">
+          <p>That interstitial is served by your bot-management vendor, not by your app. Since it's your own staging site, the clean fix is to <strong>allowlist the CI runner</strong> rather than trying to make headless Chrome look human:</p>
+          <ol>
+            <li>Give CI a fixed egress IP (NAT gateway) and add it to the vendor's allowlist for the staging hostname.</li>
+            <li>Or send a secret header (e.g. <code>X-Test-Bypass</code>) from your tests and create a vendor rule that skips bot checks when it matches. Keep it out of production.</li>
+          </ol>
+          <p>Trying to evade detection is fragile and will break every time the vendor updates their scripts.</p>
+          <div class="user-info">answered by <a href="/users/4410/kenji-o">kenji.o</a> <span class="reputation-score">48.9k</span></div>
+        </div>
+      </div>
+      <div class="answer" itemprop="suggestedAnswer" itemscope itemtype="https://schema.org/Answer">
+        <div class="votecell"><div class="js-vote-count" itemprop="upvoteCount">2</div></div>
+        <div class="s-prose" itemprop="text">
+          <p>Also check the response status. On our setup the "Pardon Our Interruption" page came back as a 200, which is why our test didn't fail fast. We added an assertion on the page title so CI reports the real problem.</p>
+          <div class="user-info">answered by <a href="/users/90021/ab-dev">ab_dev</a> <span class="reputation-score">672</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="related"><h4>Related</h4><a href="/questions/7700121">Headless Chrome gets "Access Denied" but headed works</a><br><a href="/questions/7799012">How to detect a captcha page in Playwright tests</a></div>
+  </div>
+</div>
+<footer class="site-footer"><p>Site design / logo &copy; 2026 Stackforge; user contributions licensed under CC BY-SA.</p></footer>
+</body>
+</html>

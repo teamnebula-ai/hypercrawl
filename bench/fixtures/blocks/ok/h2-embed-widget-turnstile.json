@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Iframe-embed review widget with a Cloudflare Turnstile field protecting its own submit. The widget form is the requested content; Turnstile here is a site-owner form control (data-sitekey on a form), not a Cloudflare interstitial standing in front of the page."}

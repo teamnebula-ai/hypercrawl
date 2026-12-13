@@ -1,0 +1,50 @@
+{
+  "url": "https://quillmade.example/shop/leather-notebook",
+  "note": "Control: the price did not change but the buy box was rebuilt with new classes and an extra wrapper. The text-hash match on a non-superseded element is the right heal.",
+  "split": "dev",
+  "tool": {
+    "name": "extract_pdp_price_unchanged_restructure",
+    "description": "Extract fields from quillmade.example/shop/leather-notebook",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "quillmade.example",
+      "url_pattern": "quillmade.example/shop/leather-notebook",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.product-name",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/article/h1>8567f3c1>article>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.cost",
+            "confidence": 0.9,
+            "fingerprint": "body/main/article/div/span>5f91773f>article>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "A5 Leather Notebook"
+    },
+    "price": {
+      "single": true,
+      "gold": "$35.00"
+    }
+  }
+}
