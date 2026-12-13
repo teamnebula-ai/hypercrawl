@@ -1,3 +1,4 @@
+import { egressFetch } from "./egress.js";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 export interface CapturedRequest {
   url: string;
@@ -23,7 +24,7 @@ export async function replayApi(
   opts: ReplayOptions = {},
 ): Promise<ApiReplayResult> {
   if (isLinkedInUrl(req.url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
-  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const fetchImpl = opts.fetchImpl ?? egressFetch;
   const timeoutMs = opts.timeoutMs ?? 15_000;
 
   const headers: Record<string, string> = { ...req.headers };

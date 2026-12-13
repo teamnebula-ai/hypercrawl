@@ -1,3 +1,5 @@
+import { egressFetch } from "./egress.js";
+
 export interface YoutubeCaptionFetchOpts {
   fetch?: typeof fetch;
   /** Preferred language codes, first match wins. Default: en variants then any. */
@@ -102,7 +104,7 @@ export async function fetchYouTubeCaptions(
   opts: YoutubeCaptionFetchOpts = {},
 ): Promise<YoutubeCaptionResult | null> {
   if (!/^[\w-]{6,}$/.test(videoId)) return null;
-  const doFetch = opts.fetch ?? fetch;
+  const doFetch = opts.fetch ?? egressFetch;
   const timeoutMs = opts.timeoutMs ?? 8_000;
   const langs = opts.langs ?? ["en", "en-US", "en-GB"];
   const ctrl = new AbortController();

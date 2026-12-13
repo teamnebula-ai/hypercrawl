@@ -7,7 +7,7 @@ import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
 import { crawlBudgetMs, looksBlocked, type SerpRelevanceJudge, shouldDiscardForRelevance } from "@hypercrawl/core";
-import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv } from "@hypercrawl/core";
+import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv, serpHttpFetch } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
 type RobotsFilter = (pathname: string) => boolean;
@@ -832,7 +832,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
               const init = { ...(provider.request?.(providerQuery, serpOpts) ?? {}),
                 ...(provider.id === "searxng" ? { redirect: "error" as const } : {}) };
               return (deps.httpFetch ?? ((u: string, i?: RequestInit) =>
-                fetch(u, { ...i, signal: AbortSignal.timeout(sliceMs) }).then((r) => {
+                serpHttpFetch(serpOpts, configuredSerpOpts)(u, { ...i, signal: AbortSignal.timeout(sliceMs) }).then((r) => {
                   if (r.ok === false) throw new Error(`SERP HTTP ${r.status}`);
                   return r.text();
                 })))(searchUrl, init);
@@ -927,7 +927,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
             const recovered = await recoverSerpTopic(s.query, relevant, Math.min(budget.perEngineMs, deadline - performance.now()), measurement,
               (query, signal) => {
                 const url = provider.searchUrl(query, serpOpts);
-                return (deps.httpFetch ?? ((u: string, init?: RequestInit) => fetch(u, init).then(r => {
+                return (deps.httpFetch ?? ((u: string, init?: RequestInit) => serpHttpFetch(serpOpts, configuredSerpOpts)(u, init).then(r => {
                   if (r.ok === false) throw new Error("SearXNG recovery unavailable");
                   return r.text();
                 })))(url, { signal, redirect: "error" });
