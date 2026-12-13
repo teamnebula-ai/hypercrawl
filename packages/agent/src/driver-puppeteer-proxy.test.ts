@@ -65,7 +65,7 @@ describe("Puppeteer driver proxy authentication", () => {
     expect(h.pages).toHaveLength(3);
     for (const page of h.pages) {
       expect(page.authenticate).toHaveBeenCalledExactlyOnceWith({ username: "proxy-user", password: "p@ss" });
-      expect(page.setUserAgent).toHaveBeenCalledWith("Agent/1");
+      expect(page.setUserAgent).toHaveBeenCalledWith(expect.objectContaining({ userAgent: "Agent/1" }));
       expect(page.setViewport).toHaveBeenCalledWith({ width: 900, height: 700 });
       expect(page.setExtraHTTPHeaders).toHaveBeenCalledWith({ "X-Test": "fixture", "Accept-Language": "fr-FR,en;q=0.9" });
       expect(page.evaluateOnNewDocument).toHaveBeenCalledWith(expect.stringContaining("__name"));

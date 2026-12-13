@@ -600,30 +600,89 @@ export interface EgressRouteGuardOptions extends EgressOptions {
   /** "fallback" defers allowed requests to earlier-registered handlers. Default "continue". */
   allowWith?: "continue" | "fallback";
   /**
-   * Playwright only: walk navigation redirect chains with `route.fetch` so every hop
-   * is checked before it is sent (see fetchThroughNavigation). Those requests leave
-   * from this Node process (its TLS stack and network, the context's proxy and
-   * cookies), not from the browser, so pass false for a browser that is not ours
-   * (CDP attach to a person's browser). Default: on, unless
-   * `HYPERCRAWL_EGRESS_NAVIGATION_FETCH=0`.
+   * Legacy `route` mechanism only (see {@link EgressGuardMechanism}), Playwright: walk
+   * navigation redirect chains with `route.fetch` so every hop is checked before it is
+   * sent (see fetchThroughNavigation). Those requests leave from this Node process (its
+   * TLS stack and network, the context's proxy and cookies), not from the browser, so
+   * pass false for a browser that is not ours (CDP attach to a person's browser).
+   * Default: on, unless `HYPERCRAWL_EGRESS_NAVIGATION_FETCH=0`. The default CDP
+   * mechanism never fetches from Node and ignores this.
    */
   navigationFetch?: boolean;
+  /**
+   * Which interception mechanism to use. "auto" (default, or `HYPERCRAWL_EGRESS_GUARD`)
+   * prefers Chrome-native CDP `Fetch` and falls back to "route" where no CDP session
+   * can be opened. See {@link EgressGuardMechanism}.
+   */
+  mechanism?: "auto" | "cdp" | "route";
+  /**
+   * CDP mechanism: "browser" intercepts at the browser target (every tab, popup,
+   * out-of-process iframe, worker and service worker of a browser we launched);
+   * "page" intercepts only the given page (or each page of the given context). The
+   * default picks "browser" for browsers this process launched and "page" otherwise
+   * (CDP attach, persistent profiles). Never use "browser" on a person's own browser.
+   */
+  scope?: "browser" | "page";
+  /**
+   * CDP mechanism: rewrite an allowed request's headers before Chrome sends it (the
+   * stealth layer's Sec-CH-UA normalization). Return null to leave them unchanged.
+   */
+  requestHeaders?: (headers: Record<string, string>, url: string) => Record<string, string> | null;
 }
 
-/** False when `HYPERCRAWL_EGRESS_NAVIGATION_FETCH=0` turns navigation fetch-through off. */
+/**
+ * How a guard intercepts:
+ *
+ * - "cdp-browser": one CDP `Fetch.enable` (request stage, every resource type) on the
+ *   browser target. Chrome pauses every request of every target — including each
+ *   redirect hop as its own `Fetch.requestPaused` — before it is sent; the guard
+ *   answers `Fetch.continueRequest` or `Fetch.failRequest(BlockedByClient)`. Requests
+ *   leave from Chrome's own network stack (its TLS/HTTP2 fingerprint).
+ * - "cdp-page": the same on one page's own CDP session (plus its out-of-process
+ *   frames, best effort). Used for browsers we do not own.
+ * - "route": the Phase 2 fallback for targets without CDP — Playwright `route` (with
+ *   navigation fetch-through from Node) or Puppeteer request interception.
+ */
+export type EgressGuardMechanism = "cdp-browser" | "cdp-page" | "route";
+
+/**
+ * False when `HYPERCRAWL_EGRESS_NAVIGATION_FETCH=0` turns navigation fetch-through off.
+ * It only matters for the "route" fallback mechanism.
+ */
 export function isNavigationFetchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.HYPERCRAWL_EGRESS_NAVIGATION_FETCH ?? "").trim() !== "0";
 }
 
-const guarded = new WeakSet<object>();
+/** The mechanism `HYPERCRAWL_EGRESS_GUARD` asks for: "cdp" (default) or "route". */
+export function configuredGuardMechanism(env: NodeJS.ProcessEnv = process.env): "auto" | "route" {
+  return (env.HYPERCRAWL_EGRESS_GUARD ?? "").trim().toLowerCase() === "route" ? "route" : "auto";
+}
+
+const guarded = new WeakMap<object, EgressGuardMechanism>();
 
 /**
- * True when {@link installEgressRouteGuard} is active on this page or context. Code
- * that registers its own Puppeteer interception uses it to tell whether turning
- * interception off would also switch the guard off.
+ * True when {@link installEgressRouteGuard} rides on this page's or context's OWN
+ * request interception (the "route" mechanism). Code that registers its own Puppeteer
+ * interception uses it to tell whether turning interception off would also switch the
+ * guard off. A CDP guard uses its own session, so this is false for it.
  */
 export function hasEgressRouteGuard(target: unknown): boolean {
-  return typeof target === "object" && target !== null && guarded.has(target);
+  return typeof target === "object" && target !== null && guarded.get(target) === "route";
+}
+
+/** The mechanism guarding this page or context, or null when none is installed. */
+export function egressGuardMechanism(target: unknown): EgressGuardMechanism | null {
+  return typeof target === "object" && target !== null ? (guarded.get(target) ?? null) : null;
+}
+
+const externalBrowsers = new WeakSet<object>();
+
+/**
+ * Mark a browser this process did not launch (CDP attach to a person's browser). The
+ * guard never intercepts at such a browser's target, only on the pages we open.
+ */
+export function markExternalBrowser(browser: unknown): void {
+  if (browser && typeof browser === "object") externalBrowsers.add(browser);
 }
 
 /** Map a Node/Playwright network error onto the closest Chromium abort code. */
@@ -740,7 +799,8 @@ async function fetchThroughNavigation(
 }
 
 /**
- * Install the egress policy on a Playwright BrowserContext/Page (`route`) or a
+ * The "route" fallback mechanism (Phase 2). Installs the policy on a Playwright
+ * BrowserContext/Page (`route`) or a
  * Puppeteer Page (`setRequestInterception`). Every request the browser makes —
  * navigation, subresource, popup, script-initiated redirect — is checked; refused
  * requests are aborted with `blockedbyclient`.
@@ -755,10 +815,7 @@ async function fetchThroughNavigation(
  * at the handshake. Returns false (no-op) when the escape hatch is on or the target
  * has no interception surface.
  */
-export async function installEgressRouteGuard(target: unknown, options: EgressRouteGuardOptions = {}): Promise<boolean> {
-  const allowPrivate = options.allowPrivate ?? isPrivateNetworkAllowed();
-  if (allowPrivate || !target || typeof target !== "object") return false;
-  const check = createEgressRequestCheck(options);
+async function installRouteGuard(target: object, options: EgressRouteGuardOptions, check: (url: string) => Promise<string | null>): Promise<boolean> {
   const navigationFetch = options.navigationFetch ?? isNavigationFetchEnabled();
   const t = target as Partial<PlaywrightRoutable & PuppeteerInterceptable>;
   if (typeof t.route === "function") {
@@ -786,19 +843,7 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
         // The page or context closed mid-request; nothing left to guard.
       }
     });
-    if (typeof t.routeWebSocket === "function") {
-      await t.routeWebSocket(/.*/, async (ws) => {
-        const url = ws.url();
-        // A WebSocket handshake is an HTTP request to the same host: check it as one.
-        const reason = await check(url.replace(/^ws(s?):/i, "http$1:"));
-        if (reason) {
-          options.onBlocked?.(url, reason);
-          await ws.close({ code: 1008, reason: "egress denied" }).catch(() => {});
-        } else {
-          ws.connectToServer();
-        }
-      });
-    }
+    await installWebSocketGuard(t, check, options);
     if (typeof t.on === "function") {
       t.on("request", (request: PlaywrightRequestLike) => {
         if (typeof request.redirectedFrom !== "function" || !request.redirectedFrom()) return;
@@ -810,7 +855,7 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
         });
       });
     }
-    guarded.add(target);
+    guarded.set(target, "route");
     return true;
   }
   if (typeof t.setRequestInterception === "function" && typeof t.on === "function") {
@@ -836,8 +881,306 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
       if (typeof request.enqueueInterceptAction === "function") request.enqueueInterceptAction(decide);
       else void decide();
     });
-    guarded.add(target);
+    guarded.set(target, "route");
     return true;
   }
   return false;
+}
+
+
+/**
+ * Playwright WebSockets: CDP `Fetch` does not pause WebSocket handshakes, so both
+ * mechanisms check them with `routeWebSocket` (a page-side shim, independent of
+ * `route` and of Fetch interception) before the browser opens the socket.
+ */
+async function installWebSocketGuard(
+  t: Partial<PlaywrightRoutable>,
+  check: (url: string) => Promise<string | null>,
+  options: EgressRouteGuardOptions,
+): Promise<void> {
+  if (typeof t.routeWebSocket !== "function") return;
+  await t.routeWebSocket(/.*/, async (ws) => {
+    const url = ws.url();
+    // A WebSocket handshake is an HTTP request to the same host: check it as one.
+    const reason = await check(url.replace(/^ws(s?):/i, "http$1:"));
+    if (reason) {
+      options.onBlocked?.(url, reason);
+      await ws.close({ code: 1008, reason: "egress denied" }).catch(() => {});
+    } else {
+      ws.connectToServer();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Chrome-native guard (CDP Fetch)
+
+/** The CDP session surface both Playwright's and Puppeteer's CDPSession satisfy. */
+interface CdpSessionLike {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  on(event: string, listener: (params: never) => void): unknown;
+}
+
+interface FetchRequestPaused {
+  requestId: string;
+  request: { url: string; method?: string; headers?: Record<string, string> };
+  resourceType?: string;
+  responseStatusCode?: number;
+  responseErrorReason?: string;
+  redirectedRequestId?: string;
+}
+
+interface FetchGuardEntry {
+  check: (url: string) => Promise<string | null>;
+  options: EgressRouteGuardOptions;
+}
+
+/** Request-stage interception of every URL and resource type. */
+const FETCH_PATTERNS = [{ urlPattern: "*", requestStage: "Request" }];
+
+/**
+ * One `Fetch.enable` on one CDP session, shared by every guard registered on it
+ * (contexts of a pooled browser). A request is refused when ANY registered policy
+ * refuses it: the browser target cannot tell which context a paused request belongs
+ * to without a page session per target, so the policies are applied as a union
+ * (in practice every launched context carries the same default policy).
+ */
+class CdpFetchGuard {
+  private readonly entries = new Set<FetchGuardEntry>();
+  private enabled: Promise<unknown> | null = null;
+
+  constructor(private readonly session: CdpSessionLike) {
+    session.on("Fetch.requestPaused", ((event: FetchRequestPaused) => void this.onPaused(event)) as (p: never) => void);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  async add(entry: FetchGuardEntry): Promise<void> {
+    this.entries.add(entry);
+    if (!this.enabled) this.enabled = this.session.send("Fetch.enable", { patterns: FETCH_PATTERNS });
+    try {
+      await this.enabled;
+    } catch (error) {
+      this.entries.delete(entry);
+      this.enabled = null;
+      throw error;
+    }
+  }
+
+  async remove(entry: FetchGuardEntry): Promise<void> {
+    this.entries.delete(entry);
+    if (this.entries.size === 0 && this.enabled) {
+      this.enabled = null;
+      await this.session.send("Fetch.disable").catch(() => {});
+    }
+  }
+
+  private async onPaused(event: FetchRequestPaused): Promise<void> {
+    const { requestId } = event;
+    try {
+      // Request stage only (no response patterns); a response-stage pause would mean
+      // another client asked for it on this session — let it through.
+      if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) {
+        await this.session.send("Fetch.continueRequest", { requestId });
+        return;
+      }
+      const url = event.request.url;
+      let refused = false;
+      for (const entry of this.entries) {
+        const reason = await entry.check(url);
+        if (reason) {
+          refused = true;
+          entry.options.onBlocked?.(url, reason);
+        }
+      }
+      if (refused) {
+        await this.session.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+        return;
+      }
+      let headers: Record<string, string> | null = null;
+      for (const entry of this.entries) {
+        headers = entry.options.requestHeaders?.(event.request.headers ?? {}, url) ?? null;
+        if (headers) break;
+      }
+      await this.session.send(
+        "Fetch.continueRequest",
+        headers ? { requestId, headers: Object.entries(headers).map(([name, value]) => ({ name, value })) } : { requestId },
+      );
+    } catch {
+      // Target closed or the request was cancelled while we decided.
+    }
+  }
+}
+
+type Closable = { on?: (event: "close", listener: () => void) => unknown };
+interface PlaywrightBrowserLike {
+  newBrowserCDPSession?: () => Promise<CdpSessionLike>;
+}
+interface PlaywrightContextLike extends Closable {
+  newCDPSession: (page: unknown) => Promise<CdpSessionLike>;
+  browser?: () => PlaywrightBrowserLike | null;
+  pages?: () => unknown[];
+  on?: (event: string, listener: (arg: never) => void) => unknown;
+}
+interface PlaywrightPageLike extends Closable {
+  context: () => PlaywrightContextLike;
+  mainFrame: () => unknown;
+  on?: (event: string, listener: (arg: never) => void) => unknown;
+}
+interface PuppeteerBrowserLike {
+  process?: () => unknown;
+  target?: () => { createCDPSession?: () => Promise<CdpSessionLike> };
+}
+interface PuppeteerPageLike extends Closable {
+  createCDPSession: () => Promise<CdpSessionLike>;
+  browser?: () => PuppeteerBrowserLike;
+  target?: () => unknown;
+}
+
+const browserGuards = new WeakMap<object, Promise<CdpFetchGuard>>();
+
+function isPlaywrightContext(t: object): t is PlaywrightContextLike {
+  return typeof (t as PlaywrightContextLike).newCDPSession === "function" && typeof (t as PlaywrightContextLike).pages === "function";
+}
+function isPlaywrightPage(t: object): t is PlaywrightPageLike {
+  const p = t as PlaywrightPageLike;
+  return typeof p.context === "function" && typeof p.mainFrame === "function" && typeof p.context()?.newCDPSession === "function";
+}
+function isPuppeteerPage(t: object): t is PuppeteerPageLike {
+  return typeof (t as PuppeteerPageLike).createCDPSession === "function";
+}
+
+/** The browser-target session factory for a target we may intercept browser-wide, else null. */
+function browserSessionFor(t: object): { key: object; open: () => Promise<CdpSessionLike> } | null {
+  if (isPlaywrightContext(t)) {
+    const browser = t.browser?.();
+    if (!browser || externalBrowsers.has(browser) || typeof browser.newBrowserCDPSession !== "function") return null;
+    return { key: browser, open: () => browser.newBrowserCDPSession!() };
+  }
+  if (isPuppeteerPage(t) && typeof t.browser === "function") {
+    const browser = t.browser();
+    // A connected (not launched) Puppeteer browser has no child process.
+    if (!browser || externalBrowsers.has(browser) || typeof browser.process !== "function" || !browser.process()) return null;
+    const target = browser.target?.();
+    if (!target || typeof target.createCDPSession !== "function") return null;
+    return { key: browser, open: () => target.createCDPSession!() };
+  }
+  return null;
+}
+
+async function guardBrowser(t: object, entry: FetchGuardEntry): Promise<boolean> {
+  const source = browserSessionFor(t);
+  if (!source) return false;
+  let pending = browserGuards.get(source.key);
+  if (!pending) {
+    pending = source.open().then((session) => new CdpFetchGuard(session));
+    browserGuards.set(source.key, pending);
+    pending.catch(() => browserGuards.delete(source.key));
+  }
+  const guard = await pending;
+  await guard.add(entry);
+  (t as Closable).on?.("close", () => void guard.remove(entry));
+  return true;
+}
+
+/** Guard one page target over its own CDP session (and its out-of-process frames). */
+async function guardPageSession(open: () => Promise<CdpSessionLike>, entry: FetchGuardEntry): Promise<void> {
+  const guard = new CdpFetchGuard(await open());
+  await guard.add(entry);
+}
+
+async function guardPlaywrightPage(context: PlaywrightContextLike, page: PlaywrightPageLike, entry: FetchGuardEntry): Promise<void> {
+  await guardPageSession(() => context.newCDPSession(page), entry);
+  // Out-of-process iframes are separate targets with their own session. Best effort:
+  // the frame's first requests can precede the adoption (see the module docs).
+  const adopted = new WeakSet<object>();
+  page.on?.("framenavigated", ((frame: object) => {
+    if (adopted.has(frame) || frame === page.mainFrame()) return;
+    adopted.add(frame);
+    void guardPageSession(() => context.newCDPSession(frame), entry).catch(() => {
+      // In-process frame: already covered by the page session.
+    });
+  }) as (arg: never) => void);
+}
+
+async function guardPages(t: object, entry: FetchGuardEntry): Promise<boolean> {
+  if (isPlaywrightPage(t)) {
+    await guardPlaywrightPage(t.context(), t, entry);
+    return true;
+  }
+  if (isPlaywrightContext(t)) {
+    const ctx = t;
+    ctx.on?.("page", ((page: PlaywrightPageLike) => void guardPlaywrightPage(ctx, page, entry).catch(() => {})) as (arg: never) => void);
+    for (const page of ctx.pages?.() ?? []) await guardPlaywrightPage(ctx, page as PlaywrightPageLike, entry);
+    return true;
+  }
+  if (isPuppeteerPage(t)) {
+    await guardPageSession(() => t.createCDPSession(), entry);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Install the egress policy on a Playwright BrowserContext/Page or a Puppeteer Page.
+ * Every request the browser makes — navigation, subresource, popup, worker,
+ * script-initiated redirect, and every hop of a redirect chain — is checked before it
+ * is sent; refused requests fail with `net::ERR_BLOCKED_BY_CLIENT`.
+ *
+ * Default mechanism: Chrome-native CDP `Fetch` (see {@link EgressGuardMechanism}). A
+ * browser this process launched is guarded at its browser target ("cdp-browser"), which
+ * covers popups, out-of-process iframes, dedicated and service workers from their first
+ * request. A page of a browser we do not own (CDP attach) is guarded on its own
+ * session ("cdp-page"). A whole Playwright context that has no browser-target session
+ * (persistent profile, a new context in a person's browser) keeps the "route" guard,
+ * which covers popups from their first request; pass `scope: "page"` to force per-page
+ * CDP there. Playwright WebSockets are
+ * checked at the handshake with `routeWebSocket` in every mode. Where no CDP session can
+ * be opened (non-Chromium, test fakes) or `HYPERCRAWL_EGRESS_GUARD=route`, the Phase 2
+ * `route` / request-interception guard is used instead.
+ *
+ * One mechanism per target: the CDP guard never registers a Playwright `route`, so it
+ * coexists with other code's `route` handlers (resource blocking, lean load): Chrome
+ * chains the interception clients and a request is sent only when every client
+ * continues it.
+ *
+ * Returns false (no-op) when the escape hatch is on or the target has no interception
+ * surface.
+ */
+export async function installEgressRouteGuard(target: unknown, options: EgressRouteGuardOptions = {}): Promise<boolean> {
+  const allowPrivate = options.allowPrivate ?? isPrivateNetworkAllowed();
+  if (allowPrivate || !target || typeof target !== "object") return false;
+  if (guarded.has(target)) return true;
+  const check = createEgressRequestCheck(options);
+  const mechanism = options.mechanism ?? configuredGuardMechanism();
+  if (mechanism !== "route") {
+    const entry: FetchGuardEntry = { check, options };
+    try {
+      let installed: EgressGuardMechanism | null = null;
+      if (options.scope !== "page" && (await guardBrowser(target, entry))) installed = "cdp-browser";
+      // A whole context without a browser-target session (persistent profile, a
+      // person's browser) stays on route unless per-page was asked for: per-page CDP
+      // adopts new pages from the "page" event, after a popup's first request may have
+      // left, while route covers every page of the context from its first request.
+      else if (
+        options.scope !== "browser" &&
+        (options.scope === "page" || !isPlaywrightContext(target)) &&
+        (await guardPages(target, entry))
+      ) {
+        installed = "cdp-page";
+      }
+      if (installed) {
+        await installWebSocketGuard(target as Partial<PlaywrightRoutable>, check, options);
+        guarded.set(target, installed);
+        return true;
+      }
+    } catch (error) {
+      if (mechanism === "cdp") throw error;
+      // No CDP here (closed session, non-Chromium): fall back to route below.
+    }
+    if (mechanism === "cdp") return false;
+  }
+  return installRouteGuard(target, options, check);
 }

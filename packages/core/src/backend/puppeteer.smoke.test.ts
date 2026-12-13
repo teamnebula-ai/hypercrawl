@@ -7,7 +7,7 @@ import type { Page } from "puppeteer";
 // puppeteer -> browser is a cycle; loading browser.js first lets puppeteer.ts finish its class
 // declaration before registry.ts instantiates the singletons, the same order index.ts and every
 // other test use). Importing ./puppeteer.js before ../browser.js trips the cycle's TDZ.
-import { DEFAULT_USER_AGENT, gotoWithFallback, runActions, waitForChallengeResolved } from "../browser.js";
+import { gotoWithFallback, runActions, waitForChallengeResolved } from "../browser.js";
 import { newPuppeteerTab, PuppeteerBackend } from "./puppeteer.js";
 
 /**
@@ -175,7 +175,8 @@ describe.skipIf(!INSTALLED)("PuppeteerBackend real smoke (headless + headful)", 
           expect(html).not.toContain("wd=true");
 
           // (2) Realistic desktop-Chrome UA, not HeadlessChrome.
-          expect(html).toContain(`ua=${DEFAULT_USER_AGENT}`);
+          // Derived from the running browser: a reduced desktop-Chrome UA with its real major.
+          expect(html).toMatch(/ua=Mozilla\/5\.0 \([^)]+\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.0\.0\.0 Safari\/537\.36/);
           expect(html).not.toMatch(/ua=[^<]*Headless/i);
 
           // (3) Cookie seeding landed (readable from document.cookie on the fixture).

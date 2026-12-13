@@ -331,7 +331,8 @@ export const ENV_VARS = {
 
   // ---- egress
   HYPERCRAWL_ALLOW_PRIVATE_NETWORK: v({ group: "egress", schema: flag(false), default: "0", description: "Allow fetches to private, loopback and link-local addresses. Local development only." }),
-  HYPERCRAWL_EGRESS_NAVIGATION_FETCH: v({ group: "egress", schema: flag(true), default: "1", description: "Walk navigation redirect chains from Node so every hop is checked before it is sent. Set 0 to let Chrome send navigations itself (keeps Chrome's TLS fingerprint; later hops are only caught after they are sent)." }),
+  HYPERCRAWL_EGRESS_GUARD: v({ group: "egress", schema: oneOf(["cdp", "route"], "cdp"), default: "cdp", description: "Browser egress guard mechanism. cdp: Chrome-native CDP Fetch interception; every request and redirect hop is checked before Chrome sends it from its own network stack (browser-wide for browsers we launch, per page for an attached browser). route: the Playwright route / Puppeteer request-interception fallback. Targets without CDP always use route." }),
+  HYPERCRAWL_EGRESS_NAVIGATION_FETCH: v({ group: "egress", schema: flag(true), default: "1", description: "Route fallback only (HYPERCRAWL_EGRESS_GUARD=route, or no CDP): walk Playwright navigation redirect chains from Node so every hop is checked before it is sent. Set 0 to let Chrome send navigations itself (keeps Chrome's TLS fingerprint; later hops are only caught after they are sent). Ignored by the default cdp guard, which never fetches from Node." }),
 
   // ---- platforms
   HYPERCRAWL_INSTAGRAM_ACTIONS: v({ group: "platforms", schema: flag(false), default: "0", description: "Allow Instagram write actions." }),

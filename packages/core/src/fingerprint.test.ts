@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   FINGERPRINT_PROFILES,
   DEFAULT_FINGERPRINT,
+  profilesFor,
   sampleFingerprint,
   type FingerprintProfile,
 } from "./fingerprint.js";
@@ -66,5 +67,28 @@ describe("sampleFingerprint", () => {
 describe("DEFAULT_FINGERPRINT", () => {
   it("is one of the pool profiles", () => {
     expect(FINGERPRINT_PROFILES).toContain(DEFAULT_FINGERPRINT);
+  });
+});
+
+describe("profile filtering (OS/CPU of the real browser)", () => {
+  it("every profile's GPU fits its OS and CPU", () => {
+    for (const p of FINGERPRINT_PROFILES) {
+      if (/Apple/.test(p.webglRenderer)) expect([p.os, p.architecture]).toEqual(["macOS", "arm"]);
+      if (/Direct3D|D3D11/.test(p.webglRenderer)) expect(p.os).toBe("Windows");
+      if (p.os === "Linux") expect(p.platform).toBe("Linux x86_64");
+      expect(p.platformVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    }
+  });
+
+  it("samples only profiles of the requested OS and architecture", () => {
+    for (const os of ["macOS", "Windows", "Linux"] as const) {
+      expect(profilesFor({ os }).length).toBeGreaterThan(0);
+      for (let r = 0; r < 1; r += 0.1) expect(sampleFingerprint(() => r, { os }).os).toBe(os);
+    }
+    for (let r = 0; r < 1; r += 0.1) expect(sampleFingerprint(() => r, { os: "macOS", architecture: "arm" }).architecture).toBe("arm");
+  });
+
+  it("relaxes the architecture before the OS when nothing matches both", () => {
+    expect(sampleFingerprint(() => 0, { os: "Linux", architecture: "arm" }).os).toBe("Linux");
   });
 });
