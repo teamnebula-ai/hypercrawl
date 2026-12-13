@@ -60,6 +60,12 @@ export const GATED: GateSpec[] = [
   { suite: "learning", key: "staleWrong", better: "lower", tol: 0 },
   { suite: "learning", key: "staleRecovered", better: "higher", tol: 0 },
   { suite: "learning", key: "errors", better: "lower", tol: 0 },
+  // scale (Phase 3 Q1): quota limits hold under concurrency; a session continues on a
+  // second instance; routing overhead only fails on gross regressions.
+  { suite: "scale", key: "quotaCorrect", better: "higher", tol: 0 },
+  { suite: "scale", key: "sessionContinues", better: "higher", tol: 0 },
+  { suite: "scale", key: "routingAdded.p50Ms", better: "lower", ratio: 10, floorMs: 5 },
+  { suite: "scale", key: "quotaAdmit.p50Ms", better: "lower", ratio: 10, floorMs: 1 },
   // perf (gross regressions only)
   ...["htmlToMarkdown", "extractEmbeddedData", "looksBlocked", "runExtractTool"].map(
     (fn): GateSpec => ({ suite: "perf", key: `${fn}.p50Ms`, better: "lower", ratio: 10, floorMs: 2 }),

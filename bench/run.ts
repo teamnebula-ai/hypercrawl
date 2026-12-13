@@ -17,6 +17,7 @@ import { runDataIntentSuite } from "./suites/data-intent.js";
 import { runExtractionHeal } from "./suites/extraction-heal.js";
 import { runToolgenValidity } from "./suites/toolgen-validity.js";
 import { runPerf } from "./suites/perf.js";
+import { runScale } from "./suites/scale.js";
 import { runLive } from "./suites/live.js";
 import { runToolSurface } from "./suites/tool-surface.js";
 import { runLearningSuite, loadLearningFixtures } from "./suites/learning.js";
@@ -70,6 +71,7 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   "toolgen-validity": runToolgenValidity,
   learning: runLearningSuite,
   perf: runPerf,
+  scale: runScale,
   "tool-surface": runToolSurface,
   live: runLive,
 };

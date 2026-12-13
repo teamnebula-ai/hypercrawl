@@ -2389,6 +2389,32 @@
         }
       ],
       "durationMs": 41
+    },
+    "scale": {
+      "name": "scale",
+      "metrics": {
+        "samples": 150,
+        "quotaCorrect": 1,
+        "quotaAdmit.p50Ms": 0.0005,
+        "quotaAdmit.p95Ms": 0.0005,
+        "sessionContinues": 1,
+        "direct.p50Ms": 1.52,
+        "direct.p95Ms": 3.196,
+        "forwarded.p50Ms": 1.84,
+        "forwarded.p95Ms": 3.843,
+        "routingAdded.p50Ms": 0.32,
+        "routingAdded.p95Ms": 0.647
+      },
+      "cases": [
+        {
+          "id": "quota-concurrency",
+          "admitted": 20,
+          "expectedAdmitted": 20,
+          "opened": 3,
+          "expectedOpened": 3
+        }
+      ],
+      "durationMs": 670
     }
   }
 }
