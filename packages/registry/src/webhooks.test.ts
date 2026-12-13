@@ -8,6 +8,9 @@ import type { ValidatedWebhookUrl } from "./webhook-url-guard.js";
 import { hasContainerRuntime } from "./test-helpers.js";
 import { startRuntimeTestDb, stopRuntimeTestDb, type RuntimeTestEnv } from "./runtime-test-helpers.js";
 
+// Webhook signing secrets are sealed at rest (crypto.ts keyring).
+process.env.SESSION_ENC_KEY ??= Buffer.alloc(32, 9).toString("base64");
+
 vi.mock("node:dns/promises", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:dns/promises")>(), lookup: vi.fn(),
 }));

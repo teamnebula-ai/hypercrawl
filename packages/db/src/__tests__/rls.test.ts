@@ -216,12 +216,12 @@ describe.skipIf(!RUN)("RLS cross-tenant isolation", () => {
     ).rejects.toThrow();
   });
 
-  it("REVOKE blocks reading sessions.storage_state_encrypted from app role", async () => {
-    await expect(
-      asTenant("A", async (c) => {
-        await c.query("SELECT storage_state_encrypted FROM sessions");
-      })
-    ).rejects.toThrow(/permission denied/i);
+  it("lets the app role read session ciphertext only inside its own tenant", async () => {
+    // Ciphertext is AEAD-bound to tenant + record and the key lives outside the
+    // database, so request handlers decrypt under the app role instead of the
+    // BYPASSRLS service connection. RLS still confines the rows.
+    const rows = await asTenant("A", async (c) => (await c.query("SELECT tenant_id, storage_state_encrypted FROM sessions")).rows);
+    expect(rows.every((r: { tenant_id: string }) => r.tenant_id === "A")).toBe(true);
   });
 
   it("REVOKE blocks reading api_keys.key_hash from app role", async () => {

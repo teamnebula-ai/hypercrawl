@@ -1,10 +1,9 @@
 /**
  * Registry — the per-tenant learned extraction/crawl template store, on Postgres.
  *
- * Backed by @hypercrawl/db's SERVICE client (BYPASSRLS). Because the service role
- * bypasses RLS, every query filters `tenant_id` EXPLICITLY — tenant isolation here
- * is enforced in code, not by policy. (Request-scoped, RLS-constrained access is a
- * separate concern handled by withTenantContext at the app boundary.)
+ * Every method runs as the RLS-bound app role inside withTenantContext (see
+ * tenant-db.ts) unless a client is injected, and still filters `tenant_id`
+ * explicitly: the policy and the query each enforce isolation.
  *
  * Behavior preserved from the prior sqlite store, verbatim except:
  *   - every method now takes `tenantId` as its FIRST argument, and
@@ -17,7 +16,8 @@
  */
 
 import { and, eq, sql } from "drizzle-orm";
-import { getDb, registryEntries, requestLog, type Db } from "@hypercrawl/db";
+import { registryEntries, requestLog, type Db } from "@hypercrawl/db";
+import { inTenant } from "./tenant-db.js";
 import { TemplateSchema, type Template, type ApiMeta, type Selector, type ToolDef } from "@hypercrawl/shared";
 import { classifyHealedSelector, promoteSelectorInTemplate } from "./promote.js";
 
@@ -41,78 +41,83 @@ export class Registry {
   private _db: Db | undefined;
 
   /**
-   * @param db Service-role drizzle client (BYPASSRLS). When omitted, the lazy
-   *   service client (getDb()) is resolved on FIRST METHOD CALL — never at
-   *   construction — so `new Registry()` doesn't require DATABASE_URL until the
-   *   registry is actually queried. Tests inject a client bound to an ephemeral
-   *   Postgres.
+   * @param db Optional client used as-is (an enclosing withTenantContext tx, or a
+   *   test/maintenance client). When omitted, every method runs inside
+   *   withTenantContext(tenantId) as the RLS-bound app role (tenant-db.ts), and
+   *   nothing connects until a method is called.
    */
   constructor(db?: Db) {
     this._db = db;
   }
 
-  /** Resolve the backing client lazily (injected client, else service getDb()). */
-  private get db(): Db {
-    if (!this._db) this._db = getDb();
-    return this._db;
+  private scope<T>(tenantId: string, fn: (db: Db) => Promise<T>): Promise<T> {
+    return inTenant(this._db, tenantId, fn);
   }
 
   async upsert(tenantId: string, t: Template): Promise<void> {
-    await this.db
-      .insert(registryEntries)
-      .values({
-        tenantId,
-        domain: t.domain,
-        urlPattern: t.url_pattern,
-        data: t as unknown,
-        hitCount: t.hit_count,
-        version: t.version,
-        createdAt: new Date(t.created_at),
-        updatedAt: new Date(t.updated_at),
-      })
-      .onConflictDoUpdate({
-        target: [registryEntries.tenantId, registryEntries.domain, registryEntries.urlPattern],
-        // NOTE: hit_count is intentionally NOT updated here — an upsert must not
-        // reset the accumulated hit count (matches the prior sqlite semantics).
-        set: {
+    return this.scope(tenantId, async (db) => {
+      await db
+        .insert(registryEntries)
+        .values({
+          tenantId,
+          domain: t.domain,
+          urlPattern: t.url_pattern,
           data: t as unknown,
+          hitCount: t.hit_count,
           version: t.version,
+          createdAt: new Date(t.created_at),
           updatedAt: new Date(t.updated_at),
-        },
-      });
+        })
+        .onConflictDoUpdate({
+          target: [registryEntries.tenantId, registryEntries.domain, registryEntries.urlPattern],
+          // NOTE: hit_count is intentionally NOT updated here — an upsert must not
+          // reset the accumulated hit count (matches the prior sqlite semantics).
+          set: {
+            data: t as unknown,
+            version: t.version,
+            updatedAt: new Date(t.updated_at),
+          },
+        });
+    });
   }
 
   async get(tenantId: string, domain: string, urlPattern: string): Promise<Template | null> {
-    const rows = await this.db
-      .select()
-      .from(registryEntries)
-      .where(
-        and(
-          eq(registryEntries.tenantId, tenantId),
-          eq(registryEntries.domain, domain),
-          eq(registryEntries.urlPattern, urlPattern),
-        ),
-      )
-      .limit(1);
-    const row = rows[0];
-    return row ? rowToTemplate(row) : null;
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .select()
+        .from(registryEntries)
+        .where(
+          and(
+            eq(registryEntries.tenantId, tenantId),
+            eq(registryEntries.domain, domain),
+            eq(registryEntries.urlPattern, urlPattern),
+          ),
+        )
+        .limit(1);
+      const row = rows[0];
+      return row ? rowToTemplate(row) : null;
+    });
   }
 
   async findByDomain(tenantId: string, domain: string): Promise<Template[]> {
-    const rows = await this.db
-      .select()
-      .from(registryEntries)
-      .where(and(eq(registryEntries.tenantId, tenantId), eq(registryEntries.domain, domain)));
-    return rows.map(rowToTemplate);
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .select()
+        .from(registryEntries)
+        .where(and(eq(registryEntries.tenantId, tenantId), eq(registryEntries.domain, domain)));
+      return rows.map(rowToTemplate);
+    });
   }
 
   async listAll(tenantId: string): Promise<Template[]> {
-    const rows = await this.db
-      .select()
-      .from(registryEntries)
-      .where(eq(registryEntries.tenantId, tenantId))
-      .orderBy(sql`${registryEntries.hitCount} DESC`);
-    return rows.map(rowToTemplate);
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .select()
+        .from(registryEntries)
+        .where(eq(registryEntries.tenantId, tenantId))
+        .orderBy(sql`${registryEntries.hitCount} DESC`);
+      return rows.map(rowToTemplate);
+    });
   }
 
   /**
@@ -121,30 +126,34 @@ export class Registry {
    * 1) so callers can report "not found" instead of a silent success.
    */
   async delete(tenantId: string, domain: string, urlPattern: string): Promise<number> {
-    const removed = await this.db
-      .delete(registryEntries)
-      .where(
-        and(
-          eq(registryEntries.tenantId, tenantId),
-          eq(registryEntries.domain, domain),
-          eq(registryEntries.urlPattern, urlPattern),
-        ),
-      )
-      .returning({ id: registryEntries.id });
-    return removed.length;
+    return this.scope(tenantId, async (db) => {
+      const removed = await db
+        .delete(registryEntries)
+        .where(
+          and(
+            eq(registryEntries.tenantId, tenantId),
+            eq(registryEntries.domain, domain),
+            eq(registryEntries.urlPattern, urlPattern),
+          ),
+        )
+        .returning({ id: registryEntries.id });
+      return removed.length;
+    });
   }
 
   async bumpHit(tenantId: string, domain: string, urlPattern: string): Promise<void> {
-    await this.db
-      .update(registryEntries)
-      .set({ hitCount: sql`${registryEntries.hitCount} + 1` })
-      .where(
-        and(
-          eq(registryEntries.tenantId, tenantId),
-          eq(registryEntries.domain, domain),
-          eq(registryEntries.urlPattern, urlPattern),
-        ),
-      );
+    return this.scope(tenantId, async (db) => {
+      await db
+        .update(registryEntries)
+        .set({ hitCount: sql`${registryEntries.hitCount} + 1` })
+        .where(
+          and(
+            eq(registryEntries.tenantId, tenantId),
+            eq(registryEntries.domain, domain),
+            eq(registryEntries.urlPattern, urlPattern),
+          ),
+        );
+    });
   }
 
   async upsertApiTemplate(
@@ -206,38 +215,40 @@ export class Registry {
     healed: { selector: string; confidence: number },
     opts?: { now?: () => Date },
   ): Promise<boolean> {
-    const now = opts?.now ?? (() => new Date());
-    const selector: Selector = {
-      method: classifyHealedSelector(healed.selector),
-      selector: healed.selector,
-      confidence: healed.confidence,
-    };
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const current = await this.get(tenantId, domain, urlPattern);
-      if (!current) return false;
-      const updatedAt = now();
-      const { template: next, changed } = promoteSelectorInTemplate(
-        current,
-        field,
-        selector,
-        updatedAt.toISOString(),
-      );
-      if (!changed) return false;
-      const rows = await this.db
-        .update(registryEntries)
-        .set({ data: next as unknown, version: next.version, updatedAt })
-        .where(
-          and(
-            eq(registryEntries.tenantId, tenantId),
-            eq(registryEntries.domain, domain),
-            eq(registryEntries.urlPattern, urlPattern),
-            eq(registryEntries.version, current.version),
-          ),
-        )
-        .returning({ version: registryEntries.version });
-      if (rows.length > 0) return true;
-    }
-    return false;
+    return this.scope(tenantId, async (db) => {
+      const now = opts?.now ?? (() => new Date());
+      const selector: Selector = {
+        method: classifyHealedSelector(healed.selector),
+        selector: healed.selector,
+        confidence: healed.confidence,
+      };
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const current = await this.get(tenantId, domain, urlPattern);
+        if (!current) return false;
+        const updatedAt = now();
+        const { template: next, changed } = promoteSelectorInTemplate(
+          current,
+          field,
+          selector,
+          updatedAt.toISOString(),
+        );
+        if (!changed) return false;
+        const rows = await db
+          .update(registryEntries)
+          .set({ data: next as unknown, version: next.version, updatedAt })
+          .where(
+            and(
+              eq(registryEntries.tenantId, tenantId),
+              eq(registryEntries.domain, domain),
+              eq(registryEntries.urlPattern, urlPattern),
+              eq(registryEntries.version, current.version),
+            ),
+          )
+          .returning({ version: registryEntries.version });
+        if (rows.length > 0) return true;
+      }
+      return false;
+    });
   }
 
   /**
@@ -252,39 +263,43 @@ export class Registry {
     tool: ToolDef,
     opts?: { now?: () => Date; signal?: AbortSignal },
   ): Promise<boolean> {
-    const now = opts?.now ?? (() => new Date());
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      opts?.signal?.throwIfAborted();
-      const current = await this.get(tenantId, domain, urlPattern);
-      opts?.signal?.throwIfAborted();
-      if (!current || !current.tools.some((candidate) => candidate.name === tool.name)) return false;
-      const updatedAt = now();
-      const next: Template = {
-        ...current,
-        version: current.version + 1,
-        updated_at: updatedAt.toISOString(),
-        tools: current.tools.map((candidate) => candidate.name === tool.name ? tool : candidate),
-      };
-      const rows = await this.db
-        .update(registryEntries)
-        .set({ data: next as unknown, version: next.version, updatedAt })
-        .where(
-          and(
-            eq(registryEntries.tenantId, tenantId),
-            eq(registryEntries.domain, domain),
-            eq(registryEntries.urlPattern, urlPattern),
-            eq(registryEntries.version, current.version),
-          ),
-        )
-        .returning({ version: registryEntries.version });
-      opts?.signal?.throwIfAborted();
-      if (rows.length > 0) return true;
-    }
-    return false;
+    return this.scope(tenantId, async (db) => {
+      const now = opts?.now ?? (() => new Date());
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        opts?.signal?.throwIfAborted();
+        const current = await this.get(tenantId, domain, urlPattern);
+        opts?.signal?.throwIfAborted();
+        if (!current || !current.tools.some((candidate) => candidate.name === tool.name)) return false;
+        const updatedAt = now();
+        const next: Template = {
+          ...current,
+          version: current.version + 1,
+          updated_at: updatedAt.toISOString(),
+          tools: current.tools.map((candidate) => candidate.name === tool.name ? tool : candidate),
+        };
+        const rows = await db
+          .update(registryEntries)
+          .set({ data: next as unknown, version: next.version, updatedAt })
+          .where(
+            and(
+              eq(registryEntries.tenantId, tenantId),
+              eq(registryEntries.domain, domain),
+              eq(registryEntries.urlPattern, urlPattern),
+              eq(registryEntries.version, current.version),
+            ),
+          )
+          .returning({ version: registryEntries.version });
+        opts?.signal?.throwIfAborted();
+        if (rows.length > 0) return true;
+      }
+      return false;
+    });
   }
 
   async recordRequest(tenantId: string, domain: string, status: string): Promise<void> {
-    await this.db.insert(requestLog).values({ tenantId, domain, status });
+    return this.scope(tenantId, async (db) => {
+      await db.insert(requestLog).values({ tenantId, domain, status });
+    });
   }
 
   /**
@@ -293,44 +308,46 @@ export class Registry {
    * in the native module (the live engine no longer touches sqlite).
    */
   async importLegacy(srcSqlitePath: string, tenantId = "local"): Promise<number> {
-    const { default: Database } = await import("better-sqlite3");
-    const src = new Database(srcSqlitePath, { readonly: true });
-    try {
-      const rows = src.prepare(`SELECT * FROM entries`).all() as Array<{
-        domain: string;
-        url_pattern: string;
-        data: string;
-        hit_count: number;
-        version: number;
-        created_at: string;
-        updated_at: string;
-      }>;
-      for (const row of rows) {
-        await this.db
-          .insert(registryEntries)
-          .values({
-            tenantId,
-            domain: row.domain,
-            urlPattern: row.url_pattern,
-            data: JSON.parse(row.data),
-            hitCount: row.hit_count,
-            version: row.version,
-            createdAt: new Date(row.created_at),
-            updatedAt: new Date(row.updated_at),
-          })
-          .onConflictDoUpdate({
-            target: [registryEntries.tenantId, registryEntries.domain, registryEntries.urlPattern],
-            set: {
+    return this.scope(tenantId, async (db) => {
+      const { default: Database } = await import("better-sqlite3");
+      const src = new Database(srcSqlitePath, { readonly: true });
+      try {
+        const rows = src.prepare(`SELECT * FROM entries`).all() as Array<{
+          domain: string;
+          url_pattern: string;
+          data: string;
+          hit_count: number;
+          version: number;
+          created_at: string;
+          updated_at: string;
+        }>;
+        for (const row of rows) {
+          await db
+            .insert(registryEntries)
+            .values({
+              tenantId,
+              domain: row.domain,
+              urlPattern: row.url_pattern,
               data: JSON.parse(row.data),
               hitCount: row.hit_count,
               version: row.version,
+              createdAt: new Date(row.created_at),
               updatedAt: new Date(row.updated_at),
-            },
-          });
+            })
+            .onConflictDoUpdate({
+              target: [registryEntries.tenantId, registryEntries.domain, registryEntries.urlPattern],
+              set: {
+                data: JSON.parse(row.data),
+                hitCount: row.hit_count,
+                version: row.version,
+                updatedAt: new Date(row.updated_at),
+              },
+            });
+        }
+        return rows.length;
+      } finally {
+        src.close();
       }
-      return rows.length;
-    } finally {
-      src.close();
-    }
+    });
   }
 }

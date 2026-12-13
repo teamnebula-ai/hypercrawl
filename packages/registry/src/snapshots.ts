@@ -4,12 +4,13 @@
  * the LATEST {url: hash} baseline. The diff runs in @hypercrawl/core's pure
  * functions; this store only loads/saves the map.
  *
- * Backed by @hypercrawl/db's SERVICE client (BYPASSRLS) like SessionStore;
- * tenant isolation is enforced in code by filtering tenant_id explicitly.
+ * Runs as the RLS-bound app role inside withTenantContext unless a client is
+ * injected (tenant-db.ts); queries also filter tenant_id explicitly.
  */
 
 import { and, desc, eq } from "drizzle-orm";
-import { getDb, crawlSnapshots, type Db } from "@hypercrawl/db";
+import { crawlSnapshots, type Db } from "@hypercrawl/db";
+import { inTenant } from "./tenant-db.js";
 
 export interface CrawlSnapshot {
   streamKey: string;
@@ -25,77 +26,77 @@ export type CrawlSnapshotSummary = Omit<CrawlSnapshot, "hashes"> & { pageCount: 
 export class SnapshotStore {
   private _db: Db | undefined;
 
-  /**
-   * @param db Service-role drizzle client. When omitted, the lazy service
-   *   client (getDb()) is resolved on FIRST METHOD CALL — never at
-   *   construction. Tests inject a client bound to an ephemeral Postgres.
-   */
+  /** @param db Optional client used as-is; omitted -> per-call withTenantContext. */
   constructor(db?: Db) {
     this._db = db;
   }
 
-  private get db(): Db {
-    if (!this._db) this._db = getDb();
-    return this._db;
+  private scope<T>(tenantId: string, fn: (db: Db) => Promise<T>): Promise<T> {
+    return inTenant(this._db, tenantId, fn);
   }
 
-  /** The stream's stored baseline, or null when the stream has none yet. */
   async loadSnapshot(tenantId: string, streamKey: string): Promise<CrawlSnapshot | null> {
-    const rows = await this.db
-      .select({
-        streamKey: crawlSnapshots.streamKey,
-        intent: crawlSnapshots.intent,
-        seedUrl: crawlSnapshots.seedUrl,
-        hashes: crawlSnapshots.hashes,
-        updatedAt: crawlSnapshots.updatedAt,
-      })
-      .from(crawlSnapshots)
-      .where(and(eq(crawlSnapshots.tenantId, tenantId), eq(crawlSnapshots.streamKey, streamKey)))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return null;
-    return { ...row, intent: row.intent as CrawlSnapshot["intent"] };
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .select({
+          streamKey: crawlSnapshots.streamKey,
+          intent: crawlSnapshots.intent,
+          seedUrl: crawlSnapshots.seedUrl,
+          hashes: crawlSnapshots.hashes,
+          updatedAt: crawlSnapshots.updatedAt,
+        })
+        .from(crawlSnapshots)
+        .where(and(eq(crawlSnapshots.tenantId, tenantId), eq(crawlSnapshots.streamKey, streamKey)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return null;
+      return { ...row, intent: row.intent as CrawlSnapshot["intent"] };
+    });
   }
 
   /** Insert-or-replace the stream's baseline (one baseline per stream). */
   async saveSnapshot(tenantId: string, snap: Omit<CrawlSnapshot, "updatedAt">): Promise<void> {
-    const pageCount = Object.keys(snap.hashes).length;
-    await this.db
-      .insert(crawlSnapshots)
-      .values({
-        tenantId,
-        streamKey: snap.streamKey,
-        intent: snap.intent,
-        seedUrl: snap.seedUrl,
-        hashes: snap.hashes,
-        pageCount,
-      })
-      .onConflictDoUpdate({
-        target: [crawlSnapshots.tenantId, crawlSnapshots.streamKey],
-        set: {
+    return this.scope(tenantId, async (db) => {
+      const pageCount = Object.keys(snap.hashes).length;
+      await db
+        .insert(crawlSnapshots)
+        .values({
+          tenantId,
+          streamKey: snap.streamKey,
           intent: snap.intent,
           seedUrl: snap.seedUrl,
           hashes: snap.hashes,
           pageCount,
-          updatedAt: new Date(),
-        },
-      });
+        })
+        .onConflictDoUpdate({
+          target: [crawlSnapshots.tenantId, crawlSnapshots.streamKey],
+          set: {
+            intent: snap.intent,
+            seedUrl: snap.seedUrl,
+            hashes: snap.hashes,
+            pageCount,
+            updatedAt: new Date(),
+          },
+        });
+    });
   }
 
   /** The tenant's tracked streams, most recently updated first, without hash maps. */
   async listSnapshots(tenantId: string): Promise<CrawlSnapshotSummary[]> {
-    const rows = await this.db
-      .select({
-        streamKey: crawlSnapshots.streamKey,
-        intent: crawlSnapshots.intent,
-        seedUrl: crawlSnapshots.seedUrl,
-        pageCount: crawlSnapshots.pageCount,
-        updatedAt: crawlSnapshots.updatedAt,
-      })
-      .from(crawlSnapshots)
-      .where(eq(crawlSnapshots.tenantId, tenantId))
-      .orderBy(desc(crawlSnapshots.updatedAt), desc(crawlSnapshots.streamKey));
-    return rows.map((row) => ({ ...row, intent: row.intent as CrawlSnapshot["intent"] }));
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .select({
+          streamKey: crawlSnapshots.streamKey,
+          intent: crawlSnapshots.intent,
+          seedUrl: crawlSnapshots.seedUrl,
+          pageCount: crawlSnapshots.pageCount,
+          updatedAt: crawlSnapshots.updatedAt,
+        })
+        .from(crawlSnapshots)
+        .where(eq(crawlSnapshots.tenantId, tenantId))
+        .orderBy(desc(crawlSnapshots.updatedAt), desc(crawlSnapshots.streamKey));
+      return rows.map((row) => ({ ...row, intent: row.intent as CrawlSnapshot["intent"] }));
+    });
   }
 
   /**
@@ -103,10 +104,12 @@ export class SnapshotStore {
    * Returns the rows removed (0 or 1) so callers can fail loudly on a miss.
    */
   async deleteSnapshot(tenantId: string, streamKey: string): Promise<number> {
-    const removed = await this.db
-      .delete(crawlSnapshots)
-      .where(and(eq(crawlSnapshots.tenantId, tenantId), eq(crawlSnapshots.streamKey, streamKey)))
-      .returning({ id: crawlSnapshots.id });
-    return removed.length;
+    return this.scope(tenantId, async (db) => {
+      const removed = await db
+        .delete(crawlSnapshots)
+        .where(and(eq(crawlSnapshots.tenantId, tenantId), eq(crawlSnapshots.streamKey, streamKey)))
+        .returning({ id: crawlSnapshots.id });
+      return removed.length;
+    });
   }
 }
