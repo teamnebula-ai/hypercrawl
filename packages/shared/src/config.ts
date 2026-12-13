@@ -336,6 +336,11 @@ export const ENV_VARS = {
   // ---- platforms
   HYPERCRAWL_INSTAGRAM_ACTIONS: v({ group: "platforms", schema: flag(false), default: "0", description: "Allow Instagram write actions." }),
   HYPERCRAWL_INSTAGRAM_DAILY_CEILING: v({ group: "platforms", schema: int(1000, 0), default: "1000", description: "Daily backstop on Instagram actions per account." }),
+  HYPERCRAWL_ACCOUNT_LEASE_TTL_MS: v({ group: "platforms", schema: int(120000, 5000), default: "120000", description: "How long a worker holds a platform account before its lease expires unless renewed by heartbeat (a crashed holder's account is reclaimed after this)." }),
+  HYPERCRAWL_ACCOUNT_COOLDOWN_BASE_MS: v({ group: "platforms", schema: int(900000, 1000), default: "900000", description: "Cooldown after an account's first detected block or challenge; doubles per consecutive block." }),
+  HYPERCRAWL_ACCOUNT_COOLDOWN_MAX_MS: v({ group: "platforms", schema: int(86400000, 1000), default: "86400000", description: "Cap on the exponential post-block account cooldown." }),
+  HYPERCRAWL_ACCOUNT_HOURLY_BUDGET: v({ group: "platforms", schema: int(60, 0), default: "60", description: "Leases (uses) per platform account per hour. 0 = unlimited." }),
+  HYPERCRAWL_ACCOUNT_DAILY_BUDGET: v({ group: "platforms", schema: int(500, 0), default: "500", description: "Leases (uses) per platform account per UTC day. 0 = unlimited. Instagram uses HYPERCRAWL_INSTAGRAM_DAILY_CEILING instead." }),
   HYPERCRAWL_INSTAGRAM_ORG_IDS: v({ group: "platforms", schema: list(), description: "Organizations allowed to use Instagram (comma-separated). Unset allows all." }),
   HYPERCRAWL_LUMA_COOKIE_HEADER: v({ group: "platforms", schema: str(), secret: true, description: "Cookie header for Luma requests." }),
 

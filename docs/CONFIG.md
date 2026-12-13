@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-122 variables in 19 groups.
+127 variables in 19 groups.
 
 ## Core
 
@@ -192,6 +192,11 @@ Run `hypercrawl doctor` to validate the current environment.
 | --- | --- | --- | --- |
 | `HYPERCRAWL_INSTAGRAM_ACTIONS` | `0` |  | Allow Instagram write actions. |
 | `HYPERCRAWL_INSTAGRAM_DAILY_CEILING` | `1000` |  | Daily backstop on Instagram actions per account. |
+| `HYPERCRAWL_ACCOUNT_LEASE_TTL_MS` | `120000` |  | How long a worker holds a platform account before its lease expires unless renewed by heartbeat (a crashed holder's account is reclaimed after this). |
+| `HYPERCRAWL_ACCOUNT_COOLDOWN_BASE_MS` | `900000` |  | Cooldown after an account's first detected block or challenge; doubles per consecutive block. |
+| `HYPERCRAWL_ACCOUNT_COOLDOWN_MAX_MS` | `86400000` |  | Cap on the exponential post-block account cooldown. |
+| `HYPERCRAWL_ACCOUNT_HOURLY_BUDGET` | `60` |  | Leases (uses) per platform account per hour. 0 = unlimited. |
+| `HYPERCRAWL_ACCOUNT_DAILY_BUDGET` | `500` |  | Leases (uses) per platform account per UTC day. 0 = unlimited. Instagram uses HYPERCRAWL_INSTAGRAM_DAILY_CEILING instead. |
 | `HYPERCRAWL_INSTAGRAM_ORG_IDS` |  |  | Organizations allowed to use Instagram (comma-separated). Unset allows all. |
 | `HYPERCRAWL_LUMA_COOKIE_HEADER` |  | yes | Cookie header for Luma requests. |
 
