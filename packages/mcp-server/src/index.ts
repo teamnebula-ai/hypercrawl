@@ -3,6 +3,7 @@ import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState,
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
+import { applyToolsets, captureToolRegistrations } from "./toolsets.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerSiteTools, type CrawlSnapshotLike } from "./site-tools.js";
 import { saveBrowserLogin } from "./browser-login.js";
@@ -212,6 +213,11 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
+  /**
+   * Tool surface selection, same syntax as HYPERCRAWL_TOOLSETS (comma list of
+   * toolsets or tool names; `all` = every tool). Omitted -> the env var, then `core`.
+   */
+  toolsets?: string;
   /** Read-only page access in the tenant's original Chrome profile. */
   collectorRead?: LinkedInReader;
   /** Process-built stores, scoped to each verified MCP caller. */
@@ -978,6 +984,8 @@ export function createHttpRequestServerFactory(
 export function createServer(deps: ServerDeps): McpServer {
   const server = new McpServer({ name: "hypercrawl", version: deps.version });
   installRequestDrain(server, () => deps.tenantId);
+  // Every registration below is captured; applyToolsets (before return) picks what is listed.
+  const toolCatalog = captureToolRegistrations(server);
   if (deps.runTools) registerRunTools(server, { ...deps.runTools, tenantId: () => deps.tenantId });
   // Path-B native capture seam for the hypercrawl_platform tool (see browser-capture.ts).
   const anonCapture = buildBrowserCapture(process.env);
@@ -2076,6 +2084,7 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   );
 
+  applyToolsets(server, toolCatalog, deps.toolsets ?? process.env.HYPERCRAWL_TOOLSETS);
   return server;
 }
 
