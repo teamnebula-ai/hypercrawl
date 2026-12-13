@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "Fashion product page with the DataDome client tag (window.ddjskey + js.datadome.co/tags.js) in the head. DataDome let the request through; the page has full product details. The tag alone is not a block signal."}

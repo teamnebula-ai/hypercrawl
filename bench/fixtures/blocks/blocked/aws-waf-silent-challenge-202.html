@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title></title>
+    <script>
+        window.awsWafCookieDomainList = ['.travel-example.com'];
+        window.gokuProps = {
+            "key":"AQIDAHjcYu/GjX+QlghicBgQ/7bFaQZ+m5FKCMDnO+vTbNg96AF0pRw3Ks9nQ7yLbXe2VdMa4TcAAAB+MHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAzP3xVm8kQa2nL7wRb0AgEQgDs9Tn1yXe4bKcLq0vW7mZs2dPa6oRj5HiF8gYtUx3Cw1MuN0kJbGqE7hReLs2cA4bVzD9rWn6vYt==",
+            "iv":"CgAH4jNqTQAAD8Rm",
+            "context":"Hc5nW2bQ9xLk7mTp0sVr3eYd8gJaUoF1iZ6tNqXwC4yBvKaE9lPzRjGhSu2rDM5oQ7Wn0tL3xYb8nVc1eRk4pHs6dJgUfAi9Z2qTwMyX5BvNlKaE7oPzRjGhSu0rDM3oQ1Wn=="
+        };
+    </script>
+    <script src="https://b7e3d1a90c52.6e4f2b8d1a07.us-east-1.token.awswaf.com/b7e3d1a90c52/5c2e8f0a4d19/9a1b7c3e6f20/challenge.js"></script>
+</head>
+<body>
+    <div id="challenge-container"></div>
+    <script type="text/javascript">
+        AwsWafIntegration.saveReferrer();
+        AwsWafIntegration.checkForceRefresh().then((forceRefresh) => {
+            if (forceRefresh) {
+                AwsWafIntegration.forceRefreshToken().then(() => {
+                    window.location.reload(true);
+                });
+            } else {
+                AwsWafIntegration.getToken().then(() => {
+                    window.location.reload(true);
+                });
+            }
+        });
+    </script>
+    <noscript>
+        <h1>JavaScript is disabled</h1>
+        In order to continue, you need to verify that you're not a robot by solving a CAPTCHA puzzle.
+        The CAPTCHA puzzle requires JavaScript. Enable JavaScript and then reload the page.
+    </noscript>
+</body>
+</html>

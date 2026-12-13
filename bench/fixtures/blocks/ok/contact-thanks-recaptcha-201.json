@@ -1,0 +1,1 @@
+{"status": 201, "label": "ok", "split": "heldout", "note": "Post-submit confirmation page (HTTP 201) saying the message was received; it still loads the reCAPTCHA v3 script (recaptcha/api.js?render=) site-wide. Successful form result, not a block."}

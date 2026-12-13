@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket #58214: "You don't have permission to access this resource" on invoice download – Hostgrove Support</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/portal/css/portal.css?v=31">
+<script>window.PORTAL={ticket:58214,user:"customer",csrf:"3f8a0c71"};</script>
+</head>
+<body class="portal">
+<div class="pt-header">
+  <a class="pt-logo" href="/portal">Hostgrove Support</a>
+  <div class="pt-user">Signed in as <b>r.amadi</b> &middot; <a href="/portal/logout">Sign out</a></div>
+</div>
+<div class="pt-tabs"><a href="/portal/tickets">My tickets</a><a href="/portal/kb">Knowledge base</a><a href="/portal/billing">Billing</a></div>
+<div class="pt-page">
+  <div class="pt-ticket-head">
+    <h1>"You don't have permission to access this resource" on invoice download</h1>
+    <div class="pt-ticket-meta">
+      <span class="pill pill-green">Solved</span>
+      <span>Ticket #58214</span>
+      <span>Priority: Normal</span>
+      <span>Opened Dec 4, 2026</span>
+    </div>
+  </div>
+  <div class="pt-thread">
+    <div class="msg msg-customer">
+      <div class="msg-from">Ruth Amadi <span class="msg-time">Dec 4, 09:12</span></div>
+      <div class="msg-body">
+        <p>Hi, when I click "Download PDF" on any of my invoices I get a plain white page that says:</p>
+        <pre>Forbidden
+You don't have permission to access this resource.
+Additionally, a 403 Forbidden error was encountered while trying to use an ErrorDocument to handle the request.</pre>
+        <p>This started this morning. I need the November invoice for my accountant. Thanks.</p>
+      </div>
+    </div>
+    <div class="msg msg-agent">
+      <div class="msg-from">Daniel (Hostgrove Support) <span class="msg-time">Dec 4, 09:40</span></div>
+      <div class="msg-body">
+        <p>Hi Ruth, thanks for the detail and sorry for the trouble. I can reproduce this. It looks like last night's permissions update on the billing file store set the wrong owner on the invoices directory, so the web server returns that 403 page.</p>
+        <p>I've escalated it to our platform team under internal reference <b>INC-20261204-0193</b>. In the meantime I've attached your November invoice to this ticket.</p>
+        <p class="attach">&#128206; invoice-2026-11.pdf (84 KB)</p>
+      </div>
+    </div>
+    <div class="msg msg-customer">
+      <div class="msg-from">Ruth Amadi <span class="msg-time">Dec 4, 10:02</span></div>
+      <div class="msg-body"><p>Got it, thank you!</p></div>
+    </div>
+    <div class="msg msg-agent">
+      <div class="msg-from">Daniel (Hostgrove Support) <span class="msg-time">Dec 4, 14:55</span></div>
+      <div class="msg-body">
+        <p>Quick update: the platform team has fixed the directory permissions and invoice downloads work again for all customers. I'm marking this solved; just reply if you see the "permission to access" error again and the ticket will reopen.</p>
+      </div>
+    </div>
+  </div>
+  <div class="pt-reply">
+    <p class="pt-note">This ticket is solved. Replying will reopen it.</p>
+    <form action="/portal/tickets/58214/reply" method="post"><textarea name="body" rows="4" placeholder="Write a reply…"></textarea><button type="submit" class="btn">Send reply</button></form>
+  </div>
+  <div class="pt-csat">How would you rate the support you received? <a href="#">Good</a> / <a href="#">Bad</a></div>
+</div>
+<div class="pt-footer">Hostgrove Ltd &middot; <a href="/status">System status</a> &middot; <a href="/legal/privacy">Privacy</a></div>
+</body>
+</html>

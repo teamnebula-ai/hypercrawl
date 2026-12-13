@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "heldout", "note": "Tiny marketing landing page with only an Akamai Bot Manager sensor script (/akam/ path plus bmak-style inline config) and noscript pixel. Real content was served; the sensor runs on every passed page."}

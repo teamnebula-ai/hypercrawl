@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkout | Ferngrove Coffee Roasters</title>
+<meta name="description" content="Secure checkout.">
+<link rel="canonical" href="https://shop.ferngrovecoffee.example/checkout">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ferngrove Coffee Roasters">
+<meta property="og:title" content="Checkout | Ferngrove Coffee Roasters">
+<meta property="og:url" content="https://shop.ferngrovecoffee.example/checkout">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/assets/css/main.4f2a91c.css">
+<meta name="robots" content="noindex,nofollow">
+<script src="https://www.google.com/recaptcha/api.js?render=6LdK9v4pAAAAAP2wHqRtYbN8cJmZx5EaUs3fGkLo"></script>
+<style>.grecaptcha-badge{visibility:visible}</style>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-FG3C6V9B1N"></script>
+<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag("js",new Date());gtag("config","G-FG3C6V9B1N",{anonymize_ip:true});</script>
+</head>
+<body class="checkout">
+<header class="checkout-header"><a href="/" class="brand">Ferngrove Coffee Roasters</a><ol class="steps"><li class="done">Cart</li><li class="current">Details</li><li>Payment</li><li>Review</li></ol></header>
+<main class="checkout-grid">
+<form id="checkout" action="/checkout/details" method="post">
+<h1>Contact &amp; shipping</h1>
+<label>Email<input name="email" type="email"></label>
+<label>First name<input name="first" type="text"></label>
+<label>Last name<input name="last" type="text"></label>
+<label>Address<input name="addr1" type="text"></label>
+<label>Apartment, suite, etc. (optional)<input name="addr2" type="text"></label>
+<label>City<input name="city" type="text"></label>
+<label>ZIP code<input name="zip" type="text"></label>
+<label>Phone (for delivery updates)<input name="phone" type="tel"></label>
+<label>State<select name="state"><option>Oregon</option><option>Washington</option><option>California</option><option>Idaho</option><option>Nevada</option></select></label>
+<fieldset class="ship-method"><legend>Shipping method</legend><label><input type="radio" name="ship" checked> Standard (3-5 days) &mdash; Free</label><label><input type="radio" name="ship"> Express (1-2 days) &mdash; $9.95</label></fieldset>
+<label><input type="checkbox" name="news" checked> Email me about new single-origin releases</label>
+<input type="hidden" name="g-recaptcha-response" id="g-recaptcha-response">
+<button type="submit" id="continue">Continue to payment</button>
+<p class="recaptcha-terms">This site is protected by reCAPTCHA and the Google <a href="https://policies.google.com/privacy">Privacy Policy</a> and <a href="https://policies.google.com/terms">Terms of Service</a> apply.</p>
+</form>
+<aside class="order-summary"><h2>Order summary</h2><ul><li><span class="name">Ethiopia Guji Natural, 12 oz, whole bean</span><span class="qty">x2</span><span class="price">$39.00</span></li><li><span class="name">House Espresso Blend, 2 lb</span><span class="qty">x1</span><span class="price">$34.00</span></li><li><span class="name">Ceramic Pour-Over Dripper</span><span class="qty">x1</span><span class="price">$28.00</span></li><li><span class="name">Unbleached Paper Filters (100)</span><span class="qty">x1</span><span class="price">$7.50</span></li></ul><dl><dt>Subtotal</dt><dd>$108.50</dd><dt>Shipping</dt><dd>Free</dd><dt>Estimated tax</dt><dd>$0.00</dd><dt class="total">Total</dt><dd class="total">$108.50</dd></dl><p>Have a gift card or discount code? <a href="#code">Apply it</a></p></aside>
+</main>
+<footer class="checkout-footer"><a href="/policies/refund">Refund policy</a> &middot; <a href="/policies/shipping">Shipping policy</a> &middot; <a href="/policies/privacy">Privacy policy</a> &middot; <a href="/policies/terms">Terms of service</a></footer>
+<script>document.getElementById("checkout").addEventListener("submit",function(e){e.preventDefault();var f=this;grecaptcha.ready(function(){grecaptcha.execute("6LdK9v4pAAAAAP2wHqRtYbN8cJmZx5EaUs3fGkLo",{action:"checkout"}).then(function(t){document.getElementById("g-recaptcha-response").value=t;f.submit();});});});</script>
+</body>
+</html>

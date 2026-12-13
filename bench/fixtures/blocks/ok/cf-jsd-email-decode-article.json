@@ -1,0 +1,1 @@
+{"status": 200, "label": "ok", "split": "dev", "note": "Local news article behind Cloudflare: challenge-platform/scripts/jsd/main.js beacon iframe plus cdn-cgi email-decode script and __cf_email__ obfuscated addresses. Full article content was served; these are standard Cloudflare page injections."}
