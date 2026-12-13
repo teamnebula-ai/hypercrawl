@@ -19,6 +19,7 @@ import { runWithProxyWorkload, setProxyReason } from "./proxy-usage.js";
 import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
 import { shouldBypassProxy } from "./proxy.js";
+import { isDocumentHtml } from "./documents/html.js";
 
 /*
  * Block detection.
@@ -435,6 +436,8 @@ export function blockMarkersIn(html: string): string[] {
  * whole-document substring detector.
  */
 export function looksBlocked(html: string, status?: number): boolean {
+  // An extracted PDF/Office document is content, whatever words it contains.
+  if (isDocumentHtml(html) && (status === undefined || status < 400)) return false;
   if (legacyMode()) return legacyLooksBlocked(html, status);
   return assessBlock(html, status).blocked;
 }

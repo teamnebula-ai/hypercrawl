@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-122 variables in 19 groups.
+127 variables in 19 groups.
 
 ## Core
 
@@ -138,6 +138,11 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_CRAWL_BUDGET_MS` | `55000` |  | Per-page escalation ladder time budget. |
 | `HYPERCRAWL_CRAWL_DELAY_MS` | `250 (serve), 0 (library)` |  | Minimum delay between requests to one host. 0 turns it off. |
 | `HYPERCRAWL_CRAWL_JITTER_MS` | `25% of the delay` |  | Random jitter added to the per-host delay. |
+| `HYPERCRAWL_DOCUMENTS` | `1` |  | Fetch and extract PDF/DOCX/XLSX/PPTX URLs as markdown in crawl and acquire. 0 renders them like any page. |
+| `HYPERCRAWL_DOC_MAX_BYTES` | `26214400` |  | Largest document (bytes) downloaded and parsed. |
+| `HYPERCRAWL_DOC_MAX_PAGES` | `200` |  | Most PDF pages, slides or sheets extracted from one document. |
+| `HYPERCRAWL_DOC_TIMEOUT_MS` | `20000` |  | Parse time budget for one document; the PDF worker is terminated past it. |
+| `HYPERCRAWL_DOC_WORKER` | `1` |  | Parse PDFs in a terminable worker thread. 0 parses in-process under a timeout. |
 
 ## Search
 
