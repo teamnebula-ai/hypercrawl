@@ -10,8 +10,9 @@
  *     worked (one lucky rung-5 success must not pin a domain to vision forever);
  *     ignore stale stats (decay); a transient flake is NEVER recorded as a
  *     capability failure. Fully unit-tested with no DB.
- *   - CapabilityMemory: the Postgres-backed store (mirrors Registry — service
- *     client, tenantId-first, explicit tenant filter), backing the pure logic.
+ *   - CapabilityMemory: the Postgres-backed store (mirrors Registry — every
+ *     method runs through `inTenant` (RLS-bound app role, FORCE RLS) unless a
+ *     client is injected; tenantId-first, explicit tenant filter as well).
  *
  * Learning loop (Phase 2): rows are keyed by host + PATH TEMPLATE (pageType =
  * `/p/:id`) and a rung's row can carry the LEARNED ARTIFACT it runs (replay
@@ -26,7 +27,8 @@
  */
 
 import { and, eq, isNotNull, sql } from "drizzle-orm";
-import { getDb, capabilityMemory, type Db } from "@hypercrawl/db";
+import { capabilityMemory, type Db } from "@hypercrawl/db";
+import { inTenant } from "./tenant-db.js";
 
 // ---------------------------------------------------------------------------
 // Pure selection logic (no DB)
@@ -345,17 +347,19 @@ export class CapabilityMemory implements LearningMemory {
   private _db: Db | undefined;
 
   /**
-   * @param db Service-role drizzle client (BYPASSRLS). Omitted → lazy getDb() on
-   *   first call, so `new CapabilityMemory()` needs no DATABASE_URL until queried.
-   *   Tests inject a client bound to an ephemeral Postgres, exactly like Registry.
+   * @param db Optional client used as-is (an enclosing withTenantContext tx, or a
+   *   test/maintenance client). When omitted — the production request path — every
+   *   method runs inside withTenantContext(tenantId) as the RLS-bound app role
+   *   (tenant-db.ts `inTenant`), so FORCE RLS on capability_memory confines it to
+   *   that tenant even if a query forgot its tenant filter. Nothing connects until a
+   *   method is called, so `new CapabilityMemory()` needs no DATABASE_URL up front.
    */
   constructor(db?: Db) {
     this._db = db;
   }
 
-  private get db(): Db {
-    if (!this._db) this._db = getDb();
-    return this._db;
+  private scope<T>(tenantId: string, fn: (db: Db) => Promise<T>): Promise<T> {
+    return inTenant(this._db, tenantId, fn);
   }
 
   /**
@@ -375,7 +379,7 @@ export class CapabilityMemory implements LearningMemory {
     const now = (opts?.now ?? (() => new Date()))();
     const success = outcome.kind === "success";
     const costUsd = outcome.costUsd;
-    await this.db
+    await this.scope(tenantId, (db) => db
       .insert(capabilityMemory)
       .values({
         tenantId,
@@ -406,12 +410,16 @@ export class CapabilityMemory implements LearningMemory {
           lastSuccessAt: success ? now : sql`${capabilityMemory.lastSuccessAt}`,
           updatedAt: now,
         },
-      });
+      }));
   }
 
   /** All per-rung stats for one (tenant, domain, pageType). */
   async getStats(tenantId: string, domain: string, pageType: string): Promise<TierStats[]> {
-    const rows = await this.db
+    return this.scope(tenantId, (db) => this.statsIn(db, tenantId, domain, pageType));
+  }
+
+  private async statsIn(db: Db, tenantId: string, domain: string, pageType: string): Promise<TierStats[]> {
+    const rows = await db
       .select()
       .from(capabilityMemory)
       .where(
@@ -449,7 +457,11 @@ export class CapabilityMemory implements LearningMemory {
   }
   /** Learned artifacts for one (tenant, domain, path template). */
   async getArtifacts(tenantId: string, domain: string, pathTemplate: string): Promise<LearnedArtifact[]> {
-    const rows = await this.db
+    return this.scope(tenantId, (db) => this.artifactsIn(db, tenantId, domain, pathTemplate));
+  }
+
+  private async artifactsIn(db: Db, tenantId: string, domain: string, pathTemplate: string): Promise<LearnedArtifact[]> {
+    const rows = await db
       .select({ artifact: capabilityMemory.artifact })
       .from(capabilityMemory)
       .where(
@@ -470,7 +482,7 @@ export class CapabilityMemory implements LearningMemory {
   async putArtifact(tenantId: string, domain: string, pathTemplate: string, artifact: LearnedArtifact): Promise<void> {
     const now = new Date();
     const verifiedAt = artifact.lastVerifiedAt !== null ? new Date(artifact.lastVerifiedAt) : null;
-    await this.db
+    await this.scope(tenantId, (db) => db
       .insert(capabilityMemory)
       .values({
         tenantId,
@@ -496,7 +508,7 @@ export class CapabilityMemory implements LearningMemory {
           capabilityMemory.tier,
         ],
         set: { artifact: artifact as unknown, lastVerifiedAt: verifiedAt, lastVerifyOk: artifact.lastVerifyOk, updatedAt: now },
-      });
+      }));
   }
 
   /** Record a verification verdict; a failure demotes the artifact. */
@@ -509,10 +521,12 @@ export class CapabilityMemory implements LearningMemory {
     opts?: { now?: () => Date },
   ): Promise<void> {
     const now = (opts?.now ?? (() => new Date()))();
-    const current = (await this.getArtifacts(tenantId, domain, pathTemplate)).find((a) => a.kind === kind);
+    // Read-modify-write in ONE tenant transaction.
+    await this.scope(tenantId, async (db) => {
+    const current = (await this.artifactsIn(db, tenantId, domain, pathTemplate)).find((a) => a.kind === kind);
     if (!current) return;
     const next = applyVerification(current, ok, now.getTime());
-    await this.db
+    await db
       .update(capabilityMemory)
       .set({ artifact: next as unknown, lastVerifiedAt: now, lastVerifyOk: ok, updatedAt: now })
       .where(
@@ -523,11 +537,14 @@ export class CapabilityMemory implements LearningMemory {
           eq(capabilityMemory.tier, current.tier),
         ),
       );
+    });
   }
 
   /** Stats, artifacts and last-won tier for one host + path template. */
   async getEntry(tenantId: string, domain: string, pathTemplate: string): Promise<CapabilityEntry> {
-    const stats = await this.getStats(tenantId, domain, pathTemplate);
-    return { stats, artifacts: await this.getArtifacts(tenantId, domain, pathTemplate), wonTier: lastWonTier(stats) };
+    return this.scope(tenantId, async (db) => {
+      const stats = await this.statsIn(db, tenantId, domain, pathTemplate);
+      return { stats, artifacts: await this.artifactsIn(db, tenantId, domain, pathTemplate), wonTier: lastWonTier(stats) };
+    });
   }
 }
