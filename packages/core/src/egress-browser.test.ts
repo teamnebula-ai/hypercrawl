@@ -13,6 +13,7 @@ let server: Server;
 let port = 0;
 let browser: Browser | null = null;
 const hits: string[] = [];
+const methods: string[] = [];
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -24,6 +25,13 @@ beforeAll(async () => {
     } else if (path === "/b") {
       // Loopback by name: refused by the policy even though 127.0.0.1 is trusted.
       res.writeHead(302, { location: `http://localhost:${port}/secret` });
+      res.end();
+    } else if (path === "/form") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end('<form method="post" action="/post"><input name="a" value="1"></form><script>document.forms[0].submit()</script>');
+    } else if (path === "/post") {
+      methods.push(req.method ?? "");
+      res.writeHead(303, { location: "/ok" });
       res.end();
     } else if (path === "/hop") {
       res.writeHead(301, { location: "/ok" });
@@ -61,6 +69,13 @@ describe("installEgressRouteGuard in Chromium", () => {
       // The guard walks /hop -> /ok, then the browser follows the vetted chain itself.
       expect(hits).toEqual(["/hop", "/ok", "/ok"]);
       expect(page.url()).toBe(`http://127.0.0.1:${port}/ok`);
+
+      hits.length = 0;
+      await page.goto(`http://127.0.0.1:${port}/form`);
+      await page.waitForURL(`http://127.0.0.1:${port}/ok`);
+      // A POST navigation answered with 303: the guard walks /ok as GET, the browser follows.
+      expect(methods).toEqual(["POST"]); // the first hop is sent once, never replayed
+      expect(hits.filter((h) => h === "/ok").length).toBeGreaterThanOrEqual(2);
 
       hits.length = 0;
       await expect(page.goto(`http://127.0.0.1:${port}/a`)).rejects.toThrow(/ERR_BLOCKED_BY_CLIENT|ERR_ABORTED/);
