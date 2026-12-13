@@ -6,10 +6,12 @@
  * floor becomes a LOUD `blocked` outcome instead of a silent boilerplate return
  * (finding F5). This is the first MCP-tool adoption of acquire() (Issue 1A): it
  * ships as a NEW `hypercrawl_acquire` tool, leaving the existing data/crawl/agent
- * tools untouched. The ladder now spans waterfall (1) -> learned extract (2) ->
- * DOM agent (3) -> vision (5) -> specialist (6); the extract/agent/vision rungs
- * are OPTIONAL (present only when the handler wires them). The SoM rung (4) is the
- * remaining piece.
+ * tools untouched. The ladder spans waterfall (1) -> learned extract (2) ->
+ * DOM agent (3) -> set-of-marks (4) -> vision (5) -> specialist (6); the
+ * extract/agent/SoM/vision rungs are OPTIONAL (present only when the handler wires
+ * them). Every acquire runs under a USD cap: the caller's `maxUsd`, else
+ * `HYPERCRAWL_ACQUIRE_MAX_USD` (default $0.50), so the $-priced rungs can never
+ * run unbounded.
  *
  * The rung functions are INJECTED (runWaterfall / runSpecialist), so this
  * orchestration is unit-tested with no browser/network/registry. Capability
@@ -20,12 +22,14 @@
  * recorded. Memory calls are non-fatal — a DB hiccup never breaks acquisition.
  */
 
-import { acquire } from "@hypercrawl/core";
+import { acquire, defaultAcquireMaxUsd } from "@hypercrawl/core";
 import type { AcquireResult, AcquireOutcome, Intent, LadderRung, RungResult, RemainingBudget } from "@hypercrawl/core";
 import { coldStartRung } from "@hypercrawl/registry";
 import type { CapabilityOutcome, ColdStartCtx } from "@hypercrawl/registry";
 import type { PlatformResult } from "@hypercrawl/platforms";
 import { normalizeWaterfall, normalizePlatform, isTransientAgentStop } from "./rung-runners.js";
+
+export { defaultAcquireMaxUsd };
 
 /**
  * The slice of @hypercrawl/registry's CapabilityMemory the data front door uses.
@@ -59,14 +63,19 @@ export interface DataAcquireDeps {
    * spend by it so two $-priced rungs can't each spend the full per-acquire total.
    */
   runAgent?: (url: string, remaining?: RemainingBudget) => Promise<RungResult>;
-  /** Optional rung 4: the set-of-marks agent; null = fallthrough to vision (rung 5). */
-  runSom?: (url: string) => Promise<RungResult | null>;
+  /** Optional rung 4: the set-of-marks agent; null = fallthrough to vision (rung 5).
+   *  `remaining` is the budget left after cheaper rungs (see runAgent). */
+  runSom?: (url: string, remaining?: RemainingBudget) => Promise<RungResult | null>;
   /** Optional rung 5: drive the computer-use vision loop (normalized RungResult).
    *  `remaining` is the budget left after cheaper rungs (see runAgent). */
   runVision?: (url: string, remaining?: RemainingBudget) => Promise<RungResult>;
   /** Per-call cost estimate for the specialist rung (USD). Default 0 for native. */
   specialistCostUsd?: number;
-  /** Per-acquire USD budget (short-circuits the climb). */
+  /**
+   * Per-acquire USD budget (short-circuits the climb, and is threaded to the
+   * $-priced rungs as `remaining`). Unset = `defaultAcquireMaxUsd()`
+   * (env `HYPERCRAWL_ACQUIRE_MAX_USD`, default 0.50).
+   */
   maxUsd?: number;
   /** Per-acquire Hermes slot-seconds budget (F2). */
   maxSlotSeconds?: number;
@@ -108,7 +117,7 @@ export async function runDataAcquire(
   ];
   if (deps.runExtract) fullLadder.push({ tier: 2, run: (u) => deps.runExtract!(u) });
   if (deps.runAgent) fullLadder.push({ tier: 3, run: (u, _i, rem) => deps.runAgent!(u, rem) });
-  if (deps.runSom) fullLadder.push({ tier: 4, run: (u) => deps.runSom!(u) });
+  if (deps.runSom) fullLadder.push({ tier: 4, run: (u, _i, rem) => deps.runSom!(u, rem) });
   if (deps.runVision) fullLadder.push({ tier: 5, run: (u, _i, rem) => deps.runVision!(u, rem) });
   fullLadder.push({
     tier: 6,
@@ -139,7 +148,7 @@ export async function runDataAcquire(
 
   const outcome = await acquire(url, intent, {
     ladder,
-    ...(deps.maxUsd !== undefined ? { maxUsd: deps.maxUsd } : {}),
+    maxUsd: deps.maxUsd ?? defaultAcquireMaxUsd(),
     ...(deps.maxSlotSeconds !== undefined ? { maxSlotSeconds: deps.maxSlotSeconds } : {}),
   });
 

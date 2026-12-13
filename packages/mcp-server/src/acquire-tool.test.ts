@@ -409,3 +409,74 @@ describe("runDataAcquire — extract/agent/vision rungs (FU2)", () => {
     expect(outcome.data).toEqual({ price: 9 });
   });
 });
+
+describe("runDataAcquire — default budget + SoM cost (W4)", () => {
+  it("applies the default per-acquire maxUsd when the caller sets none, stopping the climb", async () => {
+    const prev = process.env.HYPERCRAWL_ACQUIRE_MAX_USD;
+    delete process.env.HYPERCRAWL_ACQUIRE_MAX_USD;
+    try {
+      let visionCalled = false;
+      const seen: Array<number | undefined> = [];
+      const deps: DataAcquireDeps = {
+        runWaterfall: async () => ({ source: "markdown", markdown: "floor" }),
+        runAgent: async (_u, remaining) => {
+          seen.push(remaining?.maxUsd);
+          return { via: "agent", data: undefined, blocked: true, reason: "max_usd", costUsd: 0.5, slotSeconds: 4 };
+        },
+        runVision: async () => {
+          visionCalled = true;
+          return { via: "vision", data: "x", costUsd: 0.3, slotSeconds: 1 };
+        },
+        runSpecialist: async () => null,
+      };
+      const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+      expect(seen).toEqual([0.5]); // the default cap was threaded as `remaining`
+      expect(visionCalled).toBe(false);
+      expect(outcome).toMatchObject({ blocked: true, reason: "usd_budget_exhausted" });
+      expect(outcome.costUsd).toBeCloseTo(0.5);
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_ACQUIRE_MAX_USD;
+      else process.env.HYPERCRAWL_ACQUIRE_MAX_USD = prev;
+    }
+  });
+
+  it("HYPERCRAWL_ACQUIRE_MAX_USD overrides the default cap", async () => {
+    const prev = process.env.HYPERCRAWL_ACQUIRE_MAX_USD;
+    process.env.HYPERCRAWL_ACQUIRE_MAX_USD = "2";
+    try {
+      const seen: Array<number | undefined> = [];
+      const deps: DataAcquireDeps = {
+        runWaterfall: async () => ({ source: "markdown", markdown: "floor" }),
+        runAgent: async (_u, remaining) => {
+          seen.push(remaining?.maxUsd);
+          return { via: "agent", data: { ok: true }, costUsd: 0.1, slotSeconds: 1 };
+        },
+        runSpecialist: async () => null,
+      };
+      await runDataAcquire("https://shop.example/i", {}, deps);
+      expect(seen).toEqual([2]);
+    } finally {
+      if (prev === undefined) delete process.env.HYPERCRAWL_ACQUIRE_MAX_USD;
+      else process.env.HYPERCRAWL_ACQUIRE_MAX_USD = prev;
+    }
+  });
+
+  it("threads the remaining budget to the SoM rung and records its USD", async () => {
+    const seen: Array<number | undefined> = [];
+    const deps: DataAcquireDeps = {
+      runWaterfall: async () => ({ source: "markdown", markdown: "floor" }),
+      runAgent: async () => ({ via: "agent", data: undefined, blocked: true, reason: "max_steps", costUsd: 0.2, slotSeconds: 2 }),
+      runSom: async (_u, remaining) => {
+        seen.push(remaining?.maxUsd);
+        return { via: "som", data: { price: 9 }, costUsd: 0.15, slotSeconds: 3, blocked: false };
+      },
+      runSpecialist: async () => null,
+      maxUsd: 1,
+    };
+    const outcome = await runDataAcquire("https://shop.example/i", {}, deps);
+    expect(seen[0]).toBeCloseTo(0.8);
+    expect(outcome.via).toBe("som");
+    expect(outcome.attempts.find((a) => a.via === "som")?.costUsd).toBe(0.15);
+    expect(outcome.costUsd).toBeCloseTo(0.35);
+  });
+});

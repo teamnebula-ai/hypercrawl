@@ -26,7 +26,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import type { Page as PuppeteerPage } from "puppeteer";
-import { withDrivablePage, type BackendId } from "@hypercrawl/core";
+import { withDrivablePage, partialCostOf, type BackendId } from "@hypercrawl/core";
 import { createPlaywrightDriverPage } from "./driver-playwright.js";
 import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
 import { createDriver } from "./driver.js";
@@ -52,6 +52,26 @@ const SOM_DEFAULT_MODEL = "claude-opus-4-8";
 const SOM_DEFAULT_MAX_TOKENS = 1024;
 /** Default step cap for the real rung — enough to click through a reveal, cheap when stuck. */
 const SOM_DEFAULT_MAX_STEPS = 10;
+
+/**
+ * Conservative USD-per-million-token prices for the SoM model's self-reported
+ * per-step cost (same method as vision-loop.ts: usage x price, cache discounts
+ * ignored so the figure is an upper bound). Opus-class rates ($5 / $25 per MTok),
+ * matching SOM_DEFAULT_MODEL; a cheaper override simply over-reports and the
+ * budget stops early rather than overspending.
+ */
+const SOM_INPUT_USD_PER_MTOK = 5;
+const SOM_OUTPUT_USD_PER_MTOK = 25;
+
+/** USD cost of one SoM model turn from its `usage` block (0 when absent). */
+export function somTurnUsd(raw: unknown): number {
+  const usage = ((raw ?? {}) as { usage?: Record<string, unknown> }).usage ?? {};
+  const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  const input =
+    num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens);
+  const output = num(usage.output_tokens);
+  return (input / 1_000_000) * SOM_INPUT_USD_PER_MTOK + (output / 1_000_000) * SOM_OUTPUT_USD_PER_MTOK;
+}
 
 /** Injectable Anthropic transport seam (shaped like `client.messages.create`). */
 export type SomVisionTransport = (params: unknown) => Promise<unknown>;
@@ -172,7 +192,10 @@ export function createSomVisionModel(config: SomVisionModelConfig): SomModel {
         },
       ],
     };
-    return parseSomReply(await transport(req));
+    const raw = await transport(req);
+    const costUsd = somTurnUsd(raw);
+    const reply = parseSomReply(raw);
+    return costUsd > 0 ? { ...reply, costUsd } : reply;
   };
 }
 
@@ -191,6 +214,8 @@ export interface SomRunConfig {
   model?: string;
   /** Step cap for the loop (default 10). */
   maxSteps?: number;
+  /** USD cap for the loop (the ladder's remaining budget); unset = step cap only. */
+  maxUsd?: number;
   /** Max output tokens per model turn. */
   maxTokens?: number;
   /** Browser runtime: "playwright" (default) or "puppeteer". */
@@ -273,11 +298,15 @@ export async function runSomRungReal(config: SomRunConfig): Promise<SomRungResul
     return { kind: "fallthrough", reason: "open_error", steps: 0 };
   }
   try {
-    return await runSomRung(opened.page, model, { maxSteps: config.maxSteps ?? SOM_DEFAULT_MAX_STEPS });
+    return await runSomRung(opened.page, model, {
+      maxSteps: config.maxSteps ?? SOM_DEFAULT_MAX_STEPS,
+      ...(config.maxUsd !== undefined ? { maxUsd: config.maxUsd } : {}),
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[hypercrawl:som] loop error, falling through to vision: ${msg}`);
-    return { kind: "fallthrough", reason: "loop_error", steps: 0 };
+    // Keep the spend the loop attached to the error so the ladder still charges it.
+    return { kind: "fallthrough", reason: "loop_error", steps: 0, usdSpent: partialCostOf(err).costUsd };
   } finally {
     await opened.close();
   }

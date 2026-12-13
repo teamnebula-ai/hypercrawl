@@ -18,6 +18,7 @@ import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
 import { findDataResponse, type CapturedResponse } from "./network.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { apiReplayCacheKey, type ResponseCache } from "./cache.js";
+import { containsNeedle, isEmptyData } from "./acquire.js";
 
 export interface AcquireDeps {
   /** Replay a stored API request. Defaults to replayApi from ./api-replay.js. */
@@ -38,12 +39,21 @@ export interface AcquireDeps {
   extractionSchema?: unknown;
   /** Tenant or credential boundary. Prevents private replay payloads crossing callers. */
   cacheScope?: string;
+  /** Environment read for HYPERCRAWL_DATA_RELEVANCE. Defaults to process.env. */
+  env?: Record<string, string | undefined>;
 }
 
 export interface AcquireResult {
   source: "api-replay" | "hydration" | "markdown";
   data?: unknown;
+  /** Every embedded record found on the page (diagnostic; may be boilerplate). */
   embedded?: EmbeddedDataRecord[];
+  /**
+   * The embedded records that actually carry the requested data (boilerplate
+   * dropped, needle required when one was given). This is what a data intent
+   * receives; set on a hydration hit.
+   */
+  relevant?: EmbeddedDataRecord[];
   markdown?: string;
   learned?: boolean;
   cached?: boolean;
@@ -62,6 +72,7 @@ function splitUrl(url: string): { host: string; path: string } | null {
 export async function acquireData(url: string, needle: string, deps: AcquireDeps): Promise<AcquireResult> {
   const replay = deps.replay ?? replayApi;
   const loc = splitUrl(url);
+  const permissive = relevanceDisabled(deps.env);
 
   // ── Layer 1: browserless API replay from a learned template ────────────────
   if (loc !== null && deps.findApiTemplate) {
@@ -79,13 +90,19 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
         const cached = credentialedReplay ? null : deps.responseCache?.get(cacheKey);
         if (cached !== null && cached !== undefined) {
           try {
-            return { source: "api-replay", data: JSON.parse(cached), cached: true };
+            const data: unknown = JSON.parse(cached);
+            if (permissive || isUsefulReplayPayload(data, needle)) {
+              return { source: "api-replay", data, cached: true };
+            }
           } catch {
             // A corrupt entry is ignored. The live replay below refreshes it.
           }
         }
         const res = await replay(found.request, { cookies: deps.cookies });
-        if (res.ok && res.data !== null && res.data !== undefined) {
+        const useful = permissive
+          ? res.data !== null && res.data !== undefined
+          : isUsefulReplayPayload(res.data, needle);
+        if (res.ok && useful) {
           try {
             if (!credentialedReplay) deps.responseCache?.set(cacheKey, JSON.stringify(res.data));
           } catch {
@@ -93,6 +110,8 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
           }
           return { source: "api-replay", data: res.data };
         }
+        // A 200 carrying GraphQL errors, an empty payload, or data without the
+        // needle is not a hit — fall through to the browser tiers.
       }
     } catch {
       // Registry or replay failed — fall through to the browser tiers.
@@ -116,13 +135,16 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
     embedded = [];
   }
 
-  const hydrationHit =
-    embedded.length > 0 &&
-    (needle === "" || embedded.some((r) => safeStringify(r.data).includes(needle)));
+  // Only RELEVANT records count: boilerplate (breadcrumbs, site/org JSON-LD,
+  // i18n/config blobs) on every page must not pass for the page's data.
+  // HYPERCRAWL_DATA_RELEVANCE=0 restores the old any-record behaviour.
+  const relevant = permissive
+    ? embedded.filter((r) => needle === "" || containsNeedle(r.data, needle))
+    : selectRelevantRecords(embedded, needle);
 
-  if (hydrationHit) {
+  if (relevant.length > 0) {
     const learned = await maybeLearn(url, needle, loc, deps);
-    return { source: "hydration", embedded, markdown: safeMarkdown(html), learned };
+    return { source: "hydration", embedded, relevant, markdown: safeMarkdown(html), learned };
   }
 
   // ── Layer 3: markdown floor (always available) ─────────────────────────────
@@ -152,20 +174,194 @@ async function maybeLearn(
   }
 }
 
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 function safeMarkdown(html: string): string {
   try {
     return htmlToMarkdown(html);
   } catch {
     return "";
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Honest success checks: replay payload validity + embedded-record relevance
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** `HYPERCRAWL_DATA_RELEVANCE=0` restores the old permissive data checks (one release). */
+export function relevanceDisabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.HYPERCRAWL_DATA_RELEVANCE === "0";
+}
+
+/**
+ * Is a replayed API payload actually data? A 200 can still carry a GraphQL
+ * `{errors:[...]}` with no (or all-null) `data`, or an empty array/object —
+ * those are failures. With a needle, it must appear (normalised) in the payload.
+ */
+export function isUsefulReplayPayload(data: unknown, needle = ""): boolean {
+  if (isEmptyData(data)) return false;
+  if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+    const o = data as Record<string, unknown>;
+    const hasErrors = Array.isArray(o.errors) ? o.errors.length > 0 : o.errors !== undefined && o.errors !== null;
+    if (hasErrors) {
+      // GraphQL: errors with no usable data is a failure; partial data is kept.
+      if (!("data" in o) || isEmptyData(o.data)) return false;
+    } else if ("data" in o && Object.keys(o).every((k) => k === "data" || k === "extensions")) {
+      if (isEmptyData(o.data)) return false;
+    }
+  }
+  if (needle !== "" && !containsNeedle(data, needle)) return false;
+  return true;
+}
+
+/** Schema.org types that appear site-wide and never ARE the page's data. */
+const BOILERPLATE_TYPES: ReadonlySet<string> = new Set(
+  [
+    "BreadcrumbList", "ListItem", "WebSite", "Organization", "Corporation", "NGO",
+    "SiteNavigationElement", "SearchAction", "EntryPoint", "WPHeader", "WPFooter",
+    "WPSideBar", "WPAdBlock", "WebPage", "WebPageElement", "ImageObject", "ContactPoint",
+    "PostalAddress", "Brand", "ReadAction", "ViewAction", "Action", "CreativeWork",
+    "SiteNavigation", "Thing",
+  ].map((t) => t.toLowerCase()),
+);
+
+/** Schema.org types that are the page's substance. */
+const SUBSTANTIVE_TYPES: ReadonlySet<string> = new Set(
+  [
+    "Product", "ProductGroup", "IndividualProduct", "Offer", "AggregateOffer", "Event",
+    "MusicEvent", "SportsEvent", "BusinessEvent", "JobPosting", "Article", "NewsArticle",
+    "BlogPosting", "TechArticle", "ScholarlyArticle", "Report", "Recipe", "Person",
+    "Review", "AggregateRating", "Movie", "TVSeries", "TVEpisode", "Book", "Course",
+    "FAQPage", "QAPage", "Question", "HowTo", "VideoObject", "SoftwareApplication",
+    "MobileApplication", "Dataset", "Vehicle", "Car", "RealEstateListing", "Accommodation",
+    "Hotel", "Restaurant", "LocalBusiness", "Store", "Place", "MenuItem", "Menu",
+    "Trip", "Flight", "MusicRecording", "MusicAlbum", "PodcastEpisode", "Service",
+    "ClaimReview", "DiscussionForumPosting", "SocialMediaPosting", "Game", "VideoGame",
+  ].map((t) => t.toLowerCase()),
+);
+
+/** Keys of i18n / config / feature-flag / analytics / framework plumbing. */
+const BOILERPLATE_KEY =
+  /^(_?nexti18next|i18n\w*|_?i18nstore|intl|locales?|lang(uage)?s?|defaultlocale|messages|translations?|dictionary|config(uration)?|runtimeconfig|publicruntimeconfig|serverruntimeconfig|settings|env|environment|feature_?flags?|featuretoggles|flags|toggles|experiments?|abtests?|optimizely|analytics|tracking|tracker|gtm|ga|gtag|datalayer|segment|amplitude|mixpanel|telemetry|consent|cookies?|csrf\w*|nonce|buildid|assetprefix|isfallback|gssp|gsp|gip|appgip|customserver|scriptloader|nextexport|autoexport|dynamicids|isexperimentalcompile|rsc|__n_ssg|__n_ssp|__typename|seo|head|navigation|nav|header|footer|breadcrumbs?|layout|theme)$/i;
+
+/** A string that is plumbing rather than content (URL, path, id, hash, locale, version...). */
+function isPlumbingString(s: string): boolean {
+  const t = s.trim();
+  if (t.length < 2) return true;
+  if (/^(https?:)?\/\//i.test(t) || /^\/[^\s]*$/.test(t) || /^[a-z]+:[^\s]+$/i.test(t)) return true;
+  if (/^[0-9a-f-]{8,}$/i.test(t) || /^[A-Za-z0-9+/=_-]{24,}$/.test(t)) return true;
+  if (/^[a-z]{2}([-_][a-z]{2,4})?$/i.test(t)) return true;
+  if (/^v?\d+(\.\d+){1,3}([-+][\w.]+)?$/.test(t)) return true;
+  if (/^(true|false|null|undefined)$/i.test(t)) return true;
+  if (/^#[0-9a-f]{3,8}$/i.test(t) || (/^[A-Z0-9_]{3,}$/.test(t) && t.includes("_"))) return true;
+  if (!/\p{L}|\d/u.test(t)) return true;
+  return false;
+}
+
+/**
+ * Count content leaves (non-plumbing strings, non-trivial numbers) in a value,
+ * skipping keys that hold i18n/config/analytics/framework plumbing. Stops at `cap`.
+ */
+function contentLeaves(v: unknown, cap = 8, depth = 0): number {
+  if (depth > 32 || v === null || v === undefined) return 0;
+  if (typeof v === "string") return isPlumbingString(v) ? 0 : 1;
+  if (typeof v === "number") return Number.isFinite(v) && v !== 0 && v !== 1 ? 1 : 0;
+  if (typeof v !== "object") return 0;
+  let n = 0;
+  const entries = Array.isArray(v) ? v.map((x) => ["", x] as const) : Object.entries(v as Record<string, unknown>);
+  for (const [k, x] of entries) {
+    if (k !== "" && BOILERPLATE_KEY.test(k)) continue;
+    n += contentLeaves(x, cap - n, depth + 1);
+    if (n >= cap) return n;
+  }
+  return n;
+}
+
+function typesOf(node: Record<string, unknown>): string[] {
+  const t = node["@type"];
+  const list = Array.isArray(t) ? t : t === undefined ? [] : [t];
+  return list.filter((x): x is string => typeof x === "string").map((x) => x.replace(/^.*[/#]/, "").toLowerCase());
+}
+
+const LD_META_KEYS = new Set(["@context", "@type", "@id", "url", "name", "logo", "image", "sameas", "potentialaction", "description"]);
+
+/** Is one JSON-LD node the page's substance (and not site-wide boilerplate)? */
+function isSubstantiveLdNode(node: Record<string, unknown>, depth = 0): boolean {
+  if (depth > 6) return false;
+  const types = typesOf(node);
+  // Pages (WebPage/ItemPage/CollectionPage...) count only through a substantive mainEntity.
+  const main = node.mainEntity ?? node.mainEntityOfPage;
+  if (types.some((t) => t.endsWith("page") && !SUBSTANTIVE_TYPES.has(t))) {
+    return ldNodes(main).some((m) => isSubstantiveLdNode(m, depth + 1));
+  }
+  if (types.includes("itemlist") || types.includes("offercatalog")) {
+    const items = node.itemListElement;
+    return Array.isArray(items) && items.length > 0 && contentLeaves(items, 3) >= 2;
+  }
+  if (types.length > 0 && types.every((t) => BOILERPLATE_TYPES.has(t))) return false;
+  if (types.some((t) => SUBSTANTIVE_TYPES.has(t))) return true;
+  // Unknown type: needs real fields beyond name/url/logo.
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) if (!LD_META_KEYS.has(k.toLowerCase())) rest[k] = v;
+  return contentLeaves(rest, 3) >= 3;
+}
+
+/** Flatten a JSON-LD value (object, array, or `@graph` container) into its nodes. */
+function ldNodes(v: unknown): Record<string, unknown>[] {
+  if (Array.isArray(v)) return v.flatMap(ldNodes);
+  if (v === null || typeof v !== "object") return [];
+  const o = v as Record<string, unknown>;
+  if (Array.isArray(o["@graph"])) return ldNodes(o["@graph"]);
+  return [o];
+}
+
+/** The payload of a framework blob that carries the page's own data. */
+function frameworkPayload(rec: EmbeddedDataRecord): unknown {
+  const d = rec.data as Record<string, unknown> | null;
+  if (rec.source === "__NEXT_DATA__" && d && typeof d === "object") {
+    const props = d.props;
+    if (props !== null && typeof props === "object") {
+      return (props as Record<string, unknown>).pageProps ?? props;
+    }
+  }
+  return rec.data;
+}
+
+/**
+ * Reduce one embedded record to its relevant part, or null when it is boilerplate.
+ * JSON-LD keeps only substantive nodes; framework/inline blobs must carry real
+ * content once i18n/config/analytics keys are set aside. With a needle, the
+ * record (or kept nodes) must contain it — and then a thin record is accepted,
+ * since the needle is itself the evidence.
+ */
+export function relevantPartOf(rec: EmbeddedDataRecord, needle = ""): EmbeddedDataRecord | null {
+  if (rec.source === "json-ld") {
+    const kept = ldNodes(rec.data).filter((n) => isSubstantiveLdNode(n));
+    const hits = needle === "" ? kept : kept.filter((n) => containsNeedle(n, needle));
+    if (hits.length === 0) return null;
+    return { source: rec.source, data: hits.length === 1 ? hits[0] : hits };
+  }
+  const payload = frameworkPayload(rec);
+  if (needle !== "") {
+    if (contentLeaves(payload, 1) === 0) return null;
+    return containsNeedle(payload, needle) ? rec : null;
+  }
+  return contentLeaves(payload, 3) >= 3 ? rec : null;
+}
+
+/**
+ * The embedded records that count toward a data intent: boilerplate dropped,
+ * substantive content required, the (normalised) needle required when given.
+ */
+export function selectRelevantRecords(records: EmbeddedDataRecord[], needle = ""): EmbeddedDataRecord[] {
+  const out: EmbeddedDataRecord[] = [];
+  for (const r of records) {
+    try {
+      const part = relevantPartOf(r, needle);
+      if (part) out.push(part);
+    } catch {
+      // A malformed record is simply not relevant.
+    }
+  }
+  return out;
 }
 
 /**
