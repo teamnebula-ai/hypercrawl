@@ -5,6 +5,16 @@ import {
   stealthEnabled,
   applyStealth,
   applyEvalShim,
+  applyStealthIdentity,
+  clientHintRewriter,
+  deriveStealthIdentity,
+  fallbackBrowserVersion,
+  formatBrandHeader,
+  greasedBrands,
+  parseChromeVersion,
+  readBrowserVersion,
+  resolveStealthIdentity,
+  userAgentOverride,
   type InitScriptTarget,
 } from "./stealth.js";
 import { FINGERPRINT_PROFILES } from "./fingerprint.js";
@@ -123,5 +133,183 @@ describe("applyStealth", () => {
   it("safely no-ops on an undefined target", async () => {
     const n = await applyStealth(undefined, true, {});
     expect(n).toBe(0);
+  });
+});
+
+describe("parseChromeVersion", () => {
+  it("reads a bare version, a product string and a UA", () => {
+    expect(parseChromeVersion("131.0.6778.85")).toBe("131.0.6778.85");
+    expect(parseChromeVersion("HeadlessChrome/131.0.6778.85")).toBe("131.0.6778.85");
+    expect(parseChromeVersion("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")).toBe("120.0.0.0");
+    expect(parseChromeVersion("Custom/9")).toBeNull();
+    expect(parseChromeVersion(undefined)).toBeNull();
+  });
+});
+
+describe("greasedBrands", () => {
+  // Lists captured from real Chrome releases (Sec-CH-UA as sent on the wire).
+  it("reproduces Chrome's own GREASE list for known majors", () => {
+    expect(formatBrandHeader(greasedBrands(124, "124.0.6367.91").brands)).toBe(
+      '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    );
+    expect(formatBrandHeader(greasedBrands(131, "131.0.6778.85").brands)).toBe(
+      '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    );
+    // Headless shell 159 sends "HeadlessChrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159".
+    expect(formatBrandHeader(greasedBrands(159, "159.0.8154.6", "HeadlessChrome").brands)).toBe(
+      '"HeadlessChrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
+    );
+  });
+
+  it("carries the full version in the full-version list and pads the GREASE entry", () => {
+    const { fullVersionList } = greasedBrands(131, "131.0.6778.85");
+    expect(fullVersionList).toEqual([
+      { brand: "Google Chrome", version: "131.0.6778.85" },
+      { brand: "Chromium", version: "131.0.6778.85" },
+      { brand: "Not_A Brand", version: "24.0.0.0" },
+    ]);
+  });
+});
+
+describe("deriveStealthIdentity", () => {
+  const mac = { fullVersion: "131.0.6778.85", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.6778.85 Safari/537.36", architecture: "arm" as const };
+  const linux = { fullVersion: "HeadlessChrome/128.0.6613.18", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/128.0.6613.18 Safari/537.36", architecture: "x86" as const };
+  const win = { fullVersion: "126.0.6478.57", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.57 Safari/537.36" };
+
+  it.each([
+    ["macOS", mac, "Macintosh; Intel Mac OS X 10_15_7", "MacIntel"],
+    ["Linux", linux, "X11; Linux x86_64", "Linux x86_64"],
+    ["Windows", win, "Windows NT 10.0; Win64; x64", "Win32"],
+  ] as const)("is coherent on %s", (os, version, token, navPlatform) => {
+    for (const r of [0, 0.5, 0.99]) {
+      const id = deriveStealthIdentity({ version, rng: () => r });
+      const full = parseChromeVersion(version.fullVersion)!;
+      const major = full.split(".")[0];
+      expect(id.userAgent).toBe(`Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`);
+      expect(id.userAgent).not.toMatch(/Headless/);
+      expect(id.os).toBe(os);
+      expect(id.navigatorPlatform).toBe(navPlatform);
+      expect(id.profile.os).toBe(os);
+      expect(id.metadata.platform).toBe(os);
+      expect(id.metadata.fullVersion).toBe(full);
+      expect(id.metadata.brands.find((b) => b.brand === "Google Chrome")?.version).toBe(major);
+      expect(id.metadata.fullVersionList.find((b) => b.brand === "Chromium")?.version).toBe(full);
+      expect(id.metadata.architecture).toBe(id.profile.architecture);
+      expect(id.clientHints["sec-ch-ua"]).toBe(formatBrandHeader(id.metadata.brands));
+      expect(id.clientHints["sec-ch-ua-platform"]).toBe(`"${os}"`);
+      expect(id.clientHints["sec-ch-ua-mobile"]).toBe("?0");
+      const arch = (version as { architecture?: string }).architecture;
+      if (arch) expect(id.profile.architecture).toBe(arch);
+      // GPU plausibility: Apple GPUs only on arm Macs, Direct3D only on Windows.
+      if (/Apple/.test(id.profile.webglRenderer)) expect(id.profile.architecture).toBe("arm");
+      if (/Direct3D|D3D11/.test(id.profile.webglRenderer)) expect(os).toBe("Windows");
+    }
+  });
+
+  it("lets a caller UA win and makes the hints follow its version and OS", () => {
+    const callerUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+    const id = deriveStealthIdentity({ version: mac, userAgent: callerUa });
+    expect(id.userAgent).toBe(callerUa);
+    expect(id.os).toBe("Windows");
+    expect(id.metadata.brands.find((b) => b.brand === "Chromium")?.version).toBe("141");
+    expect(id.metadata.fullVersion).toBe("141.0.0.0");
+    expect(id.chromeLike).toBe(true);
+  });
+
+  it("leaves hints alone for a non-Chrome caller UA", () => {
+    const id = deriveStealthIdentity({ version: mac, userAgent: "Custom/9" });
+    expect(id.chromeLike).toBe(false);
+    expect(userAgentOverride(id)).not.toHaveProperty("userAgentMetadata");
+    expect(clientHintRewriter(id)({ "User-Agent": "Custom/9", "sec-ch-ua": "x" }, "https://a.example/")).toBeNull();
+  });
+
+  it("injects the identity's userAgentData script; a native identity overrides nothing", () => {
+    const id = deriveStealthIdentity({ version: mac, rng: () => 0 });
+    const scripts = buildStealthScripts(id.profile, id);
+    expect(scripts).toHaveLength(STEALTH_SCRIPTS.length);
+    expect(scripts.at(-1)).toContain("NavigatorUAData");
+    expect(scripts.at(-1)).toContain(id.fullVersion);
+    const native = deriveStealthIdentity({ version: mac, rng: () => 0, native: true });
+    expect(buildStealthScripts(native.profile, native).at(-1)).toBe("void 0;");
+  });
+});
+
+describe("clientHintRewriter", () => {
+  const id = deriveStealthIdentity({ version: { fullVersion: "131.0.6778.85", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" }, rng: () => 0 });
+  const rewrite = clientHintRewriter(id);
+
+  it("replaces the hints Chrome sent on a request carrying this identity's UA", () => {
+    const out = rewrite(
+      { "User-Agent": id.userAgent, "sec-ch-ua": '"HeadlessChrome";v="131"', "sec-ch-ua-platform": '"Linux"', Accept: "*/*" },
+      "http://public.example/x",
+    );
+    expect(out).toEqual({ "User-Agent": id.userAgent, "sec-ch-ua": id.clientHints["sec-ch-ua"], "sec-ch-ua-platform": '"Linux"', Accept: "*/*" });
+  });
+
+  it("adds the low-entropy hints to a secure request that lacks them", () => {
+    const out = rewrite({ "User-Agent": id.userAgent }, "https://a.example/worker.js");
+    expect(out).toMatchObject({ "sec-ch-ua": id.clientHints["sec-ch-ua"], "sec-ch-ua-mobile": "?0", "sec-ch-ua-platform": '"Linux"' });
+    expect(out).not.toHaveProperty("sec-ch-ua-full-version-list");
+  });
+
+  it("returns null when nothing changes or the UA is someone else's", () => {
+    expect(rewrite({ "User-Agent": id.userAgent, "sec-ch-ua": id.clientHints["sec-ch-ua"]! }, "http://h/")).toBeNull();
+    expect(rewrite({ "User-Agent": "Other/1", "sec-ch-ua": "x" }, "https://h/")).toBeNull();
+  });
+});
+
+describe("readBrowserVersion / resolveStealthIdentity", () => {
+  it("reads a Playwright browser (version() + CDP Browser.getVersion)", async () => {
+    const send = vi.fn().mockResolvedValue({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/150.0.7000.1 Safari/537.36" });
+    const browser = { version: () => "150.0.7000.1", newBrowserCDPSession: async () => ({ send, detach: async () => {} }) };
+    const context = { browser: () => browser };
+    const id = await resolveStealthIdentity(context);
+    expect(send).toHaveBeenCalledWith("Browser.getVersion");
+    expect(id.userAgent).toMatch(/\(X11; Linux x86_64\).*Chrome\/150\.0\.0\.0/);
+    expect(id.fullVersion).toBe("150.0.7000.1");
+  });
+
+  it("reads a Puppeteer browser (HeadlessChrome/… version + userAgent())", async () => {
+    const browser = {
+      version: async () => "HeadlessChrome/151.0.7100.2",
+      userAgent: async () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7100.2 Safari/537.36",
+    };
+    const id = await resolveStealthIdentity(browser);
+    expect(id.os).toBe("Windows");
+    expect(id.major).toBe(151);
+    expect(id.userAgent).not.toMatch(/Headless/);
+  });
+
+  it("reads a context without a Browser handle over a page session (persistent profile)", async () => {
+    const send = vi.fn().mockResolvedValue({ product: "HeadlessChrome/152.0.1.2", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    const context = { browser: () => null, pages: () => [{}], newCDPSession: async () => ({ send, detach: async () => {} }) };
+    expect((await readBrowserVersion(context))?.fullVersion).toBe("152.0.1.2");
+  });
+
+  it("falls back to the bundled Chromium version for a fake without a version", async () => {
+    const id = await resolveStealthIdentity({});
+    expect(id.fullVersion).toBe(parseChromeVersion(fallbackBrowserVersion().fullVersion));
+    expect(id.userAgent).toMatch(/Chrome\/\d+\.0\.0\.0 Safari\/537\.36$/);
+  });
+});
+
+describe("applyStealthIdentity", () => {
+  it("sends the full UA override with metadata to every current and future page", async () => {
+    const sends: Array<[string, unknown]> = [];
+    let onPage: ((p: object) => void) | undefined;
+    const context = {
+      pages: () => [{}],
+      on: (_e: string, l: (p: object) => void) => void (onPage = l),
+      newCDPSession: async () => ({ send: async (m: string, p: unknown) => void sends.push([m, p]) }),
+    };
+    const id = deriveStealthIdentity({ version: { fullVersion: "131.0.6778.85" }, rng: () => 0 });
+    expect(await applyStealthIdentity(context, id)).toBe(1);
+    onPage!({});
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sends).toHaveLength(2);
+    expect(sends[0]![0]).toBe("Emulation.setUserAgentOverride");
+    expect(sends[0]![1]).toMatchObject({ userAgent: id.userAgent, platform: id.navigatorPlatform, userAgentMetadata: id.metadata });
+    // Idempotent per context.
+    expect(await applyStealthIdentity(context, id)).toBe(0);
   });
 });

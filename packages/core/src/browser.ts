@@ -6,8 +6,18 @@ import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
 import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
 import { isIP } from "node:net";
-import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
-import { installEgressRouteGuard } from "./egress.js";
+import {
+  applyStealth,
+  applyEvalShim,
+  applyStealthIdentity,
+  stealthIdentityReady,
+  clientHintRewriter,
+  fallbackIdentity,
+  resolveStealthIdentity,
+  type InitScriptTarget,
+  type StealthIdentity,
+} from "./stealth.js";
+import { installEgressRouteGuard, markExternalBrowser } from "./egress.js";
 import {
   parseProxyUrl,
   resolveProxyUrl,
@@ -89,12 +99,24 @@ export function serverBrowserArgs(
 }
 
 // Chromium's default headless User-Agent contains "HeadlessChrome", which common
-// WAFs/bot filters reject outright (e.g. Cal eProcure returns HTTP 403). Present
-// a realistic desktop-Chrome UA by default so ordinary public pages load. Exported so
-// the backend layer (Puppeteer included) presents the identical default fingerprint.
-export const DEFAULT_USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
-  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+// WAFs/bot filters reject outright (e.g. Cal eProcure returns HTTP 403). Every context
+// presents a realistic desktop-Chrome UA DERIVED FROM THE RUNNING BROWSER (its real
+// major version and OS; see stealth.ts resolveStealthIdentity), with matching Sec-CH-UA
+// headers and navigator.userAgentData. This constant is only the fallback when no
+// browser can be asked (test fakes): the bundled Chromium's version on this host.
+export const DEFAULT_USER_AGENT: string = fallbackIdentity().userAgent;
+
+/**
+ * After a context exists: stealth init scripts from the identity's profile, the
+ * identity pushed into Chrome per page (UA + userAgentMetadata), and the egress guard
+ * (which also normalizes Sec-CH-UA headers on every request it continues).
+ */
+async function prepareOwnedContext(context: unknown, identity: StealthIdentity, stealth: boolean | undefined): Promise<void> {
+  await applyStealth(context as InitScriptTarget, stealth, process.env, Math.random, identity);
+  await applyStealthIdentity(context, identity);
+  await applyEvalShim(context as InitScriptTarget);
+  await installEgressRouteGuard(context, { requestHeaders: clientHintRewriter(identity) });
+}
 
 /**
  * A single interactive step performed after the page loads, before its HTML is
@@ -302,7 +324,10 @@ export function resolveCdpUrl(cdpUrl?: string, env: NodeJS.ProcessEnv = process.
  */
 export async function attachBrowser(cdpUrl: string): Promise<Browser> {
   try {
-    return await chromium.connectOverCDP(cdpUrl);
+    const browser = await chromium.connectOverCDP(cdpUrl);
+    // Never intercept at a person's browser target (every one of their tabs).
+    markExternalBrowser(browser);
+    return browser;
   } catch (err) {
     throw new Error(
       `could not attach to a browser at ${cdpUrl}. Start one with ` +
@@ -512,8 +537,9 @@ async function withContextPage<T>(
   // both seed the context with it and report its outcome back to the circuit-breaker.
   const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
 
+  const identity = await resolveStealthIdentity(browser, opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {});
   const contextOpts = buildContextOptions({
-    userAgent: opts.userAgent,
+    userAgent: identity.userAgent,
     storageState: opts.storageState,
     proxyUrl,
   });
@@ -526,10 +552,9 @@ async function withContextPage<T>(
     // not replay an earlier abort to a listener added later, so recheck after
     // ownership transfers to us and let finally close the late context.
     opts.signal?.throwIfAborted();
-    await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
-    await applyEvalShim(context as unknown as InitScriptTarget);
-    await installEgressRouteGuard(context);
+    await prepareOwnedContext(context, identity, opts.stealth);
     const page = await context.newPage();
+    await stealthIdentityReady(context, page);
     finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
     observeDocumentStatus(page, opts.onDocumentStatus);
     const apiRecorder = opts.onApiResponses ? recordApiTraffic(page as unknown as ResponseEmitter) : undefined;
@@ -1074,15 +1099,18 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       );
     }
     try {
-      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      // The person's own browser: its UA, hints and userAgentData are genuine and stay
+      // untouched (native identity); only the device profile is matched to its OS.
+      const identity = await resolveStealthIdentity(browser, { native: true });
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth, process.env, Math.random, identity);
       await applyEvalShim(context as unknown as InitScriptTarget);
       const page = await context.newPage();
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
-      // Page-level (not the person's shared context); registered last so it runs
-      // first and defers allowed requests to the resource filter.
-      // No navigation fetch-through: it would send the person's document requests
-      // from this process instead of their browser (see EgressRouteGuardOptions).
-      await installEgressRouteGuard(page, { allowWith: "fallback", navigationFetch: false });
+      // Page-level only (the tab we opened, never the person's other tabs): a CDP
+      // Fetch session on this page. Under the route fallback it is registered last so
+      // it runs first and defers allowed requests to the resource filter, and never
+      // fetches navigations from this process (see EgressRouteGuardOptions).
+      await installEgressRouteGuard(page, { scope: "page", allowWith: "fallback", navigationFetch: false });
       const close = async (): Promise<void> => {
         // Close only the tab we opened, then disconnect. The browser and every
         // tab the person already had stay exactly as they left them.
@@ -1102,20 +1130,20 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   if (opts.browser) {
     const browser = opts.browser;
     const proxyUrl = await resolveAdmittedProxy(opts.proxy);
+    const identity = await resolveStealthIdentity(browser, opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {});
     const context = await browser.newContext(
       buildContextOptions({
-        userAgent: opts.userAgent,
+        userAgent: identity.userAgent,
         storageState: opts.storageState,
         proxyUrl,
       }),
     );
     try {
-      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
-      // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
-      // (required under tsx in production; e.g. the agent's read_page snapshot).
-      await applyEvalShim(context as unknown as InitScriptTarget);
-      await installEgressRouteGuard(context);
+      // Stealth + identity + eval shim (esbuild's __name helper, so functions passed to
+      // page.evaluate run in-browser) + egress guard.
+      await prepareOwnedContext(context, identity, opts.stealth);
       const page = await context.newPage();
+      await stealthIdentityReady(context, page);
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
       const finish = await meterPage(page, proxyUrl, opts.proxy, "", "browser_page");
@@ -1136,6 +1164,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   if (opts.userDataDir) {
     const proxyUrl = await resolveAdmittedProxy(opts.proxy);
     const persistentProxy = parseProxyUrl(proxyUrl);
+    // No Browser handle exists before launch, so the context-level UA (what workers and
+    // popups start with) comes from the bundled Chromium's version; once launched, the
+    // real version is read over CDP and pushed into every page (applyStealthIdentity).
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
       ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
@@ -1147,7 +1178,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       ...(persistentProxy ? { proxy: persistentProxy } : {}),
     });
     try {
-      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      const identity = await resolveStealthIdentity(context, opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {});
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth, process.env, Math.random, identity);
+      await applyStealthIdentity(context, identity);
       await applyEvalShim(context as unknown as InitScriptTarget);
       // launchPersistentContext has no storageState option, so honor the documented
       // "seed a fresh profile once via storageState" flow by injecting the cookies
@@ -1157,9 +1190,11 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
         await context.addCookies(seedCookies as Parameters<typeof context.addCookies>[0]);
       }
       // A persistent context opens with one page already; reuse it rather than
-      // leaving an orphan blank tab behind.
-      await installEgressRouteGuard(context);
+      // leaving an orphan blank tab behind. No Browser handle, so the guard uses the
+      // route mechanism here (every page and popup from its first request).
+      await installEgressRouteGuard(context, { requestHeaders: clientHintRewriter(identity) });
       const page = context.pages()[0] ?? (await context.newPage());
+      await stealthIdentityReady(context, page);
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
       const finish = await meterPage(page, proxyUrl, opts.proxy, "", "browser_page");

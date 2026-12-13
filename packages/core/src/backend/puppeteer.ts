@@ -18,7 +18,13 @@ import { assertNoLinkedInStorageState } from "../linkedin-session.js";
 import puppeteerExtra from "puppeteer-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import type { Browser, Page, CookieParam, Viewport } from "puppeteer";
-import { serverBrowserArgs, DEFAULT_USER_AGENT, type StorageState } from "../browser.js";
+import { serverBrowserArgs, type StorageState } from "../browser.js";
+import {
+  clientHintRewriter,
+  puppeteerIdentityScripts,
+  resolveStealthIdentity,
+  type StealthIdentity,
+} from "../stealth.js";
 import { parseProxyUrl } from "../proxy.js";
 import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./types.js";
 import type { OpenedDrivablePage } from "./driver-types.js";
@@ -30,7 +36,15 @@ import { installEgressRouteGuard } from "../egress.js";
 // asks for stealth:false we launch the bare `puppeteer` module instead so the plugin's
 // evasions are not applied. `use()` is idempotent per plugin name, so a single register
 // is correct and avoids double-application.
-const stealthPuppeteer = puppeteerExtra.use(StealthPlugin());
+//
+// Two evasions are replaced by HyperCrawl's derived identity (stealth.ts): the plugin's
+// user-agent-override builds its own brand list (and raced our setUserAgent), and its
+// webgl.vendor reports one fixed Intel GPU whatever the OS. Both now come from the one
+// StealthIdentity so UA, Sec-CH-UA, userAgentData, platform and WebGL agree.
+const stealthPlugin = StealthPlugin();
+stealthPlugin.enabledEvasions?.delete("user-agent-override");
+stealthPlugin.enabledEvasions?.delete("webgl.vendor");
+const stealthPuppeteer = puppeteerExtra.use(stealthPlugin);
 // The plain runtime (no stealth plugin) for the stealth:false path. Imported lazily so we
 // only pull it in when a job opts out of stealth.
 type PuppeteerModule = typeof import("puppeteer");
@@ -246,9 +260,12 @@ export class PuppeteerBackend implements BrowserBackend {
     const browser = (await launcher.launch({ headless, args })) as Browser;
 
     try {
+      // One identity per browser, derived from the running build (browser.version() /
+      // userAgent()), shared by every tab it opens.
+      const identity = await resolveStealthIdentity(browser, spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {});
       const page = await browser.newPage();
-      await this.preparePage(page, spec, parsedProxy, true);
-      tabPreparers.set(page, (child) => this.preparePage(child, spec, parsedProxy, false));
+      await this.preparePage(page, spec, parsedProxy, true, identity, stealth);
+      tabPreparers.set(page, (child) => this.preparePage(child, spec, parsedProxy, false, identity, stealth));
       return { browser, page };
     } catch (err) {
       // Avoid leaking the browser if setup fails before we hand back close().
@@ -262,6 +279,8 @@ export class PuppeteerBackend implements BrowserBackend {
     spec: OpenPageSpec,
     parsedProxy: ReturnType<typeof parseProxyUrl>,
     seedStorageState: boolean,
+    identity: StealthIdentity,
+    stealth: boolean,
   ): Promise<void> {
     // Authenticate to the proxy when the URL carried user:pass (must precede navigation).
     if (parsedProxy?.username) {
@@ -271,8 +290,17 @@ export class PuppeteerBackend implements BrowserBackend {
       });
     }
 
-    // Realistic fingerprint: UA, viewport, locale (via Accept-Language), extra headers.
-    await page.setUserAgent(spec.userAgent ?? DEFAULT_USER_AGENT);
+    // Realistic fingerprint: the derived UA with matching userAgentMetadata (Chrome then
+    // emits coherent Sec-CH-UA headers and navigator.userAgentData) and navigator.platform,
+    // viewport, locale (via Accept-Language), extra headers.
+    await page.setUserAgent({
+      userAgent: identity.userAgent,
+      ...(identity.chromeLike ? { userAgentMetadata: identity.metadata } : {}),
+      platform: identity.navigatorPlatform,
+    });
+    if (stealth) {
+      for (const script of puppeteerIdentityScripts(identity)) await page.evaluateOnNewDocument(script);
+    }
     const viewport: Viewport = spec.viewport ?? { width: 1366, height: 900 };
     await page.setViewport(viewport);
     const headers = { ...(spec.extraHTTPHeaders ?? {}) };
@@ -293,7 +321,7 @@ export class PuppeteerBackend implements BrowserBackend {
 
     // Egress policy: refuse private/loopback/metadata destinations on every request and
     // redirect hop this tab makes (no-op under HYPERCRAWL_ALLOW_PRIVATE_NETWORK=1).
-    await installEgressRouteGuard(page);
+    await installEgressRouteGuard(page, { requestHeaders: clientHintRewriter(identity) });
 
     // Child tabs share cookies and origin localStorage. Reseeding either would overwrite
     // changes made by the live session, so only the initial page loads saved storage.
