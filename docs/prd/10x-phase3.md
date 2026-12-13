@@ -1,6 +1,6 @@
 # PRD: HyperCrawl 10x, Phase 3 — scale, fidelity, documents, real-world proof
 
-Status: in progress · Base: `claude/10x-phase2` (1b4c75f) · Branch: `claude/10x-phase3`
+Status: phase 3 complete · Base: `claude/10x-phase2` (1b4c75f) · Branch: `claude/10x-phase3`
 
 ## 1. Problem
 
@@ -110,3 +110,37 @@ Q6 → Q4 → Q3 → Q2 → Q1 → Q5. After each merge: typecheck, targeted tes
 - CDP Fetch interception may not be available on every backend (Puppeteer/CDP attach) → keep the Node fallback.
 - Real-page corpus raises copyright/privacy concerns → raw snapshots stay out of git and out of the results page.
 - New document parsers add dependencies and attack surface → caps, sandboxed parsing, `npm audit` clean for added deps.
+
+## 7. Phase 3 results (2026-12-12)
+
+All six workstreams merged on `claude/10x-phase3`. Node 22: typecheck clean; bench gate PASS. Full suite without a
+browser: 5,023 passed / 10 failed / 61 skipped (main: 4,225 / 10 / 41), the same 7 failing files as main. With real
+Chromium: 5,074 passed / 4 failed — `core/browser.test.ts` and `cli/connect-page-browser.test.ts` load `file://` /
+127.0.0.1 pages the Phase 1 egress policy refuses (same on the base), and the `account-leases` contention test times out
+under full-suite load (passes 9/9 alone).
+
+| Metric | Phase 2 | Phase 3 | Target |
+| --- | --- | --- | --- |
+| MCP call / browser session on a second replica | no | yes (forwarded, ~4 ms with Postgres) | yes |
+| Per-tenant limits (req/min, browsers, USD/day) | none | all three, 429 + Retry-After, off by default | all three |
+| Docker image (arm64, on disk / compressed) | 4.2 GB / 1.1 GB | 2.34 GB / 563 MB (−44% / −49%) | −40% |
+| Account double-use (20 workers × 3 accounts × 40 rounds) | possible | 0 | 0 |
+| UA / client hints match running browser | Chrome/124 vs HeadlessChrome 159 | match (both backends) | match |
+| Refused redirect hops sent (nav, subresource, worker, popup, OOPIF) | some | 0, from Chrome's stack | 0 |
+| Egress guard overhead (ms/page, 50 subresources) | 18.0 | 14.7 | — |
+| Document text recall (PDF/DOCX/XLSX/PPTX, synthetic) | none | 100% | ≥ 95% |
+| Aria snapshot tokens vs DOM | n/a | 44.5% | ≤ 50% |
+| Real-page blind corpus | 0 | 272 pages, 180 hosts | ≥ 200 |
+| Live block accuracy / FPR / recall | — | 97.1% / 2.3% / 94.3% | — |
+| Live data-intent verdicts correct / irrelevant successes | — | 88.8% / 0 | — |
+| Stale wrong records without a needle | undetected | 0 of 5 | 0 |
+| Tools scoped by name pattern | all | 0 (67 explicit) | 0 |
+
+Merge notes: Q2's migration is `0025_account_leases`, Q1's is `0026_scale_quotas` (renumbered, snapshot regenerated);
+benchmark suite conflicts resolved by keeping every suite; new settings declared in the config schema.
+
+Carried to Phase 4: data-intent misses on real pages whose data sits in embedded JSON (Greenhouse, Ashby, docs
+sites); 3 live missed blocks (HTTP-200 interstitials); LLM extraction unmeasured on the live corpus (no key);
+Puppeteer WebSocket egress; persistent-profile contexts still on the route guard; browser-context quota is per
+replica and skips agent/apply/account browsers; agent and apply model spend not in the daily ledger; documents not
+routed on the CLI and public crawl paths, no OCR, Office parsing in-process; lease clocks rely on host time.
