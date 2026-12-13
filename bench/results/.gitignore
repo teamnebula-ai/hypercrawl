@@ -1,0 +1,3 @@
+# Run outputs are local. Commit only the baseline (and named results on purpose).
+*.json
+!baseline.json

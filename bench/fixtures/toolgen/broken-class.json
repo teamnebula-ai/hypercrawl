@@ -1,0 +1,3 @@
+{"url":"https://northwind.example/p/glacier-parka","note":"Price selector names a class that does not exist on the page (hallucinated BEM).",
+ "fields":{"title":{"single":true,"gold":"Glacier Down Parka"},"price":{"single":true,"gold":"$329.00"}},
+ "llmTools":[{"name":"extract_product","selectors":{"title":{"primary":"h1.name"},"price":{"primary":".product-price__amount"}}}]}

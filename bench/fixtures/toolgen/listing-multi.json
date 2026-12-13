@@ -1,0 +1,3 @@
+{"url":"https://northwind.example/c/tents","note":"Listing page with correct multi-value selectors and one broken one.",
+ "fields":{"titles":{"single":false,"gold":["Cedar Ridge 3P","Alpine Bivy","Basecamp 6P"]},"prices":{"single":false,"gold":["$289","$159","$449"]},"ratings":{"single":false,"gold":null}},
+ "llmTools":[{"name":"extract_listing","selectors":{"titles":{"primary":"li.result h3"},"prices":{"primary":"li.result .price"},"ratings":{"primary":"li.result .stars"}}}]}

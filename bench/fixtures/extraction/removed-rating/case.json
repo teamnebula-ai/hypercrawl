@@ -1,0 +1,62 @@
+{
+  "url": "https://kitchenworks.example/p/dutch-oven-55",
+  "note": "Redesign removed the rating widget entirely; the correct answer for rating is to abstain.",
+  "tool": {
+    "name": "extract_removed_rating",
+    "description": "Extract fields from kitchenworks.example/p/dutch-oven-55",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "kitchenworks.example",
+      "url_pattern": "kitchenworks.example/p/dutch-oven-55",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "title": {
+          "primary": {
+            "method": "by_context",
+            "selector": "h1.title",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/h1>eb4ce3f5>main>0"
+          },
+          "fallbacks": []
+        },
+        "rating": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.rating-value",
+            "confidence": 0.9,
+            "fingerprint": "body/main/div/div/span>0b87963f>main>0"
+          },
+          "fallbacks": []
+        },
+        "price": {
+          "primary": {
+            "method": "by_context",
+            "selector": "span.price",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/div/span>5fee2476>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "title": {
+      "single": true,
+      "gold": "Cast Iron Dutch Oven 5.5 qt"
+    },
+    "rating": {
+      "single": true,
+      "gold": null
+    },
+    "price": {
+      "single": true,
+      "gold": "$89.95"
+    }
+  }
+}

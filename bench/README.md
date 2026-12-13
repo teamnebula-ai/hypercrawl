@@ -1,0 +1,154 @@
+# HyperCrawl bench
+
+Offline, deterministic benchmark for accuracy, honesty and speed of the cheap
+acquisition rungs. No network, browser, Docker or database; a full run takes a
+few seconds.
+
+## Running
+
+```sh
+npm run bench                                   # all offline suites, writes bench/results/latest.json
+npm run bench -- --label after                  # writes bench/results/after.json
+npm run bench -- --suite block-detection        # one suite (repeatable)
+npm run bench -- --compare bench/results/baseline.json bench/results/after.json
+npm run bench -- --gate                         # fail (exit 1) on regression vs bench/baseline.json
+npm run bench -- --label baseline --write-baseline   # refresh the committed baseline
+BENCH_LIVE=1 npm run bench -- --suite live      # opt-in live smoke check (never in CI)
+```
+
+A markdown summary (metrics plus failing fixtures) goes to stdout; the full
+per-fixture JSON goes to `bench/results/<label>.json`. Only `baseline.json` is
+committed there by default (`bench/results/.gitignore`); force-add other labels
+when you want them in a PR.
+
+CI runs `npm run ci:bench` (`scripts/ci/bench.sh`), which is
+`npm run bench -- --label ci --gate`.
+
+## Layout
+
+```
+bench/
+  run.ts            CLI: run suites, write results, summary, --compare, --gate
+  adapters.ts       the ONLY file that imports HyperCrawl internals (stable contracts)
+  metrics.ts        gated metrics, direction and tolerance
+  suites/*.ts       one file per suite
+  lib/              fixture loaders, report rendering, helpers
+  fixtures/         hand-authored corpus (see below)
+  baseline.json     committed reference run used by --gate
+```
+
+When a workstream changes an internal signature, fix `adapters.ts`, nothing else.
+
+## Suites and metrics
+
+### 1. block-detection — `looksBlocked(html, status)`
+
+Positive class = "blocked": the response is not the content that was requested
+and the ladder should escalate (vendor challenges, auth walls, 403/429/503 with
+normal-looking chrome). Negatives include false-positive traps: reCAPTCHA v3
+badge, passed DataDome / PerimeterX / Akamai / Imperva / AWS WAF sensor scripts,
+articles and docs that quote block messages, login pages.
+
+| Metric | Definition |
+| --- | --- |
+| accuracy | (tp + tn) / fixtures |
+| precision | tp / (tp + fp) |
+| recall | tp / (tp + fn) |
+| fpr | fp / (fp + tn) — normal pages wrongly escalated |
+
+### 2. data-intent — `acquireData` → `normalizeWaterfall` → `succeeded`
+
+`acquireData` runs with injected fake IO (`fetchHtml` returns the fixture; an
+optional canned API replay). The result is normalized like the MCP rung runner
+and judged by the intent-aware success predicate for `{kind:"data", needle}`.
+
+| Metric | Definition |
+| --- | --- |
+| verdictCorrectRate | fixtures where the verdict matches gold (gold success additionally requires every `relevant` marker in the returned data) |
+| irrelevantSuccess | rung claimed success but gold says it should not, or the returned data lacks the relevant record |
+| missedSuccess | gold success, but the rung failed or returned the wrong records |
+| noisyData | informational: success whose data still contains listed boilerplate records |
+
+### 3. extraction-heal — `runExtractTool(tool, redesignedHtml)`
+
+A tool generated against `original.html` (with fingerprints where the case says
+so) runs against `redesigned.html`. Each field is scored:
+
+| Outcome | Definition |
+| --- | --- |
+| correct | value(s) equal gold, or gold is `null` (field removed) and nothing was returned |
+| wrong | something was returned that is not gold (confident garbage) |
+| abstained | gold exists but the field was not returned |
+
+Single-value fields must return exactly one value; multi-value fields the gold
+list in order. Also reported: `netCorrect` (correct − wrong), `recall` (correct
+over fields with a gold value), `recallWithFingerprint`, `removedFieldsFilled`.
+
+### 4. toolgen-validity — `generateTemplate(input, fakeLlm)`
+
+A canned `LlmClient` returns good, broken, over-broad, invalid, fenced and
+truncated tool JSON. The first call gets `llmRaw`/`llmTools`; any later call
+(a repair round-trip) gets `repairTools`, or the first answer again. Every
+shipped selector (primary and fallbacks) is checked with cheerio against the
+generation page.
+
+| Metric | Definition |
+| --- | --- |
+| badSelectors | zeroMatch + overBroad |
+| zeroMatch | shipped selectors matching no element (or invalid CSS) |
+| overBroad | shipped selectors matching > 1 element for a single-value field |
+| fieldRecall | gold fields whose shipped selector chain (primary, then fallbacks by confidence) yields the gold value — guards against "fixing" bad selectors by shipping nothing |
+
+### 5. perf
+
+Per-call latency over the whole corpus (one warm-up pass, then
+`BENCH_PERF_ITERATIONS`, default 30): p50/p95 ms and calls/s for
+`htmlToMarkdown`, `extractEmbeddedData`, `looksBlocked`, `runExtractTool`.
+
+### 6. live (opt-in)
+
+Only with `BENCH_LIVE=1`. Plain `fetch` of a fixed URL list, then block detection
+with the real status and the data waterfall. Reports status, tier, data success,
+USD (0 for these rungs) and wall time. A smoke check, not a benchmark.
+
+## The gate
+
+`--gate` compares against `bench/baseline.json` using `bench/metrics.ts`. It
+fails only when a gated metric moves in the wrong direction beyond tolerance,
+so fixes always pass:
+
+- accuracy metrics are deterministic and have zero tolerance, except block
+  `recall`, which may drop by 0.05 (one of 22 blocked fixtures) as long as
+  `accuracy` and `fpr` do not regress;
+- extraction gates `wrong` (may not rise) and `netCorrect` (may not fall), so
+  abstaining instead of a lucky guess is allowed;
+- perf fails only on gross slowdowns: p50 > 10x baseline and > 2 ms slower;
+- a suite that crashes reports no metrics, which fails the gate.
+
+After an intended improvement lands, refresh the baseline
+(`npm run bench -- --label baseline --write-baseline`) so the new level is held.
+
+## Adding fixtures
+
+Fixtures are hand-authored, anonymised HTML (no copied pages) and labelled with
+the CORRECT behaviour, not what the code currently does. Keep them independent of
+unit-test fixtures in `packages/`.
+
+- **blocks**: `fixtures/blocks/{blocked,ok}/<name>.html` plus `<name>.json`:
+  `{"status": 403, "label": "blocked", "note": "..."}`. The label must match the
+  directory.
+- **data-intent**: `fixtures/data-intent/<name>.html` plus `<name>.json`:
+  `{"url", "needle": "" | "...", "gold": {"success": bool, "relevant": ["marker"...], "boilerplate"?: [...]}, "replay"?: {"ok", "status", "data"}, "note"}`.
+  `relevant` markers are strings that must appear in the returned data when the
+  verdict is success.
+- **extraction**: `fixtures/extraction/<name>/{original.html, redesigned.html, case.json}`.
+  `case.json` = `{"url", "note", "tool": ToolDef, "fields": {"<field>": {"single": bool, "gold": "..." | [...] | null}}}`.
+  Selectors must match `original.html`. A stored fingerprint has the format
+  `tagPath>textHash>landmark>position` (see `computeFingerprint` /
+  `fingerprintString` in `packages/core/src/heal.ts`), computed from the first
+  element the selector matches on the original page.
+- **toolgen**: `fixtures/toolgen/<name>.html` plus `<name>.json`:
+  `{"url", "note", "fields": {...as above}, "llmTools"?: [{"name", "selectors": {"<field>": {"primary", "fallbacks"?: [...]}}}], "llmRaw"?: "verbatim model output", "repairTools"?: [...]}`.
+
+After adding fixtures, the baseline must be regenerated in the same change
+(otherwise the gate compares different corpora).

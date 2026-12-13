@@ -1,0 +1,3 @@
+{"url":"https://northwind.example/p/cedar-ridge-3","note":"Every selector is specific and correct.",
+ "fields":{"title":{"single":true,"gold":"Cedar Ridge 3-Person Tent"},"price":{"single":true,"gold":"$289.00"},"features":{"single":false,"gold":["Two doors, two vestibules","Color-coded clips","68D polyester rainfly"]}},
+ "llmTools":[{"name":"extract_product","selectors":{"title":{"primary":"h1.product-title","fallbacks":["main h1"]},"price":{"primary":"span.price-current","fallbacks":[".price-block .price-current"]},"features":{"primary":"ul.features li"}}}]}

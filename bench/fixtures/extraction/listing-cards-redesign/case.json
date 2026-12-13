@@ -1,0 +1,41 @@
+{
+  "url": "https://northwind.example/c/tents",
+  "note": "Listing grid rewritten from ul/li/h3 to article cards with h2 (multi-value field).",
+  "tool": {
+    "name": "extract_listing_cards_redesign",
+    "description": "Extract fields from northwind.example/c/tents",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "northwind.example",
+      "url_pattern": "northwind.example/c/tents",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "titles": {
+          "primary": {
+            "method": "by_context",
+            "selector": "li.result h3.title",
+            "confidence": 0.9,
+            "fingerprint": "body/main/ul/li/h3>12a47e72>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "titles": {
+      "single": false,
+      "gold": [
+        "Cedar Ridge 3P",
+        "Alpine Bivy",
+        "Basecamp 6P",
+        "Trekker 2P"
+      ]
+    }
+  }
+}
