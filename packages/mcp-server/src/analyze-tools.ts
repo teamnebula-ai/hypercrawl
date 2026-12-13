@@ -118,7 +118,7 @@ export function registerAnalyzeTools(server: McpServer, deps: AnalyzeDeps): void
       description:
         "Report a page's structure without extracting from it: a reduced DOM (interactive " +
         "and content-bearing elements only) plus a structural digest. Use this to decide " +
-        "what is worth generating a tool for before calling hypercrawl_generate.",
+        'what is worth generating a tool for before calling hypercrawl_extract {action:"generate"}.',
       inputSchema: { url: egressUrl(), maxChars: z.number().int().positive().optional() },
     },
     async ({ url, maxChars }) => {

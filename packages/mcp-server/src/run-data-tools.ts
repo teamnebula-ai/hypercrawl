@@ -23,7 +23,7 @@ export interface RunDataToolsDeps extends ScopedToolDeps {
 export function registerRunDataTools(server: McpServer, deps: RunDataToolsDeps): void {
   const kinds = [...deps.knownKinds];
   server.registerTool("hypercrawl_run", {
-    description: "Enqueue an async run. Poll hypercrawl_run_get for status and its dataset.",
+    description: 'Enqueue an async run. Poll hypercrawl_runs {action:"get"} for status and its dataset.',
     inputSchema: { kind: z.string().describe(`Run kind: ${kinds.join(", ")}`), input: z.record(z.string(), z.unknown()).optional() },
   }, async ({ kind, input }) => scopedTool(deps, "hypercrawl_run", async (tenant) => {
     if (!kinds.includes(kind)) return err(`unknown run kind '${kind}'. Known kinds: ${kinds.join(", ")}.`);

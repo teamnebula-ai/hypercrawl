@@ -4,7 +4,7 @@ export const LINKEDIN_PROFILE_REQUIRED =
   "Three ways in: (1) use your current Chrome profile: press Connect LinkedIn in the HyperCrawl Collector and keep Chrome " +
   "signed in at linkedin.com; (2) on linkedin.com, press Save LinkedIn login in the Collector to put that login into the " +
   "hosted server's own LinkedIn profile (Chrome and the server then share one session, and LinkedIn may sign both out); " +
-  "(3) sign the hosted server in as its own device: run hypercrawl_auth_login_start with platform linkedin and finish " +
+  "(3) sign the hosted server in as its own device: run hypercrawl_auth {action:\"login_start\", platform:\"linkedin\"} and finish " +
   "the login at the liveUrl. Then use hypercrawl_linkedin_read.";
 
 export function isLinkedInDomain(value: string): boolean {

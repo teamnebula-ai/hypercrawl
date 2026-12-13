@@ -96,7 +96,7 @@ export async function cookieAccess(domain: string, sources: CookieSources, now =
   if (!state?.cookies?.length) {
     throw new Error(
       `No cookies available for ${domain}. ${collectorPhrase(collector as Exclude<CollectorSignal, "live">)}. ` +
-      "Save this site's login with the Collector, then use hypercrawl_auth_list to verify the stored session.",
+      "Save this site's login with the Collector, then use hypercrawl_auth {action:\"list\"} to verify the stored session.",
     );
   }
   const expired = storedSessionExpiry(state, now);

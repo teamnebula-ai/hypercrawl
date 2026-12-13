@@ -68,7 +68,7 @@ export function registerBrowserTools(
   tenantId: () => string = () => "local",
   opts: BrowserToolsOptions = {},
 ): void {
-  const sessionId = z.string().describe("Session id from hypercrawl_browser_open.");
+  const sessionId = z.string().describe('Session id from hypercrawl_browser {action:"open"}.');
 
   /** Resolve a session, or return the loud not-found payload. */
   const withSession = async (
@@ -78,8 +78,8 @@ export function registerBrowserTools(
     const s = store.get(id, tenantId());
     if (!s) {
       return text(
-        `no open browser session "${id}". Open one with hypercrawl_browser_open; ` +
-          `list live sessions with hypercrawl_browser_list.`,
+        `no open browser session "${id}". Open one with hypercrawl_browser {action:"open"}; ` +
+          `list live sessions with hypercrawl_browser {action:"list"}.`,
       );
     }
     if (isLinkedInUrl(s.driver.currentUrl()) && !s.linkedInProfile) return text(LINKEDIN_PROFILE_REQUIRED);
@@ -126,9 +126,9 @@ export function registerBrowserTools(
         let storageState: StorageState | undefined = inline;
         let auth = inline ? "inline" : "none";
         if (!inline && authDomain !== undefined) {
-          if (!opts.resolveSession) return text("hypercrawl_browser_open: no session store wired; pass storageState inline or use hypercrawl serve with a session store.");
+          if (!opts.resolveSession) return text('hypercrawl_browser {action:"open"}: no session store wired; pass storageState inline or use hypercrawl serve with a session store.');
           const found = await opts.resolveSession(authDomain);
-          if (!found) return text(`hypercrawl_browser_open: no stored session for "${authDomain}"; capture one or pass storageState inline.`);
+          if (!found) return text(`hypercrawl_browser {action:"open"}: no stored session for "${authDomain}"; capture one or pass storageState inline.`);
           storageState = { ...found, cookies: found.cookies ?? [], origins: found.origins ?? [] };
           auth = `session:${authDomain}`;
         } else if (!inline && url) {
@@ -179,7 +179,7 @@ export function registerBrowserTools(
         return finish();
       } catch (err) {
         if (id) await store.close(id, owner);
-        return text(`hypercrawl_browser_open failed: ${(err as Error).message}`);
+        return text(`hypercrawl_browser {action:"open"} failed: ${(err as Error).message}`);
       }
     },
   );
@@ -221,7 +221,7 @@ export function registerBrowserTools(
     "hypercrawl_browser_click",
     {
       description:
-        "Click an element. Target by `ref` (from hypercrawl_browser_read_page), `selector`, " +
+        "Click an element. Target by `ref` (from hypercrawl_browser {action:\"read_page\"}), `selector`, " +
         "or role+text. Refs are the most reliable across re-renders.",
       inputSchema: {
         sessionId,
