@@ -1,0 +1,1 @@
+{"url":"https://shop.example/account/orders","needle":"","replay":{"ok":true,"status":200,"data":{"errors":[{"message":"Not authenticated","extensions":{"code":"UNAUTHENTICATED"}}],"data":null}},"gold":{"success":false,"relevant":[]},"note":"Learned API replay returns 200 with GraphQL errors; the HTML is an empty shell."}

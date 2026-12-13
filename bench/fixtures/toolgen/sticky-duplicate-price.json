@@ -1,0 +1,3 @@
+{"url":"https://homestead.example/p/linen-duvet-queen","note":"Price appears in a sticky add-to-cart bar and the buybox; .price matches two elements.",
+ "fields":{"title":{"single":true,"gold":"Linen Duvet Cover - Queen"},"price":{"single":true,"gold":"$189.00"}},
+ "llmTools":[{"name":"extract_product","selectors":{"title":{"primary":"main h1"},"price":{"primary":".price"}}}]}

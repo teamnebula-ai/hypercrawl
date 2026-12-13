@@ -1,0 +1,1 @@
+{"url":"https://investors.example-corp.example/q3","needle":"Q3 revenue","gold":{"success":false,"relevant":[]},"note":"Needle only in visible text; embedded data is boilerplate, so the data rung should not succeed."}

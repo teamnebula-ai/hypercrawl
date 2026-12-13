@@ -1,0 +1,40 @@
+{
+  "url": "https://ridgeline.example/p/vest-12",
+  "note": "Spec list rewritten from ul/li to dl/dd (multi-value field); values reformatted.",
+  "tool": {
+    "name": "extract_specs_list_to_dl",
+    "description": "Extract fields from ridgeline.example/p/vest-12",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_ghost_meta": {
+      "domain": "ridgeline.example",
+      "url_pattern": "ridgeline.example/p/vest-12",
+      "version": 1,
+      "generated_at": "2025-06-01T00:00:00.000Z",
+      "type": "extract",
+      "selectors": {
+        "specs": {
+          "primary": {
+            "method": "by_context",
+            "selector": "ul.specs li",
+            "confidence": 0.9,
+            "fingerprint": "html/body/main/ul/li>e4b6d37c>main>0"
+          },
+          "fallbacks": []
+        }
+      }
+    }
+  },
+  "fields": {
+    "specs": {
+      "single": false,
+      "gold": [
+        "12 L",
+        "310 g",
+        "9"
+      ]
+    }
+  }
+}

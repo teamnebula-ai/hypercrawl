@@ -1,0 +1,1 @@
+{"url":"https://kitchen.example/p/skillet-12","needle":"12\" Cast Iron Skillet","gold":{"success":true,"relevant":["CI-SK-12"]},"note":"Needle contains a double quote, which JSON escapes."}

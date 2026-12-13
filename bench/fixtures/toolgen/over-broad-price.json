@@ -1,0 +1,3 @@
+{"url":"https://brightroom.example/p/studio-lamp","note":"Price selector is a bare tag that matches four spans.",
+ "fields":{"title":{"single":true,"gold":"Studio Desk Lamp"},"price":{"single":true,"gold":"$64.00"}},
+ "llmTools":[{"name":"extract_product","selectors":{"title":{"primary":"h1"},"price":{"primary":"span"}}}]}
