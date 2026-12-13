@@ -263,11 +263,18 @@ describe("installEgressRouteGuard: Playwright navigation redirects", () => {
     expect(blocked).toHaveLength(4);
   });
 
-  it("aborts with a matching error code when the fetch itself fails", async () => {
+  it("hands an unreachable-from-here first hop to the browser, and aborts other failures", async () => {
     const { handler } = await install();
-    const route = navRoute("https://public.example/", Object.assign(new Error("getaddrinfo ENOTFOUND public.example"), {}));
-    await handler(route);
-    expect(route.abort).toHaveBeenCalledWith("namenotresolved");
+    // e.g. the browser maps the name with --host-resolver-rules; nothing was sent yet.
+    const dns = navRoute("https://public.example/", new Error("getaddrinfo ENOTFOUND public.example"));
+    await handler(dns);
+    expect(dns.continue).toHaveBeenCalled();
+    expect(dns.abort).not.toHaveBeenCalled();
+
+    const reset = navRoute("https://public.example/", new Error("read ECONNRESET"));
+    await handler(reset);
+    expect(reset.abort).toHaveBeenCalledWith("connectionreset");
+    expect(reset.continue).not.toHaveBeenCalled();
   });
 
   it("keeps subresources on the cheap continue path", async () => {
@@ -303,5 +310,29 @@ describe("installEgressRouteGuard: Playwright navigation redirects", () => {
     const bare = {};
     await installEgressRouteGuard(bare, { allowPrivate: false });
     expect(hasEgressRouteGuard(bare)).toBe(false);
+  });
+});
+
+describe("installEgressRouteGuard: navigation fetch-through switch", () => {
+  const resolver = async (): Promise<EgressAddress[]> => [v4("93.184.216.34")];
+  const route = () => ({
+    request: () => ({ url: () => "https://public.example/", isNavigationRequest: () => true }),
+    abort: vi.fn(async () => {}),
+    continue: vi.fn(async () => {}),
+    fetch: vi.fn(async () => ({ status: () => 200, headers: () => ({}) })),
+    fulfill: vi.fn(async () => {}),
+  });
+
+  it.each([
+    ["option", { navigationFetch: false }, undefined],
+    ["env", {}, "0"],
+  ])("falls back to continue when turned off by %s", async (_label, extra, env) => {
+    if (env) vi.stubEnv("HYPERCRAWL_EGRESS_NAVIGATION_FETCH", env);
+    let handler: ((r: ReturnType<typeof route>) => Promise<void>) | undefined;
+    await installEgressRouteGuard({ route: async (_p: string, h: typeof handler) => { handler = h; } }, { resolver, allowPrivate: false, ...extra });
+    const r = route();
+    await handler!(r);
+    expect(r.continue).toHaveBeenCalled();
+    expect(r.fetch).not.toHaveBeenCalled();
   });
 });

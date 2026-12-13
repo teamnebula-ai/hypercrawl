@@ -599,6 +599,20 @@ export interface EgressRouteGuardOptions extends EgressOptions {
   onBlocked?: (url: string, reason: string) => void;
   /** "fallback" defers allowed requests to earlier-registered handlers. Default "continue". */
   allowWith?: "continue" | "fallback";
+  /**
+   * Playwright only: walk navigation redirect chains with `route.fetch` so every hop
+   * is checked before it is sent (see fetchThroughNavigation). Those requests leave
+   * from this Node process (its TLS stack and network, the context's proxy and
+   * cookies), not from the browser, so pass false for a browser that is not ours
+   * (CDP attach to a person's browser). Default: on, unless
+   * `HYPERCRAWL_EGRESS_NAVIGATION_FETCH=0`.
+   */
+  navigationFetch?: boolean;
+}
+
+/** False when `HYPERCRAWL_EGRESS_NAVIGATION_FETCH=0` turns navigation fetch-through off. */
+export function isNavigationFetchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.HYPERCRAWL_EGRESS_NAVIGATION_FETCH ?? "").trim() !== "0";
 }
 
 const guarded = new WeakSet<object>();
@@ -622,6 +636,9 @@ function abortCodeFor(error: unknown): string {
   if (/EHOSTUNREACH|ENETUNREACH/i.test(text)) return "addressunreachable";
   return "failed";
 }
+
+/** Fetch failures that mean the request never left this process. */
+const NOT_SENT_CODES = new Set(["namenotresolved", "connectionrefused", "addressunreachable"]);
 
 /** Most redirect hops a guarded navigation may take (Chromium's own limit is 20). */
 const MAX_NAVIGATION_REDIRECTS = 10;
@@ -651,7 +668,13 @@ async function fetchThroughNavigation(
   try {
     first = await route.fetch({ maxRedirects: 0 });
   } catch (error) {
-    await route.abort(abortCodeFor(error));
+    // This process could not reach the host but the browser may (host-resolver
+    // rules, its own DNS or network). Nothing was sent, and the URL already passed
+    // the policy check, so let the browser make the request as before; the
+    // `request` watcher still closes the page on a refused redirect hop.
+    const code = abortCodeFor(error);
+    if (NOT_SENT_CODES.has(code)) await route.continue();
+    else await route.abort(code);
     return;
   }
   let response = first;
@@ -704,8 +727,10 @@ async function fetchThroughNavigation(
         ...(method === "GET" || method === "HEAD" ? { postData: "" } : {}),
       });
     } catch (error) {
+      const code = abortCodeFor(error);
+      if (NOT_SENT_CODES.has(code)) break; // as above: hand over to the browser, watcher as backstop
       await first.dispose?.().catch(() => {});
-      await route.abort(abortCodeFor(error));
+      await route.abort(code);
       return;
     }
     current = next;
@@ -723,9 +748,10 @@ async function fetchThroughNavigation(
  * HTTP 3xx redirects: Puppeteer intercepts each hop. Playwright's `route` only sees
  * the first URL of a redirect chain, so for navigations the guard walks the chain
  * itself with redirects off, checking every hop before it is sent, and only then
- * hands the response to the browser (see fetchThroughNavigation). Subresources stay on the cheap `continue` path; for
- * them the guard also watches `request` events and closes the page when a redirect
- * lands on a refused destination. Playwright WebSockets (`routeWebSocket`) are checked
+ * hands the response to the browser (see fetchThroughNavigation; `navigationFetch`
+ * turns this off). Subresources stay on the cheap `continue` path; for them, and for
+ * navigations when fetch-through is off, the guard also watches `request` events and
+ * closes the page when a redirect lands on a refused destination. Playwright WebSockets (`routeWebSocket`) are checked
  * at the handshake. Returns false (no-op) when the escape hatch is on or the target
  * has no interception surface.
  */
@@ -733,6 +759,7 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
   const allowPrivate = options.allowPrivate ?? isPrivateNetworkAllowed();
   if (allowPrivate || !target || typeof target !== "object") return false;
   const check = createEgressRequestCheck(options);
+  const navigationFetch = options.navigationFetch ?? isNavigationFetchEnabled();
   const t = target as Partial<PlaywrightRoutable & PuppeteerInterceptable>;
   if (typeof t.route === "function") {
     await t.route("**/*", async (route) => {
@@ -744,6 +771,7 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
           options.onBlocked?.(url, reason);
           await route.abort("blockedbyclient");
         } else if (
+          navigationFetch &&
           request.isNavigationRequest?.() === true &&
           typeof route.fetch === "function" &&
           typeof route.fulfill === "function"

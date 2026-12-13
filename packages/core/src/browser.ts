@@ -1070,7 +1070,9 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
       // Page-level (not the person's shared context); registered last so it runs
       // first and defers allowed requests to the resource filter.
-      await installEgressRouteGuard(page, { allowWith: "fallback" });
+      // No navigation fetch-through: it would send the person's document requests
+      // from this process instead of their browser (see EgressRouteGuardOptions).
+      await installEgressRouteGuard(page, { allowWith: "fallback", navigationFetch: false });
       const close = async (): Promise<void> => {
         // Close only the tab we opened, then disconnect. The browser and every
         // tab the person already had stay exactly as they left them.
