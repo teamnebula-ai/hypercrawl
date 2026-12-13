@@ -1,0 +1,46 @@
+name: CI
+
+# Runs the repo's `ci:*` npm scripts on ubuntu-latest. Set the repo variable
+# CI_RUNNER_LABEL to use a different runner. A pull request from a fork always
+# stays on ubuntu-latest, so fork code never runs on a self-hosted runner.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  pool-ci:
+    name: pool-ci
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Docker shim for the CI scripts
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\nexec docker run "$@"\n' > "$HOME/.local/bin/vercel-ci-docker-run"
+          chmod +x "$HOME/.local/bin/vercel-ci-docker-run"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install
+        run: npm ci --ignore-scripts
+      - name: Run ci:* tasks
+        run: |
+          set -euo pipefail
+          tasks=$(node -e 'console.log(Object.keys(require("./package.json").scripts).filter(k=>k.startsWith("ci:")).join(" "))')
+          test -n "$tasks"
+          for t in $tasks; do
+            echo "::group::$t"
+            npm run "$t"
+            echo "::endgroup::"
+          done

@@ -1,0 +1,39 @@
+{
+  "name": "hypercrawl",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "npm@11.20.0",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "test": "vitest run",
+    "ci:typecheck": "tsc -p tsconfig.json",
+    "ci:test": "sh scripts/ci/test.sh",
+    "ci:docker": "sh scripts/ci/docker-build.sh",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json",
+    "build:serve": "node deploy/build-serve.mjs",
+    "doctor": "tsx packages/cli/src/index.ts doctor",
+    "serve": "tsx packages/cli/src/index.ts serve"
+  },
+  "dependencies": {
+    "@google-cloud/secret-manager": "^5.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "turbo": "^2.11.13",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "uuid": "^11.1.1",
+    "esbuild": "^0.28.1",
+    "@hono/node-server": "^2.1.6",
+    "@esbuild-kit/esm-loader": "npm:tsx@^4.19.0",
+    "@esbuild-kit/core-utils": "npm:tsx@^4.19.0",
+    "archiver-utils": { "glob": "14.0.6" }
+  }
+}

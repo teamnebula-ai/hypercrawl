@@ -1,0 +1,24 @@
+{
+  "name": "@hypercrawl/registry",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./test-helpers": "./src/test-helpers.ts"
+  },
+  "dependencies": {
+    "@hypercrawl/db": "*",
+    "@hypercrawl/shared": "*",
+    "cron-parser": "^5.10.0",
+    "drizzle-orm": "^0.45.2",
+    "undici": "^7.30.1"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^12.0.4",
+    "@types/better-sqlite3": "^7.6.12",
+    "better-sqlite3": "^13.0.3",
+    "pg": "^8.13.0",
+    "testcontainers": "^12.0.4"
+  }
+}

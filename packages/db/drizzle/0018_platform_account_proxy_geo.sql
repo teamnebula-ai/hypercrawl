@@ -1,0 +1,1 @@
+ALTER TABLE "hypercrawl"."platform_accounts" ADD COLUMN "proxy_geo" jsonb;

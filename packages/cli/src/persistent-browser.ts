@@ -1,0 +1,167 @@
+import path from "node:path";
+import { chromium } from "playwright";
+import { parseProxyUrl, type PlaywrightProxy } from "@hypercrawl/core";
+
+type Env = Record<string, string | undefined>;
+type PersistentLaunchOptions = NonNullable<
+  Parameters<typeof chromium.launchPersistentContext>[1]
+>;
+
+interface PersistentContextLike {
+  pages(): unknown[];
+  newPage(): Promise<unknown>;
+  close(): Promise<void>;
+}
+
+export interface PersistentBrowserConfig {
+  profileDir: string;
+  cdpHost: string;
+  cdpPort: number;
+  headless: boolean;
+  display?: string;
+  executablePath?: string;
+  proxy?: PlaywrightProxy;
+}
+
+export interface PersistentBrowserDeps {
+  launchPersistentContext?: (
+    profileDir: string,
+    options: PersistentLaunchOptions,
+  ) => Promise<PersistentContextLike>;
+  waitForShutdown?: () => Promise<void>;
+  log?: (message: string) => void;
+}
+
+function parsePort(raw: string | undefined): number {
+  const value = raw?.trim() || "9224";
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("HYPERCRAWL_BROWSER_CDP_PORT must be an integer between 1 and 65535");
+  }
+  return port;
+}
+
+function parseHeadless(raw: string | undefined): boolean {
+  const value = raw?.trim() || "0";
+  if (value !== "0" && value !== "1") {
+    throw new Error("HYPERCRAWL_BROWSER_HEADLESS must be 0 or 1");
+  }
+  return value === "1";
+}
+
+export function buildPersistentBrowserConfig(env: Env): PersistentBrowserConfig {
+  if (env.HYPERCRAWL_BROWSER_CDP?.trim()) {
+    throw new Error(
+      "owned persistent-browser mode and HYPERCRAWL_BROWSER_CDP are mutually exclusive",
+    );
+  }
+
+  const profileDir = env.HYPERCRAWL_BROWSER_PROFILE_DIR?.trim();
+  if (!profileDir) {
+    throw new Error("HYPERCRAWL_BROWSER_PROFILE_DIR is required");
+  }
+  if (!path.isAbsolute(profileDir)) {
+    throw new Error("HYPERCRAWL_BROWSER_PROFILE_DIR must be an absolute path");
+  }
+
+  const cdpHost = env.HYPERCRAWL_BROWSER_CDP_HOST?.trim() || "127.0.0.1";
+  if (!["127.0.0.1", "::1", "localhost"].includes(cdpHost.toLowerCase())) {
+    throw new Error("HYPERCRAWL_BROWSER_CDP_HOST must be a loopback host");
+  }
+
+  const executablePath = env.HYPERCRAWL_BROWSER_EXECUTABLE_PATH?.trim() || undefined;
+  if (executablePath && !path.isAbsolute(executablePath)) {
+    throw new Error("HYPERCRAWL_BROWSER_EXECUTABLE_PATH must be an absolute path");
+  }
+
+  const proxyUrl = env.HYPERCRAWL_BROWSER_PROXY?.trim();
+  let proxy: PlaywrightProxy | undefined;
+  if (proxyUrl) {
+    const proxySession = env.HYPERCRAWL_BROWSER_PROXY_SESSION?.trim();
+    if (!proxySession) {
+      throw new Error(
+        "HYPERCRAWL_BROWSER_PROXY_SESSION is required with HYPERCRAWL_BROWSER_PROXY",
+      );
+    }
+    const safeSession = proxySession.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+    if (!safeSession) {
+      throw new Error("HYPERCRAWL_BROWSER_PROXY_SESSION must contain letters, digits, '-' or '_'");
+    }
+    const token = `session-${safeSession}`;
+    const bare = parseProxyUrl(proxyUrl, undefined, {} as NodeJS.ProcessEnv);
+    if (!bare) {
+      throw new Error("HYPERCRAWL_BROWSER_PROXY must be a valid proxy URL");
+    }
+    // Some providers carry the session in the password suffix (`_session-<id>_lifetime-...`).
+    // A session already there pins the exit as written; otherwise the session is added to
+    // the username, which must then carry it.
+    if (bare.password?.includes(token)) {
+      proxy = bare;
+    } else {
+      proxy = parseProxyUrl(proxyUrl, proxySession, {} as NodeJS.ProcessEnv);
+      if (!proxy?.username?.includes(token)) {
+        throw new Error(
+          "HYPERCRAWL_BROWSER_PROXY must carry the proxy session in its username or password so it pins one exit",
+        );
+      }
+    }
+  }
+
+  return {
+    profileDir,
+    cdpHost,
+    cdpPort: parsePort(env.HYPERCRAWL_BROWSER_CDP_PORT),
+    headless: parseHeadless(env.HYPERCRAWL_BROWSER_HEADLESS),
+    ...(env.HYPERCRAWL_BROWSER_DISPLAY?.trim()
+      ? { display: env.HYPERCRAWL_BROWSER_DISPLAY.trim() }
+      : {}),
+    ...(executablePath ? { executablePath } : {}),
+    ...(proxy ? { proxy } : {}),
+  };
+}
+
+async function waitForProcessShutdown(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const done = (): void => {
+      process.off("SIGTERM", done);
+      process.off("SIGINT", done);
+      resolve();
+    };
+    process.once("SIGTERM", done);
+    process.once("SIGINT", done);
+  });
+}
+
+export async function runPersistentBrowser(
+  env: Env,
+  deps: PersistentBrowserDeps = {},
+): Promise<void> {
+  const config = buildPersistentBrowserConfig(env);
+  if (config.display) process.env.DISPLAY = config.display;
+
+  const launch =
+    deps.launchPersistentContext ??
+    ((profileDir: string, options: PersistentLaunchOptions) =>
+      chromium.launchPersistentContext(profileDir, options));
+  const context = await launch(config.profileDir, {
+    headless: config.headless,
+    args: [
+      `--remote-debugging-address=${config.cdpHost}`,
+      `--remote-debugging-port=${config.cdpPort}`,
+    ],
+    ...(config.executablePath ? { executablePath: config.executablePath } : {}),
+    ...(config.proxy ? { proxy: config.proxy } : {}),
+  });
+
+  try {
+    if (context.pages().length === 0) await context.newPage();
+    (deps.log ?? console.error)(
+      `hypercrawl persistent browser ready: profile=${config.profileDir} ` +
+        `cdp=${config.cdpHost}:${config.cdpPort} headless=${config.headless} ` +
+        `proxy=${config.proxy ? "configured" : "none"}`,
+    );
+    await (deps.waitForShutdown ?? waitForProcessShutdown)();
+  } finally {
+    await context.close();
+  }
+}

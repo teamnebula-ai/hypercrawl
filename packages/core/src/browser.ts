@@ -1,0 +1,1269 @@
+import { admitMeteredProxy, MeteredProxyAdmissionError } from "./metered-proxy-admission.js";
+import { mayRouteAroundMeteredProxy } from "./metered-proxy.js";
+import { meterProxiedPage } from "./proxy-usage.js";
+import type { StorageState } from "@hypercrawl/shared";
+import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
+import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
+import { isIP } from "node:net";
+import { applyStealth, applyEvalShim, type InitScriptTarget } from "./stealth.js";
+import {
+  parseProxyUrl,
+  resolveProxyUrl,
+  reportEnvProxyResult,
+  isProxyTunnelFailure,
+  shouldBypassProxy,
+  configuredEgressIsMetered,
+} from "./proxy.js";
+import { looksBlocked } from "./escalate.js";
+import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
+import { resolveBackend, getBackend } from "./backend/registry.js";
+import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
+
+/**
+ * Resolve a proxy the same way as today, but when the metered proxy cannot take the job
+ * (paused, reserve, or a cooled-down metered-only pool) fall back to direct for
+ * ordinary hosts. Pinned exits and Instagram / X / Reddit / LinkedIn still fail.
+ */
+async function resolveAdmittedProxy(
+  explicit: string | undefined,
+  opts: { url?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<string | undefined> {
+  const env = opts.env ?? process.env;
+  const routeAround = mayRouteAroundMeteredProxy({ url: opts.url, explicitProxy: explicit });
+  let proxyUrl: string | undefined;
+  try {
+    proxyUrl = resolveProxyUrl(explicit, env);
+  } catch (err) {
+    if (!routeAround || !configuredEgressIsMetered(env)) throw err;
+    return undefined;
+  }
+  try {
+    await admitMeteredProxy(proxyUrl, env);
+    return proxyUrl === "" ? undefined : proxyUrl;
+  } catch (err) {
+    if (!(err instanceof MeteredProxyAdmissionError) || !routeAround) throw err;
+    return undefined;
+  }
+}
+
+/**
+ * Count a metered page's bytes ([hypercrawl:proxy-bytes]). `route` says which door:
+ * a caller-pinned exit or the shared pool. No-op off the metered proxy.
+ */
+function meterPage(page: unknown, proxyUrl: string | undefined, explicit: string | undefined, url: string, feature: string) {
+  return meterProxiedPage(page, {
+    proxyUrl,
+    url,
+    defaults: { feature, route: explicit?.trim() ? "pinned" : "pool" },
+  });
+}
+
+/** Run the meter's finish when a drivable page closes, before the browser goes away. */
+function closeWithMeter(close: () => Promise<void>, finish: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    await finish();
+    await close();
+  };
+}
+
+/** Re-export so existing `@hypercrawl/core` importers keep working. */
+export type { StorageState };
+
+/**
+ * Returns chromium launch args needed for headless Linux VMs (e.g. Docker, GCP).
+ * When `HYPERCRAWL_BROWSER_NOSANDBOX` is set to any non-empty value, appends
+ * `--no-sandbox` and `--disable-dev-shm-usage` so chromium can launch without a
+ * user namespace sandbox. Accepts a `base` list so callers can merge with their
+ * own args; pure and injectable for unit tests.
+ */
+export function serverBrowserArgs(
+  env: Record<string, string | undefined> = process.env,
+  base: string[] = [],
+): string[] {
+  if (env.HYPERCRAWL_BROWSER_NOSANDBOX) {
+    return [...base, "--no-sandbox", "--disable-dev-shm-usage"];
+  }
+  return base.length ? [...base] : [];
+}
+
+// Chromium's default headless User-Agent contains "HeadlessChrome", which common
+// WAFs/bot filters reject outright (e.g. Cal eProcure returns HTTP 403). Present
+// a realistic desktop-Chrome UA by default so ordinary public pages load. Exported so
+// the backend layer (Puppeteer included) presents the identical default fingerprint.
+export const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
+  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+/**
+ * A single interactive step performed after the page loads, before its HTML is
+ * captured. Enables crawling SPA/search portals (e.g. Cal eProcure) that only
+ * render results after a click or form submit.
+ */
+export type CrawlAction =
+  | { type: "click"; selector: string; timeoutMs?: number }
+  | { type: "fill"; selector: string; value: string; timeoutMs?: number }
+  | { type: "waitForSelector"; selector: string; timeoutMs?: number }
+  | { type: "waitForTimeout"; ms: number };
+
+/** Minimal page surface the action runner needs (Playwright's Page satisfies it). */
+export interface ActionablePage {
+  click(selector: string, opts?: { timeout?: number }): Promise<void>;
+  fill(selector: string, value: string, opts?: { timeout?: number }): Promise<void>;
+  waitForSelector(selector: string, opts?: { timeout?: number }): Promise<unknown>;
+  waitForTimeout(ms: number): Promise<void>;
+}
+
+/** Run interactive steps in order. Each step propagates its error (fail-fast). */
+export async function runActions(page: ActionablePage, actions: CrawlAction[]): Promise<void> {
+  for (const a of actions) {
+    switch (a.type) {
+      case "click":
+        await page.click(a.selector, { timeout: a.timeoutMs ?? 10000 });
+        break;
+      case "fill":
+        await page.fill(a.selector, a.value, { timeout: a.timeoutMs ?? 10000 });
+        break;
+      case "waitForSelector":
+        await page.waitForSelector(a.selector, { timeout: a.timeoutMs ?? 15000 });
+        break;
+      case "waitForTimeout":
+        await page.waitForTimeout(a.ms);
+        break;
+    }
+  }
+}
+
+export interface FetchOptions {
+  waitUntil?: "load" | "domcontentloaded" | "networkidle";
+  timeoutMs?: number;
+  launch?: LaunchOptions;
+  /** When provided, the page runs in a context seeded with this authed session. */
+  storageState?: StorageState;
+  /** Override the default realistic User-Agent (e.g. to spoof a specific client). */
+  userAgent?: string;
+  /** Interactive steps to run after load, before capturing HTML (click/fill/wait). */
+  actions?: CrawlAction[];
+  /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
+  stealth?: boolean;
+  /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
+   *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
+  proxy?: string;
+  /** Wait for an in-browser JS challenge (AWS WAF / Cloudflare) to self-solve before
+   *  capturing. Default on; set false to capture immediately. */
+  solveChallenge?: boolean;
+  /** Max time to wait for a JS challenge to resolve (ms, default 20000). */
+  challengeTimeoutMs?: number;
+  /** Opt-in PAID visible-CAPTCHA solving (reCAPTCHA/hCaptcha/Turnstile) via the configured
+   *  solver (HYPERCRAWL_CAPTCHA_API_KEY). Off by default — each solve costs money. */
+  solveCaptcha?: boolean;
+  /**
+   * Inject a pre-constructed Browser (e.g. a fake in tests). When omitted, a real
+   * chromium browser is launched and closed automatically. The injected browser is
+   * always used on the Playwright path as-is (it bypasses backend selection), so
+   * existing tests keep working unchanged.
+   */
+  browser?: Browser;
+  /**
+   * Which browser runtime to run this capture on: "playwright" (default) or "puppeteer"
+   * (puppeteer-extra-plugin-stealth escalation). Resolves via resolveBackend:
+   * explicit option -> HYPERCRAWL_BACKEND env -> "playwright".
+   */
+  backend?: BackendId;
+  /** Run a real (non-headless) window. Default true (headless). */
+  headless?: boolean;
+  /** Cancel navigation/capture and close the owned page context. */
+  signal?: AbortSignal;
+  /**
+   * Drop images, fonts, media and known tracker/chat/consent hosts before they load
+   * (see {@link leanLoadBlocks}). For metered proxy loads that only need the HTML:
+   * never set it on a load whose screenshot or visuals matter.
+   */
+  leanLoad?: boolean;
+}
+
+/** Minimal page surface the challenge waiter reads (Playwright's Page satisfies it). */
+export interface ChallengePage {
+  content(): Promise<string>;
+  waitForTimeout(ms: number): Promise<void>;
+}
+
+export interface ChallengeOptions {
+  /** Default true. When false, returns the current content without waiting. */
+  enabled?: boolean;
+  /** Max total wait (ms, default 20000). */
+  timeoutMs?: number;
+  /** Poll interval (ms, default 1500). */
+  intervalMs?: number;
+  /** Injectable clock for tests. */
+  now?: () => number;
+}
+
+export interface ChallengeResult {
+  solved: boolean;
+  html: string;
+}
+
+/**
+ * Many sites (AWS WAF, Cloudflare managed-challenge) serve a tiny JS proof-of-work
+ * interstitial first; a real browser runs it, earns a token cookie, and reloads to the
+ * real page. Capturing at domcontentloaded grabs the interstitial. This polls the page
+ * content until it no longer {@link looksBlocked} (the challenge resolved) or the budget
+ * elapses. Near-zero cost on normal pages: one content() read, not blocked, return.
+ */
+export async function waitForChallengeResolved(
+  page: ChallengePage,
+  opts: ChallengeOptions = {},
+): Promise<ChallengeResult> {
+  // A challenge can redirect immediately after DOMContentLoaded. Playwright's
+  // content() rejects during that brief navigation; wait for the new document
+  // rather than treating a normal redirect as a failed browser open.
+  const readContent = async (): Promise<string> => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        return await page.content();
+      } catch (err) {
+        if (!/page is navigating and changing the content/i.test((err as Error).message) || attempt === 49) {
+          throw err;
+        }
+        await page.waitForTimeout(100);
+      }
+    }
+    throw new Error("page content remained unavailable after navigation");
+  };
+  let html = await readContent();
+  if (opts.enabled === false) return { solved: !looksBlocked(html), html };
+  if (!looksBlocked(html)) return { solved: true, html };
+
+  const timeoutMs = opts.timeoutMs ?? 20000;
+  const intervalMs = opts.intervalMs ?? 1500;
+  const now = opts.now ?? Date.now;
+  const start = now();
+  while (now() - start < timeoutMs) {
+    await page.waitForTimeout(intervalMs);
+    html = await readContent();
+    if (!looksBlocked(html)) return { solved: true, html };
+  }
+  return { solved: false, html };
+}
+
+/**
+ * Endpoint of an already-running Chromium to drive instead of launching one.
+ *
+ * `HYPERCRAWL_BROWSER_CDP` (or the `cdpUrl` option) points at a browser started
+ * with `--remote-debugging-port`. Set, we attach to that browser and use its
+ * real profile; unset, everything launches as before.
+ *
+ * The reason this exists is narrow and worth stating: some sites bind a session
+ * to the browser that created it and reject the same cookies replayed anywhere
+ * else, so copying a session into a fresh context cannot work no matter how
+ * good the fingerprint is. Attaching to the browser that already holds the
+ * session sidesteps that, because there is nothing to replay.
+ */
+export function resolveCdpUrl(cdpUrl?: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = (cdpUrl ?? env.HYPERCRAWL_BROWSER_CDP ?? "").trim();
+  return raw || undefined;
+}
+
+/**
+ * Attach to a running browser over CDP.
+ *
+ * Deliberately does NOT close the browser afterwards — it belongs to whoever
+ * started it, and closing a person's own browser out from under them because a
+ * crawl finished is not ours to do. Only contexts we open are cleaned up.
+ */
+export async function attachBrowser(cdpUrl: string): Promise<Browser> {
+  try {
+    return await chromium.connectOverCDP(cdpUrl);
+  } catch (err) {
+    throw new Error(
+      `could not attach to a browser at ${cdpUrl}. Start one with ` +
+        `--remote-debugging-port=<port> and confirm the port is reachable. ` +
+        `Underlying error: ${(err as Error).message}`,
+    );
+  }
+}
+
+export async function withBrowser<T>(
+  fn: (b: Browser) => Promise<T>,
+  launch?: LaunchOptions & { cdpUrl?: string },
+): Promise<T> {
+  const cdpUrl = resolveCdpUrl(launch?.cdpUrl);
+  if (cdpUrl) {
+    const browser = await attachBrowser(cdpUrl);
+    try {
+      return await fn(browser);
+    } finally {
+      // Detach, never close: the browser is the user's.
+      await browser.close().catch(() => {});
+    }
+  }
+  const args = serverBrowserArgs(process.env, launch?.args ?? []);
+  const browser = await chromium.launch({ headless: true, ...launch, args });
+  try {
+    return await fn(browser);
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * Build the realistic browser-context options shared by every context we open
+ * (single-page fetch, paginated fetch, and the drivable agent page): a non-headless
+ * desktop-Chrome UA, en-US locale, a 1366x900 viewport, an Accept-Language header,
+ * and an optional authed storageState. Centralized so all code paths present the
+ * same fingerprint. The public StorageState type is structural; the cast to
+ * Playwright's strict options happens only here at the boundary.
+ */
+export function buildContextOptions(opts: {
+  userAgent?: string;
+  storageState?: StorageState | unknown;
+  proxyUrl?: string;
+}): Parameters<Browser["newContext"]>[0] {
+  assertNoLinkedInStorageState(opts.storageState);
+  // Route through a residential/rotating proxy when one is configured (the caller has
+  // already resolved the URL via resolveProxyUrl) so requests don't originate from a
+  // flagged datacenter IP. No proxy key is added when none resolves.
+  const proxy = parseProxyUrl(opts.proxyUrl);
+  return {
+    userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
+    locale: "en-US",
+    viewport: { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    ...(proxy ? { proxy } : {}),
+    ...(opts.storageState ? { storageState: opts.storageState } : {}),
+  } as Parameters<Browser["newContext"]>[0];
+}
+
+/** Playwright navigation wait strategies, narrowest to broadest. */
+export type WaitUntil = "load" | "domcontentloaded" | "networkidle";
+
+/** Minimal navigation surface the fallback navigator needs (Playwright's Page satisfies it). */
+export interface NavigablePage {
+  goto(url: string, opts: { waitUntil: WaitUntil; timeout: number }): Promise<unknown>;
+}
+
+/** True for a Playwright navigation TimeoutError (name === "TimeoutError"). */
+function isNavigationTimeout(err: unknown): boolean {
+  return err instanceof Error && err.name === "TimeoutError";
+}
+
+/**
+ * Cap for the first `networkidle` attempt inside {@link gotoWithFallback}.
+ * Full `timeout` spent on idle (then again on the fallback) can exceed MCP /
+ * HTTP client budgets before the DOM fallback ever runs (#230 prospeo/graco).
+ */
+export const NETWORKIDLE_ATTEMPT_MS = 10_000;
+
+/**
+ * Navigate with a resilient wait strategy. `networkidle` is ideal for capturing
+ * XHR-driven data, but ad/analytics-heavy pages (e.g. IMDb) never reach network-idle
+ * and Playwright throws a TimeoutError after the budget — losing the whole fetch even
+ * though the DOM rendered long ago. When an explicit `networkidle` navigation times
+ * out, retry once with `domcontentloaded` (which resolves immediately on the now-loaded
+ * page) so we still capture the rendered HTML. Non-idle waits and non-timeout errors
+ * (DNS, connection refused) propagate unchanged.
+ *
+ * The idle attempt uses `min(timeout, NETWORKIDLE_ATTEMPT_MS)` so fallback still has
+ * budget inside typical MCP gateway deadlines (~30s).
+ */
+export async function gotoWithFallback(
+  page: NavigablePage,
+  url: string,
+  opts: { waitUntil: WaitUntil; timeout: number },
+): Promise<void> {
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  const idleTimeout =
+    opts.waitUntil === "networkidle"
+      ? Math.min(opts.timeout, NETWORKIDLE_ATTEMPT_MS)
+      : opts.timeout;
+  try {
+    await page.goto(url, { waitUntil: opts.waitUntil, timeout: idleTimeout });
+  } catch (err) {
+    if (opts.waitUntil === "networkidle" && isNavigationTimeout(err)) {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: opts.timeout });
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Build the backend-neutral OpenPageSpec from FetchOptions + an already-resolved proxy
+ * URL. Mirrors buildContextOptions' fingerprint defaults (UA/viewport/Accept-Language/
+ * locale) so the spec a backend realizes is identical to the Playwright context options.
+ */
+function buildOpenSpec(opts: FetchOptions, proxyUrl: string | undefined): OpenPageSpec {
+  return {
+    headless: opts.headless ?? true,
+    ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
+    ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
+    viewport: { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    locale: "en-US",
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    ...(opts.storageState !== undefined ? { storageState: opts.storageState } : {}),
+    ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
+  };
+}
+
+/**
+ * The shared capture pipeline, run over a live page (Playwright or Puppeteer) that
+ * satisfies the engine's structural surfaces: run any interactive actions, let an
+ * in-browser JS challenge self-solve, optionally solve a paid captcha, then hand the
+ * page to `capture`. Backend-agnostic — it never touches a Playwright-specific API.
+ * Proxy feedback is reported by the callers (which own the resolved proxyUrl).
+ */
+async function runCapturePipeline<T>(
+  page: EnginePage,
+  opts: FetchOptions,
+  capture: (page: EnginePage) => Promise<T>,
+): Promise<T> {
+  if (opts.actions?.length) {
+    await runActions(page, opts.actions);
+  }
+  // Let an in-browser JS challenge (AWS WAF / Cloudflare) self-solve before capturing.
+  await waitForChallengeResolved(page, {
+    enabled: opts.solveChallenge,
+    ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
+  });
+  // Opt-in PAID captcha solving: only when explicitly requested AND a solver key is set.
+  // solveCaptchaOnPage no-ops when no captcha is present, so a non-captcha page costs nothing.
+  if (opts.solveCaptcha) {
+    const solver = solverFromEnv();
+    if (solver) {
+      try {
+        const res = await solveCaptchaOnPage(page as unknown as SolvablePage, solver);
+        if (res.solved) {
+          await (page as unknown as SolvablePage).evaluate(buildAdvanceExpression());
+          await waitForChallengeResolved(page, {
+            ...(opts.challengeTimeoutMs !== undefined ? { timeoutMs: opts.challengeTimeoutMs } : {}),
+          });
+        }
+      } catch {
+        // best-effort — fall through and capture whatever we have
+      }
+    }
+  }
+  return capture(page);
+}
+
+function capturedHtml(result: unknown): string | null {
+  if (typeof result === "string") return result;
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    "html" in result &&
+    typeof (result as { html?: unknown }).html === "string"
+  ) {
+    return (result as { html: string }).html;
+  }
+  return null;
+}
+
+/**
+ * The injected-Playwright-browser capture path (the test escape hatch). Opens a
+ * realistic Playwright context inside the supplied browser (same UA/session/proxy as
+ * today), runs the shared capture pipeline, reports proxy feedback, and closes the
+ * context. Kept byte-for-byte equivalent to the prior inline path so existing tests
+ * that pass `opts.browser` continue to assert `browser.newContext(...)` exactly.
+ */
+async function withContextPage<T>(
+  browser: Browser,
+  url: string,
+  opts: FetchOptions,
+  capture: (page: EnginePage) => Promise<T>,
+): Promise<T> {
+  opts.signal?.throwIfAborted();
+  const goto = {
+    waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
+    timeout: opts.timeoutMs ?? 30000,
+  };
+
+  // Resolve the proxy ONCE (rotating the env pool a single step per fetch) so we can
+  // both seed the context with it and report its outcome back to the circuit-breaker.
+  const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
+
+  const contextOpts = buildContextOptions({
+    userAgent: opts.userAgent,
+    storageState: opts.storageState,
+    proxyUrl,
+  });
+  const context = await browser.newContext(contextOpts);
+  let finishMeter: (() => Promise<void>) | undefined;
+  const abort = () => { void context.close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    // An abort can arrive while newContext() is still opening. EventTarget does
+    // not replay an earlier abort to a listener added later, so recheck after
+    // ownership transfers to us and let finally close the late context.
+    opts.signal?.throwIfAborted();
+    await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+    await applyEvalShim(context as unknown as InitScriptTarget);
+    const page = await context.newPage();
+    finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
+    if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
+    await gotoWithFallback(page as unknown as NavigablePage, url, goto);
+    const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
+    // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
+    // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
+    // a bad residential exit eventually trips out of rotation; anything else is a success.
+    const html = capturedHtml(result);
+    const blocked = html !== null && looksBlocked(html);
+    reportEnvProxyResult(proxyUrl, !blocked);
+    return result;
+  } catch (err) {
+    // Navigation/proxy errors (timeout, connection refused/reset) are the strongest
+    // signal a proxy exit is dead. Caller cancellation says nothing about proxy
+    // health, so do not trip the breaker when the request itself stopped.
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
+    throw err;
+  } finally {
+    opts.signal?.removeEventListener("abort", abort);
+    await finishMeter?.();
+    await context.close();
+  }
+}
+
+/**
+ * The backendized capture path: resolve the backend (option -> env -> playwright), open
+ * a realistic page through it, navigate, run the shared capture pipeline, report proxy
+ * feedback, and close. This is where a job actually runs on Puppeteer when requested;
+ * the default (playwright) resolution makes it behaviorally identical to today.
+ */
+async function withBackendPage<T>(
+  url: string,
+  opts: FetchOptions,
+  capture: (page: EnginePage) => Promise<T>,
+): Promise<T> {
+  opts.signal?.throwIfAborted();
+  const goto = {
+    waitUntil: opts.waitUntil ?? ("domcontentloaded" as const),
+    timeout: opts.timeoutMs ?? 30000,
+  };
+  const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
+  const backend = getBackend(resolveBackend(opts.backend));
+  const { page, close } = await backend.open(buildOpenSpec(opts, proxyUrl));
+  const finishMeter = await meterPage(page, proxyUrl, opts.proxy, url, "page_fetch");
+  const abort = () => { void close().catch(() => {}); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    // backend.open() may complete after the caller has already disconnected.
+    opts.signal?.throwIfAborted();
+    if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
+    await gotoWithFallback(page, url, goto);
+    const result = await runCapturePipeline(page, opts, capture);
+    const html = capturedHtml(result);
+    const blocked = html !== null && looksBlocked(html);
+    reportEnvProxyResult(proxyUrl, !blocked);
+    return result;
+  } catch (err) {
+    if (!opts.signal?.aborted) reportEnvProxyResult(proxyUrl, false);
+    throw err;
+  } finally {
+    opts.signal?.removeEventListener("abort", abort);
+    await finishMeter();
+    await close();
+  }
+}
+
+export interface RenderedDocument {
+  html: string;
+  finalUrl: string;
+}
+
+/** Fetch rendered HTML while preserving the final URL after browser redirects. */
+export async function fetchRenderedDocument(
+  url: string,
+  opts: FetchOptions = {},
+): Promise<RenderedDocument> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  // Injected-browser escape hatch stays on the Playwright path; otherwise route through
+  // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
+  if (opts.browser) {
+    return withContextPage(opts.browser, url, opts, async (page) => ({
+      html: await page.content(),
+      finalUrl: typeof page.url === "function" ? page.url() : url,
+    }));
+  }
+  return withBackendPage(url, opts, async (page) => ({
+    html: await page.content(),
+    finalUrl: typeof page.url === "function" ? page.url() : url,
+  }));
+}
+
+export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
+  return (await fetchRenderedDocument(url, opts)).html;
+}
+
+/**
+ * Resource types Path-B / protected social reads can drop without losing GraphQL
+ * or embedded HTML data. Prefer this over stylesheet when a screenshot is needed.
+ */
+export const PATH_B_BLOCK_RESOURCES = ["image", "font", "media"] as const;
+
+/**
+ * Resource types to abort before they load, and the shared env default.
+ * Empty when unset — Path-B capture seams pass {@link PATH_B_BLOCK_RESOURCES}
+ * explicitly so metered proxy sessions stay lean without forcing agent screenshots
+ * to drop images.
+ */
+export function resolveBlockedResources(
+  explicit: string[] | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (explicit) return explicit;
+  const raw = env.HYPERCRAWL_BLOCK_RESOURCES;
+  if (!raw) return [];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * URL patterns for CDP Network.setBlockedURLs from resource-type names.
+ * Used on the Puppeteer path so blocking coexists with callers that already use
+ * setRequestInterception (Instagram API pages).
+ */
+export function blockedResourceUrlPatterns(blocked: string[]): string[] {
+  const urls: string[] = [];
+  if (blocked.includes("image")) {
+    urls.push(
+      "*.jpg*", "*.jpeg*", "*.png*", "*.webp*", "*.gif*", "*.svg*", "*.ico*", "*.avif*",
+      "*pbs.twimg.com*", "*media.licdn.com*",
+    );
+  }
+  if (blocked.includes("font")) urls.push("*.woff*", "*.woff2*", "*.ttf*", "*.otf*", "*.eot*");
+  if (blocked.includes("media")) {
+    urls.push("*.mp4*", "*.m3u8*", "*.webm*", "*.mp3*", "*.m4a*", "*video.twimg.com*");
+  }
+  if (blocked.includes("stylesheet")) urls.push("*.css*");
+  return urls;
+}
+
+type ResourceBlockPage = {
+  route?: (url: string, handler: (route: {
+    request(): { resourceType(): string };
+    abort(): Promise<void>;
+    continue(): Promise<void>;
+  }) => void) => Promise<unknown>;
+  createCDPSession?: () => Promise<{
+    send: (method: string, params?: unknown) => Promise<unknown>;
+  }>;
+};
+
+/**
+ * Abort the listed resource types before they load. Playwright uses `page.route`;
+ * Puppeteer uses CDP `Network.setBlockedURLs` so it does not fight with
+ * setRequestInterception. No-op for an empty list.
+ */
+export async function applyResourceBlocking(
+  page: ResourceBlockPage,
+  blocked: string[],
+): Promise<void> {
+  if (blocked.length === 0) return;
+  if (typeof page.route === "function") {
+    await page.route("**/*", (route) =>
+      blocked.includes(route.request().resourceType()) ? route.abort() : route.continue(),
+    );
+    return;
+  }
+  const urls = blockedResourceUrlPatterns(blocked);
+  if (urls.length === 0 || typeof page.createCDPSession !== "function") return;
+  try {
+    const session = await page.createCDPSession();
+    await session.send("Network.enable");
+    await session.send("Network.setBlockedURLs", { urls });
+  } catch {
+    // Metering / blocking must never fail a read; leave traffic unblocked.
+  }
+}
+
+/**
+ * Hosts whose scripts and beacons a captured page does not need: tag managers,
+ * analytics, ad and social pixels, chat widgets, consent banners and social-proof
+ * popups. On a metered proxy they were a large share of a heavy page
+ * (2026-11-27: about 2.3 of 8.1 MB on one event page). Matched on a dot boundary,
+ * so a subdomain counts and a look-alike host does not.
+ */
+export const LEAN_LOAD_BLOCKED_HOSTS = [
+  "googletagmanager.com", "google-analytics.com", "analytics.google.com",
+  "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+  "connect.facebook.net", "facebook.com/tr", "bat.bing.com", "clarity.ms",
+  "hotjar.com", "hotjar.io", "segment.com", "segment.io", "mixpanel.com",
+  "amplitude.com", "heap.io", "fullstory.com", "mouseflow.com", "newrelic.com",
+  "nr-data.net", "intercom.io", "intercomcdn.com", "tidio.co", "drift.com",
+  "crisp.chat", "zdassets.com", "hs-scripts.com", "hs-analytics.net",
+  "hsforms.net", "useproof.com", "axept.io", "cookielaw.org", "onetrust.com",
+  "cookiebot.com", "usercentrics.eu", "analytics.tiktok.com", "px.ads.linkedin.com",
+  "snap.licdn.com", "ads-twitter.com", "static.ads-twitter.com",
+] as const;
+
+/**
+ * Hosts that serve captcha and bot-challenge widgets. A lean load never touches
+ * them, whatever the resource type, so a challenge page can still render.
+ */
+export const LEAN_LOAD_EXEMPT_HOSTS = [
+  "gstatic.com", "recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com",
+  "arkoselabs.com", "funcaptcha.com", "perimeterx.net", "px-cdn.net",
+  "px-cloud.net", "captcha-delivery.com", "geo.captcha-delivery.com",
+] as const;
+
+const LEAN_LOAD_BLOCKED_TYPES = new Set(["image", "font", "media"]);
+
+function hostMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+/** The last two labels of a page's host ("www.segment.com" -> "segment.com"). */
+function siteOf(pageUrl: string): string | undefined {
+  try {
+    return new URL(pageUrl).hostname.toLowerCase().split(".").slice(-2).join(".");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a lean load drops this request. Captcha and challenge hosts always pass
+ * (checked first); then images, fonts and media, and tracker hosts, are dropped.
+ * A tracker host is kept on its own site (`pageUrl`), so crawling segment.com
+ * still loads segment.com's scripts.
+ */
+export function leanLoadBlocks(url: string, resourceType: string, pageUrl?: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (LEAN_LOAD_EXEMPT_HOSTS.some((d) => hostMatches(host, d))) return false;
+  if (host === "www.google.com" && parsed.pathname.startsWith("/recaptcha")) return false;
+  if (LEAN_LOAD_BLOCKED_TYPES.has(resourceType)) return true;
+  const site = pageUrl ? siteOf(pageUrl) : undefined;
+  if (site && hostMatches(host, site)) return false;
+  return LEAN_LOAD_BLOCKED_HOSTS.some((entry) => {
+    const [domain, ...path] = entry.split("/");
+    if (!hostMatches(host, domain!)) return false;
+    return path.length === 0 || parsed.pathname.startsWith(`/${path.join("/")}`);
+  });
+}
+
+type LeanLoadPage = {
+  route?: (url: string, handler: (route: {
+    request(): { url(): string; resourceType(): string };
+    abort(): Promise<void>;
+    continue(): Promise<void>;
+  }) => unknown) => Promise<unknown>;
+  createCDPSession?: () => Promise<{ send: (method: string, params?: unknown) => Promise<unknown> }>;
+};
+
+/**
+ * Install the lean-load filter. Playwright gets the full rule through `page.route`.
+ * Puppeteer pages get only the tracker hosts through CDP blocked URLs: URL patterns
+ * cannot tell an image from a challenge script, so types stay unfiltered there.
+ * A filter that cannot be installed leaves the load unfiltered; it never fails it.
+ */
+async function applyLeanLoad(page: LeanLoadPage, pageUrl: string): Promise<void> {
+  try {
+    if (typeof page.route === "function") {
+      await page.route("**/*", (route) => {
+        const req = route.request();
+        return (leanLoadBlocks(req.url(), req.resourceType(), pageUrl) ? route.abort() : route.continue()).catch(() => {});
+      });
+      return;
+    }
+    if (typeof page.createCDPSession !== "function") return;
+    const session = await page.createCDPSession();
+    await session.send("Network.enable");
+    const site = siteOf(pageUrl);
+    await session.send("Network.setBlockedURLs", {
+      urls: LEAN_LOAD_BLOCKED_HOSTS
+        .filter((d) => !d.includes("/") && !(site && hostMatches(d, site)))
+        .flatMap((d) => [`*://${d}/*`, `*://*.${d}/*`]),
+    });
+  } catch {
+    // Filtering is a saving, not a requirement.
+  }
+}
+
+/** Options for {@link withDrivablePage}. */
+export interface DrivablePageOptions {
+  /**
+   * Reuse a persistent browser profile on disk instead of a fresh throwaway one.
+   *
+   * Every other path here launches an ephemeral browser and injects cookies into
+   * a brand-new context, which presents a machine the site has never seen: no
+   * localStorage, no IndexedDB, no accumulated device state, a fresh
+   * fingerprint every run. Sites that bind a session to a device treat that as
+   * a stolen cookie and terminate it. LinkedIn does exactly this — a valid,
+   * unexpired `li_at` injected into a fresh context bought a handful of
+   * requests before the session was invalidated server-side and the account
+   * was pushed back to a "Welcome back" re-authentication wall.
+   *
+   * A persistent profile is the same browser every time. State accrues, and the
+   * identity stays put across runs.
+   *
+   * Two caveats worth knowing before reaching for it. A profile directory is a
+   * single-writer resource: two runs against one directory corrupt it, so
+   * serialise them or give each its own. And a profile copied from another
+   * browser brings cookies encrypted under THAT browser's OS keychain entry, so
+   * Chromium cannot read them — seed a fresh profile once via `storageState`
+   * and let it accumulate, rather than copying somebody else's.
+   */
+  userDataDir?: string;
+  /**
+   * Launch a specific Chromium-family binary instead of Playwright's bundled
+   * one. Only meaningful with `userDataDir`, and the reason it exists: a
+   * profile written by a Chromium fork is only fully readable by that fork.
+   */
+  executablePath?: string;
+  /**
+   * Drive a browser that is already running, at this CDP endpoint, using its
+   * own profile. Defaults to HYPERCRAWL_BROWSER_CDP. When set, no browser is
+   * launched and the signed-in state of that browser is what the page sees.
+   */
+  cdpUrl?: string;
+  /** Injectable attach, for tests. Defaults to a real CDP connection. */
+  browserFactory?: (cdpUrl: string) => Promise<Browser>;
+  /**
+   * Resource types to abort before they load: "image" | "font" | "media" |
+   * "stylesheet". Defaults from HYPERCRAWL_BLOCK_RESOURCES (comma-separated).
+   * Cuts page weight sharply, which matters on metered residential bandwidth.
+   * Do NOT block "stylesheet" when the caller needs a screenshot.
+   * Honored on Playwright (`page.route`) and Puppeteer (CDP blocked URLs).
+   */
+  blockResources?: string[];
+  /** Inject a Browser (e.g. a fake in tests). When omitted, a real chromium browser is launched. */
+  browser?: Browser;
+  /** Launch options used only when `browser` is omitted. */
+  launch?: LaunchOptions;
+  /** Override the default realistic User-Agent. */
+  userAgent?: string;
+  /** Seed the context with an authed session (from the encrypted session store). */
+  storageState?: StorageState | unknown;
+  /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
+  stealth?: boolean;
+  /** Route through this proxy URL (http/https/socks5, optional user:pass@). Falls back to
+   *  HYPERCRAWL_PROXY / HYPERCRAWL_PROXIES env when omitted. */
+  proxy?: string;
+  /** Run a real (non-headless) window. Default true (headless). */
+  headless?: boolean;
+  /**
+   * Which browser runtime to drive on: "playwright" (default) or "puppeteer". Resolves via
+   * resolveBackend (explicit option -> HYPERCRAWL_BACKEND env -> "playwright"). The
+   * injected-`browser` escape hatch always stays on the Playwright path regardless of this.
+   */
+  backend?: BackendId;
+  /**
+   * Override the page viewport size (Batch 3, additive + OPTIONAL). Defaults to the
+   * shared realistic 1366x900 fingerprint when omitted, so every existing caller is
+   * byte-for-byte unchanged. The Computer-Use (vision) loop pins this to the computer
+   * tool's `display_width_px` x `display_height_px` so the model's `[x, y]` coordinates
+   * map 1:1 onto page pixels with no scaling math. Honored on the backend (`openDrivable`)
+   * path; the injected-`browser` escape hatch keeps the fixed fingerprint (tests pass a
+   * fake browser and assert on it, and the vision loop never injects a browser).
+   */
+  viewport?: { width: number; height: number };
+}
+
+/** A live, caller-owned drivable page plus a teardown handle. */
+export interface DrivablePage {
+  /** The open Playwright page. NOT auto-closed — the caller owns its lifecycle. */
+  page: Page;
+  /** Tear down the context (and the browser when this call launched it). */
+  close: () => Promise<void>;
+}
+
+interface ProxyFeedbackRequest {
+  url(): string;
+  isNavigationRequest(): boolean;
+  frame(): unknown;
+  failure(): { errorText: string } | null;
+}
+
+interface ProxyFeedbackResponse {
+  url(): string;
+  status(): number;
+  request(): ProxyFeedbackRequest;
+  fromCache?(): boolean;
+  fromServiceWorker?(): boolean;
+}
+
+interface ProxyFeedbackPage {
+  mainFrame(): unknown;
+  on(event: "response", listener: (response: ProxyFeedbackResponse) => void): unknown;
+  on(event: "requestfailed", listener: (request: ProxyFeedbackRequest) => void): unknown;
+}
+
+interface ProxyFeedbackContext {
+  on?: (event: string, listener: (value: never) => unknown) => unknown;
+}
+
+/** Observe transport outcomes without replaying an action or changing a live exit. */
+function observeDrivableProxy(
+  initialPage: ProxyFeedbackPage,
+  proxyUrl: string | undefined,
+  context: ProxyFeedbackContext | undefined,
+  backend: BackendId,
+): void {
+  const proxy = parseProxyUrl(proxyUrl);
+  if (!proxy) return;
+  // Snapshot the bypass configuration used to open this browser. Direct responses
+  // must not reset a proxy's breaker, even if the process env changes later.
+  const bypassEnv = { HYPERCRAWL_PROXY_BYPASS: proxy.bypass ?? "" };
+  // Playwright removes Chromium's implicit local bypass; Puppeteer retains it
+  // unless the configured list explicitly includes <-loopback>.
+  const implicitBypass = backend === "puppeteer" &&
+    !proxy.bypass?.split(/[;,]/).some((rule) => rule.trim().toLowerCase() === "<-loopback>");
+  const proxied = (url: string): boolean => {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+      const ip = isIP(host);
+      const local = host === "localhost" || host.endsWith(".localhost") ||
+        (ip === 4 && /^(127\.|169\.254\.)/.test(host)) ||
+        (ip === 6 && (host === "::1" || /^fe[89ab][0-9a-f]:/.test(host)));
+      return /^https?:$/.test(parsed.protocol) && !(implicitBypass && local) && !shouldBypassProxy(url, bypassEnv);
+    } catch {
+      return false;
+    }
+  };
+  const observed = new WeakSet<object>();
+  const attach = (page: ProxyFeedbackPage): void => {
+    if (observed.has(page) || typeof page.on !== "function" || typeof page.mainFrame !== "function") return;
+    observed.add(page);
+    const mainDocument = (request: ProxyFeedbackRequest): boolean => {
+      // Playwright can emit a navigation before its frame exists or after it
+      // detached. An observer must not throw into the browser's event loop.
+      try {
+        return request.isNavigationRequest() && request.frame() === page.mainFrame();
+      } catch {
+        return false;
+      }
+    };
+    page.on("response", (response) => {
+      // A target HTTP block says nothing about a dead CONNECT tunnel. Ignore it,
+      // while a successful proxied main document clears prior transport failures.
+      if (!response.fromCache?.() && !response.fromServiceWorker?.() &&
+          mainDocument(response.request()) && proxied(response.url()) && response.status() < 400) {
+        reportEnvProxyResult(proxyUrl, true);
+      }
+    });
+    page.on("requestfailed", (request) => {
+      if (mainDocument(request) && proxied(request.url()) && isProxyTunnelFailure(request.failure()?.errorText)) {
+        reportEnvProxyResult(proxyUrl, false);
+      }
+    });
+  };
+  attach(initialPage);
+  if (backend === "playwright") {
+    context?.on?.("page", attach);
+  } else {
+    context?.on?.("targetcreated", (target: { type(): string; page(): Promise<ProxyFeedbackPage | null> }) => {
+      if (target.type() !== "page") return;
+      // A target can close before page() resolves; teardown needs no feedback.
+      return target.page().then((page) => { if (page) attach(page); }).catch(() => {});
+    });
+  }
+}
+
+/**
+ * Open a realistic browser context (same UA/viewport/extraHTTPHeaders + optional
+ * storageState as the fetch helpers) and a page inside it, and hand them back to
+ * the caller WITHOUT auto-closing. The agent's PageDriver drives this live page;
+ * the caller MUST call `close()` to release the context (and the browser, if one
+ * was launched here).
+ *
+ * Two paths:
+ *  - Injected `browser` (the test/reuse escape hatch): the inline Playwright path,
+ *    byte-for-byte as before — open a context in the supplied browser, apply stealth +
+ *    the eval shim, and return its page. The supplied browser is left OPEN by `close()`
+ *    (only the context is torn down). This preserves existing `withDrivablePage` tests.
+ *  - No `browser`: route through the resolved backend's `openDrivable` (default
+ *    "playwright" -> behaviorally identical to the old launch+context path; "puppeteer"
+ *    when a job asks for it). The backend launches+owns the browser, so its `close()`
+ *    tears down both the context/page and the browser.
+ *
+ * Either way the returned `page` is a Playwright `Page` on the playwright path. The
+ * puppeteer path returns a Puppeteer page through the same `DrivablePage.page` field
+ * (the agent adapter, wired in the next task, wraps it); existing playwright callers are
+ * unaffected.
+ */
+export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<DrivablePage> {
+  assertNoLinkedInStorageState(opts.storageState);
+  // Attach to a browser that is already running, and drive ITS profile.
+  //
+  // The subtle part, and the whole reason this path is separate: on a
+  // CDP-attached browser `newContext()` opens a fresh, isolated context that
+  // shares none of the profile's cookies. Using it would put us back to an
+  // anonymous session — the exact problem attaching was meant to solve. The
+  // signed-in state lives in the browser's EXISTING default context, so we
+  // reuse `contexts()[0]` and never create one.
+  const cdpUrl = resolveCdpUrl(opts.cdpUrl);
+  if (cdpUrl && !opts.browser) {
+    // A CDP-attached browser drives its OWN already-signed-in context (see below) — a
+    // caller-supplied storageState has nowhere to go and would be silently dropped,
+    // downgrading what the caller believes is an authed crawl to an anonymous one.
+    // Fail loudly instead, matching SessionUnavailableError's "never silently downgrade"
+    // rule (packages/cli/src/secrets.ts).
+    if (opts.storageState) {
+      throw new Error(
+        "withDrivablePage: both cdpUrl and storageState were provided. storageState is " +
+          "ignored when attaching to a running browser over CDP — the attached browser's " +
+          "own signed-in context is used instead. Drop storageState, or unset cdpUrl / " +
+          "HYPERCRAWL_BROWSER_CDP to launch a fresh browser seeded with that session.",
+      );
+    }
+    // Attaching and a persistent profile are both "use a real profile", and this branch
+    // wins. Say so: resolveCdpUrl also reads HYPERCRAWL_BROWSER_CDP, so a caller that set
+    // userDataDir explicitly can have it ignored by an environment variable it never saw,
+    // and would then debug a profile that was never opened.
+    if (opts.userDataDir) {
+      console.warn(
+        `attaching to ${cdpUrl}; ignoring userDataDir ${opts.userDataDir}. ` +
+          "Unset HYPERCRAWL_BROWSER_CDP (or cdpUrl) to launch the profile instead.",
+      );
+    }
+    const attach = opts.browserFactory ?? attachBrowser;
+    const browser = await attach(cdpUrl);
+    const contexts = browser.contexts();
+    const context = contexts[0];
+    if (!context) {
+      await browser.close().catch(() => {});
+      throw new Error(
+        `attached to ${cdpUrl} but it has no open context. Open a tab in that browser first.`,
+      );
+    }
+    try {
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      const page = await context.newPage();
+      await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      const close = async (): Promise<void> => {
+        // Close only the tab we opened, then disconnect. The browser and every
+        // tab the person already had stay exactly as they left them.
+        await page.close().catch(() => {});
+        await browser.close().catch(() => {});
+      };
+      return { page, close };
+    } catch (err) {
+      await browser.close().catch(() => {});
+      throw err;
+    }
+  }
+
+  // Injected-browser escape hatch: stays on the inline Playwright path so tests that pass
+  // `opts.browser` and assert `browser.newContext(...)` keep working, and a reused browser
+  // is never closed out from under its owner.
+  if (opts.browser) {
+    const browser = opts.browser;
+    const proxyUrl = await resolveAdmittedProxy(opts.proxy);
+    const context = await browser.newContext(
+      buildContextOptions({
+        userAgent: opts.userAgent,
+        storageState: opts.storageState,
+        proxyUrl,
+      }),
+    );
+    try {
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      // Shim esbuild's __name helper so functions passed to page.evaluate run in-browser
+      // (required under tsx in production; e.g. the agent's read_page snapshot).
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      const page = await context.newPage();
+      await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
+      const finish = await meterPage(page, proxyUrl, opts.proxy, "", "browser_page");
+      // Only the context is torn down; the injected browser is the caller's to close.
+      const close = closeWithMeter(() => context.close(), finish);
+      return { page, close };
+    } catch (err) {
+      await context.close();
+      throw err;
+    }
+  }
+
+  // Persistent profile: launchPersistentContext returns a context that IS the
+  // browser, so there is no separate Browser handle and closing the context
+  // tears the whole thing down. Kept ahead of the backend path because that
+  // path is built around launch()+newContext(), which by construction cannot
+  // reuse a profile.
+  if (opts.userDataDir) {
+    const proxyUrl = await resolveAdmittedProxy(opts.proxy);
+    const persistentProxy = parseProxyUrl(proxyUrl);
+    const context = await chromium.launchPersistentContext(opts.userDataDir, {
+      headless: opts.headless ?? true,
+      ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
+      args: serverBrowserArgs(process.env, opts.launch?.args ?? []),
+      userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
+      locale: "en-US",
+      viewport: opts.viewport ?? { width: 1366, height: 900 },
+      extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+      ...(persistentProxy ? { proxy: persistentProxy } : {}),
+    });
+    try {
+      await applyStealth(context as unknown as InitScriptTarget, opts.stealth);
+      await applyEvalShim(context as unknown as InitScriptTarget);
+      // launchPersistentContext has no storageState option, so honor the documented
+      // "seed a fresh profile once via storageState" flow by injecting the cookies
+      // directly; the profile persists them on disk from there.
+      const seedCookies = (opts.storageState as StorageState | undefined)?.cookies;
+      if (Array.isArray(seedCookies) && seedCookies.length > 0) {
+        await context.addCookies(seedCookies as Parameters<typeof context.addCookies>[0]);
+      }
+      // A persistent context opens with one page already; reuse it rather than
+      // leaving an orphan blank tab behind.
+      const page = context.pages()[0] ?? (await context.newPage());
+      await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+      observeDrivableProxy(page, proxyUrl, context as unknown as ProxyFeedbackContext, "playwright");
+      const finish = await meterPage(page, proxyUrl, opts.proxy, "", "browser_page");
+      return { page, close: closeWithMeter(() => context.close(), finish) };
+    } catch (err) {
+      await context.close();
+      throw err;
+    }
+  }
+
+  // No injected browser: route through the resolved backend's drivable opener. The backend
+  // owns the browser it launches, so its `close()` tears down the page/context AND browser.
+  const proxyUrl = await resolveAdmittedProxy(opts.proxy);
+  const spec: OpenPageSpec = {
+    headless: opts.headless ?? true,
+    ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
+    ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
+    // Default to the shared 1366x900 fingerprint; the vision loop overrides this to the
+    // computer tool's display size for 1:1 coordinate fidelity (Batch 3, additive).
+    viewport: opts.viewport ?? { width: 1366, height: 900 },
+    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    locale: "en-US",
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    // DrivablePageOptions.storageState is structural (StorageState | unknown); the cast to
+    // the spec's StorageState happens here at the boundary, same pattern as buildContextOptions.
+    ...(opts.storageState !== undefined ? { storageState: opts.storageState as StorageState } : {}),
+    ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
+  };
+  const backendId = resolveBackend(opts.backend);
+  const backend = getBackend(backendId);
+  const { rawPage, close } = await backend.openDrivable(spec);
+  // The playwright path returns a Playwright Page; cast at the seam so DrivablePage.page
+  // keeps its `Page` type for today's consumers (mcp-server/cli createPlaywrightDriver).
+  const page = rawPage as Page;
+  await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
+  const feedbackPage = rawPage as ProxyFeedbackPage & {
+    context?: () => ProxyFeedbackContext;
+    browserContext?: () => ProxyFeedbackContext;
+  };
+  observeDrivableProxy(feedbackPage, proxyUrl,
+    backendId === "playwright" ? feedbackPage.context?.() : feedbackPage.browserContext?.(), backendId);
+  const finish = await meterPage(rawPage, proxyUrl, opts.proxy, "", "browser_page");
+  return { page, close: closeWithMeter(close, finish) };
+}
+
+/** How to walk a multi-page result set (e.g. a PrimeFaces/PeopleSoft paginator). */
+export interface PaginateOptions {
+  /** Selector for the "next page" control. */
+  nextSelector: string;
+  /** Hard cap on pages collected (default 10). */
+  maxPages?: number;
+  /** Pause after each next-click to let the page settle (ms, default 3000). */
+  waitMs?: number;
+}
+
+/**
+ * Collect content across pages: capture, then while there is a next page and the
+ * cap is not hit, advance and capture again. Pure (no browser dependency) so the
+ * loop logic is unit-testable; the real fetch wires Playwright calls into the
+ * callbacks.
+ */
+export async function collectPages(
+  capture: () => Promise<string>,
+  hasNext: () => Promise<boolean>,
+  advance: () => Promise<void>,
+  maxPages = 10,
+): Promise<string[]> {
+  const limit = Math.max(1, maxPages);
+  const pages: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    pages.push(await capture());
+    if (i === limit - 1) break;
+    if (!(await hasNext())) break;
+    await advance();
+  }
+  return pages;
+}
+
+/**
+ * Playwright's locator surface, used for the rich pagination control checks (visible +
+ * not-disabled). Declared minimally so the pagination factory can feature-detect it on
+ * the live page (Playwright's Page has `.locator`; Puppeteer's does not).
+ */
+interface LocatorCapablePage {
+  locator(selector: string): {
+    first(): {
+      count(): Promise<number>;
+      isVisible(): Promise<boolean>;
+      isDisabled(): Promise<boolean>;
+      click(): Promise<void>;
+    };
+  };
+}
+
+function hasLocator(page: unknown): page is LocatorCapablePage {
+  return typeof (page as { locator?: unknown }).locator === "function";
+}
+
+/**
+ * Build the pagination capture callback. On a Playwright page (which exposes `.locator`)
+ * it uses the rich visible/not-disabled control checks unchanged. On a backend page that
+ * lacks `.locator` (Puppeteer), it falls back to the structural ActionablePage surface:
+ * detect the control with a short waitForSelector, click it, and settle. Both produce one
+ * HTML string per page via collectPages.
+ */
+function paginateCapture(
+  page: EnginePage,
+  paginate: PaginateOptions,
+): Promise<string[]> {
+  const { nextSelector, maxPages = 10, waitMs = 3000 } = paginate;
+  if (hasLocator(page)) {
+    const next = () => page.locator(nextSelector).first();
+    const hasNext = async (): Promise<boolean> => {
+      if ((await next().count()) === 0) return false;
+      if (!(await next().isVisible().catch(() => false))) return false;
+      return !(await next().isDisabled().catch(() => false));
+    };
+    const advance = async (): Promise<void> => {
+      await next().click();
+      await page.waitForTimeout(waitMs);
+    };
+    return collectPages(() => page.content(), hasNext, advance, maxPages);
+  }
+  // Backend (Puppeteer) fallback over the structural ActionablePage surface: existence is
+  // probed via a short waitForSelector; visible/disabled refinements aren't available
+  // without locators, so a present control is treated as a usable "next".
+  const hasNext = async (): Promise<boolean> =>
+    page
+      .waitForSelector(nextSelector, { timeout: 1500 })
+      .then(() => true)
+      .catch(() => false);
+  const advance = async (): Promise<void> => {
+    await page.click(nextSelector);
+    await page.waitForTimeout(waitMs);
+  };
+  return collectPages(() => page.content(), hasNext, advance, maxPages);
+}
+
+/** Like fetchRenderedHtml but walks a paginator, returning one HTML string per page. */
+export async function fetchRenderedPages(
+  url: string,
+  opts: FetchOptions & { paginate: PaginateOptions },
+): Promise<string[]> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  const capture = (page: EnginePage) => paginateCapture(page, opts.paginate);
+  // Injected-browser escape hatch stays on the Playwright path; otherwise route through
+  // the resolved backend (default playwright -> unchanged behavior; puppeteer when asked).
+  if (opts.browser) {
+    return withContextPage(opts.browser, url, opts, capture);
+  }
+  return withBackendPage(url, opts, capture);
+}

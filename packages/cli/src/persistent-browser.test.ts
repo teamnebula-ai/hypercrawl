@@ -1,0 +1,153 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildPersistentBrowserConfig,
+  runPersistentBrowser,
+} from "./persistent-browser.js";
+
+const BASE_ENV = {
+  HYPERCRAWL_BROWSER_PROFILE_DIR: "/var/lib/hypercrawl-linkedin/profile",
+};
+
+describe("buildPersistentBrowserConfig", () => {
+  it("uses loopback CDP and headful mode by default", () => {
+    expect(buildPersistentBrowserConfig(BASE_ENV)).toEqual({
+      profileDir: "/var/lib/hypercrawl-linkedin/profile",
+      cdpHost: "127.0.0.1",
+      cdpPort: 9224,
+      headless: false,
+    });
+  });
+
+  it("accepts an executable, display, and explicit headless mode", () => {
+    expect(
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_EXECUTABLE_PATH: "/usr/bin/chromium",
+        HYPERCRAWL_BROWSER_DISPLAY: ":92",
+        HYPERCRAWL_BROWSER_HEADLESS: "1",
+      }),
+    ).toMatchObject({
+      executablePath: "/usr/bin/chromium",
+      display: ":92",
+      headless: true,
+    });
+  });
+
+  it("requires an absolute profile path", () => {
+    expect(() => buildPersistentBrowserConfig({})).toThrow(/PROFILE_DIR/);
+    expect(() =>
+      buildPersistentBrowserConfig({ HYPERCRAWL_BROWSER_PROFILE_DIR: "relative/profile" }),
+    ).toThrow(/absolute/);
+  });
+
+  it("rejects non-loopback hosts and invalid ports", () => {
+    expect(() =>
+      buildPersistentBrowserConfig({ ...BASE_ENV, HYPERCRAWL_BROWSER_CDP_HOST: "0.0.0.0" }),
+    ).toThrow(/loopback/);
+    for (const port of ["0", "65536", "abc", "22.5"]) {
+      expect(() =>
+        buildPersistentBrowserConfig({ ...BASE_ENV, HYPERCRAWL_BROWSER_CDP_PORT: port }),
+      ).toThrow(/CDP_PORT/);
+    }
+  });
+
+  it("rejects simultaneous owned-browser and external-CDP modes", () => {
+    expect(() =>
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_CDP: "http://127.0.0.1:9224",
+      }),
+    ).toThrow(/mutually exclusive/);
+  });
+
+  it("requires and applies one stable proxy session", () => {
+    const proxyUrl = "http://groups-RESIDENTIAL,country-US:pw@proxy.example:8000";
+    expect(() =>
+      buildPersistentBrowserConfig({ ...BASE_ENV, HYPERCRAWL_BROWSER_PROXY: proxyUrl }),
+    ).toThrow(/PROXY_SESSION/);
+
+    expect(
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY: proxyUrl,
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "acme-linkedin",
+      }).proxy,
+    ).toEqual({
+      server: "http://proxy.example:8000",
+      username: "groups-RESIDENTIAL,country-US,session-acme-linkedin",
+      password: "pw",
+      bypass: ".gov,.mil",
+    });
+  });
+
+  it("rejects malformed proxy configuration", () => {
+    expect(() =>
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY: "not-a-url",
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "acme-linkedin",
+      }),
+    ).toThrow(/valid proxy URL/);
+  });
+
+  it("accepts a provider session carried in the password suffix, leaving the username as written", () => {
+    const proxyUrl =
+      "http://user123:pw_country-us_state-california_session-xcomprof_lifetime-7d@geo.metered-proxy.test:12321";
+    expect(
+      buildPersistentBrowserConfig({
+        ...BASE_ENV,
+        HYPERCRAWL_BROWSER_PROXY: proxyUrl,
+        HYPERCRAWL_BROWSER_PROXY_SESSION: "xcomprof",
+      }).proxy,
+    ).toEqual({
+      server: "http://geo.metered-proxy.test:12321",
+      username: "user123",
+      password: "pw_country-us_state-california_session-xcomprof_lifetime-7d",
+      bypass: ".gov,.mil",
+    });
+  });
+});
+
+describe("runPersistentBrowser", () => {
+  it("keeps one blank tab and closes the persistent context on shutdown", async () => {
+    const close = vi.fn(async () => {});
+    const newPage = vi.fn(async () => ({ goto: vi.fn(async () => {}) }));
+    const context = { pages: () => [], newPage, close };
+    const launchPersistentContext = vi.fn(async () => context);
+    const log = vi.fn();
+
+    await runPersistentBrowser(BASE_ENV, {
+      launchPersistentContext,
+      waitForShutdown: async () => {},
+      log,
+    });
+
+    expect(launchPersistentContext).toHaveBeenCalledWith(
+      "/var/lib/hypercrawl-linkedin/profile",
+      expect.objectContaining({
+        headless: false,
+        args: expect.arrayContaining([
+          "--remote-debugging-address=127.0.0.1",
+          "--remote-debugging-port=9224",
+        ]),
+      }),
+    );
+    expect(newPage).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(JSON.stringify(log.mock.calls)).not.toContain("proxy.example");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("pw");
+  });
+
+  it("does not open a second tab when the context already has one", async () => {
+    const close = vi.fn(async () => {});
+    const newPage = vi.fn(async () => ({}));
+
+    await runPersistentBrowser(BASE_ENV, {
+      launchPersistentContext: async () => ({ pages: () => [{}], newPage, close }),
+      waitForShutdown: async () => {},
+    });
+
+    expect(newPage).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+});

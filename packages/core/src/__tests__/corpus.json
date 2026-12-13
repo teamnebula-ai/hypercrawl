@@ -1,0 +1,210 @@
+{
+  "version": 1,
+  "issue": 230,
+  "frozen_at": "2026-11-03",
+  "entries": [
+    {
+      "domain": "caterpillar.com",
+      "url": "https://www.caterpillar.com/en/company.html",
+      "why_chosen": "replaces pioneerservice.com (DNS NXDOMAIN since 2026-11); US OEM with extractable company page via Bright Data Web Unlocker (verified 2026-11-04)",
+      "rendered": "js",
+      "expect_fields": [
+        "caterpillar",
+        "company"
+      ]
+    },
+    {
+      "domain": "lincolnelectric.com",
+      "url": "https://www.lincolnelectric.com/en",
+      "why_chosen": "was ConnectTimeout in #230 (2026-09); /en-us/company soft-404; /en/company is an empty Sitecore <main> shell even through Bright Data Web Unlocker (nav/footer only after chrome strip); homepage /en returns extractable markdown via unlocker (XpertLINC / welding) as of 2026-11-04",
+      "rendered": "js",
+      "expect_fields": [
+        "welding",
+        "lincoln"
+      ]
+    },
+    {
+      "domain": "prospeo.io",
+      "url": "https://prospeo.io/pricing",
+      "why_chosen": "was silent-empty JS in #230 (2026-09); as of 2026-11-03 rich markdown with waitUntil=load; networkidle previously exhausted MCP budget",
+      "rendered": "js",
+      "expect_fields": [
+        "pricing"
+      ]
+    },
+    {
+      "domain": "graco.com",
+      "url": "https://www.graco.com/us/en/about-graco.html",
+      "why_chosen": "US mid-market fluid handling OEM; Cloudflare JSD false-positive in looksBlocked (fixed 2026-11-03)",
+      "rendered": "js",
+      "expect_fields": [
+        "graco",
+        "company"
+      ]
+    },
+    {
+      "domain": "nordson.com",
+      "url": "https://www.nordson.com/en/about-us",
+      "why_chosen": "US precision dispensing manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "nordson",
+        "about"
+      ]
+    },
+    {
+      "domain": "donaldson.com",
+      "url": "https://www.donaldson.com/en-us/",
+      "why_chosen": "US filtration manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "donaldson",
+        "about"
+      ]
+    },
+    {
+      "domain": "regalrexnord.com",
+      "url": "https://www.regalrexnord.com/",
+      "why_chosen": "US power transmission manufacturer; /about is a soft-404 ('Page Not Found') as of 2026-11-04; homepage returns extractable content via unlocker",
+      "rendered": "js",
+      "expect_fields": [
+        "regal",
+        "industrial"
+      ]
+    },
+    {
+      "domain": "timken.com",
+      "url": "https://www.timken.com/about/",
+      "why_chosen": "US bearings manufacturer",
+      "rendered": "static",
+      "expect_fields": [
+        "timken",
+        "about"
+      ]
+    },
+    {
+      "domain": "parker.com",
+      "url": "https://investors.parker.com/",
+      "why_chosen": "US motion/control manufacturer; www.parker.com AEM paths soft-404 or Access Denied under unlocker — investors.parker.com returns extractable IR content via BD markdown (#230)",
+      "rendered": "js",
+      "expect_fields": [
+        "parker"
+      ]
+    },
+    {
+      "domain": "emerson.com",
+      "url": "https://www.emerson.com/en-us/about-us",
+      "why_chosen": "US industrial automation",
+      "rendered": "js",
+      "expect_fields": [
+        "emerson",
+        "about"
+      ]
+    },
+    {
+      "domain": "hubbell.com",
+      "url": "https://www.hubbell.com/hubbell/en/about-us",
+      "why_chosen": "US electrical manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "hubbell",
+        "about"
+      ]
+    },
+    {
+      "domain": "kennametal.com",
+      "url": "https://www.kennametal.com/us/en/about-us.html",
+      "why_chosen": "US tooling manufacturer",
+      "rendered": "js",
+      "expect_fields": [
+        "kennametal",
+        "about"
+      ]
+    },
+    {
+      "domain": "mscdirect.com",
+      "url": "https://www.mscdirect.com/corporate/about-msc",
+      "why_chosen": "US industrial distributor / logistics-adjacent",
+      "rendered": "js",
+      "expect_fields": [
+        "msc",
+        "about"
+      ]
+    },
+    {
+      "domain": "fastenal.com",
+      "url": "https://www.fastenal.com/product/company",
+      "why_chosen": "US industrial distribution; /about is Akamai Access Denied + unlocker timeout — /product/company returns extractable catalog/company copy via BD markdown (#230)",
+      "rendered": "js",
+      "expect_fields": [
+        "fastenal"
+      ]
+    },
+    {
+      "domain": "olddominion.com",
+      "url": "https://www.odfl.com/",
+      "why_chosen": "US LTL logistics; /us-en/about-us and /us/en/about-us* are soft-404 / AEM 'No Results Found' as of 2026-11-04; homepage returns extractable freight content via unlocker",
+      "rendered": "js",
+      "expect_fields": [
+        "freight",
+        "odfl"
+      ]
+    },
+    {
+      "domain": "saia.com",
+      "url": "https://www.saia.com/",
+      "why_chosen": "US LTL carrier; about-saia is a ~3KB cookie/SPA shell that soft-404 EMPTY without residential — homepage carries extractable freight content (#230)",
+      "rendered": "js",
+      "expect_fields": [
+        "saia"
+      ]
+    },
+    {
+      "domain": "xpo.com",
+      "url": "https://www.xpo.com/about-us/",
+      "why_chosen": "US freight / logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "xpo",
+        "about"
+      ]
+    },
+    {
+      "domain": "chrobinson.com",
+      "url": "https://www.chrobinson.com/en-us/about-us/",
+      "why_chosen": "US 3PL logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "robinson",
+        "about"
+      ]
+    },
+    {
+      "domain": "ryder.com",
+      "url": "https://www.ryder.com/en-us/about-us",
+      "why_chosen": "US fleet / logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "ryder",
+        "about"
+      ]
+    },
+    {
+      "domain": "jbhunt.com",
+      "url": "https://www.jbhunt.com/about-us",
+      "why_chosen": "US trucking / logistics",
+      "rendered": "js",
+      "expect_fields": [
+        "hunt",
+        "about"
+      ]
+    }
+  ],
+  "sample_search_queries": [
+    "US mid-market manufacturing company profile",
+    "precision machining OEM about us",
+    "LTL freight carrier company overview",
+    "industrial bearings manufacturer history",
+    "3PL logistics company about"
+  ]
+}

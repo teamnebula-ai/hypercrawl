@@ -1,0 +1,13 @@
+{
+  "name": "@hypercrawl/toolgen",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@hypercrawl/core": "*",
+    "@hypercrawl/shared": "*",
+    "@anthropic-ai/sdk": "^0.39.0",
+    "zod": "^4.6.7"
+  }
+}

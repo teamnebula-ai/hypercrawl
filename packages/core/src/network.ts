@@ -1,0 +1,128 @@
+/**
+ * Network capture + data-API discovery. Load a page ONCE under the browser while
+ * recording every JSON/GraphQL XHR/fetch response, then identify which response
+ * actually carried the target data. This is the learning pass that feeds Layer 3
+ * (API replay).
+ *
+ * Everything here is structural so it stays unit-testable WITHOUT a real browser:
+ * Playwright's Page satisfies ResponseEmitter and its Response satisfies
+ * ResponseLike, but the logic only ever sees the minimal surfaces below, so tests
+ * drive it with fakes that emit synthetic responses.
+ */
+
+/** Minimal Playwright Response surface the recorder reads (Playwright's Response satisfies it). */
+export interface ResponseLike {
+  url(): string;
+  status(): number;
+  request(): { method(): string; resourceType?: () => string };
+  headers(): Record<string, string>;
+  json(): Promise<unknown>;
+}
+
+/** Minimal event surface for "response" events (Playwright's Page satisfies it). */
+export interface ResponseEmitter {
+  on(event: "response", handler: (res: ResponseLike) => void): void;
+  off?(event: "response", handler: (res: ResponseLike) => void): void;
+}
+
+/** A single recorded response whose JSON body was successfully parsed. */
+export interface CapturedResponse {
+  url: string;
+  method: string;
+  status: number;
+  contentType: string;
+  resourceType?: string;
+  body: unknown;
+}
+
+export interface NetworkRecorder {
+  captured: CapturedResponse[];
+  /** Detach the handler and await any in-flight json() parses so reads are deterministic. */
+  stop(): Promise<void>;
+}
+
+/** A captured response originates from a real data API only if it's a JSON-ish body. */
+function isJsonContentType(contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  return ct.includes("application/json") || ct.includes("graphql");
+}
+
+/**
+ * Register a "response" handler that, for every JSON/GraphQL response with status
+ * < 400, awaits res.json() (guarded) and pushes a CapturedResponse.
+ *
+ * The handler is async (it awaits json()), so the recorder cannot synchronously
+ * know when every capture is settled. We therefore collect each capture's promise
+ * in a pending list and have stop() await them all before detaching — that makes
+ * `captured` deterministic for callers (and tests) the moment stop() resolves.
+ */
+export function recordApiTraffic(page: ResponseEmitter): NetworkRecorder {
+  const captured: CapturedResponse[] = [];
+  const pending: Promise<void>[] = [];
+
+  const handler = (res: ResponseLike): void => {
+    if (res.status() >= 400) return;
+    const headers = res.headers();
+    const contentType = headers["content-type"] ?? "";
+    if (!isJsonContentType(contentType)) return;
+
+    const p = (async () => {
+      try {
+        const body = await res.json();
+        captured.push({
+          url: res.url(),
+          method: res.request().method(),
+          status: res.status(),
+          contentType,
+          resourceType: res.request().resourceType?.(),
+          body,
+        });
+      } catch {
+        // Response advertised JSON but didn't parse — skip it.
+      }
+    })();
+    pending.push(p);
+  };
+
+  page.on("response", handler);
+
+  return {
+    captured,
+    async stop(): Promise<void> {
+      page.off?.("response", handler);
+      await Promise.all(pending);
+    },
+  };
+}
+
+/** A response is "primary" data traffic when it came from an XHR or fetch request. */
+function isPrimaryTraffic(res: CapturedResponse): boolean {
+  return res.resourceType === "xhr" || res.resourceType === "fetch";
+}
+
+/**
+ * Pick the response whose JSON body contains `needle`. Prefer xhr/fetch traffic
+ * over anything else (those are the real data APIs); among equally-ranked matches
+ * prefer the longest serialized body. Returns null if nothing matches.
+ */
+export function findDataResponse(captured: CapturedResponse[], needle: string): CapturedResponse | null {
+  let best: CapturedResponse | null = null;
+  let bestPrimary = false;
+  let bestLen = -1;
+
+  for (const res of captured) {
+    const serialized = JSON.stringify(res.body) ?? "";
+    if (!serialized.includes(needle)) continue;
+
+    const primary = isPrimaryTraffic(res);
+    const len = serialized.length;
+
+    // Primary traffic always beats non-primary; within the same tier, longest wins.
+    if (best === null || (primary && !bestPrimary) || (primary === bestPrimary && len > bestLen)) {
+      best = res;
+      bestPrimary = primary;
+      bestLen = len;
+    }
+  }
+  return best;
+}
