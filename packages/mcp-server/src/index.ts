@@ -2109,6 +2109,7 @@ export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, ty
 export { egressRefusal, egressUrl } from "./egress-url.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
+export { toolScope, TOOL_SCOPES, type ToolScope } from "./toolsets.js";
 export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";
 export { createSiteProfiles } from "./site-seed.js";
 export { createProfileCleanup } from "./profile-cleanup.js";

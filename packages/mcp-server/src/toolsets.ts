@@ -64,7 +64,7 @@ export function captureToolRegistrations(server: McpServer): ToolCatalog {
 
 type Route = { tool: string; args: Record<string, unknown> } | { error: string };
 
-interface Facade {
+export interface Facade {
   name: string;
   description: string;
   /** Loose public schema. Multiplexed facades get `action` added from `actions`. */
@@ -285,6 +285,146 @@ export const FACADES: Facade[] = [
     targets: ["hypercrawl_run", "hypercrawl_run_get", "hypercrawl_run_list", "hypercrawl_dataset_get"],
   },
 ];
+
+/* ------------------------------------------------------------------------ */
+/* Scopes                                                                   */
+/* ------------------------------------------------------------------------ */
+
+/** Coarse API-key scope a tool call needs. Independent: `admin` does not imply `run`. */
+export type ToolScope = "read" | "run" | "admin";
+
+/**
+ * The EXPLICIT scope of every registered tool (the "legacy" names). This table is
+ * the single source of truth the HTTP auth gate reads (`requiredToolScope` in
+ * cli/src/auth-gate.ts): there is no name-pattern fallback, and a tool missing
+ * here is treated as unknown and requires `admin` (fail closed). A test asserts
+ * every tool listed with HYPERCRAWL_TOOLSETS=all has an entry.
+ *
+ *   read  — only reads tenant state (no browser, no spend, no mutation)
+ *   run   — drives a browser / network / LLM, spends budget, or mutates crawl
+ *           artifacts (runs, schedules, generated tools, tracking)
+ *   admin — manages credentials, logins, the account pool or subscriptions
+ *
+ * Facade scopes are not listed: a facade call takes the scope of the tool its
+ * action/mode routes to ({@link toolScope}), so the two can never disagree.
+ */
+export const TOOL_SCOPES: Readonly<Record<string, ToolScope>> = {
+  // crawl / data
+  hypercrawl_crawl: "run",
+  hypercrawl_crawl_public: "run",
+  hypercrawl_crawl_site: "run",
+  hypercrawl_map: "run",
+  hypercrawl_data: "run",
+  hypercrawl_acquire: "run",
+  hypercrawl_search: "run",
+  hypercrawl_platform: "run",
+  hypercrawl_linkedin_read: "run",
+  // generated tools (registry)
+  hypercrawl_extract: "run",
+  hypercrawl_generate: "run",
+  hypercrawl_generate_public: "run",
+  hypercrawl_tools: "read",
+  hypercrawl_tool_get: "read",
+  hypercrawl_tool_rename: "run",
+  hypercrawl_tool_delete: "run",
+  // analysis / agents
+  hypercrawl_analyze: "run",
+  hypercrawl_quality: "read",
+  hypercrawl_agent: "run",
+  hypercrawl_apply: "run",
+  // browser sessions
+  ...Object.fromEntries(
+    BROWSER_ACTIONS.map((a) => [`hypercrawl_browser_${a}`, a === "list" || a === "tab_list" ? "read" : "run"] as const),
+  ),
+  // logins and the account pool
+  hypercrawl_auth_save: "admin",
+  hypercrawl_auth_list: "read",
+  hypercrawl_auth_delete: "admin",
+  hypercrawl_cookie_sync: "admin",
+  hypercrawl_auth_login_start: "admin",
+  hypercrawl_auth_login_status: "read",
+  hypercrawl_account_save: "admin",
+  hypercrawl_account_list: "read",
+  hypercrawl_account_verify: "admin",
+  hypercrawl_account_remove: "admin",
+  // async runs
+  hypercrawl_run: "run",
+  hypercrawl_run_get: "read",
+  hypercrawl_run_list: "read",
+  hypercrawl_dataset_get: "read",
+  // schedules
+  hypercrawl_schedule_create: "run",
+  hypercrawl_schedule_list: "read",
+  hypercrawl_schedule_set_enabled: "run",
+  hypercrawl_schedule_delete: "run",
+  // webhooks (subscriptions: admin, even to list)
+  hypercrawl_webhook_create: "admin",
+  hypercrawl_webhook_list: "admin",
+  hypercrawl_webhook_set_enabled: "admin",
+  hypercrawl_webhook_delete: "admin",
+  // change tracking
+  hypercrawl_track_list: "read",
+  hypercrawl_track_get: "read",
+  hypercrawl_track_delete: "run",
+  // ops
+  hypercrawl_status: "read",
+  hypercrawl_setup: "admin",
+  hypercrawl_metrics: "read",
+  hypercrawl_events: "read",
+  hypercrawl_speed: "read",
+};
+
+const SCOPE_RANK: Record<ToolScope, number> = { read: 0, run: 1, admin: 2 };
+
+/**
+ * The legacy tool a facade call routes to, exactly as the facade handler routes
+ * it (same default action and router); undefined when the action is missing or
+ * unknown (the handler would refuse the call).
+ */
+export function facadeRouteTarget(facade: Facade, args: Record<string, unknown>): string | undefined {
+  if (facade.actions) {
+    const action = (typeof args.action === "string" ? args.action : undefined) ?? facade.defaultAction;
+    if (!action || !Object.hasOwn(facade.actions, action)) return undefined;
+    const r = facade.route?.({ ...args, action });
+    if (r && "tool" in r) return r.tool;
+    return r ? undefined : facade.actions[action];
+  }
+  const r = facade.route?.(args) ?? { tool: facade.targets[0]! };
+  return "tool" in r ? r.tool : undefined;
+}
+
+/** The scope each action of a multiplexed facade needs (the routed tool's scope). */
+export function facadeActionScopes(facade: Facade): Record<string, ToolScope | undefined> {
+  return Object.fromEntries(
+    Object.keys(facade.actions ?? {}).map((action) => {
+      const target = facadeRouteTarget(facade, { action });
+      return [action, target ? TOOL_SCOPES[target] : undefined];
+    }),
+  );
+}
+
+const FACADE_BY_NAME = new Map(FACADES.map((f) => [f.name, f]));
+
+/**
+ * Scope one tool call needs, from explicit metadata only. Facades resolve their
+ * action/mode to the routed tool; a facade call whose action is missing or
+ * unknown needs the HIGHEST scope among its targets (it will be refused anyway).
+ * Returns undefined for a name with no metadata — callers must fail closed.
+ */
+export function toolScope(name: string, args?: unknown): ToolScope | undefined {
+  const facade = FACADE_BY_NAME.get(name);
+  if (!facade) return Object.hasOwn(TOOL_SCOPES, name) ? TOOL_SCOPES[name] : undefined;
+  const a = typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+  const target = facadeRouteTarget(facade, a);
+  if (target) return Object.hasOwn(TOOL_SCOPES, target) ? TOOL_SCOPES[target] : undefined;
+  let max: ToolScope | undefined;
+  for (const t of facade.targets) {
+    const s = Object.hasOwn(TOOL_SCOPES, t) ? TOOL_SCOPES[t] : undefined;
+    if (!s) return undefined;
+    if (!max || SCOPE_RANK[s] > SCOPE_RANK[max]) max = s;
+  }
+  return max;
+}
 
 /* ------------------------------------------------------------------------ */
 /* Toolsets                                                                 */

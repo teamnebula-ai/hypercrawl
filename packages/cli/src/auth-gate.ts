@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { runWithTenant } from "@hypercrawl/mcp-server";
+import { runWithTenant, toolScope } from "@hypercrawl/mcp-server";
 import { permitsResearchRequest } from "./mcp-research-scope.js";
 
 /** Coarse authorization scopes. Independent: `admin` does not imply `run`. */
@@ -128,44 +128,16 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Tool-name fragments whose calls manage credentials or subscriptions. */
-const ADMIN_TOOLS = new Set([
-  "hypercrawl_webhook_create", "hypercrawl_webhook_delete", "hypercrawl_webhook_list", "hypercrawl_webhook_set_enabled",
-  "hypercrawl_account_save", "hypercrawl_account_remove", "hypercrawl_account_verify",
-  "hypercrawl_auth_save", "hypercrawl_auth_delete", "hypercrawl_auth_login_start",
-  "hypercrawl_cookie_sync", "hypercrawl_setup",
-]);
-/** Calls that only read tenant state. */
-const READ_TOOLS = new Set([
-  "hypercrawl_status", "hypercrawl_metrics", "hypercrawl_events", "hypercrawl_quality", "hypercrawl_speed",
-  "hypercrawl_run_get", "hypercrawl_run_list", "hypercrawl_dataset_get", "hypercrawl_schedule_list",
-  "hypercrawl_tool_get", "hypercrawl_track_get", "hypercrawl_track_list",
-  "hypercrawl_auth_list", "hypercrawl_auth_login_status", "hypercrawl_account_list",
-  "hypercrawl_browser_list", "hypercrawl_browser_tab_list",
-]);
-const READ_MODES = new Set(["list", "get", "status", "read"]);
-
 /**
- * Scope one MCP tool call needs. Webhook, key, tenant and credential management
- * need `admin`; pure reads need `read`; everything else (crawl, acquire, agent,
- * browser, schedules, extraction, and any tool not listed here) needs `run`.
- * Multiplexed tools (`hypercrawl_auth`, `hypercrawl_account(s)`,
- * `hypercrawl_session(s)`, `hypercrawl_webhook(s)`) are judged by their
- * `action`/`mode` argument: list/get/status/read need `read` (webhooks: admin),
- * any other value needs `admin`.
+ * Scope one MCP tool call needs, read from the tool's EXPLICIT metadata
+ * (`TOOL_SCOPES` in mcp-server toolsets.ts; facades take the scope of the tool
+ * their action/mode routes to). There is no name-pattern fallback: a tool with no
+ * metadata — a new tool someone forgot to classify, or a name that is not
+ * registered at all — needs `admin` (fail closed), so read/run-only keys are
+ * refused rather than silently granted `run`.
  */
 export function requiredToolScope(name: string, args: unknown): Scope {
-  if (ADMIN_TOOLS.has(name)) return "admin";
-  if (READ_TOOLS.has(name)) return "read";
-  const multiplexed = /^hypercrawl_(auth|accounts?|sessions?|webhooks?|keys?|api_keys?|tenants?)$/.exec(name);
-  if (multiplexed) {
-    const a = record(args) ? args : {};
-    const mode = typeof a.action === "string" ? a.action : typeof a.mode === "string" ? a.mode : "";
-    if (/^(webhooks?|keys?|api_keys?|tenants?)$/.test(multiplexed[1]!)) return "admin";
-    return READ_MODES.has(mode) ? "read" : "admin";
-  }
-  if (/(^|_)(webhook|api_key|apikey|tenant)s?(_|$)/.test(name.replace(/^hypercrawl_/, ""))) return "admin";
-  return "run";
+  return toolScope(name, args) ?? "admin";
 }
 
 const RANK: Record<Scope, number> = { read: 0, run: 1, admin: 2 };
@@ -177,7 +149,7 @@ export function requiredMcpScopes(body: unknown): Scope[] {
   for (const item of items) {
     if (record(item) && item.method === "tools/call") {
       const params = record(item.params) ? item.params : {};
-      out.add(typeof params.name === "string" ? requiredToolScope(params.name, params.arguments) : "run");
+      out.add(typeof params.name === "string" ? requiredToolScope(params.name, params.arguments) : "admin");
     } else {
       out.add("read");
     }

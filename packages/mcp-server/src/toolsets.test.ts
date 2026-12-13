@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createServer, type ServerDeps } from "./index.js";
 import { BrowserSessionStore } from "./browser-sessions.js";
-import { FACADES, TOOLSETS, parseToolsets } from "./toolsets.js";
+import { FACADES, TOOLSETS, TOOL_SCOPES, facadeActionScopes, facadeRouteTarget, parseToolsets, toolScope } from "./toolsets.js";
 import phase1 from "./phase1-tool-names.json" with { type: "json" };
 
 const RUN_ID = "11111111-1111-4111-8111-111111111111";
@@ -196,5 +196,57 @@ describe("same-named facades stay backwards compatible", () => {
       const [legacy, facade] = seen.get(f.name)!;
       expect({ tool: f.name, missing: legacy!.filter((k) => !facade!.includes(k)) }).toEqual({ tool: f.name, missing: [] });
     }
+  });
+});
+
+describe("explicit tool scopes", () => {
+  afterEach(() => {
+    delete process.env.HYPERCRAWL_EVALUATE;
+  });
+
+  it("every tool listed with HYPERCRAWL_TOOLSETS=all, and every registration, has an explicit scope", async () => {
+    process.env.HYPERCRAWL_EVALUATE = "1";
+    const spy = vi.spyOn(McpServer.prototype, "registerTool");
+    const { client, close } = await connect({ toolsets: "all" });
+    const listed = (await client.listTools()).tools.map((t) => t.name);
+    const registered = (spy.mock.calls as unknown as Array<[string]>).map(([n]) => n);
+    spy.mockRestore();
+    await close();
+    const facadeNames = new Set(FACADES.map((f) => f.name));
+    for (const name of new Set([...listed, ...registered, ...phase1.names])) {
+      if (facadeNames.has(name)) {
+        // A facade's scope comes from its routed targets, which must all be classified.
+        for (const t of FACADES.find((f) => f.name === name)!.targets) {
+          expect({ facade: name, target: t, scope: TOOL_SCOPES[t] }).toEqual({ facade: name, target: t, scope: expect.stringMatching(/^(read|run|admin)$/) });
+        }
+      } else {
+        expect({ name, scope: TOOL_SCOPES[name] }).toEqual({ name, scope: expect.stringMatching(/^(read|run|admin)$/) });
+      }
+      expect({ name, scope: toolScope(name, {}) }).toEqual({ name, scope: expect.stringMatching(/^(read|run|admin)$/) });
+    }
+  });
+
+  it("every facade action takes exactly the routed tool's scope", () => {
+    for (const f of FACADES) {
+      for (const [action, scope] of Object.entries(facadeActionScopes(f))) {
+        const target = facadeRouteTarget(f, { action });
+        expect(target).toBeDefined();
+        expect({ facade: f.name, action, scope }).toEqual({ facade: f.name, action, scope: TOOL_SCOPES[target!] });
+        expect(toolScope(f.name, { action })).toBe(TOOL_SCOPES[target!]);
+      }
+    }
+    // Mode-style facades: each mode resolves to its target's scope.
+    for (const mode of ["page", "public", "site", "map"]) {
+      const crawl = FACADES.find((f) => f.name === "hypercrawl_crawl")!;
+      expect(toolScope("hypercrawl_crawl", { url: "https://e.test", mode })).toBe(TOOL_SCOPES[facadeRouteTarget(crawl, { mode })!]);
+    }
+  });
+
+  it("an unknown tool has no scope (the gate fails closed); a facade with a bad action takes its highest target scope", () => {
+    expect(toolScope("hypercrawl_brand_new_tool")).toBeUndefined();
+    expect(toolScope("toString")).toBeUndefined();
+    expect(toolScope("hypercrawl_auth", { action: "bogus" })).toBe("admin");
+    expect(toolScope("hypercrawl_browser", { action: "bogus" })).toBe("run");
+    expect(toolScope("hypercrawl_runs", {})).toBe("run");
   });
 });

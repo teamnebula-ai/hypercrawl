@@ -43,17 +43,35 @@ describe("tool scope mapping", () => {
     ["hypercrawl_auth_list", "read"], ["hypercrawl_crawl", "run"], ["hypercrawl_acquire", "run"],
     ["hypercrawl_agent", "run"], ["hypercrawl_browser_navigate", "run"], ["hypercrawl_schedule_create", "run"],
     ["hypercrawl_webhook_create", "admin"], ["hypercrawl_webhook_list", "admin"], ["hypercrawl_auth_save", "admin"],
-    ["hypercrawl_account_save", "admin"], ["hypercrawl_cookie_sync", "admin"], ["hypercrawl_some_new_tool", "run"],
-    ["hypercrawl_tenant_delete", "admin"], ["hypercrawl_api_key_create", "admin"],
+    ["hypercrawl_account_save", "admin"], ["hypercrawl_cookie_sync", "admin"],
+    // No metadata → fail closed (admin), never a silent `run`.
+    ["hypercrawl_some_new_tool", "admin"], ["hypercrawl_tenant_delete", "admin"], ["hypercrawl_api_key_create", "admin"],
+    ["not_a_hypercrawl_tool", "admin"], ["__proto__", "admin"], ["constructor", "admin"],
+    // Phase 3 explicit metadata: pure reads that pattern rules classed as run.
+    ["hypercrawl_tools", "read"], ["hypercrawl_tool_get", "read"], ["hypercrawl_browser_list", "read"],
   ])("%s needs %s", (name, scope) => {
     expect(requiredToolScope(name, {})).toBe(scope);
   });
 
-  it("judges multiplexed management tools by their action", () => {
+  it("judges facades by the tool their action/mode routes to", () => {
     expect(requiredToolScope("hypercrawl_auth", { action: "list" })).toBe("read");
     expect(requiredToolScope("hypercrawl_auth", { action: "save" })).toBe("admin");
-    expect(requiredToolScope("hypercrawl_session", { mode: "status" })).toBe("read");
-    expect(requiredToolScope("hypercrawl_session", {})).toBe("admin");
+    expect(requiredToolScope("hypercrawl_auth", { action: "login_status" })).toBe("read");
+    expect(requiredToolScope("hypercrawl_auth", { action: "account_verify" })).toBe("admin");
+    expect(requiredToolScope("hypercrawl_auth", { action: "nope" })).toBe("admin");
+    expect(requiredToolScope("hypercrawl_auth", {})).toBe("admin");
+    expect(requiredToolScope("hypercrawl_runs", { action: "start" })).toBe("run");
+    expect(requiredToolScope("hypercrawl_runs", { action: "get" })).toBe("read");
+    expect(requiredToolScope("hypercrawl_runs", { action: "list" })).toBe("read");
+    expect(requiredToolScope("hypercrawl_runs", { action: "dataset" })).toBe("read");
+    expect(requiredToolScope("hypercrawl_browser", { action: "list" })).toBe("read");
+    expect(requiredToolScope("hypercrawl_browser", { action: "click" })).toBe("run");
+    expect(requiredToolScope("hypercrawl_extract", {})).toBe("run");
+    expect(requiredToolScope("hypercrawl_extract", { action: "get" })).toBe("read");
+    expect(requiredToolScope("hypercrawl_extract", { action: "generate", public: true })).toBe("run");
+    expect(requiredToolScope("hypercrawl_crawl", { mode: "map" })).toBe("run");
+    // Old multiplexed names that no tool registers are unknown: admin.
+    expect(requiredToolScope("hypercrawl_session", { mode: "status" })).toBe("admin");
     expect(requiredToolScope("hypercrawl_webhooks", { action: "list" })).toBe("admin");
   });
 
@@ -61,7 +79,7 @@ describe("tool scope mapping", () => {
     expect(requiredMcpScopes({ jsonrpc: "2.0", method: "tools/list", id: 1 })).toEqual(["read"]);
     expect(requiredMcpScopes(undefined)).toEqual(["read"]);
     expect(requiredMcpScopes([call("hypercrawl_run_get"), call("hypercrawl_webhook_delete")])).toEqual(["read", "admin"]);
-    expect(requiredMcpScopes(call(7 as never))).toEqual(["run"]);
+    expect(requiredMcpScopes(call(7 as never))).toEqual(["admin"]);
   });
 });
 
@@ -106,6 +124,18 @@ describe("withAuth scope enforcement", () => {
     await gated(req({ token: KEY_ADMIN }), res() as never, call("hypercrawl_webhook_create"));
     await gated(req({ token: KEY_ALL }), res() as never, call("hypercrawl_crawl"));
     expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a tool without scope metadata to read/run-only keys (fail closed)", async () => {
+    const handler = vi.fn(async () => {});
+    const gated = withAuth({ resolveApiKey }, handler);
+    for (const key of [KEY_READ, KEY_RUN]) {
+      const denied = res();
+      await gated(req({ token: key }), denied as never, call("hypercrawl_brand_new_tool", { url: "https://example.com" }));
+      expect(denied.statusCode).toBe(403);
+      expect(denied.headers["www-authenticate"]).toContain('scope="admin"');
+    }
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("treats a resolver without scopes (pre-scope keys) as full scope", async () => {
