@@ -6,12 +6,12 @@
  * set-of-marks → vision → specialist), climbs when a rung does NOT satisfy the
  * caller's intent, accumulates cost on TWO axes (USD and Hermes slot-seconds —
  * the scarce proxy the USD axis can't see, finding F2), short-circuits the climb
- * when either budget is hit, and either returns the payload or fails LOUDLY. It is the orchestration core only: each rung is an
- * injected `RungRunner`, so this module has no browser/network/LLM of its own
- * and is fully unit-testable with fakes. The real rungs (waterfall.acquireData,
- * runExtractTool, runAgent, the vision loop, specialistFetch) are wired into the
- * ladder when the MCP tools adopt acquire() — kept out of here so acquire() ships
- * dark and behavior-neutral first.
+ * when either budget is hit, and either returns the payload or fails LOUDLY. It
+ * is the orchestration core only: each rung is an injected `RungRunner`, so this
+ * module has no browser/network/LLM of its own and is fully unit-testable with
+ * fakes. The real rungs (waterfall.acquireData, runExtractTool, runAgent, the SoM
+ * rung, the vision loop, the platform specialist) are wired into the ladder by
+ * the MCP server's `buildAcquireRunner` (hypercrawl_acquire / crawl_site).
  *
  * The load-bearing decision is `succeeded(intent, result)` — the INTENT-AWARE
  * success predicate. `waterfall.acquireData` ALWAYS returns a markdown floor
@@ -178,6 +178,127 @@ export interface AcquireOutcome {
   attempts: AttemptRecord[];
 }
 
+/** Default per-acquire USD cap when the caller sets none. */
+export const DEFAULT_ACQUIRE_MAX_USD = 0.5;
+
+/**
+ * The per-acquire USD budget to use when the caller set none:
+ * `HYPERCRAWL_ACQUIRE_MAX_USD` when it parses to a positive number (`Infinity`
+ * disables the cap), else {@link DEFAULT_ACQUIRE_MAX_USD}.
+ */
+export function defaultAcquireMaxUsd(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.HYPERCRAWL_ACQUIRE_MAX_USD;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_ACQUIRE_MAX_USD;
+  const n = Number(raw);
+  return !Number.isNaN(n) && n > 0 ? n : DEFAULT_ACQUIRE_MAX_USD;
+}
+
+/**
+ * Attach the spend a rung had already incurred to the error it is about to throw,
+ * so acquire() can still charge it to the ledger (a thrown $-priced rung is not
+ * free). Returns the same error for `throw attachPartialCost(err, usd)`.
+ */
+export function attachPartialCost<E>(err: E, costUsd: number, slotSeconds?: number): E {
+  if (err !== null && typeof err === "object") {
+    const o = err as { costUsd?: number; slotSeconds?: number };
+    if (Number.isFinite(costUsd) && costUsd > 0) o.costUsd = (o.costUsd ?? 0) + costUsd;
+    if (slotSeconds !== undefined && Number.isFinite(slotSeconds) && slotSeconds > 0) {
+      o.slotSeconds = (o.slotSeconds ?? 0) + slotSeconds;
+    }
+  }
+  return err;
+}
+
+/** Partial spend a thrown rung attached to its error (`costUsd` / `slotSeconds`), else 0. */
+export function partialCostOf(err: unknown): { costUsd: number; slotSeconds: number } {
+  const pick = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  if (err === null || typeof err !== "object") return { costUsd: 0, slotSeconds: 0 };
+  const o = err as { costUsd?: unknown; slotSeconds?: unknown };
+  return { costUsd: pick(o.costUsd), slotSeconds: pick(o.slotSeconds) };
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
+  ndash: "-", mdash: "-", minus: "-", hellip: "...", lsquo: "'", rsquo: "'", sbquo: "'",
+  ldquo: '"', rdquo: '"', bdquo: '"', laquo: '"', raquo: '"', copy: "©", reg: "®", trade: "™",
+  euro: "€", pound: "£", yen: "¥", cent: "¢", deg: "°", times: "×", middot: "·", bull: "•",
+};
+
+// Latin-1 accented letters: &eacute; &Egrave; &ouml; &ntilde; &ccedil; &aring; &oslash; ...
+const ACCENTS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", uml: "\u0308", tilde: "\u0303", cedil: "\u0327", ring: "\u030a" };
+for (const base of "aeiouyAEIOUYncNCsSzZ") {
+  for (const [name, mark] of Object.entries(ACCENTS)) {
+    const composed = (base + mark).normalize("NFC");
+    if (composed.length === 1) NAMED_ENTITIES[base + name] = composed;
+  }
+}
+Object.assign(NAMED_ENTITIES, { oslash: "ø", Oslash: "Ø", szlig: "ß", aelig: "æ", AElig: "Æ", eth: "ð", thorn: "þ" });
+
+/** Decode HTML entities (numeric + the common named set). Unknown names are kept verbatim. */
+function decodeEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]*);/gi, (m, body: string) => {
+    if (body[0] === "#") {
+      const code = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    return NAMED_ENTITIES[body] ?? NAMED_ENTITIES[body.toLowerCase()] ?? m;
+  });
+}
+
+/** Decode literal JSON/JS string escapes left in text (\uXXXX, \n, \", \/ ...). */
+function decodeEscapes(s: string): string {
+  return s.replace(/\\(u[0-9a-fA-F]{4}|[nrtbf"'\\/])/g, (_m, e: string) => {
+    if (e[0] === "u") return String.fromCharCode(parseInt(e.slice(1), 16));
+    switch (e) {
+      case "n": case "r": case "t": case "b": case "f": return " ";
+      default: return e;
+    }
+  });
+}
+
+/**
+ * Canonical text form for needle matching: JSON escapes and HTML entities
+ * decoded (twice, for double-encoded `&amp;amp;`), Unicode NFKC, typographic
+ * dashes/quotes folded, lower-cased, whitespace collapsed. Applied to BOTH the
+ * needle and the data so "Caf&eacute;", "Caf\u00e9" and "CAFÉ" all meet.
+ */
+export function normalizeForMatch(s: string): string {
+  let t = decodeEscapes(s);
+  t = decodeEntities(decodeEntities(t));
+  t = t.normalize("NFKC");
+  t = t.replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018\u2019\u201a\u2032]/g, "'").replace(/[\u201c\u201d\u201e\u2033]/g, '"');
+  return t.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** Every string/number leaf of a value, space-joined (keys excluded). */
+function leafText(v: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 64 || v === null || v === undefined) return out;
+  if (typeof v === "string") out.push(v);
+  else if (typeof v === "number" || typeof v === "boolean") out.push(String(v));
+  else if (Array.isArray(v)) for (const x of v) leafText(x, out, depth + 1);
+  else if (typeof v === "object") for (const x of Object.values(v as Record<string, unknown>)) leafText(x, out, depth + 1);
+  return out;
+}
+
+/**
+ * Does `data` contain `needle`, after normalising both sides (case, whitespace,
+ * HTML entities, JSON escaping/unicode)? Matches against the data's text leaves
+ * and, so `"sku":"W-1"`-style needles still work, against its JSON form.
+ */
+export function containsNeedle(data: unknown, needle: string): boolean {
+  const n = normalizeForMatch(needle);
+  if (n === "") return true;
+  if (typeof data === "string") return normalizeForMatch(data).includes(n);
+  let leaves: string[];
+  try {
+    leaves = leafText(data);
+  } catch {
+    leaves = [];
+  }
+  if (normalizeForMatch(leaves.join(" ")).includes(n)) return true;
+  return normalizeForMatch(safeStringify(data)).includes(n);
+}
+
 /** JSON stringify that never throws (circular refs → best effort). */
 function safeStringify(v: unknown): string {
   try {
@@ -194,14 +315,25 @@ function safeStringify(v: unknown): string {
  * and booleans are never empty.
  */
 export function isEmptyData(v: unknown): boolean {
+  return isEmptyInner(v, new Set());
+}
+
+/** isEmptyData with a cycle guard: an object met again on its own path (a cycle) is non-empty. */
+function isEmptyInner(v: unknown, seen: Set<object>): boolean {
   if (v === undefined || v === null) return true;
   if (typeof v === "string") return v.trim().length === 0;
   if (typeof v === "number" || typeof v === "boolean") return false;
-  if (Array.isArray(v)) return v.length === 0 || v.every(isEmptyData);
   if (typeof v === "object") {
-    const keys = Object.keys(v as Record<string, unknown>);
-    if (keys.length === 0) return true;
-    return keys.every((k) => isEmptyData((v as Record<string, unknown>)[k]));
+    if (seen.has(v as object)) return false;
+    seen.add(v as object);
+    try {
+      if (Array.isArray(v)) return v.length === 0 || v.every((x) => isEmptyInner(x, seen));
+      const keys = Object.keys(v as Record<string, unknown>);
+      if (keys.length === 0) return true;
+      return keys.every((k) => isEmptyInner((v as Record<string, unknown>)[k], seen));
+    } finally {
+      seen.delete(v as object);
+    }
   }
   return false;
 }
@@ -228,7 +360,7 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
       // The markdown floor is NOT structured data — keep climbing.
       if (r.via === "markdown") return false;
       if (isEmptyData(r.data)) return false;
-      if (intent.needle && !safeStringify(r.data).includes(intent.needle)) return false;
+      if (intent.needle && !containsNeedle(r.data, intent.needle)) return false;
       return true;
     }
 
@@ -237,7 +369,7 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
       // sets `blocked` for a max_steps / error / authwall run (not a success).
       if (r.blocked) return false;
       if (isEmptyData(r.data)) return false;
-      if (intent.needle && !safeStringify(r.data).includes(intent.needle)) return false;
+      if (intent.needle && !containsNeedle(r.data, intent.needle)) return false;
       return true;
     }
   }
@@ -334,7 +466,19 @@ export async function acquire(
       r = await rung.run(url, intent, remaining);
     } catch (err) {
       const reason = `error: ${err instanceof Error ? err.message : String(err)}`;
-      attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason });
+      // A rung that spent money before throwing attaches it (attachPartialCost);
+      // charge it so the budget and the ledger see the real spend.
+      const partial = partialCostOf(err);
+      totalUsd += partial.costUsd;
+      totalSlotSeconds += partial.slotSeconds;
+      attempts.push({
+        tier: rung.tier,
+        via: "skip",
+        costUsd: partial.costUsd,
+        slotSeconds: partial.slotSeconds,
+        ok: false,
+        reason,
+      });
       // A refused proxy tunnel stops the climb only when no later rung can draw a
       // different exit: the host is on the bypass list (the vendor refuses it on every
       // exit), or at most one exit is configured. Climbing there re-collects one error per

@@ -3,6 +3,7 @@ import {
   parseSomReply,
   createSomVisionModel,
   runSomRungReal,
+  somTurnUsd,
   type SomVisionTransport,
 } from "./som-rung-real.js";
 import type { SomRungPage } from "./som-rung.js";
@@ -97,7 +98,7 @@ describe("runSomRungReal", () => {
     const { page, clicks } = fakePage(TWO_ELEMENTS);
     const transport: SomVisionTransport = async () => toolUseMsg("finish", { data: { price: 42 } });
     const result = await runSomRungReal({ url: "https://x.test", goal: "g", somPage: page, transport });
-    expect(result).toEqual({ kind: "finished", data: { price: 42 }, steps: 1 });
+    expect(result).toEqual({ kind: "finished", data: { price: 42 }, steps: 1, usdSpent: 0 });
     expect(clicks).toEqual([]); // finished without clicking
   });
 
@@ -107,7 +108,7 @@ describe("runSomRungReal", () => {
     let i = 0;
     const transport: SomVisionTransport = async () => replies[i++]!;
     const result = await runSomRungReal({ url: "https://x.test", goal: "g", somPage: page, transport });
-    expect(result).toEqual({ kind: "finished", data: { done: true }, steps: 2 });
+    expect(result).toEqual({ kind: "finished", data: { done: true }, steps: 2, usdSpent: 0 });
     expect(clicks).toEqual(["e1"]); // mark 1 resolved to element e1 and was clicked
   });
 
@@ -116,5 +117,41 @@ describe("runSomRungReal", () => {
     const transport: SomVisionTransport = async () => toolUseMsg("act", { mark: 99 });
     const result = await runSomRungReal({ url: "https://x.test", goal: "g", somPage: page, transport });
     expect(result.kind).toBe("fallthrough");
+  });
+});
+
+describe("SoM per-step cost (W4)", () => {
+  const withUsage = (msg: object, input: number, output: number) => ({
+    ...msg,
+    usage: { input_tokens: input, output_tokens: output },
+  });
+
+  it("prices a turn from its usage block (Opus-class $5/$25 per MTok)", () => {
+    expect(somTurnUsd(withUsage({}, 1_000_000, 0))).toBeCloseTo(5);
+    expect(somTurnUsd(withUsage({}, 0, 1_000_000))).toBeCloseTo(25);
+    expect(somTurnUsd({})).toBe(0);
+  });
+
+  it("reports usdSpent across steps and honours maxUsd", async () => {
+    const { page } = fakePage(TWO_ELEMENTS);
+    // Each act turn: 10k in + 1k out = 0.05 + 0.025 = $0.075.
+    const transport: SomVisionTransport = async () => withUsage(toolUseMsg("act", { mark: 1 }), 10_000, 1_000);
+    const result = await runSomRungReal({
+      url: "https://x.test", goal: "g", somPage: page, transport, maxSteps: 10, maxUsd: 0.2,
+    });
+    expect(result).toMatchObject({ kind: "blocked", reason: "max_usd", steps: 3 });
+    expect(result.usdSpent).toBeCloseTo(0.225);
+  });
+
+  it("keeps partial spend when the loop errors (fallthrough carries usdSpent)", async () => {
+    const { page } = fakePage(TWO_ELEMENTS);
+    let i = 0;
+    const transport: SomVisionTransport = async () => {
+      if (i++ === 0) return withUsage(toolUseMsg("act", { mark: 1 }), 10_000, 1_000);
+      throw new Error("529 overloaded");
+    };
+    const result = await runSomRungReal({ url: "https://x.test", goal: "g", somPage: page, transport });
+    expect(result).toMatchObject({ kind: "fallthrough", reason: "loop_error" });
+    expect(result.usdSpent).toBeCloseTo(0.075);
   });
 });

@@ -20,6 +20,7 @@
 import { buildMarks, resolveMark, marksLegend } from "./som.js";
 import { captureWithMarks, type OverlayPage } from "./som-overlay.js";
 import type { ElementRef } from "./types.js";
+import { attachPartialCost } from "@hypercrawl/core";
 
 /** The page seam the SoM rung drives: overlay/screenshot + read elements + click a ref. */
 export interface SomRungPage extends OverlayPage {
@@ -29,30 +30,45 @@ export interface SomRungPage extends OverlayPage {
   clickRef(ref: string): Promise<void>;
 }
 
-/** The model's reply to a marked screenshot: act on a mark, or finish with data. */
-export type SomModelReply = { kind: "act"; mark: number } | { kind: "finish"; data: unknown };
+/**
+ * The model's reply to a marked screenshot: act on a mark, or finish with data.
+ * `costUsd` is what this model turn cost (token usage x price), when the model
+ * transport knows it; the loop sums it into the rung's spend.
+ */
+export type SomModelReply =
+  | { kind: "act"; mark: number; costUsd?: number }
+  | { kind: "finish"; data: unknown; costUsd?: number };
 
 /** The vision model seam: given the marked screenshot + legend, decide the next move. */
 export type SomModel = (input: { legend: string; imageBase64: string }) => Promise<SomModelReply>;
 
+/** Every variant reports `usdSpent`: the summed per-step model cost (0 when unknown). */
 export type SomRungResult =
-  | { kind: "finished"; data: unknown; steps: number }
+  | { kind: "finished"; data: unknown; steps: number; usdSpent?: number }
   /** No markable elements / an out-of-range mark — climb to pure vision (rung 5). */
-  | { kind: "fallthrough"; reason: string; steps: number }
-  /** The step budget was exhausted without finishing. */
-  | { kind: "blocked"; reason: string; steps: number };
+  | { kind: "fallthrough"; reason: string; steps: number; usdSpent?: number }
+  /** The step (`max_steps`) or USD (`max_usd`) budget was exhausted without finishing. */
+  | { kind: "blocked"; reason: string; steps: number; usdSpent?: number };
 
 export interface SomRungConfig {
   /** Max mark-and-act steps before giving up (default 15). */
   maxSteps?: number;
+  /**
+   * USD cap for this rung — pass the acquire ladder's `remaining.maxUsd`. Checked
+   * before every model turn: once the summed step cost reaches it the rung stops
+   * with `blocked` / `max_usd`. Unset = no USD cap (the step cap still bounds it).
+   */
+  maxUsd?: number;
 }
 
 /**
  * Run the set-of-marks rung. Loops up to maxSteps: snapshot elements -> buildMarks
  * (no marks -> fallthrough) -> captureWithMarks -> ask the model -> finish returns
  * the data; an act resolves the mark to a ref (bad mark -> fallthrough) and clicks
- * it, then repeats. Exhausting the budget returns `blocked`. Never throws on the
- * decision path; a page/model error propagates to the caller (the rung runner).
+ * it, then repeats. Exhausting the step budget returns `blocked`/`max_steps`; the
+ * USD budget, `blocked`/`max_usd`. Never throws on the decision path; a page/model
+ * error propagates to the caller (the rung runner) with the spend so far attached
+ * as `err.costUsd` (see attachPartialCost), so it is still charged.
  */
 export async function runSomRung(
   page: SomRungPage,
@@ -60,22 +76,32 @@ export async function runSomRung(
   config: SomRungConfig = {},
 ): Promise<SomRungResult> {
   const maxSteps = config.maxSteps ?? 15;
-  for (let steps = 1; steps <= maxSteps; steps++) {
-    const elements = await page.snapshotElements();
-    const marks = buildMarks(elements);
-    if (marks.length === 0) {
-      return { kind: "fallthrough", reason: "no_markable_elements", steps };
+  let usdSpent = 0;
+  try {
+    for (let steps = 1; steps <= maxSteps; steps++) {
+      if (config.maxUsd !== undefined && usdSpent >= config.maxUsd) {
+        return { kind: "blocked", reason: "max_usd", steps: steps - 1, usdSpent };
+      }
+      const elements = await page.snapshotElements();
+      const marks = buildMarks(elements);
+      if (marks.length === 0) {
+        return { kind: "fallthrough", reason: "no_markable_elements", steps, usdSpent };
+      }
+      const shot = await captureWithMarks(page, marks);
+      const reply = await model({ legend: marksLegend(marks), imageBase64: shot.toString("base64") });
+      const stepUsd = reply.costUsd;
+      if (typeof stepUsd === "number" && Number.isFinite(stepUsd) && stepUsd > 0) usdSpent += stepUsd;
+      if (reply.kind === "finish") {
+        return { kind: "finished", data: reply.data, steps, usdSpent };
+      }
+      const ref = resolveMark(marks, reply.mark);
+      if (ref === null) {
+        return { kind: "fallthrough", reason: "no_valid_mark", steps, usdSpent };
+      }
+      await page.clickRef(ref);
     }
-    const shot = await captureWithMarks(page, marks);
-    const reply = await model({ legend: marksLegend(marks), imageBase64: shot.toString("base64") });
-    if (reply.kind === "finish") {
-      return { kind: "finished", data: reply.data, steps };
-    }
-    const ref = resolveMark(marks, reply.mark);
-    if (ref === null) {
-      return { kind: "fallthrough", reason: "no_valid_mark", steps };
-    }
-    await page.clickRef(ref);
+  } catch (err) {
+    throw attachPartialCost(err, usdSpent);
   }
-  return { kind: "blocked", reason: "max_steps", steps: maxSteps };
+  return { kind: "blocked", reason: "max_steps", steps: maxSteps, usdSpent };
 }

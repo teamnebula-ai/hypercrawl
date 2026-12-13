@@ -157,7 +157,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
 import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl, linkedInJobFields } from "@hypercrawl/bridge";
-import { runDataAcquire } from "./acquire-tool.js";
+import { runDataAcquire, defaultAcquireMaxUsd } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 
 export interface FetchOpts {
@@ -368,7 +368,7 @@ export interface ServerDeps {
    * page-adapter + model contract (mark-and-act, not a tool allowlist or raw
    * computer-use coordinates).
    */
-  runSom?: (url: string) => Promise<RungResult | null>;
+  runSom?: (url: string, remaining?: RemainingBudget) => Promise<RungResult | null>;
   /**
    * Sink for the per-acquire observability record (T6): cost-per-extraction +
    * success-rate axes for hypercrawl_acquire. When omitted, the handler logs a
@@ -725,7 +725,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           // Cap on the budget LEFT after cheaper rungs (acquire threads it), not the
           // full per-acquire total — else agent + vision each spend up to maxUsd and
           // overshoot it. Falls back to the standalone default when no budget was set.
-          maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
+          maxUsd: remaining?.maxUsd ?? maxUsd ?? defaultAcquireMaxUsd(),
           // Same for wall time: the slot-seconds left bound the run while it runs,
           // not only the climb after it returns.
           timeoutMs:
@@ -749,7 +749,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         url: u,
         maxSteps: 25,
         // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
-        maxUsd: remaining?.maxUsd ?? maxUsd ?? 1.0,
+        maxUsd: remaining?.maxUsd ?? maxUsd ?? defaultAcquireMaxUsd(),
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: visionEnv.ANTHROPIC_API_KEY,
@@ -759,18 +759,20 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
       return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
     };
-    const runSomRungRunner = async (u: string): Promise<RungResult | null> => {
-      if (deps.runSom) return deps.runSom(u);
+    const runSomRungRunner = async (u: string, remaining?: RemainingBudget): Promise<RungResult | null> => {
+      if (deps.runSom) return deps.runSom(u, remaining);
       const started = Date.now();
       const r = await runSomRungReal({
         url: u,
         goal: dataGoal,
+        // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
+        maxUsd: remaining?.maxUsd ?? maxUsd ?? defaultAcquireMaxUsd(),
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(visionEnv.ANTHROPIC_API_KEY ? { apiKey: visionEnv.ANTHROPIC_API_KEY } : {}),
         ...somTransportFromEnv(visionProvider, visionEnv),
       });
-      return normalizeSomRung(r, { slotSeconds: (Date.now() - started) / 1000 });
+      return normalizeSomRung(r, { costUsd: r.usdSpent ?? 0, slotSeconds: (Date.now() - started) / 1000 });
     };
     const outcome = await runDataAcquire(
       url,

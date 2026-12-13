@@ -15,6 +15,7 @@ import {
   normalizeAgent,
   normalizeVision,
   normalizePlatform,
+  normalizeSomRung,
   classifyOutcome,
   isTransientAgentStop,
 } from "./rung-runners.js";
@@ -31,16 +32,49 @@ describe("normalizeWaterfall", () => {
     });
   });
 
-  it("uses embedded records as data when there is no top-level data", () => {
+  // W4: this used to pass a content-free `{a:1}` record through as data. Only
+  // RELEVANT embedded records become data now.
+  it("uses only relevant embedded records as data when there is no top-level data", () => {
+    const product = { "@type": "Product", name: "Red Widget", sku: "RW-1", offers: { price: 9.5 } };
     const r: AcquireResult = {
       source: "hydration",
-      embedded: [{ kind: "json", data: { a: 1 } }] as unknown as AcquireResult["embedded"],
+      embedded: [
+        { source: "json-ld", data: { "@type": "BreadcrumbList", itemListElement: [] } },
+        { source: "json-ld", data: { "@type": "WebSite", name: "Shop", url: "https://shop.test" } },
+        { source: "json-ld", data: product },
+      ],
       markdown: "# page",
     };
-    const out = normalizeWaterfall(r);
+    const out = normalizeWaterfall(r, {});
     expect(out.via).toBe("hydration");
-    expect(Array.isArray(out.data)).toBe(true);
+    expect(out.data).toEqual([{ source: "json-ld", data: product }]);
     expect(out.markdown).toBe("# page");
+  });
+
+  it("prefers the waterfall's own `relevant` list", () => {
+    const rel = [{ source: "json-ld", data: { "@type": "Event", name: "Gig" } }];
+    const r: AcquireResult = { source: "hydration", embedded: [...rel, { source: "inline-json", data: { a: 1 } }], relevant: rel };
+    expect(normalizeWaterfall(r, {}).data).toEqual(rel);
+  });
+
+  it("boilerplate-only embedded records yield no data, so a data intent does not succeed", () => {
+    const r: AcquireResult = {
+      source: "hydration",
+      embedded: [
+        { source: "json-ld", data: { "@type": "Organization", name: "Shop", url: "https://shop.test", logo: "https://shop.test/l.png" } },
+        { source: "inline-json", data: { a: 1 } },
+      ],
+      markdown: "# page",
+    };
+    const out = normalizeWaterfall(r, {});
+    expect(out.data).toBeUndefined();
+    expect(classifyOutcome({ kind: "data" }, out).kind).toBe("failure");
+  });
+
+  it("HYPERCRAWL_DATA_RELEVANCE=0 restores all-records data", () => {
+    const embedded = [{ source: "inline-json", data: { a: 1 } }];
+    const r: AcquireResult = { source: "hydration", embedded };
+    expect(normalizeWaterfall(r, { HYPERCRAWL_DATA_RELEVANCE: "0" }).data).toEqual(embedded);
   });
 
   it("carries the markdown floor (which succeeded() rejects for a data intent)", () => {
@@ -194,5 +228,23 @@ describe("normalizeAgent prose-only answers", () => {
   it("does not mark a real finish call", () => {
     const r = { ...base, data: { titles: ["a"] }, stoppedReason: "finished" } as AgentResult;
     expect(normalizeAgent(r).prose).toBeUndefined();
+  });
+});
+
+describe("normalizeSomRung — cost (W4)", () => {
+  it("records the rung's own usdSpent", () => {
+    const out = normalizeSomRung({ kind: "finished", data: { price: 9 }, steps: 2, usdSpent: 0.07 }, { slotSeconds: 3 });
+    expect(out).toMatchObject({ via: "som", costUsd: 0.07, slotSeconds: 3, blocked: false });
+  });
+
+  it("a max_usd block carries its spend", () => {
+    const out = normalizeSomRung({ kind: "blocked", reason: "max_usd", steps: 4, usdSpent: 0.5 });
+    expect(out).toMatchObject({ blocked: true, reason: "max_usd", costUsd: 0.5 });
+  });
+
+  it("a free fallthrough is a skip; a fallthrough that spent money is a charged failure", () => {
+    expect(normalizeSomRung({ kind: "fallthrough", reason: "no_markable_elements", steps: 1, usdSpent: 0 })).toBeNull();
+    const out = normalizeSomRung({ kind: "fallthrough", reason: "loop_error", steps: 0, usdSpent: 0.03 });
+    expect(out).toMatchObject({ via: "som", blocked: true, reason: "loop_error", costUsd: 0.03 });
   });
 });
