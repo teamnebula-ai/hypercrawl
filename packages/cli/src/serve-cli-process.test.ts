@@ -86,7 +86,7 @@ describe("actual CLI serving lifetime", () => {
     f.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
     await f.until('"id":2');
     const listed = f.stdout().trim().split("\n").map((line) => JSON.parse(line)).find((message) => message.id === 2);
-    expect(listed.result.tools.some((tool: { name: string }) => tool.name === "hypercrawl_run")).toBe(enabled);
+    expect(listed.result.tools.some((tool: { name: string }) => tool.name === "hypercrawl_runs")).toBe(enabled);
     f.child.stdin.end(); expect(await f.exited).toEqual({ code: 0, signal: null });
   }, 12000);
   it("cleans startup resources after HTTP listen failure", async () => {
