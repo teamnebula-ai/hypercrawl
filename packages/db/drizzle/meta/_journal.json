@@ -183,6 +183,13 @@
       "when": 1797136963749,
       "tag": "0025_account_leases",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797138061201,
+      "tag": "0026_scale_quotas",
+      "breakpoints": true
     }
   ]
 }

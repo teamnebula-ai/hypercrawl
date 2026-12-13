@@ -152,6 +152,21 @@ and with `all`. Bytes are `JSON.stringify({tools})` of the list a client receive
 
 ### 7. live — the blind real-page corpus (opt-in)
 
+### 7. scale — quotas and cross-replica sessions (in-process)
+
+| Metric | Definition |
+| --- | --- |
+| quotaCorrect | 1 when 200 concurrent admissions against a 20-token bucket admit exactly 20 and 20 concurrent session opens against a 3-context limit open exactly 3 |
+| quotaAdmit.p50Ms / p95Ms | one memory-backed admission |
+| sessionContinues | 1 when a browser session opened on server instance A answers a call sent to instance B |
+| direct / forwarded .p50Ms / .p95Ms | `tools/call` on the owning instance vs on the other one (forwarded), loopback |
+| routingAdded.p50Ms / p95Ms | forwarded minus direct: the routing cost itself (`BENCH_SCALE_SAMPLES`, default 150) |
+
+The Postgres variant of the same flow (owner lookup in `hypercrawl.mcp_session_owners`) runs in
+`packages/cli/src/mcp-session-replicas.test.ts` when Docker is available.
+
+### 8. live (opt-in)
+
 Only with `BENCH_LIVE=1` and the corpus captured locally. Reads the snapshots in
 `bench/corpus/raw/` (gitignored: third-party HTML is never committed) and scores
 the cheap rungs against the gold labels in the committed
@@ -211,6 +226,8 @@ so fixes always pass:
 - tool-surface fails when `targetsMet` drops, the default tool count rises, the
   default list grows by more than 1000 bytes, `all` loses a tool, or a Phase 1
   name goes missing;
+- scale fails when `quotaCorrect` or `sessionContinues` drops, or on a gross
+  routing/admission slowdown (p50 > 10x baseline and > 5 ms / 1 ms slower);
 - a suite that crashes reports no metrics, which fails the gate.
 
 After an intended improvement lands, refresh the baseline

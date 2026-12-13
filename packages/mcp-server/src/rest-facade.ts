@@ -22,6 +22,7 @@ import { parseSessionImport } from "./session-import.js";
 import { parseLinkedInSeed, type LinkedInSessionSeeder } from "./linkedin-seed.js";
 import { parseSiteSeedExtras, type SiteSessionSeeder } from "./site-seed.js";
 import { runWithTenant } from "./tenant-context.js";
+import { isQuotaExceeded, quotaErrorBody, type QuotaExceededError } from "./quota.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
@@ -217,6 +218,11 @@ export interface RestFacadeDeps {
    * set, so flipping it on a public bind cannot open the surface. Never for prod.
    */
   authDisabled?: boolean;
+  /**
+   * Per-tenant quota admission, after auth and scope. A refusal is answered
+   * 429 with Retry-After. The loopback bypass is admitted as tenant "local".
+   */
+  admit?: (tenantId: string, method: string, path: string) => Promise<QuotaExceededError | null>;
 }
 
 export interface RestRequest {
@@ -235,6 +241,11 @@ export interface RestRequest {
 export interface RestResponse {
   status: number;
   json: unknown;
+  headers?: Record<string, string>;
+}
+
+function quotaResponse(error: QuotaExceededError): RestResponse {
+  return { status: 429, json: quotaErrorBody(error), headers: { "retry-after": String(error.retryAfterSec) } };
 }
 
 const ok = (json: unknown): RestResponse => ({ status: 200, json });
@@ -358,6 +369,11 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     : DATASET_PATH.test(path) ? "datasets" : ROUTE_SCOPE[path];
   if (!loopbackBypass && scope && !permitted(permissions, scope)) {
     return fail(403, `api key not permitted for ${scope}`);
+  }
+
+  if (deps.admit) {
+    const denied = await deps.admit(tenantId ?? "local", method, path);
+    if (denied) return quotaResponse(denied);
   }
 
   // Run the matched operation under the resolved tenant.
@@ -796,6 +812,10 @@ export function createRestFacade(
           writeJson(res, result);
         } catch (e) {
           // Never leak internals past the edge — log the real error, return generic.
+          if (isQuotaExceeded(e)) {
+            writeJson(res, quotaResponse(e));
+            return;
+          }
           console.error("rest-facade: unhandled error", e);
           if (e instanceof SearchFailure) {
             writeJson(res, { status: 503, json: { code: "SEARCH_UNAVAILABLE", error: "Search providers could not return verified results. Try again later.", blocked: true, ...e.diagnostics } });
@@ -820,5 +840,6 @@ function writeJson(res: ServerResponse, r: RestResponse): void {
   if (res.headersSent) return;
   res.statusCode = r.status;
   res.setHeader("content-type", "application/json");
+  for (const [name, value] of Object.entries(r.headers ?? {})) res.setHeader(name, value);
   res.end(JSON.stringify(r.json));
 }

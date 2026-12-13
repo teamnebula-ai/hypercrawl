@@ -19,6 +19,7 @@ import { runToolgenValidity } from "./suites/toolgen-validity.js";
 import { runPerf } from "./suites/perf.js";
 import { runLiveSmoke } from "./live/smoke.js";
 import { runLiveCorpus } from "./live/suite.js";
+import { runScale } from "./suites/scale.js";
 import { runToolSurface } from "./suites/tool-surface.js";
 import { runLearningSuite, loadLearningFixtures } from "./suites/learning.js";
 import {
@@ -71,6 +72,7 @@ const SUITES: Record<string, () => SuiteResult | Promise<SuiteResult>> = {
   "toolgen-validity": runToolgenValidity,
   learning: runLearningSuite,
   perf: runPerf,
+  scale: runScale,
   "tool-surface": runToolSurface,
   live: () => runLiveCorpus(),
   "live-smoke": runLiveSmoke,

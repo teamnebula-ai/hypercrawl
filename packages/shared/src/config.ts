@@ -155,6 +155,7 @@ function key32() {
 export const CONFIG_GROUPS = {
   core: "Core",
   server: "HTTP server",
+  scale: "Scale, replicas and quotas",
   auth: "Authentication",
   llm: "LLM providers",
   browser: "Browser",
@@ -220,6 +221,16 @@ export const ENV_VARS = {
   HYPERCRAWL_DOMAIN: v({ group: "server", schema: str(), description: "Public hostname, used as https://<domain> when HYPERCRAWL_PUBLIC_URL is unset." }),
   HYPERCRAWL_ALLOWED_HOSTS: v({ group: "server", schema: list(), description: "Extra Host header values to accept (comma-separated). `*` disables the Host check." }),
   HYPERCRAWL_MAX_SESSIONS: v({ group: "server", schema: int(4, 1), default: "4", description: "Maximum concurrent interactive browser sessions." }),
+  HYPERCRAWL_QUOTA_REQUESTS_PER_MINUTE: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant request rate (token bucket refill per minute) for HTTP MCP, /v1 and stdio tool calls. 0 disables the limit." }),
+  HYPERCRAWL_QUOTA_BURST: v({ group: "scale", schema: intOpt(0), description: "Default token bucket capacity. Unset uses the requests/minute value." }),
+  HYPERCRAWL_QUOTA_BROWSER_CONTEXTS: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant limit on concurrent browser contexts (interactive sessions plus rendered fetches) on each replica. 0 disables the limit." }),
+  HYPERCRAWL_QUOTA_USD_PER_DAY: v({ group: "scale", schema: num(0, 0), default: "0", description: "Default per-tenant spend cap per UTC day in USD (acquire spend plus async run cost). 0 disables the cap." }),
+  HYPERCRAWL_QUOTA_OVERRIDES: v({ group: "scale", schema: str(), example: '{"acme":{"requestsPerMinute":600,"usdPerDay":25}}', description: "JSON map of tenant id to quota overrides (requestsPerMinute, burst, maxBrowserContexts, usdPerDay). A hypercrawl.tenant_quotas row takes precedence." }),
+  HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS: v({ group: "scale", schema: int(10000, 0), default: "10000", description: "How long a rendered fetch waits for a free browser-context slot before failing with a quota error." }),
+  HYPERCRAWL_QUOTA_STORE: v({ group: "scale", schema: oneOf(["auto", "memory", "postgres"] as const, "auto"), default: "auto", description: "Where request buckets and daily spend live. auto uses Postgres when DATABASE_URL is set (correct across replicas), else process memory." }),
+  HYPERCRAWL_SESSION_STORE: v({ group: "scale", schema: oneOf(["auto", "memory", "postgres"] as const, "auto"), default: "auto", description: "Where MCP browser-session ownership is recorded. auto uses Postgres when DATABASE_URL is set, else process memory (single replica)." }),
+  HYPERCRAWL_REPLICA_URL: v({ group: "scale", schema: url(HTTP), example: "http://10.0.0.12:8080", description: "This replica's internal base URL. Other replicas forward requests for browser sessions this replica owns to it. Unset uses http://<bind host>:<port>." }),
+  HYPERCRAWL_REPLICA_SECRET: v({ group: "scale", schema: str(), secret: true, description: "Shared secret replicas attach to forwarded requests so the owner does not count them against quotas twice." }),
 
   // ---- auth
   HYPERCRAWL_AUTH_DISABLED: v({ group: "auth", schema: flag(false), default: "0", description: "Disable auth for loopback callers only. Remote peers still need credentials." }),
@@ -361,6 +372,7 @@ export const ENV_VARS = {
   HYPERCRAWL_E2E_CODEX: v({ group: "bench", schema: flag(false), default: "0", description: "Opt in to the live Codex e2e checks (needs the native Hermes route configured)." }),
   BENCH_LIVE: v({ group: "bench", schema: flag(false), default: "0", description: "Include the live (network) bench suite." }),
   BENCH_PERF_ITERATIONS: v({ group: "bench", schema: int(30, 1), default: "30", description: "Iterations for the perf bench suite." }),
+  BENCH_SCALE_SAMPLES: v({ group: "bench", schema: int(150, 1), default: "150", description: "Latency samples per measurement in the scale bench suite." }),
   BENCH_CORPUS_DIR: v({ group: "bench", schema: absPath(), description: "Directory holding the real-page corpus (manifest.json + raw/). Default bench/corpus." }),
 } satisfies Record<string, EnvVarSpec>;
 

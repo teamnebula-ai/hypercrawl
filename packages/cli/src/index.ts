@@ -35,6 +35,10 @@ import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
 import { buildProfileCrawler, createSiteProfiles, createProfileCleanup, siteProfileRoot, createLinkedInVmProfiles, linkedInProfileRoot } from "@hypercrawl/mcp-server";
+import { createTenantQuotas, limitBrowserSessions, quotaGatedTransport, admitRest, sendQuotaExceeded } from "@hypercrawl/mcp-server";
+import { createSessionOwnerStore, trackSessionOwnership } from "./mcp-session-store.js";
+import { createSessionRouter } from "./mcp-session-router.js";
+import { createMcpQuotaGate } from "./http-quota-gate.js";
 import { createBrowserSessionStore, disposeBrowserSessionStore, buildRunHandlers, buildAcquireRunner, buildRunSeams, buildRunStores, buildPageDatasets, startRunWorkers, type RunWorkers, type RestFacadeDeps } from "@hypercrawl/mcp-server";
 const VERSION = "0.2.0";
 
@@ -410,11 +414,17 @@ async function main(): Promise<void> {
       let workers: RunWorkers | undefined;
       lifetime.onStop(() => workers?.stopAndWait());
       lifetime.afterDrain(async () => { if (browserStore) await disposeBrowserSessionStore(browserStore); });
+      // Cross-replica session ownership rows are dropped before the DB pools close.
+      let releaseSessionOwnership: (() => Promise<void>) | undefined;
+      lifetime.afterDrain(async () => { await releaseSessionOwnership?.(); });
       lifetime.afterDrain(async () => { await bridge?.stop(); });
       lifetime.afterDrain(closeAppDb); lifetime.afterDrain(closeDb);
       try {
       bridge = await startBridgeServer({ port: cfg.wsPort, host: cfg.wsHost, handlers: {} });
       browserStore = createBrowserSessionStore(process.env);
+      // Per-tenant quotas (requests/min, browser contexts, USD/day); all off unless configured.
+      const quotas = createTenantQuotas(process.env);
+      limitBrowserSessions(browserStore, quotas);
       // On the VM, seed authed contexts from Secret Manager sessions when a project
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
@@ -473,7 +483,7 @@ async function main(): Promise<void> {
         tenantId: serveTenant,
         markProfile: (domain, account) => markProfileSeeded(serveTenant(), domain, account),
       });
-      const fetchHtml = async (
+      const renderPage = async (
         u: string,
         // Carry the full core FetchOptions surface (waitUntil/actions AND the Batch-1
         // backend/headless selectors) into the rendered fetch.
@@ -494,6 +504,9 @@ async function main(): Promise<void> {
         });
         return page.html;
       };
+      // Each rendered fetch holds one of the tenant's browser-context slots (waits for one).
+      const fetchHtml = (u: string, fopts?: FetchOptions): Promise<string> =>
+        quotas.withContext(serveTenant(), () => renderPage(u, fopts));
       // Shared base wiring (registry + generate gated on the key) comes from
       // buildServerDeps; keep the session-seeded browser inside its recovery pipeline
       // so timeouts and blocked pages can reach the configured fallback routes.
@@ -531,6 +544,13 @@ async function main(): Promise<void> {
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
       serveDeps.browserSessions = browserStore;
+      // Daily spend: every acquire's cost lands in the tenant's ledger, and each
+      // acquire's maxUsd is clamped to what is left of the day.
+      serveDeps.emitAcquireMetric = (record) => {
+        console.error(`[hypercrawl:metric] ${JSON.stringify(record)}`);
+        void quotas.recordSpend(serveTenant(), record.costUsd);
+      };
+      serveDeps.spendBudget = () => quotas.remainingUsd(serveTenant());
       // Guided login saves into the tenant that started it, captured at start.
       // A REST login for one org-dedicated account (accountId) writes that row,
       // bound to its id, and leaves it unverified; the pool path is unchanged.
@@ -591,6 +611,23 @@ async function main(): Promise<void> {
           () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }),
         );
         lifetime.onStop(() => mcpHandler.stopAndWait());
+        // Multi-replica: the protocol layer is stateless, so any replica can serve
+        // any request. A live browser session is pinned to the replica that opened
+        // it; a call for it landing elsewhere is forwarded to that owner.
+        const sessionStore = browserStore;
+        const bindHost = serveOpts.httpHost === "0.0.0.0" || serveOpts.httpHost === "::" ? "127.0.0.1" : serveOpts.httpHost;
+        const replicaUrl = (process.env.HYPERCRAWL_REPLICA_URL ?? `http://${bindHost.includes(":") ? `[${bindHost}]` : bindHost}:${serveOpts.httpPort}`).replace(/\/+$/, "");
+        const replicaSecret = process.env.HYPERCRAWL_REPLICA_SECRET || undefined;
+        const sessionOwners = createSessionOwnerStore(process.env);
+        releaseSessionOwnership = trackSessionOwnership(sessionStore, sessionOwners, replicaUrl);
+        const routedMcp = createSessionRouter({
+          owners: sessionOwners,
+          self: replicaUrl,
+          isLocal: (tenantId, sessionId) => sessionStore.get(sessionId, tenantId) !== null,
+          tenantOf: serveTenant,
+          ...(replicaSecret ? { secret: replicaSecret } : {}),
+        }, mcpHandler);
+        const admittedMcp = createMcpQuotaGate(quotas, { tenantOf: serveTenant, ...(replicaSecret ? { replicaSecret } : {}) }, routedMcp);
         const gated = withAuth(
           {
             disabled: authDisabled,
@@ -603,7 +640,7 @@ async function main(): Promise<void> {
                 }
               : {}),
           },
-          mcpHandler,
+          admittedMcp,
         );
         // Legacy plain-REST shims (`/crawl`, `/apply`, used by non-MCP clients).
         // Always authenticated: HYPERCRAWL_REST_TOKEN (constant-time compare) or
@@ -634,21 +671,21 @@ async function main(): Promise<void> {
         // GET /health" checked nothing at all; sharing the reporter means the
         // documented deploy check is the same check the façade answers.
         const health = buildHealthReporter({ version: VERSION, profileStorage: () => profileCleanup.lastResult() });
-        const restFacade = createRestFacade(
-          buildRestFacadeDeps(serveDeps, {
-            health,
-            ...(pageDatasets ? { pageDatasets } : {}),
-            ...(authDisabled ? { authDisabled: true } : {}),
-            ...(apiKeyStore
-              ? {
-                  resolveTenant: async (key: string) => {
-                    const r = await apiKeyStore.resolveTenant(key);
-                    return r ? { tenantId: r.tenantId, permissions: r.permissions } : null;
-                  },
-                }
-              : {}),
-          }),
-        );
+        const restDeps = buildRestFacadeDeps(serveDeps, {
+          health,
+          ...(pageDatasets ? { pageDatasets } : {}),
+          ...(authDisabled ? { authDisabled: true } : {}),
+          ...(apiKeyStore
+            ? {
+                resolveTenant: async (key: string) => {
+                  const r = await apiKeyStore.resolveTenant(key);
+                  return r ? { tenantId: r.tenantId, permissions: r.permissions } : null;
+                },
+              }
+            : {}),
+        });
+        restDeps.admit = (tenantId, method, path) => admitRest(quotas, tenantId, method, path);
+        const restFacade = createRestFacade(restDeps);
         const bodies = new HttpBodyOwner();
         const oauthHandler = oauthConfig && oauthStore && apiKeyStore
           ? createOAuthHandler(oauthConfig, {
@@ -735,6 +772,11 @@ async function main(): Promise<void> {
                   sendJson(res, 401, { error: "unauthorized" });
                   return;
                 }
+                const overQuota = await quotas.admitRequest(caller.tenantId ?? serveTenant());
+                if (overQuota) {
+                  sendQuotaExceeded(res, overQuota);
+                  return;
+                }
                 if (crawlBody && !isJsonContentType(req.headers["content-type"])) {
                   sendJson(res, 415, { error: "request body must be application/json" });
                   return;
@@ -786,6 +828,11 @@ async function main(): Promise<void> {
                 const caller = await authorizeLegacyRest(legacyAuth, req);
                 if (!caller) {
                   sendJson(res, 401, { error: "unauthorized" });
+                  return;
+                }
+                const overQuota = await quotas.admitRequest(caller.tenantId ?? serveTenant());
+                if (overQuota) {
+                  sendQuotaExceeded(res, overQuota);
                   return;
                 }
                 if (applyBody && !isJsonContentType(req.headers["content-type"])) {
@@ -893,7 +940,9 @@ async function main(): Promise<void> {
       }
       const server = createServer(serveDeps);
       lifetime.onStop(() => server.close());
-      await server.connect(new StdioServerTransport());
+      // stdio has no HTTP status: a refused tools/call comes back as a tool error.
+      const stdio = new StdioServerTransport();
+      await server.connect(quotas.mayLimit ? quotaGatedTransport(stdio, quotas, serveTenant) : stdio);
       await startWorkers?.();
       installServeShutdown(lifetime, process, process.stdin, () => {
         process.exitCode = 1; console.error("HyperCrawl process shutdown failed");
