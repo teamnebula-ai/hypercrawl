@@ -12,6 +12,7 @@ import type { CrawlAction } from "@hypercrawl/core";
 import { isToolType, type ToolType } from "@hypercrawl/agent";
 import { authDelete, authList, authLoad, authSave, cookiesToStorageState, markSessionProfile, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
+import { doctorCmd } from "./doctor.js";
 import { runLinkedInLogin } from "./linkedin-login.js";
 import { accountSave, accountList, accountRemove, verifyAccount, maskProxyUrl, remoteAccountStore, enrollSavedLogin } from "./account.js";
 import { readBrowserCookies } from "./browser-cookies.js";
@@ -49,9 +50,12 @@ async function main(): Promise<void> {
   }
 
   switch (cmd) {
-    case "doctor":
-      console.log(await doctor());
+    case "doctor": {
+      const { output, exitCode } = await doctorCmd(process.env, { json: values.json });
+      console.log(output);
+      process.exitCode = exitCode;
       return;
+    }
     case "crawl": {
       if (!arg) {
         throw new Error(

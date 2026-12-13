@@ -1,5 +1,537 @@
+/**
+ * The one description of every environment variable HyperCrawl reads.
+ *
+ * `ENV_VARS` is the schema: name, value type (a zod schema over the raw string),
+ * documented default, group, secret flag, description and deprecated aliases.
+ * `loadEnvConfig(env)` parses an environment against it and collects every
+ * problem instead of throwing on the first; `describeConfig()` feeds the
+ * generated `.env.example` and `docs/CONFIG.md` (scripts/gen-env-example.ts).
+ *
+ * `config-schema.test.ts` scans the source tree for env reads and fails on any
+ * name that is not declared here, so a new variable lands with its docs.
+ *
+ * Call sites in other packages still read `process.env` directly; this module is
+ * the contract they are checked against, not (yet) the only reader.
+ */
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
+
+type Env = Record<string, string | undefined>;
+
+// ---------------------------------------------------------------------------
+// Value types. Every builder takes the raw (trimmed, non-empty) string.
+// ---------------------------------------------------------------------------
+
+const TRUE_WORDS = new Set(["1", "true", "yes", "on"]);
+const FALSE_WORDS = new Set(["0", "false", "no", "off"]);
+
+/** A 0/1 flag (true/false/yes/no/on/off accepted). */
+function flag(fallback: boolean) {
+  return z
+    .string()
+    .refine((v) => TRUE_WORDS.has(v.toLowerCase()) || FALSE_WORDS.has(v.toLowerCase()), {
+      message: "expected 0 or 1",
+    })
+    .transform((v) => TRUE_WORDS.has(v.toLowerCase()))
+    .optional()
+    .transform((v) => v ?? fallback);
+}
+
+/** A flag that is on for any non-empty value (Chromium-style switches). */
+function presence() {
+  return z
+    .string()
+    .optional()
+    .transform((v) => v !== undefined);
+}
+
+function numberOf(opts: { int?: boolean; min?: number; max?: number; allowInfinity?: boolean }) {
+  return z.string().transform((raw, ctx) => {
+    const n = Number(raw);
+    const okFinite = Number.isFinite(n) || (opts.allowInfinity && n === Infinity);
+    if (!okFinite || Number.isNaN(n)) {
+      ctx.addIssue({ code: "custom", message: "expected a number" });
+      return z.NEVER;
+    }
+    if (opts.int && !Number.isInteger(n) && n !== Infinity) {
+      ctx.addIssue({ code: "custom", message: "expected an integer" });
+      return z.NEVER;
+    }
+    if (opts.min !== undefined && n < opts.min) {
+      ctx.addIssue({ code: "custom", message: `expected >= ${opts.min}` });
+      return z.NEVER;
+    }
+    if (opts.max !== undefined && n > opts.max) {
+      ctx.addIssue({ code: "custom", message: `expected <= ${opts.max}` });
+      return z.NEVER;
+    }
+    return n;
+  });
+}
+
+function int(fallback: number, min = 0, max?: number) {
+  return numberOf({ int: true, min, max }).optional().transform((v) => v ?? fallback);
+}
+function intOpt(min = 0, max?: number) {
+  return numberOf({ int: true, min, max }).optional();
+}
+function num(fallback: number, min = 0, max?: number, allowInfinity = false) {
+  return numberOf({ min, max, allowInfinity }).optional().transform((v) => v ?? fallback);
+}
+function port(fallback: number) {
+  return int(fallback, 1, 65535);
+}
+function portOpt() {
+  return intOpt(1, 65535);
+}
+function str() {
+  return z.string().optional();
+}
+function strDefault(fallback: string) {
+  return z.string().optional().transform((v) => v ?? fallback);
+}
+function oneOf<const T extends readonly [string, ...string[]]>(values: T, fallback: T[number]) {
+  return z.enum(values).optional().transform((v) => v ?? fallback);
+}
+function oneOfOpt<const T extends readonly [string, ...string[]]>(values: T) {
+  return z.enum(values).optional();
+}
+function isUrl(v: string, protocols?: readonly string[]): boolean {
+  try {
+    const u = new URL(v);
+    return protocols ? protocols.includes(u.protocol) : true;
+  } catch {
+    return false;
+  }
+}
+function url(protocols?: readonly string[]) {
+  return z
+    .string()
+    .refine((v) => isUrl(v, protocols), {
+      message: protocols ? `expected a ${protocols.map((p) => p.replace(":", "")).join("/")} URL` : "expected a URL",
+    })
+    .optional();
+}
+const HTTP = ["http:", "https:"] as const;
+const PROXY = ["http:", "https:", "socks5:", "socks4:", "socks:"] as const;
+const POSTGRES = ["postgres:", "postgresql:"] as const;
+function list() {
+  return z
+    .string()
+    .optional()
+    .transform((v) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+}
+function proxyList() {
+  return z
+    .string()
+    .refine((v) => v.split(",").map((s) => s.trim()).filter(Boolean).every((s) => isUrl(s, PROXY)), {
+      message: "expected a comma-separated list of proxy URLs",
+    })
+    .optional()
+    .transform((v) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+}
+function absPath() {
+  return z
+    .string()
+    .refine((v) => v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v), { message: "expected an absolute path" })
+    .optional();
+}
+/** 32-byte key as 64 hex chars or base64. */
+function key32() {
+  return z
+    .string()
+    .refine(
+      (v) => /^[0-9a-fA-F]{64}$/.test(v) || (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v) && Buffer.from(v, "base64").length === 32),
+      { message: "expected a 32-byte key (64 hex chars or base64)" },
+    )
+    .optional();
+}
+
+// ---------------------------------------------------------------------------
+// The schema.
+// ---------------------------------------------------------------------------
+
+export const CONFIG_GROUPS = {
+  core: "Core",
+  server: "HTTP server",
+  auth: "Authentication",
+  llm: "LLM providers",
+  browser: "Browser",
+  profiles: "Browser profiles",
+  proxy: "Proxies",
+  antibot: "Anti-bot and unblocking",
+  crawl: "Crawl behaviour",
+  search: "Search",
+  cache: "Caches",
+  db: "Database",
+  bridge: "Extension bridge",
+  egress: "Egress and host policy",
+  platforms: "Platform integrations",
+  collector: "Remote collector",
+  cloud: "Cloud secrets",
+  deploy: "Deployment scripts",
+  bench: "Benchmarks and live tests",
+} as const;
+
+export type ConfigGroup = keyof typeof CONFIG_GROUPS;
+
+export interface EnvVarSpec<S extends z.ZodType = z.ZodType> {
+  group: ConfigGroup;
+  /** Parses the trimmed raw value (undefined when unset or blank). */
+  schema: S;
+  description: string;
+  /** Documented default, as an operator would write it. Omit when there is none. */
+  default?: string;
+  /** Example value for .env.example (never a real credential). */
+  example?: string;
+  /** Holds a credential: never print the value, only set/unset and length. */
+  secret?: boolean;
+  /** Older names still read as a fallback; setting one produces a deprecation warning. */
+  aliases?: readonly string[];
+  /** An explicitly empty value is meaningful (e.g. "disable"), so "" is passed through. */
+  emptyIsValue?: boolean;
+}
+
+function v<S extends z.ZodType>(spec: EnvVarSpec<S>): EnvVarSpec<S> {
+  return spec;
+}
+
+export const ENV_VARS = {
+  // ---- core
+  HYPERCRAWL_DATA_DIR: v({ group: "core", schema: str(), default: "~/.hypercrawl", description: "Directory for local state (registry, sessions, caches)." }),
+  HYPERCRAWL_TENANT_ID: v({ group: "core", schema: strDefault("local"), default: "local", description: "Tenant id for CLI and self-host operations." }),
+  HYPERCRAWL_LOG_LEVEL: v({ group: "core", schema: oneOf(["debug", "info", "warn", "error"], "info"), default: "info", description: "Log verbosity." }),
+  HYPERCRAWL_DEBUG_ERRORS: v({ group: "core", schema: flag(false), default: "0", description: "Print full stack traces for CLI failures." }),
+  HYPERCRAWL_UPLOAD_ROOT: v({ group: "core", schema: absPath(), description: "Absolute directory the agent may upload files from. Unset disables uploads." }),
+  HYPERCRAWL_TOOLSETS: v({ group: "core", schema: strDefault("core"), default: "core", example: "core", description: "Comma-separated MCP toolsets to register; `all` registers every tool. Default is the core set." }),
+  HYPERCRAWL_EVALUATE: v({ group: "core", schema: flag(false), default: "0", description: "Enable the arbitrary-JavaScript evaluate browser tool. Keep off on shared servers." }),
+  HYPERCRAWL_EVENT_RING: v({ group: "core", schema: int(500, 1), default: "500", description: "Per-tenant event and session-notice ring size." }),
+  HYPERCRAWL_RUNS_ENABLED: v({ group: "core", schema: flag(false), default: "0", description: "Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL)." }),
+  HYPERCRAWL_ACQUIRE_MAX_USD: v({ group: "core", schema: num(0.5, 0, undefined, true), default: "0.5", description: "Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap." }),
+  HYPERCRAWL_DATA_RELEVANCE: v({ group: "core", schema: flag(true), default: "1", description: "Require extracted records to be relevant to the request. 0 restores the old any-record behaviour." }),
+  HYPERCRAWL_HEAL_MIN_CONFIDENCE: v({ group: "core", schema: num(0.7, 0, 1), default: "0.7", description: "Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor." }),
+
+  // ---- server
+  HYPERCRAWL_HTTP_HOST: v({ group: "server", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the HTTP transport binds to." }),
+  HYPERCRAWL_HTTP_PORT: v({ group: "server", schema: portOpt(), example: "8787", description: "Port for the HTTP transport." }),
+  HYPERCRAWL_PUBLIC_URL: v({ group: "server", schema: url(HTTP), example: "https://crawl.example.com", description: "Public base URL of this server. Its host is allowed by the Host check and used for OAuth and links." }),
+  HYPERCRAWL_DOMAIN: v({ group: "server", schema: str(), description: "Public hostname, used as https://<domain> when HYPERCRAWL_PUBLIC_URL is unset." }),
+  HYPERCRAWL_ALLOWED_HOSTS: v({ group: "server", schema: list(), description: "Extra Host header values to accept (comma-separated). `*` disables the Host check." }),
+  HYPERCRAWL_MAX_SESSIONS: v({ group: "server", schema: int(4, 1), default: "4", description: "Maximum concurrent interactive browser sessions." }),
+
+  // ---- auth
+  HYPERCRAWL_AUTH_DISABLED: v({ group: "auth", schema: flag(false), default: "0", description: "Disable auth for loopback callers only. Remote peers still need credentials." }),
+  HYPERCRAWL_MCP_TOKEN: v({ group: "auth", schema: str(), secret: true, description: "Shared bearer token accepted by the MCP endpoint." }),
+  HYPERCRAWL_REST_TOKEN: v({ group: "auth", schema: str(), secret: true, description: "Bearer token for the legacy REST endpoints." }),
+  HYPERCRAWL_API_KEY: v({ group: "auth", schema: str(), secret: true, description: "Client-side `hc_` API key used by CLI commands that talk to a remote server (`--remote`)." }),
+  HYPERCRAWL_OAUTH_ENABLED: v({ group: "auth", schema: flag(false), default: "0", description: "Enable MCP OAuth (needs HYPERCRAWL_PUBLIC_URL, HYPERCRAWL_OAUTH_SECRET and DATABASE_URL)." }),
+  HYPERCRAWL_OAUTH_SECRET: v({ group: "auth", schema: z.string().min(32, "expected at least 32 characters").optional(), secret: true, description: "Signing secret for OAuth state, at least 32 characters." }),
+
+  // ---- llm
+  HYPERCRAWL_LLM_PROVIDER: v({ group: "llm", schema: oneOf(["anthropic", "hermes", "auto", "cursor"], "anthropic"), default: "anthropic", description: "LLM backend for tool generation and agents: anthropic, hermes, auto (Hermes then fallback) or cursor." }),
+  ANTHROPIC_API_KEY: v({ group: "llm", schema: str(), secret: true, description: "Anthropic API key for tool generation and the agent tiers." }),
+  HERMES_LLM_URL: v({ group: "llm", schema: url(HTTP), description: "Base URL of a Hermes-compatible LLM endpoint." }),
+  HERMES_LLM_TOKEN: v({ group: "llm", schema: str(), secret: true, description: "Bearer token for HERMES_LLM_URL." }),
+  HERMES_LLM_MODEL: v({ group: "llm", schema: str(), description: "Model name sent to the Hermes endpoint." }),
+  HERMES_LLM_API: v({ group: "llm", schema: oneOf(["native", "openai"], "native"), default: "native", description: "Request shape for the Hermes endpoint: native or openai." }),
+  HYPERCRAWL_CURSOR_BIN: v({ group: "llm", schema: str(), description: "Path to the Cursor agent binary (HYPERCRAWL_LLM_PROVIDER=cursor)." }),
+  HYPERCRAWL_CURSOR_MODEL: v({ group: "llm", schema: str(), description: "Model passed to the Cursor agent." }),
+  CURSOR_API_KEY: v({ group: "llm", schema: str(), secret: true, description: "API key for the Cursor agent." }),
+  HYPERCRAWL_VISION_PROVIDER: v({ group: "llm", schema: oneOfOpt(["anthropic", "claude-cli", "hermes", "shim"]), description: "Pin the vision (computer-use) backend. Unset follows HYPERCRAWL_LLM_PROVIDER." }),
+  HYPERCRAWL_VISION_CLI_MODEL: v({ group: "llm", schema: str(), description: "Model for the claude-cli vision backend." }),
+
+  // ---- browser
+  HYPERCRAWL_BACKEND: v({ group: "browser", schema: oneOf(["playwright", "puppeteer"], "playwright"), default: "playwright", description: "Browser automation backend." }),
+  HYPERCRAWL_STEALTH: v({ group: "browser", schema: flag(true), default: "1", description: "Inject stealth patches before page scripts run." }),
+  HYPERCRAWL_BROWSER_REUSE: v({ group: "browser", schema: flag(true), default: "1", description: "Reuse pooled browsers across requests." }),
+  HYPERCRAWL_BROWSER_MAX_CONCURRENCY: v({ group: "browser", schema: intOpt(1), default: "clamp(cpus, 2, 6)", description: "Maximum concurrent pooled browsers." }),
+  HYPERCRAWL_BROWSER_MAX_USES: v({ group: "browser", schema: int(20, 1), default: "20", description: "Leases per pooled browser before it is recycled." }),
+  HYPERCRAWL_BROWSER_NOSANDBOX: v({ group: "browser", schema: presence(), description: "Any non-empty value launches Chromium with --no-sandbox (containers without user namespaces)." }),
+  HYPERCRAWL_BLOCK_RESOURCES: v({ group: "browser", schema: list(), example: "image,font,media", description: "Resource types to block during page loads (comma-separated)." }),
+  PUPPETEER_EXECUTABLE_PATH: v({ group: "browser", schema: absPath(), description: "Chromium binary for the Puppeteer backend." }),
+  HYPERCRAWL_BROWSER_CDP: v({ group: "browser", schema: url(["http:", "https:", "ws:", "wss:"]), description: "Attach to an existing browser over CDP instead of launching one." }),
+  HYPERCRAWL_BROWSER_CDP_HOST: v({ group: "browser", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Loopback host the persistent browser exposes CDP on." }),
+  HYPERCRAWL_BROWSER_CDP_PORT: v({ group: "browser", schema: portOpt(), description: "CDP port for the persistent browser." }),
+  HYPERCRAWL_BROWSER_DISPLAY: v({ group: "browser", schema: str(), description: "X display for a headed persistent browser." }),
+  HYPERCRAWL_BROWSER_EXECUTABLE_PATH: v({ group: "browser", schema: absPath(), description: "Chromium binary for the persistent browser." }),
+  HYPERCRAWL_BROWSER_HEADLESS: v({ group: "browser", schema: flag(true), default: "1", description: "Run the persistent browser headless." }),
+  HYPERCRAWL_BROWSER_PROFILE_DIR: v({ group: "browser", schema: absPath(), description: "Profile directory for the persistent browser (required in that mode)." }),
+  HYPERCRAWL_BROWSER_PROXY: v({ group: "browser", schema: url(PROXY), secret: true, description: "Proxy for the persistent browser." }),
+  HYPERCRAWL_BROWSER_PROXY_SESSION: v({ group: "browser", schema: str(), description: "Sticky proxy session id for the persistent browser (required with HYPERCRAWL_BROWSER_PROXY)." }),
+  HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: v({ group: "browser", schema: int(24, 1), default: "24", description: "Age after which stale browser temp directories are removed." }),
+  HYPERCRAWL_ASSUME_NO_KEYRING: v({ group: "browser", schema: flag(false), default: "0", description: "Treat a local Chrome profile as written without an OS keyring when importing cookies." }),
+
+  // ---- profiles
+  HYPERCRAWL_PROFILE_DIR: v({ group: "profiles", schema: absPath(), description: "Root for persistent per-site browser profiles." }),
+  HYPERCRAWL_LINKEDIN_PROFILE_DIR: v({ group: "profiles", schema: absPath(), description: "Root for the LinkedIn VM profile. Unset disables LinkedIn guided login." }),
+  HYPERCRAWL_PROFILE_BUDGET_BYTES: v({ group: "profiles", schema: int(4 * 1024 ** 3, 1), default: "4294967296", description: "Disk budget for all profiles." }),
+  HYPERCRAWL_PROFILE_MIN_FREE_BYTES: v({ group: "profiles", schema: int(2 * 1024 ** 3, 0), default: "2147483648", description: "Free disk to keep when evicting profiles." }),
+  HYPERCRAWL_PROFILE_CACHE_CAP_BYTES: v({ group: "profiles", schema: int(150 * 1024 ** 2, 1), default: "157286400", description: "Cache size cap per profile." }),
+  HYPERCRAWL_PROFILE_IDLE_EVICT_DAYS: v({ group: "profiles", schema: int(30, 1), default: "30", description: "Days of inactivity before a profile is evicted." }),
+
+  // ---- proxy
+  HYPERCRAWL_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Default egress proxy URL." }),
+  HYPERCRAWL_PROXIES: v({ group: "proxy", schema: proxyList(), secret: true, description: "Rotation pool of proxy URLs (comma-separated). Wins over HYPERCRAWL_PROXY_TEMPLATE." }),
+  HYPERCRAWL_PROXY_TEMPLATE: v({ group: "proxy", schema: z.string().refine((s) => s.includes("{session}"), { message: "expected a {session} placeholder" }).optional(), secret: true, description: "Proxy URL with a {session} placeholder, expanded into a pool." }),
+  HYPERCRAWL_PROXY_POOL_SIZE: v({ group: "proxy", schema: int(10, 1), default: "10", description: "Pool size for HYPERCRAWL_PROXY_TEMPLATE." }),
+  HYPERCRAWL_PROXY_SESSION: v({ group: "proxy", schema: str(), description: "Sticky session id applied to the default proxy." }),
+  HYPERCRAWL_PROXY_BYPASS: v({ group: "proxy", schema: strDefault(".gov,.mil"), default: ".gov,.mil", emptyIsValue: true, description: "Chromium-style proxy bypass list. Empty disables bypassing." }),
+  HYPERCRAWL_RESIDENTIAL_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Residential exit used to escalate soft-blocked pages." }),
+  HYPERCRAWL_NATIVE_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Sticky exit for native platform capture." }),
+  HYPERCRAWL_INSTAGRAM_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Pinned exit for Instagram account profiles." }),
+  HYPERCRAWL_CB_FAILURE_THRESHOLD: v({ group: "proxy", schema: int(3, 1), default: "3", description: "Proxy circuit breaker: consecutive failures before an exit is benched." }),
+  HYPERCRAWL_CB_RESET_MS: v({ group: "proxy", schema: int(60_000, 0), default: "60000", description: "Proxy circuit breaker: how long a benched exit stays out." }),
+  HYPERCRAWL_METERED_PROXY_HOSTS: v({ group: "proxy", schema: list(), description: "Hosts of pay-per-GB proxies, for byte metering and pausing (comma-separated)." }),
+  HYPERCRAWL_METERED_PROXY_PAUSED: v({ group: "proxy", schema: flag(false), default: "0", description: "Refuse new work through metered proxies." }),
+  HYPERCRAWL_METERED_PROXY_PAUSE_FILE: v({ group: "proxy", schema: str(), description: "File whose presence pauses metered proxies." }),
+
+  // ---- antibot
+  HYPERCRAWL_BLOCK_DETECTION: v({ group: "antibot", schema: oneOf(["default", "legacy"], "default"), default: "default", description: "Block detector. `legacy` restores the old substring detector for one release." }),
+  HYPERCRAWL_CAPTCHA_API_KEY: v({ group: "antibot", schema: str(), secret: true, description: "CapSolver key; arms the CAPTCHA escalation rung." }),
+  HYPERCRAWL_UNBLOCKER_API_KEY: v({ group: "antibot", schema: str(), secret: true, aliases: ["UNBLOCKER_API_KEY"], description: "Managed unblocker API key; arms the unblocker rung." }),
+  HYPERCRAWL_UNBLOCKER_PROVIDER: v({ group: "antibot", schema: oneOf(["scrapingbee", "brightdata", "oxylabs", "generic"], "scrapingbee"), default: "scrapingbee", description: "Managed unblocker provider." }),
+  HYPERCRAWL_UNBLOCKER_ENDPOINT: v({ group: "antibot", schema: url(HTTP), description: "Endpoint for the `generic` unblocker provider." }),
+  HYPERCRAWL_UNBLOCKER_ZONE: v({ group: "antibot", schema: str(), description: "Zone name (required for brightdata)." }),
+
+  // ---- crawl
+  HYPERCRAWL_CRAWL_BUDGET_MS: v({ group: "crawl", schema: int(55_000, 1), default: "55000", description: "Per-page escalation ladder time budget." }),
+  HYPERCRAWL_CRAWL_DELAY_MS: v({ group: "crawl", schema: intOpt(0), default: "250 (serve), 0 (library)", description: "Minimum delay between requests to one host. 0 turns it off." }),
+  HYPERCRAWL_CRAWL_JITTER_MS: v({ group: "crawl", schema: intOpt(0), default: "25% of the delay", description: "Random jitter added to the per-host delay." }),
+
+  // ---- search
+  HYPERCRAWL_SEARXNG_URL: v({ group: "search", schema: url(HTTP), description: "Base URL of your SearXNG instance." }),
+  HYPERCRAWL_SERPER_API_KEY: v({ group: "search", schema: str(), secret: true, description: "Serper API key for the serper search provider." }),
+  HYPERCRAWL_SEARCH_BUDGET_MS: v({ group: "search", schema: int(45_000, 1), default: "45000", description: "Total time budget for one search." }),
+  HYPERCRAWL_SEARCH_ENGINE_TIMEOUT_MS: v({ group: "search", schema: int(20_000, 1), default: "20000", description: "Timeout per search engine." }),
+
+  // ---- cache
+  HYPERCRAWL_CACHE_TTL_MS: v({ group: "cache", schema: int(0, 0), default: "0", description: "Response cache TTL. 0 disables the cache." }),
+  HYPERCRAWL_CACHE_MAX_ENTRIES: v({ group: "cache", schema: int(200, 1), default: "200", description: "Response cache size." }),
+  HYPERCRAWL_EXTRACT_CACHE_TTL_MS: v({ group: "cache", schema: intOpt(0), default: "HYPERCRAWL_CACHE_TTL_MS", description: "Extract-result cache TTL." }),
+  HYPERCRAWL_COOKIE_SYNC_TTL: v({ group: "cache", schema: num(300_000, 0), default: "300000", description: "How long synced cookies count as fresh, in ms." }),
+
+  // ---- db
+  DATABASE_URL: v({ group: "db", schema: url(POSTGRES), secret: true, example: "postgres://hypercrawl:change-me@localhost:5432/hypercrawl", description: "Postgres (service role) for API keys, sessions, account pool, runs and tracking." }),
+  APP_DATABASE_URL: v({ group: "db", schema: url(POSTGRES), secret: true, description: "Postgres connection as the row-level-security app role." }),
+  SESSION_ENC_KEY: v({ group: "db", schema: key32(), secret: true, description: "32-byte key (hex or base64) encrypting stored sessions and account secrets." }),
+
+  // ---- bridge
+  HYPERCRAWL_WS_HOST: v({ group: "bridge", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the extension bridge WebSocket binds to." }),
+  HYPERCRAWL_WS_PORT: v({ group: "bridge", schema: port(9867), default: "9867", description: "Extension bridge WebSocket port." }),
+  HYPERCRAWL_BRIDGE_TOKEN: v({ group: "bridge", schema: str(), secret: true, description: "Pairing token every bridge client must present." }),
+  HYPERCRAWL_EXTENSION_IDS: v({ group: "bridge", schema: list(), description: "Allowed browser extension ids (comma-separated). Empty allows any extension origin." }),
+  HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN: v({ group: "bridge", schema: flag(false), default: "0", description: "Accept bridge clients without an Origin header (CLI tools)." }),
+
+  // ---- egress
+  HYPERCRAWL_ALLOW_PRIVATE_NETWORK: v({ group: "egress", schema: flag(false), default: "0", description: "Allow fetches to private, loopback and link-local addresses. Local development only." }),
+
+  // ---- platforms
+  HYPERCRAWL_INSTAGRAM_ACTIONS: v({ group: "platforms", schema: flag(false), default: "0", description: "Allow Instagram write actions." }),
+  HYPERCRAWL_INSTAGRAM_DAILY_CEILING: v({ group: "platforms", schema: int(1000, 0), default: "1000", description: "Daily backstop on Instagram actions per account." }),
+  HYPERCRAWL_INSTAGRAM_ORG_IDS: v({ group: "platforms", schema: list(), description: "Organizations allowed to use Instagram (comma-separated). Unset allows all." }),
+  HYPERCRAWL_LUMA_COOKIE_HEADER: v({ group: "platforms", schema: str(), secret: true, description: "Cookie header for Luma requests." }),
+
+  // ---- collector
+  HYPERCRAWL_COLLECTOR_URL: v({ group: "collector", schema: url(HTTP), description: "Remote collector endpoint." }),
+  HYPERCRAWL_COLLECTOR_TOKEN: v({ group: "collector", schema: str(), secret: true, description: "Bearer token for the remote collector." }),
+  HYPERCRAWL_COLLECTOR_TENANT: v({ group: "collector", schema: str(), description: "Tenant (owner) id at the remote collector." }),
+  HYPERCRAWL_COLLECTOR_CONFIG: v({ group: "collector", schema: str(), default: "~/.config/hypercrawl/collector.json", description: "Collector plugin config file." }),
+
+  // ---- cloud
+  HYPERCRAWL_GCP_PROJECT: v({ group: "cloud", schema: str(), description: "GCP project for Secret Manager session pushes." }),
+
+  // ---- deploy (read by shell scripts under deploy/)
+  HYPERCRAWL_SEARXNG_PROXIES: v({ group: "deploy", schema: proxyList(), secret: true, description: "Outbound proxies for the SearXNG node (deploy/searxng/install.sh). Unset falls back to HYPERCRAWL_PROXIES, then HYPERCRAWL_RESIDENTIAL_PROXY." }),
+  HYPERCRAWL_NODE: v({ group: "deploy", schema: absPath(), description: "Node binary used by the packaged collector plugin launcher." }),
+
+  // ---- bench
+  HYPERCRAWL_E2E_CODEX: v({ group: "bench", schema: flag(false), default: "0", description: "Opt in to the live Codex e2e checks (needs the native Hermes route configured)." }),
+  BENCH_LIVE: v({ group: "bench", schema: flag(false), default: "0", description: "Include the live (network) bench suite." }),
+  BENCH_PERF_ITERATIONS: v({ group: "bench", schema: int(30, 1), default: "30", description: "Iterations for the perf bench suite." }),
+} satisfies Record<string, EnvVarSpec>;
+
+export type EnvVarName = keyof typeof ENV_VARS;
+
+/** Variables whose name carries a suffix (one per site, provider, ...). */
+export interface EnvPatternSpec {
+  prefix: string;
+  placeholder: string;
+  group: ConfigGroup;
+  schema: z.ZodType;
+  description: string;
+  secret?: boolean;
+  example?: string;
+}
+
+export const ENV_PATTERNS: readonly EnvPatternSpec[] = [
+  {
+    prefix: "HYPERCRAWL_NATIVE_PROXY_",
+    placeholder: "<HOST>",
+    group: "proxy",
+    schema: url(PROXY),
+    secret: true,
+    example: "HYPERCRAWL_NATIVE_PROXY_X_COM",
+    description: "Per-site native capture exit; HOST is the hostname upper-cased with non-alphanumerics as `_` (x.com -> X_COM).",
+  },
+];
+
+/** Typed values produced by {@link loadEnvConfig}. */
+export type EnvConfig = { -readonly [K in EnvVarName]: z.output<(typeof ENV_VARS)[K]["schema"]> };
+
+export interface ConfigIssue {
+  name: string;
+  /** `error`: value rejected (default used). `warning`: accepted but deprecated or suspicious. */
+  level: "error" | "warning";
+  message: string;
+}
+
+export interface LoadedEnvConfig {
+  values: EnvConfig;
+  /** Per-site / per-provider values from {@link ENV_PATTERNS}, keyed by full name. */
+  dynamic: Record<string, string>;
+  issues: ConfigIssue[];
+  ok: boolean;
+}
+
+/** Variables no longer read at all; setting one is flagged so it can be renamed. */
+export const REMOVED_ENV_VARS: Record<string, string> = {
+  GHOST_DATA_DIR: "HYPERCRAWL_DATA_DIR",
+  GHOST_WS_PORT: "HYPERCRAWL_WS_PORT",
+  GHOST_WS_HOST: "HYPERCRAWL_WS_HOST",
+  GHOST_COOKIE_SYNC_TTL: "HYPERCRAWL_COOKIE_SYNC_TTL",
+  GHOST_LOG_LEVEL: "HYPERCRAWL_LOG_LEVEL",
+  GHOST_CACHE_TTL_MS: "HYPERCRAWL_CACHE_TTL_MS",
+  GHOST_CACHE_MAX_ENTRIES: "HYPERCRAWL_CACHE_MAX_ENTRIES",
+  GHOST_MAX_CONTEXTS: "HYPERCRAWL_MAX_SESSIONS",
+};
+
+function rawValue(env: Env, name: string, spec: EnvVarSpec): string | undefined {
+  const raw = env[name];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "" && !spec.emptyIsValue) return undefined;
+  return trimmed;
+}
+
+function describeIssue(err: z.ZodError): string {
+  return err.issues.map((i) => i.message).join("; ");
+}
+
+/**
+ * Parse `env` against the schema. Never throws: a rejected value is reported in
+ * `issues` and replaced by its default, so one typo cannot hide the others.
+ * Issue messages never contain values.
+ */
+export function loadEnvConfig(env: Env = process.env): LoadedEnvConfig {
+  const values: Record<string, unknown> = {};
+  const issues: ConfigIssue[] = [];
+  for (const [name, spec] of Object.entries(ENV_VARS) as [string, EnvVarSpec][]) {
+    let raw = rawValue(env, name, spec);
+    let source = name;
+    if (raw === undefined) {
+      for (const alias of spec.aliases ?? []) {
+        const aliased = rawValue(env, alias, spec);
+        if (aliased !== undefined) {
+          raw = aliased;
+          source = alias;
+          issues.push({ name: alias, level: "warning", message: `deprecated; rename to ${name}` });
+          break;
+        }
+      }
+    }
+    const parsed = spec.schema.safeParse(raw);
+    if (parsed.success) {
+      values[name] = parsed.data;
+    } else {
+      issues.push({ name: source, level: "error", message: `invalid value (${describeIssue(parsed.error)}); using the default` });
+      values[name] = spec.schema.parse(undefined);
+    }
+  }
+  const dynamic: Record<string, string> = {};
+  for (const key of Object.keys(env)) {
+    const pattern = ENV_PATTERNS.find((p) => key.startsWith(p.prefix) && key.length > p.prefix.length);
+    if (!pattern) continue;
+    const raw = env[key]?.trim();
+    if (!raw) continue;
+    const parsed = pattern.schema.safeParse(raw);
+    if (parsed.success) dynamic[key] = raw;
+    else issues.push({ name: key, level: "error", message: `invalid value (${describeIssue(parsed.error)}); ignored` });
+  }
+  for (const [old, replacement] of Object.entries(REMOVED_ENV_VARS)) {
+    if (env[old]?.trim()) issues.push({ name: old, level: "warning", message: `no longer read; rename to ${replacement}` });
+  }
+  return { values: values as EnvConfig, dynamic, issues, ok: !issues.some((i) => i.level === "error") };
+}
+
+/** Is `name` declared (directly, as an alias, or by a pattern)? */
+export function isDeclaredEnvVar(name: string): boolean {
+  if (name in ENV_VARS) return true;
+  if ((Object.values(ENV_VARS) as EnvVarSpec[]).some((s) => s.aliases?.includes(name))) return true;
+  return ENV_PATTERNS.some((p) => name.startsWith(p.prefix));
+}
+
+export interface ConfigDescription {
+  name: string;
+  group: ConfigGroup;
+  groupTitle: string;
+  description: string;
+  default?: string;
+  example?: string;
+  secret: boolean;
+  aliases: readonly string[];
+  pattern: boolean;
+}
+
+/** Flat, ordered description of every variable, for docs and `.env.example`. */
+export function describeConfig(): ConfigDescription[] {
+  const out: ConfigDescription[] = [];
+  const order = Object.keys(CONFIG_GROUPS) as ConfigGroup[];
+  for (const group of order) {
+    for (const [name, spec] of Object.entries(ENV_VARS) as [string, EnvVarSpec][]) {
+      if (spec.group !== group) continue;
+      out.push({
+        name,
+        group,
+        groupTitle: CONFIG_GROUPS[group],
+        description: spec.description,
+        ...(spec.default !== undefined ? { default: spec.default } : {}),
+        ...(spec.example !== undefined ? { example: spec.example } : {}),
+        secret: Boolean(spec.secret),
+        aliases: spec.aliases ?? [],
+        pattern: false,
+      });
+    }
+    for (const p of ENV_PATTERNS) {
+      if (p.group !== group) continue;
+      out.push({
+        name: `${p.prefix}${p.placeholder}`,
+        group,
+        groupTitle: CONFIG_GROUPS[group],
+        description: p.description,
+        ...(p.example !== undefined ? { example: p.example } : {}),
+        secret: Boolean(p.secret),
+        aliases: [],
+        pattern: true,
+      });
+    }
+  }
+  return out;
+}
+
+/** Safe rendering of a value for diagnostics: secrets show only set/unset and length. */
+export function redactEnvValue(name: string, raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === "") return "unset";
+  const spec = (ENV_VARS as Record<string, EnvVarSpec>)[name];
+  const pattern = ENV_PATTERNS.find((p) => name.startsWith(p.prefix));
+  const secret = spec ? spec.secret : pattern ? pattern.secret : true;
+  if (secret) return `set (${raw.trim().length} chars)`;
+  return raw.trim();
+}
+
+// ---------------------------------------------------------------------------
+// Legacy summary used by the CLI (bridge port, data dir, provider).
+// ---------------------------------------------------------------------------
 
 export type LlmProvider = "anthropic" | "hermes" | "auto" | "cursor";
 
@@ -15,77 +547,30 @@ export interface HyperCrawlConfig {
   hermesLlmUrl?: string;
   hermesLlmToken?: string;
   hermesLlmModel?: string;
+  /** Validation problems found while loading (no values included). */
+  issues: ConfigIssue[];
 }
 
-type Env = Record<string, string | undefined>;
-
-const LLM_PROVIDERS = ["anthropic", "hermes", "auto", "cursor"] as const;
-
-// Mirror the pickNum finiteness guard for the provider enum: an env value that
-// isn't one of the exact allowed strings (a typo, "claude", "openai", "") must
-// NOT leak downstream, where it would silently disable both backends. Fall back
-// to the documented default ("anthropic") on any unrecognized value.
-function pickProvider(env: Env, fallback: LlmProvider, ...keys: string[]): LlmProvider {
-  const raw = pick(env, ...keys);
-  if (raw === undefined) return fallback;
-  return (LLM_PROVIDERS as readonly string[]).includes(raw) ? (raw as LlmProvider) : fallback;
-}
-
-function pick(env: Env, ...keys: string[]): string | undefined {
-  for (const k of keys) if (env[k]) return env[k];
-  return undefined;
-}
-
-// Numeric env vars need a finiteness guard, not just `?? default`: `Number()`
-// returns NaN for a non-numeric string (a typo, a trailing comment, "5m"), and
-// `??` only substitutes the default for `undefined`. A NaN would otherwise leak
-// downstream (e.g. `new WebSocketServer({ port: NaN })`, which Node coerces to a
-// random ephemeral port). Fall back to the default on a missing OR non-finite
-// value; a genuine number still wins.
-function pickNum(env: Env, fallback: number, ...keys: string[]): number {
-  const raw = pick(env, ...keys);
-  if (raw === undefined) return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-// A bindable TCP port is an INTEGER in [1, 65535]. The pickNum finiteness guard is
-// NECESSARY but INSUFFICIENT for a PORT: port 0 is the canonical "let the OS pick a
-// RANDOM ephemeral port" — the exact silent misbinding the NaN guard above exists to
-// prevent (it even names `new WebSocketServer({ port: NaN })`) — and negatives,
-// fractionals, and out-of-range values (>65535) are never bindable. All are FINITE,
-// so pickNum waves them straight through into the bridge's `new WebSocketServer({
-// port })`, which then binds a random port (0) or throws a raw RangeError (out of
-// range). Mirrors cli/commands.ts's isValidPort (that guards the HTTP listen port;
-// this guards the WS bridge port through the identical range check).
-function isValidPort(n: number): boolean {
-  return Number.isInteger(n) && n >= 1 && n <= 65535;
-}
-
-// Like pickNum but for a PORT: a missing OR non-numeric OR finite-but-invalid-port
-// value falls back to the default (env-var policy — a bad value must never silently
-// bind a random/out-of-range port), while a genuine in-range port wins. Number()
-// tolerates surrounding whitespace, so a padded " 9000 " still parses.
-function pickPort(env: Env, fallback: number, ...keys: string[]): number {
-  const raw = pick(env, ...keys);
-  if (raw === undefined) return fallback;
-  const n = Number(raw);
-  return isValidPort(n) ? n : fallback;
-}
-
+/**
+ * The CLI's summary view of the environment, derived from {@link loadEnvConfig}.
+ * An invalid value falls back to its default (a bad port must never bind a random
+ * one, a bad provider must never disable both backends) and is listed in `issues`.
+ */
 export function loadConfig(env: Env = process.env): HyperCrawlConfig {
-  const dataDir = pick(env, "HYPERCRAWL_DATA_DIR", "GHOST_DATA_DIR") ?? join(homedir(), ".hypercrawl");
+  const { values, issues } = loadEnvConfig(env);
+  const dataDir = values.HYPERCRAWL_DATA_DIR ?? join(homedir(), ".hypercrawl");
   return {
     dataDir,
     dbPath: join(dataDir, "registry.db"),
-    wsPort: pickPort(env, 9867, "HYPERCRAWL_WS_PORT", "GHOST_WS_PORT"),
-    wsHost: pick(env, "HYPERCRAWL_WS_HOST", "GHOST_WS_HOST") ?? "127.0.0.1",
-    cookieSyncTtlMs: pickNum(env, 300000, "HYPERCRAWL_COOKIE_SYNC_TTL", "GHOST_COOKIE_SYNC_TTL"),
-    hasAnthropicKey: Boolean(env.ANTHROPIC_API_KEY),
-    logLevel: pick(env, "HYPERCRAWL_LOG_LEVEL", "GHOST_LOG_LEVEL") ?? "info",
-    llmProvider: pickProvider(env, "anthropic", "HYPERCRAWL_LLM_PROVIDER"),
-    hermesLlmUrl: pick(env, "HERMES_LLM_URL"),
-    hermesLlmToken: pick(env, "HERMES_LLM_TOKEN"),
-    hermesLlmModel: pick(env, "HERMES_LLM_MODEL"),
+    wsPort: values.HYPERCRAWL_WS_PORT,
+    wsHost: values.HYPERCRAWL_WS_HOST,
+    cookieSyncTtlMs: values.HYPERCRAWL_COOKIE_SYNC_TTL,
+    hasAnthropicKey: Boolean(values.ANTHROPIC_API_KEY),
+    logLevel: values.HYPERCRAWL_LOG_LEVEL,
+    llmProvider: values.HYPERCRAWL_LLM_PROVIDER,
+    hermesLlmUrl: env.HERMES_LLM_URL?.trim() || undefined,
+    hermesLlmToken: values.HERMES_LLM_TOKEN,
+    hermesLlmModel: values.HERMES_LLM_MODEL,
+    issues,
   };
 }
