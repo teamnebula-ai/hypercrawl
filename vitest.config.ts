@@ -2,7 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    include: ["packages/**/src/**/*.test.ts"],
+    include: ["packages/**/src/**/*.test.ts", "bench/**/*.test.ts"],
     environment: "node",
     // Suites call legacy tool names directly; the default MCP surface (`core`)
     // hides them. Tests that cover the default pass `toolsets` explicitly.

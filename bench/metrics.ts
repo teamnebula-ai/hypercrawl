@@ -16,6 +16,12 @@ export interface GateSpec {
   /** Perf only: fail when current > baseline * ratio AND current - baseline > floorMs. */
   ratio?: number;
   floorMs?: number;
+  /**
+   * Only gate when both runs actually ran this suite over the same corpus (live corpus
+   * suite: the corpus is not in git, so CI never has it). Otherwise the check passes
+   * with a note instead of failing on a missing metric.
+   */
+  whenPresent?: { sameKey: string };
 }
 
 const EPS = 1e-9;
@@ -60,6 +66,12 @@ export const GATED: GateSpec[] = [
   { suite: "learning", key: "staleWrong", better: "lower", tol: 0 },
   { suite: "learning", key: "staleRecovered", better: "higher", tol: 0 },
   { suite: "learning", key: "errors", better: "lower", tol: 0 },
+  // live real-page corpus: gated only when the corpus is present, BENCH_LIVE=1 and the
+  // baseline was written over the same corpus (same page count). Never in CI.
+  ...(["block.accuracy", "block.recall"] as const).map((key): GateSpec => ({ suite: "live", key, better: "higher", tol: EPS, whenPresent: { sameKey: "corpus.pages" } })),
+  { suite: "live", key: "block.fpr", better: "lower", tol: EPS, whenPresent: { sameKey: "corpus.pages" } },
+  { suite: "live", key: "dataIntent.irrelevantSuccess", better: "lower", tol: 0, whenPresent: { sameKey: "corpus.pages" } },
+  { suite: "live", key: "dataIntent.verdictCorrectRate", better: "higher", tol: EPS, whenPresent: { sameKey: "corpus.pages" } },
   // perf (gross regressions only)
   ...["htmlToMarkdown", "extractEmbeddedData", "looksBlocked", "runExtractTool"].map(
     (fn): GateSpec => ({ suite: "perf", key: `${fn}.p50Ms`, better: "lower", ratio: 10, floorMs: 2 }),
@@ -93,6 +105,19 @@ export function evaluateGate(
   for (const g of GATED) {
     const b = baseline[g.suite]?.metrics[g.key];
     const c = current[g.suite]?.metrics[g.key];
+    if (g.whenPresent) {
+      const bs = baseline[g.suite];
+      const cs = current[g.suite];
+      const ran = (s: typeof bs): boolean => Boolean(s && !s.skipped && Object.keys(s.metrics).length > 0);
+      if (!ran(cs) || !ran(bs)) {
+        out.push({ suite: g.suite, key: g.key, baseline: b, current: c, ok: true, why: "not gated (suite not run in both: corpus absent or BENCH_LIVE unset)" });
+        continue;
+      }
+      if (bs!.metrics[g.whenPresent.sameKey] !== cs!.metrics[g.whenPresent.sameKey]) {
+        out.push({ suite: g.suite, key: g.key, baseline: b, current: c, ok: true, why: `not gated (${g.whenPresent.sameKey} differs: different corpus)` });
+        continue;
+      }
+    }
     if (b === undefined) {
       out.push({ suite: g.suite, key: g.key, baseline: b, current: c, ok: true, why: "no baseline value" });
       continue;

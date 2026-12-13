@@ -356,6 +356,7 @@ export const ENV_VARS = {
   HYPERCRAWL_E2E_CODEX: v({ group: "bench", schema: flag(false), default: "0", description: "Opt in to the live Codex e2e checks (needs the native Hermes route configured)." }),
   BENCH_LIVE: v({ group: "bench", schema: flag(false), default: "0", description: "Include the live (network) bench suite." }),
   BENCH_PERF_ITERATIONS: v({ group: "bench", schema: int(30, 1), default: "30", description: "Iterations for the perf bench suite." }),
+  BENCH_CORPUS_DIR: v({ group: "bench", schema: absPath(), description: "Directory holding the real-page corpus (manifest.json + raw/). Default bench/corpus." }),
 } satisfies Record<string, EnvVarSpec>;
 
 export type EnvVarName = keyof typeof ENV_VARS;

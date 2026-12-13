@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-122 variables in 19 groups.
+123 variables in 19 groups.
 
 ## Core
 
@@ -224,3 +224,4 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_E2E_CODEX` | `0` |  | Opt in to the live Codex e2e checks (needs the native Hermes route configured). |
 | `BENCH_LIVE` | `0` |  | Include the live (network) bench suite. |
 | `BENCH_PERF_ITERATIONS` | `30` |  | Iterations for the perf bench suite. |
+| `BENCH_CORPUS_DIR` |  |  | Directory holding the real-page corpus (manifest.json + raw/). Default bench/corpus. |

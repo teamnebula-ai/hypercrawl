@@ -96,8 +96,8 @@ export function runExtract(tool: ToolDef, html: string): ExtractRun {
 }
 
 /** Generate a template from HTML using a (fake) LLM client. */
-export async function runToolgen(url: string, html: string, llm: LlmClient): Promise<Template> {
-  return generateTemplate({ url, html, now: "2026-01-01T00:00:00.000Z" }, llm);
+export async function runToolgen(url: string, html: string, llm: LlmClient, fields?: string[]): Promise<Template> {
+  return generateTemplate({ url, html, now: "2026-01-01T00:00:00.000Z", ...(fields?.length ? { fields } : {}) }, llm);
 }
 
 export type { LlmClient };
@@ -272,3 +272,79 @@ export async function runLearningAcquire(opts: {
 }
 
 export type { CapturedResponse, CapturedRequest };
+
+// ---------------------------------------------------------------------------
+// Real-page corpus capture (bench/capture.ts) and the live corpus suite
+//
+//   egressFetch(url, init)                 packages/core/src/egress.ts
+//   parseRobots / robotsCrawlDelaySeconds  packages/core/src/robots.ts
+//   fetchRenderedDocument(url, opts)       packages/core/src/browser.ts (lazy: pulls in Playwright)
+//   resolveToolgenClient(env)              packages/toolgen/src/provider.ts
+// ---------------------------------------------------------------------------
+
+import { egressFetch } from "../packages/core/src/egress.js";
+import { parseRobots, robotsCrawlDelaySeconds } from "../packages/core/src/robots.js";
+import { resolveToolgenClient } from "../packages/toolgen/src/provider.js";
+
+export interface PlainFetchResult {
+  status: number;
+  finalUrl: string;
+  headers: Array<[string, string]>;
+  body: string;
+}
+
+/** One plain HTTP GET through the project's egress-guarded fetch (public addresses only, ≤ 5 redirects). */
+export async function plainFetch(url: string, opts: { userAgent: string; timeoutMs: number; accept?: string }): Promise<PlainFetchResult> {
+  const res = await egressFetch(url, {
+    headers: {
+      "user-agent": opts.userAgent,
+      accept: opts.accept ?? "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+      "accept-language": "en-US,en;q=0.8",
+    },
+    signal: AbortSignal.timeout(opts.timeoutMs),
+  });
+  const headers: Array<[string, string]> = [];
+  res.headers.forEach((value, key) => headers.push([key, value]));
+  // Cap the body so one huge page cannot exhaust memory.
+  const buf = Buffer.from(await res.arrayBuffer());
+  const body = buf.subarray(0, 8 * 1024 * 1024).toString("utf8");
+  return { status: res.status, finalUrl: res.url || url, headers, body };
+}
+
+/** The project's robots.txt logic: an `isAllowed(pathAndQuery)` predicate plus the Crawl-delay in seconds. */
+export function robotsPolicy(txt: string, userAgentToken: string): { isAllowed: (pathAndQuery: string) => boolean; crawlDelaySeconds?: number } {
+  const delay = robotsCrawlDelaySeconds(txt, userAgentToken);
+  return { isAllowed: parseRobots(txt, userAgentToken), ...(delay !== undefined ? { crawlDelaySeconds: delay } : {}) };
+}
+
+export interface RenderedPage {
+  html: string;
+  finalUrl: string;
+  status?: number;
+}
+
+/**
+ * A real-browser render through the project's browser layer. Challenge waiting,
+ * CAPTCHA solving and stealth are all OFF and the descriptive UA is kept: the
+ * corpus records what an honest automated browser is served.
+ */
+export async function renderPage(url: string, opts: { userAgent: string; timeoutMs: number }): Promise<RenderedPage> {
+  const { fetchRenderedDocument } = await import("../packages/core/src/browser.js");
+  let status: number | undefined;
+  const doc = await fetchRenderedDocument(url, {
+    userAgent: opts.userAgent,
+    timeoutMs: opts.timeoutMs,
+    waitUntil: "load",
+    stealth: false,
+    solveChallenge: false,
+    solveCaptcha: false,
+    leanLoad: true,
+    onDocumentStatus: (s) => { status = s; },
+  });
+  return { html: doc.html, finalUrl: doc.finalUrl, ...(status !== undefined ? { status } : {}) };
+}
+
+/** The toolgen LLM client the product would use, or undefined when no LLM is configured. */
+export function configuredToolgenLlm(env: NodeJS.ProcessEnv = process.env): LlmClient | undefined {
+  return resolveToolgenClient(env as Record<string, string | undefined>);
+}
