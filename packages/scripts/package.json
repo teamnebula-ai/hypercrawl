@@ -1,0 +1,17 @@
+{
+  "name": "@hypercrawl/scripts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@hypercrawl/browser": "*",
+    "@hypercrawl/core": "*",
+    "pg": "^8.13.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.0",
+    "playwright": "^1.49.0"
+  }
+}

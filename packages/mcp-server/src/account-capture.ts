@@ -14,7 +14,7 @@
 
 import { holdBrowserContext } from "./browser-gate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, runWithProxyWorkload, withDrivablePage } from "@hypercrawl/core";
+import { accountBrowserIdentity, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, runWithProxyWorkload, withDrivablePage } from "@hypercrawl/core";
 import { assessBlock, isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
@@ -193,6 +193,9 @@ async function runOnAccountPage<T>(
           headless: true,
           blockResources: [...PATH_B_BLOCK_RESOURCES],
           storageState: session.storageState,
+          // The account's own seeded device + geo-matched locale/timezone, the same one
+          // its guided login minted the session in.
+          identity: accountBrowserIdentity({ tenantId, platform, label: session.account.label, env: opts.env ?? process.env }),
         }));
     } catch (err) {
       releaseSlot();

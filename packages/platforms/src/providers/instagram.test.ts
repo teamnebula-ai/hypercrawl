@@ -10,7 +10,7 @@ import {
   extractMetaCounts,
   parseCompactCount,
 } from "./instagram.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 import type { PlatformContext } from "../types.js";
 
 /** Classic GraphQL / web_profile_info `user` shape. */

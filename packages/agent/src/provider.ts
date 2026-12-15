@@ -27,7 +27,7 @@
  */
 
 import type { CursorAsk } from "@hypercrawl/shared";
-import type { AgentModel } from "./types.js";
+import type { AgentModel } from "@hypercrawl/browser";
 import { createAnthropicAgentModel } from "./model.js";
 import { createHermesAgentModel } from "./model-hermes.js";
 import { createFailoverAgentModel } from "./model-failover.js";
@@ -83,22 +83,6 @@ export function resolveAgentModel(env: Env, modelId?: string, deps?: ResolveAgen
     apiKey: env.ANTHROPIC_API_KEY,
     ...(modelId ? { model: modelId } : {}),
   });
-}
-
-/**
- * True when the vision driver should run on Hermes rather than Anthropic's
- * Computer Use.
- *
- * Same rule as the DOM seam, plus one asymmetry worth stating: the DOM path
- * defaults to Anthropic and falls back to Hermes only when asked. Vision cannot
- * default that way for an install with no Anthropic key, because Computer Use
- * simply is not available to it — so an explicitly Hermes-configured install
- * gets the Hermes vision loop, and everyone else keeps the stronger Anthropic
- * one unchanged.
- */
-export function useHermesVision(env: Env): boolean {
-  const raw = env.HYPERCRAWL_LLM_PROVIDER;
-  return (raw === "hermes" || raw === "auto") && Boolean(env.HERMES_LLM_URL);
 }
 
 /**

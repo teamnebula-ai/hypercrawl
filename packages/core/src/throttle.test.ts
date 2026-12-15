@@ -321,3 +321,129 @@ describe("HostThrottle first request does not wait on the site delay lookup", ()
     expect(c.slept).toEqual([250]);
   });
 });
+
+/**
+ * Crawl then data on one URL (news.ycombinator.com, Crawl-delay 30): the crawl's plain GET took the
+ * host's slot, the data call reused that page, found it short of structured data and rendered the
+ * SAME URL, and the render's direct rung waited out the full 30 s Crawl-delay in this throttle.
+ * A re-request of the URL that just had the host's slot is part of that one page visit, so it goes
+ * at once and takes no slot of its own; any other URL on the host is still spaced by Crawl-delay.
+ */
+describe("HostThrottle same-URL grace", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("lets a re-request of the URL that just had the slot go at once, without a slot of its own", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: async () => 30_000, sameUrlGraceMs: 30_000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://news.test/newest", { grantsGrace: true }); // crawl: plain GET
+    await settle(); // the robots lookup lands: the next slot is 30 s out
+    c.advance(400);
+    await throttle.wait("https://news.test/newest"); // data: render of the same page
+    expect(c.slept).toEqual([]);
+    await throttle.wait("https://news.test/item?id=1"); // another URL on the host still honours Crawl-delay
+    expect(c.slept).toEqual([30_000 - 400]);
+  });
+
+  it("gives the grace once: a third request of the same URL waits out the Crawl-delay", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 1_000, siteDelayMs: async () => 30_000, sameUrlGraceMs: 30_000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a", { grantsGrace: true }); // a plain GET
+    await settle();
+    await throttle.wait("https://x.test/a"); // e.g. the render after a plain GET: our own delay only
+    await throttle.wait("https://x.test/a"); // e.g. another escalation rung: a real fetch, paced by the site
+    expect(c.slept).toEqual([1_000, 29_000]);
+  });
+
+  it("never sends one URL more than twice per Crawl-delay, however often it is asked for", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: async () => 30_000, sameUrlGraceMs: 30_000, now: c.now, sleep: c.sleep });
+    const sentAt: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      await throttle.wait("https://x.test/a", { grantsGrace: true }); // even if every request offers the grace
+      sentAt.push(c.now());
+      await settle();
+    }
+    expect(sentAt).toEqual([0, 250, 30_000, 30_250, 60_000, 60_250, 90_000, 90_250]);
+    for (const at of sentAt) {
+      expect(sentAt.filter((x) => x >= at && x < at + 30_000).length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("a grace re-request still keeps our own spacing from other URLs on the host", async () => {
+    let t = 0;
+    const slept: number[] = [];
+    const throttle = new HostThrottle({
+      minIntervalMs: 1_000, sameUrlGraceMs: 30_000, now: () => t,
+      sleep: async (ms) => void slept.push(ms), // time does not move: both callers see t = 1
+    });
+    await throttle.wait("https://x.test/a", { grantsGrace: true });
+    t = 1;
+    await Promise.all([throttle.wait("https://x.test/a"), throttle.wait("https://x.test/b")]);
+    expect(slept).toEqual([999, 1_999]); // a's re-request at 1000, b 1 s after it, never the same instant
+  });
+
+  it("a grace re-request after another URL's reservation goes after it, not on it", async () => {
+    let t = 0;
+    const slept: number[] = [];
+    const throttle = new HostThrottle({
+      minIntervalMs: 1_000, sameUrlGraceMs: 30_000, now: () => t,
+      sleep: async (ms) => void slept.push(ms),
+    });
+    await throttle.wait("https://x.test/a");
+    t = 1;
+    await Promise.all([throttle.wait("https://x.test/b", { grantsGrace: true }), throttle.wait("https://x.test/b")]);
+    expect(slept).toEqual([999, 1_999]);
+  });
+
+  it("only a slot that offers it gives the grace: an escalation rung's retry waits out the Crawl-delay", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: async () => 30_000, sameUrlGraceMs: 30_000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a"); // the direct rung
+    await settle();
+    c.advance(400);
+    await throttle.wait("https://x.test/a"); // the residential rung: a retry at the site, not one visit
+    expect(c.slept).toEqual([30_000 - 400]);
+  });
+
+  it("ends the grace after its window", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 60_000, sameUrlGraceMs: 30_000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a", { grantsGrace: true });
+    c.advance(30_001);
+    await throttle.wait("https://x.test/a");
+    expect(c.slept).toEqual([60_000 - 30_001]);
+  });
+
+  it("is not given for a URL that was not the host's last slot", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 1_000, sameUrlGraceMs: 30_000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a", { grantsGrace: true });
+    await throttle.wait("https://x.test/b", { grantsGrace: true });
+    await throttle.wait("https://x.test/a");
+    expect(c.slept).toEqual([1_000, 1_000]);
+  });
+
+  it("never lets the re-request go ahead of the slot it shares", async () => {
+    let t = 0;
+    const slept: number[] = [];
+    const throttle = new HostThrottle({
+      minIntervalMs: 1_000, sameUrlGraceMs: 30_000, now: () => t,
+      sleep: async (ms) => void slept.push(ms), // time does not move: both callers see t = 0
+    });
+    await throttle.wait("https://x.test/a");
+    await Promise.all([throttle.wait("https://x.test/b", { grantsGrace: true }), throttle.wait("https://x.test/b")]);
+    expect(slept).toEqual([1_000, 2_000]); // the first b at its slot, the second b 1 s after it
+  });
+
+  it("is on in the server's throttle (crawlThrottleFromEnv)", async () => {
+    const c = fakeClock();
+    const throttle = crawlThrottleFromEnv({ HYPERCRAWL_CRAWL_JITTER_MS: "0" }, { now: c.now, sleep: c.sleep }, 250, async () => 30_000);
+    await throttle!.wait("https://news.test/newest", { grantsGrace: true });
+    await settle();
+    c.advance(300);
+    await throttle!.wait("https://news.test/newest");
+    expect(c.slept).toEqual([]);
+    await throttle!.wait("https://news.test/front");
+    expect(c.slept).toEqual([30_000 - 300]);
+  });
+});

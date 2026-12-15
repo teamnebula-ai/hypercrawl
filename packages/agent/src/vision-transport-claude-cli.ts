@@ -2,7 +2,7 @@
  * @hypercrawl/agent — vision-transport-claude-cli.ts.
  *
  * A ComputerUseTransport backed by the local Claude Code CLI instead of
- * `client.beta.messages.create`. Same motivation as model-claude-cli.ts, same
+ * `client.beta.messages.create`. Same motivation as the other claude-cli legs, same
  * auth-shape fact underneath it: this box's CLAUDE_CODE_OAUTH_TOKEN
  * authenticates the CLI but 401s against the raw Messages API, and the vision
  * rung was the last acquire() tier still hard-wired to the raw API — which on

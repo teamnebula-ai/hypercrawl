@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { classifyModelError, createFailoverAgentModel, FailoverError } from "./model-failover.js";
-import type { AgentModel, AssistantTurn } from "./types.js";
+import type { AgentModel, AssistantTurn } from "@hypercrawl/browser";
 
 const turn = (text: string): AssistantTurn =>
   ({ stop_reason: "end_turn", content: [{ type: "text", text }] }) as unknown as AssistantTurn;

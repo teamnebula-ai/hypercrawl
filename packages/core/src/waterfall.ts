@@ -631,8 +631,33 @@ export async function learnApiFromCaptured(
 // Path-template parameterization of a learned replay request
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The variable path segments of a URL (the ones pathTemplateOf turns into `:id`/`:slug`). */
-export function variableSegments(url: string): string[] | null {
+/**
+ * The template's segments when it fits `segs` (same depth, every literal equal),
+ * else null. A resolved capability template (resolvePathTemplate's sibling
+ * evidence) can mark a single-word segment `:slug` that pathTemplateOf keeps literal.
+ */
+function fittingTemplate(segs: string[], template: string | undefined): string[] | null {
+  if (!template) return null;
+  const t = template.split("/").filter((x) => x !== "");
+  if (t.length !== segs.length) return null;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i]!.startsWith(":")) continue;
+    let seg = segs[i]!;
+    try {
+      seg = decodeURIComponent(seg);
+    } catch {
+      // keep the encoded form
+    }
+    if (t[i]!.toLowerCase() !== seg.toLowerCase()) return null;
+  }
+  return t;
+}
+
+/**
+ * The variable path segments of a URL (the ones pathTemplateOf turns into `:id`/`:slug`).
+ * `template`: the page's resolved capability template; used when it fits the path.
+ */
+export function variableSegments(url: string, template?: string): string[] | null {
   let path: string;
   try {
     path = new URL(url).pathname;
@@ -640,7 +665,7 @@ export function variableSegments(url: string): string[] | null {
     return null;
   }
   const segs = path.split("/").filter((x) => x !== "");
-  const tmpl = pathTemplateOf(path).split("/").filter((x) => x !== "");
+  const tmpl = fittingTemplate(segs, template) ?? pathTemplateOf(path).split("/").filter((x) => x !== "");
   if (segs.length !== tmpl.length) return null;
   const out: string[] = [];
   segs.forEach((seg, i) => {
@@ -689,8 +714,8 @@ export interface ParameterizedReplay {
  * segments (ids, slugs, numbers) found in the API url or body become placeholders,
  * so the request learned on `/p/123` can be instantiated for `/p/456`.
  */
-export function parameterizeReplay(pageUrl: string, req: CapturedRequest): ParameterizedReplay {
-  const vars = variableSegments(pageUrl);
+export function parameterizeReplay(pageUrl: string, req: CapturedRequest, template?: string): ParameterizedReplay {
+  const vars = variableSegments(pageUrl, template);
   if (vars === null) return { request: req, generalizable: false };
   let url = req.url;
   let body = req.body;
@@ -724,8 +749,8 @@ export function parameterizeReplay(pageUrl: string, req: CapturedRequest): Param
  * Fill a parameterized replay request for a page URL. Returns null when the page
  * does not have the variable segments the template expects (different shape).
  */
-export function instantiateReplay(pageUrl: string, tmpl: CapturedRequest): CapturedRequest | null {
-  const vars = variableSegments(pageUrl);
+export function instantiateReplay(pageUrl: string, tmpl: CapturedRequest, template?: string): CapturedRequest | null {
+  const vars = variableSegments(pageUrl, template);
   if (vars === null) return null;
   let missing = false;
   const fill = (s: string, enc: boolean): string =>
@@ -858,8 +883,8 @@ function ldIdentity(html: string): Record<string, string[]> {
  * (free, from the URL) and — when the page HTML is at hand — canonical / og:url
  * path variables, JSON-LD ids and names, <title> and <h1>.
  */
-export function pageIdentity(url: string, html?: string | null): PageIdentity {
-  const urlVars = variableSegments(url) ?? [];
+export function pageIdentity(url: string, html?: string | null, template?: string): PageIdentity {
+  const urlVars = variableSegments(url, template) ?? [];
   const query: Record<string, string> = {};
   try {
     for (const [k, v] of new URL(url).searchParams) if (v.length >= 2 && v.length <= 200) query[k] = v;
@@ -882,7 +907,7 @@ export function pageIdentity(url: string, html?: string | null): PageIdentity {
   }
   if (canonical) {
     try {
-      const vars = variableSegments(new URL(canonical, url).toString());
+      const vars = variableSegments(new URL(canonical, url).toString(), template);
       if (vars && vars.length > 0) id.canonicalVars = vars;
     } catch {
       // bad canonical: ignored
@@ -1079,11 +1104,11 @@ export function learnIdentity(
   url: string,
   html: string | null | undefined,
   data: unknown,
-  opts: { skipH1?: boolean } = {},
+  opts: { skipH1?: boolean; template?: string } = {},
 ): IdentityRelation[] {
   const fields = recordIdentityFields(data);
   if (fields.length === 0) return [];
-  const anchors = candidateAnchors(pageIdentity(url, html), opts);
+  const anchors = candidateAnchors(pageIdentity(url, html, opts.template), opts);
   const out: IdentityRelation[] = [];
   const seen = new Set<string>();
   for (const f of fields) {
@@ -1138,9 +1163,10 @@ export function checkIdentity(
   url: string,
   html: string | null | undefined,
   data: unknown,
+  opts: { template?: string } = {},
 ): IdentityVerdict {
   if (relations.length === 0) return { verdict: "unknown", checked: 0, failed: [] };
-  const page = pageIdentity(url, html);
+  const page = pageIdentity(url, html, opts.template);
   let strongChecked = 0, strongFailed = 0, fuzzyChecked = 0, fuzzyFailed = 0;
   const failed: string[] = [];
   for (const r of relations) {

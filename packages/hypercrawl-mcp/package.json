@@ -21,7 +21,15 @@
   "optionalDependencies": {
     "better-sqlite3": "^13.0.3"
   },
+  "peerDependencies": {
+    "@anthropic-ai/sdk": "^0.39.0"
+  },
+  "peerDependenciesMeta": {
+    "@anthropic-ai/sdk": { "optional": true }
+  },
   "devDependencies": {
+    "@hypercrawl/agent": "*",
+    "@hypercrawl/browser": "*",
     "@hypercrawl/core": "*",
     "@hypercrawl/mcp-server": "*",
     "@hypercrawl/registry": "*",

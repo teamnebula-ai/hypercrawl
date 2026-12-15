@@ -10,6 +10,7 @@
     "firebase-admin": "^13.0.0",
     "@hypercrawl/agent": "*",
     "@hypercrawl/bridge": "*",
+    "@hypercrawl/browser": "*",
     "@hypercrawl/core": "*",
     "@hypercrawl/mcp-server": "*",
     "@hypercrawl/registry": "*",

@@ -44,6 +44,7 @@ import {
   type FingerprintOs,
   type FingerprintProfile,
 } from "./fingerprint.js";
+import { acceptLanguageFor } from "./identity.js";
 
 /**
  * Build the stealth init scripts for one fingerprint profile. Script order is
@@ -51,9 +52,32 @@ import {
  * script count never varies with the profile. Each entry runs once per page, in
  * page context, before the site's own scripts.
  */
-export function buildStealthScripts(profile: FingerprintProfile, identity?: StealthIdentity): string[] {
-  const langs = JSON.stringify(profile.languages);
+export function buildStealthScripts(
+  profile: FingerprintProfile,
+  identity?: StealthIdentity,
+  mode: StealthPatchMode = stealthPatchMode(),
+): string[] {
   const metadata = (identity ?? deriveStealthIdentity({ version: fallbackBrowserVersion(), profile })).metadata;
+  const uaData = identity?.native ? "void 0;" : userAgentDataScript(metadata);
+  if (mode === "minimal") {
+    // Measured (P7.4 W2): every JS getter/wrapper below is visible to detectors as a
+    // non-native function or an own property on navigator (Pixelscan flagged 11 items
+    // with them, 3 without). The minimal set keeps only what the browser cannot do
+    // natively; webdriver, languages, platform, screen, plugins and WebRTC policy are
+    // now native (launch switches, context options, CDP overrides).
+    return [
+      // window.chrome exists in real Chrome; only stub it where the build lacks it.
+      `if (!window.chrome) { window.chrome = {}; }`,
+      // Browsers core did not launch (attached over CDP, injected by the caller) may
+      // lack the AutomationControlled switch and report webdriver === true. Only then
+      // swap the prototype getter for one returning false; where the switch is on the
+      // native getter is left untouched, so nothing new is visible.
+      WEBDRIVER_GUARD,
+      // Kept last: puppeteerIdentityScripts takes only this one.
+      uaData,
+    ];
+  }
+  const langs = JSON.stringify(identity?.languages ?? profile.languages);
   return [
     // Hide the WebDriver detection marker (the single biggest headless tell).
     `Object.defineProperty(navigator, 'webdriver', { get: () => undefined });`,
@@ -183,8 +207,33 @@ export function buildStealthScripts(profile: FingerprintProfile, identity?: Stea
     // navigator.userAgentData from the derived identity, so every frame agrees with
     // the UA string and the Sec-CH-UA headers even where the CDP override does not
     // reach (popups before they are adopted, out-of-process iframes).
-    identity?.native ? "void 0;" : userAgentDataScript(metadata),
+    uaData,
   ];
+}
+
+/**
+ * Conditional navigator.webdriver fix: a no-op when the flag is already false (the
+ * launch switch), else a getter on Navigator.prototype (not an own property on
+ * navigator) that returns false.
+ */
+export const WEBDRIVER_GUARD = `(() => { try {
+  if (navigator.webdriver !== true) return;
+  const P = Object.getPrototypeOf(navigator);
+  const get = Object.getOwnPropertyDescriptor({ get webdriver() { return false; } }, 'webdriver').get;
+  Object.defineProperty(P, 'webdriver', { get, configurable: true, enumerable: true });
+} catch (e) {} })();`;
+
+/**
+ * Which stealth init scripts run. "minimal" (default): the window.chrome stub, the
+ * conditional webdriver guard (no-op under the launch switch) and
+ * the userAgentData backstop; everything else is native. "legacy": the full hand-rolled
+ * set (webdriver/plugins/languages getters, WebGL/canvas/audio/WebRTC wrappers, screen
+ * and hardware getters), kept for comparison runs.
+ */
+export type StealthPatchMode = "minimal" | "legacy";
+
+export function stealthPatchMode(env: NodeJS.ProcessEnv = process.env): StealthPatchMode {
+  return env.HYPERCRAWL_STEALTH_PATCHES?.trim().toLowerCase() === "legacy" ? "legacy" : "minimal";
 }
 
 /** Init script presenting `metadata` through NavigatorUAData (brands + high-entropy values). */
@@ -273,7 +322,8 @@ export async function applyStealth(
   if (!target || typeof target.addInitScript !== "function") return 0;
   if (stealthAppliedTargets.has(target)) return 0;
   // With an identity, its profile was already drawn on the real browser's OS/CPU.
-  const scripts = identity ? buildStealthScripts(identity.profile, identity) : buildStealthScripts(sampleFingerprint(rng));
+  const mode = stealthPatchMode(env);
+  const scripts = identity ? buildStealthScripts(identity.profile, identity, mode) : buildStealthScripts(sampleFingerprint(rng), undefined, mode);
   let n = 0;
   for (const script of scripts) {
     await target.addInitScript(script);
@@ -335,8 +385,10 @@ export interface StealthIdentity {
   os: FingerprintOs;
   /** navigator.platform. */
   navigatorPlatform: string;
-  /** Accept-Language / navigator.languages. */
+  /** Accept-Language (header and CDP override; Chrome derives navigator.languages from it). */
   acceptLanguage: string;
+  /** navigator.languages (the browser identity's, else the profile's). */
+  languages: string[];
   metadata: UserAgentMetadata;
   /** Every Sec-CH-UA* request header Chrome would send for this identity (lower-case names). */
   clientHints: Record<string, string>;
@@ -453,8 +505,10 @@ export interface DeriveIdentityOptions {
   version: BrowserVersionInfo;
   /** A caller-chosen User-Agent; wins over the derived string, hints follow its version. */
   userAgent?: string;
-  /** Use this device profile instead of sampling one. */
+  /** Use this device profile instead of sampling one (a browser identity's seeded profile). */
   profile?: FingerprintProfile;
+  /** navigator.languages / Accept-Language source; defaults to the profile's. */
+  languages?: readonly string[];
   rng?: () => number;
   /**
    * The browser is a real person's browser (CDP attach): its own UA, hints and
@@ -508,7 +562,10 @@ export function deriveStealthIdentity(opts: DeriveIdentityOptions): StealthIdent
     major,
     os,
     navigatorPlatform: profile.os === os ? profile.platform : os === "Windows" ? "Win32" : os === "macOS" ? "MacIntel" : "Linux x86_64",
-    acceptLanguage: profile.languages.join(","),
+    // One formatting for the header and the CDP override, q-values included (Chrome
+    // sends `en-US,en;q=0.9`; a bare `en-US,en` on one channel only is a mismatch).
+    acceptLanguage: acceptLanguageFor(opts.languages ?? profile.languages),
+    languages: [...(opts.languages ?? profile.languages)],
     metadata,
     clientHints: clientHintHeaders(metadata),
     profile,
@@ -640,11 +697,20 @@ export function readBrowserVersion(target: unknown, sameHost = true): Promise<Br
  */
 export async function resolveStealthIdentity(
   target: unknown,
-  opts: { userAgent?: string; rng?: () => number; sameHost?: boolean; native?: boolean } = {},
+  opts: {
+    userAgent?: string;
+    rng?: () => number;
+    sameHost?: boolean;
+    native?: boolean;
+    profile?: FingerprintProfile;
+    languages?: readonly string[];
+  } = {},
 ): Promise<StealthIdentity> {
   const version = (await readBrowserVersion(target, opts.sameHost ?? !opts.native)) ?? fallbackBrowserVersion();
   return deriveStealthIdentity({
     version,
+    ...(opts.profile ? { profile: opts.profile } : {}),
+    ...(opts.languages ? { languages: opts.languages } : {}),
     ...(opts.native ? { native: true } : {}),
     ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
     ...(opts.rng ? { rng: opts.rng } : {}),
@@ -655,7 +721,9 @@ export async function resolveStealthIdentity(
 export function userAgentOverride(identity: StealthIdentity): Record<string, unknown> {
   return {
     userAgent: identity.userAgent,
-    acceptLanguage: identity.acceptLanguage,
+    // A plain language list: Chrome derives navigator.languages from it verbatim and
+    // adds the q-values itself on the wire (so the header still equals acceptLanguage).
+    acceptLanguage: identity.languages.join(","),
     platform: identity.navigatorPlatform,
     ...(identity.chromeLike ? { userAgentMetadata: identity.metadata } : {}),
   };
@@ -789,8 +857,11 @@ export async function stealthIdentityReady(context: unknown, page: unknown): Pro
 }
 
 /** Init-script subset for Puppeteer (whose plugin covers the rest): WebGL, platform, uaData. */
-export function puppeteerIdentityScripts(identity: StealthIdentity): string[] {
-  const all = buildStealthScripts(identity.profile, identity);
+export function puppeteerIdentityScripts(identity: StealthIdentity, mode: StealthPatchMode = stealthPatchMode()): string[] {
+  const all = buildStealthScripts(identity.profile, identity, mode);
+  // Minimal: the userAgentData backstop only (WebGL and navigator getters were the
+  // Puppeteer path's remaining Pixelscan "Navigator" flags in Wave 0).
+  if (mode === "minimal") return [all[all.length - 1]!];
   // Indices: 3 = WebGL, 6 = screen/platform/hardware, last = userAgentData.
   return [all[3]!, all[6]!, all[all.length - 1]!];
 }

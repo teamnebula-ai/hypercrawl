@@ -50,8 +50,8 @@ function res() {
 describe("guided login", () => {
   it("opens the platform login through a sticky proxy and returns a private live link", async () => {
     const { store, open, page } = setup();
-    const started = await store.start({ platform: "twitter", label: "shawn", tenantId: "local" });
-    expect(open).toHaveBeenCalledWith("http://u:p@proxy:1");
+    const started = await store.start({ platform: "twitter", label: "alice", tenantId: "local" });
+    expect(open).toHaveBeenCalledWith("http://u:p@proxy:1", expect.objectContaining({ id: "local:x:alice" }));
     expect(page.goto).toHaveBeenCalledWith("https://x.com/i/flow/login");
     expect(started).toMatchObject({ platform: "x", state: "waiting", liveUrl: `https://hc.example/live/${TOKEN}` });
   });

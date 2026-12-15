@@ -207,3 +207,34 @@ describe("record identity", () => {
     expect(parseIdentityRelations(undefined)).toEqual([]);
   });
 });
+
+describe("the resolved capability template drives URL identity (review: sibling-evidence pages)", () => {
+  // /shop/mojave keys on /shop/:slug only through sibling evidence (resolvePathTemplate);
+  // pathTemplateOf alone keeps "mojave" literal. The resolved template must still
+  // expose the slug as a URL variable, as it does for /shop/red-shirt.
+  const T = "/shop/:slug";
+
+  it("variableSegments takes the resolved template", () => {
+    expect(variableSegments("https://x.test/shop/mojave")).toEqual([]);
+    expect(variableSegments("https://x.test/shop/mojave", T)).toEqual(["mojave"]);
+    expect(variableSegments("https://x.test/shop/red-shirt", T)).toEqual(["red-shirt"]);
+    // A template that does not fit the path is ignored (pathTemplateOf decides).
+    expect(variableSegments("https://x.test/docs/mojave", T)).toEqual([]);
+    expect(variableSegments("https://x.test/shop/mojave/reviews", T)).toEqual([]);
+  });
+
+  it("learnIdentity / checkIdentity anchor a single-word page on its slug", () => {
+    const rec = (slug: string, name: string) => ({ name, url: `https://x.test/shop/${slug}` });
+    const rel = learnIdentity("https://x.test/shop/mojave", null, rec("mojave", "Mojave"), { template: T });
+    expect(rel).toEqual(expect.arrayContaining([{ field: "url", anchor: { kind: "urlVar", index: 0 }, match: "token" }]));
+    // The strong URL relation catches a wrong record on another single-word sibling.
+    expect(checkIdentity(rel, "https://x.test/shop/sierra", null, rec("mojave", "Mojave"), { template: T }).verdict).toBe("mismatch");
+    expect(checkIdentity(rel, "https://x.test/shop/sierra", null, rec("sierra", "Sierra"), { template: T }).verdict).toBe("match");
+  });
+
+  it("parameterizeReplay / instantiateReplay bind a single-word slug through the template", () => {
+    const p = parameterizeReplay("https://x.test/shop/mojave", { url: "https://api.x.test/items/mojave", method: "GET", headers: {} }, T);
+    expect(p).toEqual({ request: { url: "https://api.x.test/items/{{p0}}", method: "GET", headers: {} }, generalizable: true });
+    expect(instantiateReplay("https://x.test/shop/sierra", p.request, T)?.url).toBe("https://api.x.test/items/sierra");
+  });
+});

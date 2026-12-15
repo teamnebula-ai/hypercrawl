@@ -108,10 +108,10 @@ export interface ParsedVisit {
   tier: number | null;
   claimedSuccess: boolean;
   dataNonEmpty: boolean;
-  /** The learned artifact (or registry template) that answered this visit. */
-  reused: "api" | "extractor" | null;
+  /** The learned artifact (or registry template, or read recipe) that answered this visit. */
+  reused: "api" | "extractor" | "recipe" | null;
   /** A learned artifact was tried and failed verification. */
-  staleArtifact: "api" | "extractor" | null;
+  staleArtifact: "api" | "extractor" | "recipe" | null;
   learned: { api: boolean; extractor: boolean } | null;
   path: string[];
   llmCalls: number;
@@ -156,10 +156,10 @@ export function parseVisitOutcome(r: McpCall): ParsedVisit {
   const via = typeof j.via === "string" ? j.via : null;
   const dataNonEmpty = !isEmptyValue(j.data);
   const claimedSuccess = j.blocked === false && dataNonEmpty;
-  const kindOf = (k?: string): "api" | "extractor" | null => (k === "api" || k === "extractor" ? k : null);
+  const kindOf = (k?: string): "api" | "extractor" | "recipe" | null => (k === "api" || k === "extractor" || k === "recipe" ? k : null);
   const winner = [...attempts].reverse().find((a) => a.ok === true);
   let reused = claimedSuccess ? kindOf(winner?.artifact?.ok ? winner.artifact.kind : undefined) : null;
-  if (claimedSuccess && reused === null) reused = via === "api-replay" ? "api" : via === "extract" ? "extractor" : null;
+  if (claimedSuccess && reused === null) reused = j.route === "recipe" ? "recipe" : via === "api-replay" ? "api" : via === "extract" ? "extractor" : null;
   const stale = attempts.find((a) => a.artifact && a.artifact.ok === false);
   const l = j.learned as { api?: boolean; extractor?: boolean } | undefined;
   return {
@@ -234,8 +234,8 @@ export interface VisitRecord {
   tier: number | null;
   claimedSuccess: boolean;
   dataNonEmpty: boolean;
-  reused: "api" | "extractor" | null;
-  staleArtifact: "api" | "extractor" | null;
+  reused: "api" | "extractor" | "recipe" | null;
+  staleArtifact: "api" | "extractor" | "recipe" | null;
   learnedApi: boolean;
   learnedExtractor: boolean;
   signal: "gold" | "weak";
@@ -413,7 +413,7 @@ const frac = (c: { ok: number; of: number }): string => (c.of === 0 ? "-" : `${c
 export function renderReport(s: Summary, o: { date: string }): string {
   const L: string[] = [];
   L.push(`# Repeat-visit benchmark (${o.date})`, "");
-  L.push("Warm = pages of one site visited in sequence on one persistent server (registry on, learned state wiped before the site). Cold = the same pages, each on a fresh server with learned state wiped. Latency is the median call time in seconds; browser-s the median seconds a browser process existed; reuse = visits answered by a learned artifact (API replay or extractor); correct = gold data task (dev gold pages), weak = non-empty data from a successful call (sibling pages).", "");
+  L.push("Warm = pages of one site visited in sequence on one persistent server (registry on, learned state wiped before the site). Cold = the same pages, each on a fresh server with learned state wiped. Latency is the median call time in seconds; browser-s the median seconds a browser process existed; reuse = visits answered by a learned artifact (API replay, extractor or read recipe); correct = gold data task (dev gold pages), weak = non-empty data from a successful call (sibling pages).", "");
   L.push("| site | pages | visit 1 latency s | visits 2..n latency s | cold latency s | visit 1 browser-s | visits 2..n browser-s | cold browser-s | reuse 2..n | correct v1 | correct 2..n | correct cold | weak 2..n |");
   L.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   const row = (name: string, pages: string, w: { first: Agg; later: Agg }, c: Agg | null): string =>

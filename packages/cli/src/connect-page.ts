@@ -43,7 +43,7 @@ async function rpc(name,args){
 function resultText(r){return r.content?.find(c=>c.type==='text')?.text||''}
 async function view(){
  if(!sessionId)return;
- let snapshot,shot;for(let attempt=0;attempt<4;attempt++){try{snapshot=JSON.parse(resultText(await rpc('hypercrawl_browser',{action:'read_page',sessionId})));shot=await rpc('hypercrawl_browser',{action:'screenshot',sessionId});break}catch(error){if(attempt===3)throw error;await new Promise(resolve=>setTimeout(resolve,250))}}
+ let snapshot,shot;for(let attempt=0;attempt<4;attempt++){try{snapshot=JSON.parse(resultText(await rpc('hypercrawl_act',{action:'snapshot',sessionId})));shot=await rpc('hypercrawl_act',{action:'screenshot',sessionId});break}catch(error){if(attempt===3)throw error;await new Promise(resolve=>setTimeout(resolve,250))}}
  el('field').replaceChildren();
  for(const item of snapshot.elements||[]){if(!/textbox|combobox/.test(item.role))continue;const option=document.createElement('option');option.value=item.ref;option.textContent=item.name||item.role;el('field').append(option)}
  const png=shot.content?.find(c=>c.type==='image');
@@ -51,19 +51,19 @@ async function view(){
  status('Browser: '+snapshot.url);
 }
 async function action(fn){if(busy)return;busy=true;document.body.setAttribute('aria-busy','true');for(const field of document.querySelectorAll('button,input,select'))field.disabled=true;try{await fn()}catch(error){status(error.message)}finally{busy=false;document.body.removeAttribute('aria-busy');for(const field of document.querySelectorAll('button,input,select'))field.disabled=field.id==='close'&&!sessionId}}
-async function close(){if(!sessionId)return;const id=sessionId;await rpc('hypercrawl_browser',{action:'close',sessionId:id});sessionId=null;el('controls').hidden=true;el('close').disabled=true;status('Browser closed.');}
+async function close(){if(!sessionId)return;const id=sessionId;await rpc('hypercrawl_session',{action:'close',sessionId:id});sessionId=null;el('controls').hidden=true;el('close').disabled=true;status('Browser closed.');}
 el('start').onclick=()=>action(async()=>{
  if(sessionId)await close();const url=new URL(el('url').value);if(url.protocol!=='https:')throw Error('Use an HTTPS site URL.');
- const opened=JSON.parse(resultText(await rpc('hypercrawl_browser',{action:'open',url:url.href,headless:true})));
+ const opened=JSON.parse(resultText(await rpc('hypercrawl_session',{action:'open',url:url.href,headless:true})));
  if(!opened.sessionId)throw Error('HyperCrawl could not open the browser.');sessionId=opened.sessionId;deadline=Date.now()+20*60*1000;
  el('domain').value=url.hostname.replace(/^www\\./,'');el('controls').hidden=false;el('close').disabled=false;await view();
 });
 el('close').onclick=()=>action(close);el('refresh').onclick=()=>action(view);
-el('screen').onclick=event=>action(async()=>{const r=el('screen').getBoundingClientRect();await rpc('hypercrawl_browser',{action:'click',sessionId,x:(event.clientX-r.left)*el('screen').naturalWidth/r.width,y:(event.clientY-r.top)*el('screen').naturalHeight/r.height});await view()});
-el('type').onclick=()=>action(async()=>{const ref=el('field').value;if(!ref)throw Error('Choose a browser field.');const value=el('entry').value;el('entry').value='';await rpc('hypercrawl_browser',{action:'type',sessionId,ref,text:value});await view()});
-for(const [id,key] of [['enter','Enter'],['tab','Tab']])el(id).onclick=()=>action(async()=>{await rpc('hypercrawl_browser',{action:'key',sessionId,key});await view()});
-for(const direction of ['up','down'])el(direction).onclick=()=>action(async()=>{await rpc('hypercrawl_browser',{action:'scroll',sessionId,direction});await view()});
-el('save').onclick=()=>action(async()=>{const saved=JSON.parse(resultText(await rpc('hypercrawl_auth',{action:'save',sessionId,domain:el('domain').value})));if(!saved.cookieCount)throw Error('No login was saved. Finish signing in first.');await close();status('Saved '+saved.cookieCount+' cookies for '+saved.domain+'. Your agents can now test the saved login.');el('key').value=''});
+el('screen').onclick=event=>action(async()=>{const r=el('screen').getBoundingClientRect();await rpc('hypercrawl_act',{action:'click',sessionId,x:(event.clientX-r.left)*el('screen').naturalWidth/r.width,y:(event.clientY-r.top)*el('screen').naturalHeight/r.height});await view()});
+el('type').onclick=()=>action(async()=>{const ref=el('field').value;if(!ref)throw Error('Choose a browser field.');const value=el('entry').value;el('entry').value='';await rpc('hypercrawl_act',{action:'type',sessionId,ref,text:value});await view()});
+for(const [id,key] of [['enter','Enter'],['tab','Tab']])el(id).onclick=()=>action(async()=>{await rpc('hypercrawl_act',{action:'key',sessionId,key});await view()});
+for(const direction of ['up','down'])el(direction).onclick=()=>action(async()=>{await rpc('hypercrawl_act',{action:'scroll',sessionId,direction});await view()});
+el('save').onclick=()=>action(async()=>{const saved=JSON.parse(resultText(await rpc('hypercrawl_session',{action:'save',sessionId,domain:el('domain').value})));if(!saved.cookieCount)throw Error('No login was saved. Finish signing in first.');await close();status('Saved '+saved.cookieCount+' cookies for '+saved.domain+'. Your agents can now test the saved login.');el('key').value=''});
 setInterval(()=>{if(sessionId&&Date.now()>deadline&&!busy)void action(close)},1000);
 </script></html>`;
 

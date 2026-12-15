@@ -82,3 +82,37 @@ describe("assignAccountProxy per-site exit for a site profile", () => {
     expect(assignAccountProxy({ env, tenantId: "t", platform: "linkedin.com", label: "profile:acct", existing: [] })).toBe(B);
   });
 });
+
+describe("assignAccountProxy geo near the owner (any platform)", () => {
+  const GEO_TEMPLATE = "http://u-{session}-country-{country}-city-{city}:pw@proxy.test:1";
+
+  it("fills {country}/{city} for a non-Instagram account from the caller's geo", () => {
+    const url = assignAccountProxy({ env: { HYPERCRAWL_NATIVE_PROXY: GEO_TEMPLATE }, tenantId: "t", platform: "linkedin", label: "a", existing: [], geo: { country: "US", city: "Portland" } });
+    expect(url).toMatch(/^http:\/\/u-[0-9a-f]{12}-country-us-city-portland:pw@proxy\.test:1$/);
+  });
+
+  it("falls back to the operator's home geo (HYPERCRAWL_PROXY_HOME_GEO) when the caller has none", () => {
+    const url = assignAccountProxy({ env: { HYPERCRAWL_NATIVE_PROXY: GEO_TEMPLATE, HYPERCRAWL_PROXY_HOME_GEO: "us/or/portland" }, tenantId: "t", platform: "x", label: "a", existing: [] });
+    expect(url).toContain("-country-us-city-portland:");
+  });
+
+  it("refuses instead of pinning a URL with a literal {city}", () => {
+    expect(() => assignAccountProxy({ env: { HYPERCRAWL_NATIVE_PROXY: GEO_TEMPLATE }, tenantId: "t", platform: "reddit", label: "a", existing: [] }))
+      .toThrow(/geo\.country is required by the configured proxy/);
+  });
+
+  it("fills geo in a per-site exit and a fixed pool member too", () => {
+    const site = assignAccountProxy({ env: { HYPERCRAWL_NATIVE_PROXY_X_COM: "http://u-country-{country}:pw@proxy.test:2" }, tenantId: "t", platform: "x.com", label: "a", existing: [], geo: { country: "de" } });
+    expect(site).toBe("http://u-country-de:pw@proxy.test:2");
+  });
+});
+
+describe("assignAccountExit", () => {
+  it("returns the filled exit and the geo it was filled with", async () => {
+    const { assignAccountExit } = await import("./account-proxy.js");
+    const r = assignAccountExit({ env: { HYPERCRAWL_NATIVE_PROXY: "http://u-{session}-country-{country}:pw@proxy.test:1" }, tenantId: "t", platform: "x", label: "a", existing: [], geo: { country: "GB" } });
+    expect(r.proxyGeo).toEqual({ country: "gb" });
+    expect(r.proxyUrl).toContain("-country-gb:");
+    expect(assignAccountExit({ env: { HYPERCRAWL_NATIVE_PROXY: "http://u:p@proxy.test:1" }, tenantId: "t", platform: "x", label: "a", existing: [] }).proxyGeo).toBeNull();
+  });
+});

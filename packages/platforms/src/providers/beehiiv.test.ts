@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { beehiivProvider, parseRssItems } from "./beehiiv.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 
 const RSS = `<?xml version="1.0"?>
 <rss version="2.0"><channel>

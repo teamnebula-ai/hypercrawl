@@ -3,7 +3,8 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chromium, type Browser } from "playwright";
-import { fetchRenderedHtml, fetchRenderedDocument, runActions, collectPages, withDrivablePage, type ActionablePage } from "./browser.js";
+import { fetchRenderedHtml, fetchRenderedDocument, runActions, collectPages, withDrivablePage, buildContextOptions, type ActionablePage } from "./browser.js";
+import { createBrowserIdentity, defaultBrowserIdentity } from "./identity.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -44,15 +45,16 @@ describe("fetchRenderedHtml", () => {
   }, 30000);
 
   it("masks navigator.webdriver via the stealth layer (real browser)", async () => {
-    // Headless Chromium reports navigator.webdriver === true; the stealth init script
-    // must make it undefined so bot detectors don't fingerprint the headless flag.
+    // Headless Chromium reports navigator.webdriver === true; with stealth on it must be
+    // a NATIVE false (--disable-blink-features=AutomationControlled), as in a person's
+    // Chrome, not an undefined own-property getter that detectors flag.
     vi.stubEnv("HYPERCRAWL_ALLOW_PRIVATE_NETWORK", "1");
     const fixture = await serveHtml(
       `<html><body><div id="wd"></div><script>document.getElementById('wd').textContent='wd='+String(navigator.webdriver)</script></body></html>`,
     );
     try {
       const on = await fetchRenderedHtml(fixture.url, { solveChallenge: false });
-      expect(on).toContain("wd=undefined");
+      expect(on).toContain("wd=false");
       // With stealth explicitly off, the headless flag is visible again.
       const off = await fetchRenderedHtml(fixture.url, { stealth: false, solveChallenge: false });
       expect(off).toContain("wd=true");
@@ -275,7 +277,7 @@ describe("withDrivablePage", () => {
     const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(opts.userAgent).toMatch(/Chrome\/\d/);
     expect(opts.userAgent).not.toMatch(/Headless/i);
-    expect(opts.viewport).toEqual({ width: 1366, height: 900 });
+    expect(opts.viewport).toEqual(defaultBrowserIdentity().viewport);
     expect(opts.extraHTTPHeaders).toEqual({ "Accept-Language": "en-US,en;q=0.9" });
     expect(opts.storageState).toBe(storageState);
 
@@ -330,7 +332,8 @@ describe("withDrivablePage", () => {
           headless: true,
           executablePath: "/opt/comet/comet",
           userAgent: expect.stringMatching(/Chrome\/\d/),
-          viewport: { width: 1366, height: 900 },
+          viewport: defaultBrowserIdentity().viewport,
+          locale: "en-US",
         }),
       );
       // Reuses the context's pre-opened page instead of orphaning a blank tab.
@@ -382,5 +385,78 @@ describe("collectPages", () => {
     const pages = await collectPages(capture, hasNext, advance, 3);
     expect(pages).toHaveLength(3);
     expect(advance).toHaveBeenCalledTimes(2); // capture,advance,capture,advance,capture
+  });
+});
+
+
+describe("browser identity wiring", () => {
+  const berlin = createBrowserIdentity({ id: "acct-1", os: "macOS", architecture: "arm", geo: { country: "de", city: "berlin" } });
+
+  it("buildContextOptions takes locale, timezone, header, viewport, screen and DPR from the identity", () => {
+    const o = buildContextOptions({ userAgent: "UA", identity: berlin }) as Record<string, unknown>;
+    expect(o.locale).toBe("de-DE");
+    expect(o.timezoneId).toBe("Europe/Berlin");
+    expect(o.extraHTTPHeaders).toEqual({ "Accept-Language": berlin.acceptLanguage });
+    expect(o.viewport).toEqual(berlin.viewport);
+    expect(o.screen).toEqual({ width: berlin.screen.width, height: berlin.screen.height });
+    expect(o.deviceScaleFactor).toBe(2);
+  });
+
+  it("without an identity uses the realistic default, not a fixed 1366x900", () => {
+    const d = defaultBrowserIdentity();
+    const o = buildContextOptions({ userAgent: "UA" }) as Record<string, unknown>;
+    expect(o.locale).toBe("en-US");
+    expect(o.extraHTTPHeaders).toEqual({ "Accept-Language": "en-US,en;q=0.9" });
+    expect(o.viewport).toEqual(d.viewport);
+    expect(o.screen).toEqual({ width: d.screen.width, height: d.screen.height });
+    expect(o.deviceScaleFactor).toBe(d.deviceScaleFactor);
+  });
+
+  it("withDrivablePage passes the identity into the context", async () => {
+    const page = { close: vi.fn() };
+    const context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined) };
+    const browser = { newContext: vi.fn().mockResolvedValue(context), close: vi.fn() } as unknown as Browser;
+    await withDrivablePage({ browser, identity: berlin });
+    const opts = (browser.newContext as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(opts.timezoneId).toBe("Europe/Berlin");
+    expect(opts.locale).toBe("de-DE");
+    expect(opts.viewport).toEqual(berlin.viewport);
+  });
+
+  it("an explicit viewport (vision loop) still wins over the identity's", async () => {
+    const page = { close: vi.fn(), addInitScript: vi.fn() };
+    const context = {
+      addInitScript: vi.fn().mockResolvedValue(undefined),
+      addCookies: vi.fn(),
+      pages: vi.fn().mockReturnValue([page]),
+      newPage: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const launch = vi
+      .spyOn(chromium, "launchPersistentContext")
+      .mockResolvedValue(context as unknown as Awaited<ReturnType<typeof chromium.launchPersistentContext>>);
+    try {
+      await withDrivablePage({ userDataDir: "/tmp/hc-profile-id", identity: berlin, viewport: { width: 1024, height: 768 } });
+      expect(launch).toHaveBeenCalledWith(
+        "/tmp/hc-profile-id",
+        expect.objectContaining({ viewport: { width: 1024, height: 768 }, locale: "de-DE", timezoneId: "Europe/Berlin" }),
+      );
+      // 1:1 screenshots for the vision loop: a macOS identity's DPR 2 must not survive an
+      // explicit viewport, or page.screenshot() comes back at 2x the click coordinates.
+      expect(launch.mock.calls[0]![1]).toMatchObject({ deviceScaleFactor: 1 });
+    } finally {
+      launch.mockRestore();
+    }
+  });
+
+  it("an explicit viewport gives DPR 1 and a screen at least that large (Playwright context options)", () => {
+    expect(berlin.deviceScaleFactor).toBe(2);
+    const o = buildContextOptions({ userAgent: "UA", identity: berlin, viewport: { width: 1024, height: 768 } }) as Record<string, unknown>;
+    expect(o.viewport).toEqual({ width: 1024, height: 768 });
+    expect(o.deviceScaleFactor).toBe(1);
+    const big = buildContextOptions({ userAgent: "UA", identity: berlin, viewport: { width: 4000, height: 3000 } }) as Record<string, unknown>;
+    const screen = big.screen as { width: number; height: number };
+    expect(screen.width).toBeGreaterThanOrEqual(4000);
+    expect(screen.height).toBeGreaterThanOrEqual(3000);
   });
 });

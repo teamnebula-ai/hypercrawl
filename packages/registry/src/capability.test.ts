@@ -163,6 +163,15 @@ describe.skipIf(!RUN)("CapabilityMemory (Postgres)", () => {
     await mem.verifyArtifact("local", "learn.test", tmpl, "api", false, { now });
     expect(await mem.getArtifacts("local", "learn.test", tmpl)).toMatchObject([{ kind: "api", demoted: true, failures: 1, lastVerifyOk: false }]);
   });
+
+  it("stores a read recipe on tier 0 without counting an attempt, and lists the host's path templates", async () => {
+    await mem.putArtifact("local", "recipe.test", "/products/:slug", newArtifact("recipe", { v: 1 }, NOW));
+    await mem.record("local", "recipe.test", "/c/:id", 1, { kind: "success", costUsd: 0 }, { now });
+    expect(await mem.getArtifacts("local", "recipe.test", "/products/:slug")).toMatchObject([{ kind: "recipe", tier: 0 }]);
+    expect((await mem.getStats("local", "recipe.test", "/products/:slug"))[0]).toMatchObject({ tier: 0, attemptCount: 0 });
+    expect((await mem.pageTypes("local", "recipe.test")).sort()).toEqual(["/c/:id", "/products/:slug"]);
+    expect(await mem.pageTypes("other", "recipe.test")).toEqual([]);
+  });
 });
 
 /**

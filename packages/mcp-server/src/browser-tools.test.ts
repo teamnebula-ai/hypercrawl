@@ -420,6 +420,29 @@ describe("registerBrowserTools", () => {
     expect(driver.click).toHaveBeenCalledWith({ selector: "#go" });
   });
 
+  it("an act step reports the pacing mode and reason the driver chose for it", async () => {
+    const s = fakeServer();
+    const { store, driver } = storeWithFakeDriver();
+    let actions = 0;
+    const last = { mode: "light" as const, reason: "account-bound page", action: "click" as const, host: "example.com", commit: false };
+    (driver as { pacing?: unknown }).pacing = {
+      setting: "auto",
+      get last() { return actions ? last : undefined; },
+      get actions() { return actions; },
+      counts: { off: 0, light: 1, full: 0 },
+      noteFriction: () => {},
+      friction: () => [],
+    };
+    driver.click = vi.fn(async () => { actions++; return { ok: true, detail: "clicked" }; });
+    registerBrowserTools(s as never, store);
+    const sessionId = JSON.parse(textOf((await s.call("hypercrawl_browser_open", {})) as never)).sessionId;
+    const clicked = JSON.parse(textOf((await s.call("hypercrawl_browser_click", { sessionId, selector: "#go" })) as never));
+    expect(clicked).toMatchObject({ ok: true, detail: "clicked", pacing: { mode: "light", reason: "account-bound page" } });
+    // A step the pacer did not decide (navigation) carries no stale decision.
+    const nav = JSON.parse(textOf((await s.call("hypercrawl_browser_navigate", { sessionId, url: "https://example.com/b" })) as never));
+    expect(nav.pacing).toBeUndefined();
+  });
+
   it("screenshot returns an image block, not text", async () => {
     const s = fakeServer();
     const { store } = storeWithFakeDriver();

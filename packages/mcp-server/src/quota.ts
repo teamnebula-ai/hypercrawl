@@ -27,6 +27,7 @@
  * not take the whole service down. The per-acquire `maxUsd` cap still bounds
  * any one call.
  */
+import { routeToolCall } from "./toolsets.js";
 import type { ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -642,6 +643,12 @@ export function createTenantQuotas(env: Env = process.env, opts: Omit<TenantQuot
 
 interface ToolCall { name: string; args: Record<string, unknown> }
 
+/** A facade/verb call is admitted as the tool it routes to (same rule as the scope gate). */
+function routedCall(name: string, args: Record<string, unknown>): ToolCall {
+  const route = routeToolCall(name, args);
+  return route && "tool" in route ? { name: route.tool, args: route.args } : { name, args };
+}
+
 function toolCalls(body: unknown): ToolCall[] {
   const messages = Array.isArray(body) ? body : [body];
   const calls: ToolCall[] = [];
@@ -650,7 +657,7 @@ function toolCalls(body: unknown): ToolCall[] {
     const params = (m as { params?: { name?: unknown; arguments?: unknown } }).params;
     if (typeof params?.name !== "string") continue;
     const args = params.arguments && typeof params.arguments === "object" ? params.arguments as Record<string, unknown> : {};
-    calls.push({ name: params.name, args });
+    calls.push({ name: params.name, args }, routedCall(params.name, args));
   }
   return calls;
 }

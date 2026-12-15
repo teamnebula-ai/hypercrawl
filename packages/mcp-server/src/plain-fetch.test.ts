@@ -118,3 +118,46 @@ describe("makePlainFetch same-URL reuse", () => {
     await expect(plain("https://example.com/a")).resolves.toMatchObject({ html: "x" });
   });
 });
+
+describe("makePlainFetch reuse and the throttle", () => {
+  it("counts the reuse window from when the page arrived, not from when it queued for the throttle", async () => {
+    let t = 0;
+    // A robots Crawl-delay held this request 25 s in the throttle before it went out.
+    const throttle = { wait: vi.fn(async () => void (t += 25_000)) };
+    const fetchImpl = vi.fn(async () => html("<h1>Hi</h1>"));
+    const plain = makePlainFetch({ fetchImpl, throttle, reuseMs: 30_000, now: () => t });
+    await plain("https://example.com/a");
+    t += 10_000; // 10 s after the page arrived, 35 s after the call
+    await plain("https://example.com/a");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(throttle.wait).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers the throttle's same-URL grace: its GET and the render that follows are one visit", async () => {
+    const throttle = { wait: vi.fn(async (_url: string, _o?: { grantsGrace?: boolean }) => {}) };
+    const plain = makePlainFetch({ fetchImpl: vi.fn(async () => html("<h1>Hi</h1>")), throttle });
+    await plain("https://example.com/a");
+    expect(throttle.wait).toHaveBeenCalledWith("https://example.com/a", { grantsGrace: true });
+  });
+
+  it("crawl then data on one URL under a 30 s Crawl-delay: one request, and the render that follows does not wait", async () => {
+    const { crawlThrottleFromEnv } = await import("@hypercrawl/core");
+    let t = 0;
+    const slept: number[] = [];
+    const throttle = crawlThrottleFromEnv(
+      { HYPERCRAWL_CRAWL_JITTER_MS: "0" },
+      { now: () => t, sleep: async (ms) => void (slept.push(ms), (t += ms)) },
+      250,
+      async () => 30_000,
+    )!;
+    const fetchImpl = vi.fn(async () => html("<table><tr><td>story</td></tr></table>"));
+    const plain = makePlainFetch({ fetchImpl, throttle, reuseMs: 30_000, now: () => t });
+    await plain("https://news.example.com/newest"); // hypercrawl_crawl
+    await new Promise((r) => setTimeout(r, 0)); // robots lookup lands
+    t += 300;
+    await plain("https://news.example.com/newest"); // hypercrawl_acquire: reused page
+    await throttle.wait("https://news.example.com/newest"); // acquire renders the same URL
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(slept).toEqual([]);
+  });
+});

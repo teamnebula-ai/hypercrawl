@@ -146,7 +146,7 @@ describe("loadEnvConfig", () => {
     expect(values.HYPERCRAWL_ALLOW_PRIVATE_NETWORK).toBe(false);
     expect(values.HYPERCRAWL_ALLOWED_HOSTS).toEqual([]);
     expect(values.HYPERCRAWL_PROXY_BYPASS).toBe(".gov,.mil");
-    expect(values.HYPERCRAWL_TOOLSETS).toBe("core");
+    expect(values.HYPERCRAWL_TOOLSETS).toBe("verbs");
   });
 
   it("collects every invalid value instead of stopping at the first", () => {

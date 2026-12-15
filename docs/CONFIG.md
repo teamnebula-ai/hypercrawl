@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-172 variables in 20 groups.
+195 variables in 20 groups.
 
 ## Core
 
@@ -14,10 +14,15 @@ Run `hypercrawl doctor` to validate the current environment.
 | --- | --- | --- | --- |
 | `HYPERCRAWL_DATA_DIR` | `~/.hypercrawl` |  | Directory for local state (registry, sessions, caches). |
 | `HYPERCRAWL_TENANT_ID` | `local` |  | Tenant id for CLI and self-host operations. |
+| `HYPERCRAWL_ROUTER` | `v0` |  | Route chooser (@hypercrawl/router). v0: cheapest candidate with >= 95% success over HYPERCRAWL_ROUTER_MIN_RUNS recent runs. v1: Thompson sampling with a cost-aware reward. |
+| `HYPERCRAWL_ROUTER_MIN_RUNS` | `10` |  | Recent runs a route needs before router v0 trusts its success rate. |
+| `HYPERCRAWL_ROUTER_LAMBDA` | `1` |  | Router v1 cost weight: reward = success - lambda * USD / 0.10. 0 ignores cost. |
+| `HYPERCRAWL_ROUTER_LOG` | `auto` |  | Where the router request log (one row per read/data verb call: features, route, outcome, latency, USD) is kept. auto uses Postgres (route_requests) when APP_DATABASE_URL or DATABASE_URL is set, else process memory. |
+| `HYPERCRAWL_ROUTER_LOG_RETENTION_DAYS` | `30` |  | Days of router request-log rows to keep. After a logged call, the tenant's older rows are deleted (at most once an hour per tenant). 0 keeps them forever. |
 | `HYPERCRAWL_LOG_LEVEL` | `info` |  | Log verbosity. |
 | `HYPERCRAWL_DEBUG_ERRORS` | `0` |  | Print full stack traces for CLI failures. |
 | `HYPERCRAWL_UPLOAD_ROOT` |  |  | Absolute directory the agent may upload files from. Unset disables uploads. |
-| `HYPERCRAWL_TOOLSETS` | `core` |  | Comma-separated MCP toolsets to register; `all` registers every tool. Default is the core set. |
+| `HYPERCRAWL_TOOLSETS` | `verbs` |  | Comma-separated MCP toolsets to register; `all` registers every tool. Default is the 8 verbs (hypercrawl_read/data/act/find/session/watch/runs/status); set `legacy` (or `core`, `crawl`, ...) to get the pre-Phase 7 tool names back. |
 | `HYPERCRAWL_EVALUATE` | `0` |  | Enable the arbitrary-JavaScript evaluate browser tool. Keep off on shared servers. |
 | `HYPERCRAWL_EVENT_RING` | `500` |  | Per-tenant event and session-notice ring size. |
 | `HYPERCRAWL_RUNS_ENABLED` | `0` |  | Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL). |
@@ -28,6 +33,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_DATA_TEXT_VERIFIED` | `1` |  | Let a data request with a needle succeed from the page's main text when no structured data (API replay, hydration, JSON-LD) carries it. The needle must be a whole-token match in main content on a page that is not blocked, a soft 404, a login wall or an empty app shell. The result is marked `text-verified` with a lower confidence. 0 restores structured-data-only success. |
 | `HYPERCRAWL_HEAL_MIN_CONFIDENCE` | `0.7` |  | Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor. |
 | `HYPERCRAWL_STRUCTURE_REUSE` | `1` |  | Check a stored extract tool's DOM structure fingerprint before running it on a revisit: and report reuse / heal / regenerate in the extract result (advisory; the tool always runs). 0 restores the behaviour before structure checks: no check, no metadata. |
+| `HYPERCRAWL_READ_SCRIPTS` | `1` |  | Read scripts: after the first hydration win on a host and page pattern whose data is in the plain HTML, store a recipe and answer later pages of that pattern from one plain fetch (no browser), after a DOM structure check and the same checks the ladder uses. A recipe that misses twice in a row (fails its checks or no longer fits the page) is dropped and relearned. Needs learning on and fetch first. 0 turns recipes off. |
 
 ## HTTP server
 
@@ -80,6 +86,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `JEV_OPENROUTER_API_KEY` |  | yes | OpenRouter key for JEV decisions (SERP relevance, browser checkpoint, residential and X read routing). |
 | `HYPERCRAWL_JEV_RELEVANCE` | `0` |  | Ask JEV to classify ambiguous SERP result sets (needs JEV_OPENROUTER_API_KEY). |
 | `HYPERCRAWL_JEV_BROWSER_CHECKPOINT` | `0` |  | Advisory JEV checkpoint in the visual browser loops (needs JEV_OPENROUTER_API_KEY). |
+| `HYPERCRAWL_LLM` | `0` |  | Enable the LLM rungs (DOM agent, SoM, vision, tool generation). Off by default; when on they also need a model credential. A key alone no longer turns them on. |
 | `HYPERCRAWL_LLM_PROVIDER` | `anthropic` |  | LLM backend for tool generation and agents: anthropic, hermes, auto (Hermes then fallback) or cursor. |
 | `ANTHROPIC_API_KEY` |  | yes | Anthropic API key for tool generation and the agent tiers. |
 | `HERMES_LLM_URL` |  |  | Base URL of a Hermes-compatible LLM endpoint. |
@@ -98,6 +105,8 @@ Run `hypercrawl doctor` to validate the current environment.
 | --- | --- | --- | --- |
 | `HYPERCRAWL_BACKEND` | `playwright` |  | Browser automation backend. |
 | `HYPERCRAWL_STEALTH` | `1` |  | Inject stealth patches before page scripts run. |
+| `HYPERCRAWL_STEALTH_PATCHES` | `minimal` |  | Stealth init-script set: minimal (native switches and context options, measured fewer detector flags) or legacy (the full JS getter/wrapper set, for comparison). |
+| `HYPERCRAWL_HEADLESS_MODE` | `new` |  | Headless build: new (full Chromium in new headless mode when installed, else the shell), auto (chromium-headless-shell for anonymous crawls, full Chromium for account and session browsers) or shell (chromium-headless-shell everywhere). |
 | `HYPERCRAWL_BROWSER_REUSE` | `1` |  | Reuse pooled browsers across requests. |
 | `HYPERCRAWL_BROWSER_MAX_CONCURRENCY` | `clamp(cpus, 2, 6)` |  | Maximum concurrent pooled browsers. |
 | `HYPERCRAWL_BROWSER_MAX_USES` | `20` |  | Leases per pooled browser before it is recycled. |
@@ -114,6 +123,14 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_BROWSER_PROXY` |  | yes | Proxy for the persistent browser. |
 | `HYPERCRAWL_BROWSER_PROXY_SESSION` |  |  | Sticky proxy session id for the persistent browser (required with HYPERCRAWL_BROWSER_PROXY). |
 | `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` | `24` |  | Age after which stale browser temp directories are removed. |
+| `HYPERCRAWL_HUMANIZE` | `auto` |  | Human pacing on browser drivers built with createActDriver. auto (default) picks per action: fast for anonymous reading, navigation, clicks, scrolls and typing; careful for account-bound pages and commit actions (submit, post, apply, a confirmed script); safe on HYPERCRAWL_HUMANIZE_FULL_HOSTS, on account-bound pages of HYPERCRAWL_HUMANIZE_SAFE_HOSTS, and on any host where this session saw a challenge, a 429, a pacing refusal or an action that failed to verify (sticky for the session). Hard overrides: off or fast (no pacing), light or careful (curved mouse paths to a random point, varied fast typing, short think and dwell; about 0.3 s per click), full or safe (literature-prior think time, read dwell and typing; about 2 s per action). 0 = off and 1 = light for back-compat. Plain createDriver drivers and read paths are never paced. |
+| `HYPERCRAWL_HUMANIZE_FULL_HOSTS` |  |  | Host suffixes (comma-separated) whose actions use the full (safe) humanize profile whatever HYPERCRAWL_HUMANIZE says, unless it is off. Empty by default. |
+| `HYPERCRAWL_HUMANIZE_SAFE_HOSTS` | `linkedin.com,x.com,twitter.com,reddit.com,facebook.com,instagram.com,tiktok.com` |  | Under HYPERCRAWL_HUMANIZE=auto: host suffixes (comma-separated) whose account-bound pages (an account key or a saved session) use the full (safe) profile. Anonymous pages on these hosts stay fast. none clears the list. |
+| `HYPERCRAWL_HUMAN_TYPO_RATE` | `0.01` |  | Per-letter chance of a typo that is then erased with Backspace while humanized typing (full profile; light never makes typos). |
+| `HYPERCRAWL_HUMAN_MAX_DWELL_MS` | `5000` |  | Cap on the read dwell before the first action on a page (the light profile is further capped at 250 ms). |
+| `HYPERCRAWL_ACTION_DAILY_CAP` | `200` |  | Clicks, typed entries, key presses, selects and uploads allowed per account per local day on paced drivers. 0 disables the cap. |
+| `HYPERCRAWL_QUIET_HOURS` | `23:00-07:00` |  | Local hours (HH:MM-HH:MM, owner's timezone) when paced drivers refuse actions, navigation, page scripts and downloads; off disables. |
+| `HYPERCRAWL_OWNER_TIMEZONE` | `host timezone` |  | IANA timezone used for daily action caps and quiet hours. |
 | `HYPERCRAWL_ASSUME_NO_KEYRING` | `0` |  | Treat a local Chrome profile as written without an OS keyring when importing cookies. |
 
 ## Browser profiles
@@ -136,6 +153,8 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_PROXY_TEMPLATE` |  | yes | Proxy URL with a {session} placeholder, expanded into a pool. |
 | `HYPERCRAWL_PROXY_POOL_SIZE` | `10` |  | Pool size for HYPERCRAWL_PROXY_TEMPLATE. |
 | `HYPERCRAWL_PROXY_SESSION` |  |  | Sticky session id applied to the default proxy. |
+| `HYPERCRAWL_PROXY_HOME_GEO` |  |  | Owner home location (country[/region[/city]]) filled into {country}/{region}/{city} of an account's sticky exit when the caller gives no geo. |
+| `HYPERCRAWL_PROXY_GEO_CASE` | `lower-alnum` |  | How multi-word geo values are spelled in a proxy template (newyork, new_york, new-york). |
 | `HYPERCRAWL_PROXY_BYPASS` | `.gov,.mil` |  | Chromium-style proxy bypass list. Empty disables bypassing. |
 | `HYPERCRAWL_RESIDENTIAL_PROXY` |  | yes | Residential exit used to escalate soft-blocked pages. |
 | `HYPERCRAWL_NATIVE_PROXY` |  | yes | Sticky exit for native platform capture. |
@@ -147,6 +166,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_IPROYAL_PAUSE_FILE` |  |  | File whose presence pauses IPRoyal admission without a restart. |
 | `HYPERCRAWL_IPROYAL_API_TOKEN` |  | yes | IPRoyal Residential API token for the balance check before admitting a job. |
 | `HYPERCRAWL_IPROYAL_RESERVE_GB` | `0.25` |  | Remaining IPRoyal balance (GB) below which new jobs are refused. |
+| `HYPERCRAWL_PROXY_USD_PER_GB` | `7` |  | Price of metered proxy traffic in USD per GB (10^9 bytes), used to price requests in the router request log. |
 | `HYPERCRAWL_NATIVE_PROXY_<HOST>` |  | yes | Per-site native capture exit; HOST is the hostname upper-cased with non-alphanumerics as `_` (x.com -> X_COM). |
 
 ## Anti-bot and unblocking
@@ -233,6 +253,9 @@ Run `hypercrawl doctor` to validate the current environment.
 
 | Variable | Default | Secret | Description |
 | --- | --- | --- | --- |
+| `HYPERCRAWL_LINKEDIN_ACT` | `0` |  | Owner decision: allow LinkedIn action scripts (hypercrawl_act action=script) on live LinkedIn hosts. Off by default; LinkedIn profile sessions stay read-only either way. |
+| `HYPERCRAWL_SCRIPT_DAILY_CAP` | `20` |  | Irreversible actions (posts, replies, comments, form sends) one tenant may run per action script in any rolling 24 hours via hypercrawl_act action=script. 0 = no cap. |
+| `HYPERCRAWL_SCRIPT_MIN_GAP_S` | `60` |  | Minimum seconds between two irreversible actions of one tenant and action script (hypercrawl_act action=script). 0 = no gap. |
 | `HYPERCRAWL_INSTAGRAM_ACTIONS` | `0` |  | Allow Instagram write actions. |
 | `HYPERCRAWL_INSTAGRAM_DAILY_CEILING` | `1000` |  | Daily backstop on Instagram actions per account. |
 | `HYPERCRAWL_ACCOUNT_LEASE_TTL_MS` | `120000` |  | How long a worker holds a platform account before its lease expires unless renewed by heartbeat (a crashed holder's account is reclaimed after this). |

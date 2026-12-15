@@ -199,14 +199,14 @@ For LinkedIn, sign in on the normal website, connect Collector, and make a bound
 authenticated page read. Confirm the original tab remains signed in. For other
 agreed work sites, sign in, check the displayed site and destination, and
 press the site's **Save** button. Verify the saved domain/count/time through
-`hypercrawl_auth` (`action: "list"`), then make one bounded authenticated read. A saved session
+`hypercrawl_session` (`action: "list"`), then make one bounded authenticated read. A saved session
 does not prove the site accepted it. If login is blocked or expired, reconnect;
 do not call onboarding complete. Public crawling does not need any login capture.
 
 ## Verify
 
 The popup should say **Local HyperCrawl connected** for local use. After authorizing a
-domain, use `hypercrawl_auth` with `action: "save"` through that local server and check
+domain, use `hypercrawl_session` with `action: "save"` through that local server and check
 the returned domain/count, then `action: "list"`. These return metadata, not cookie
 values. Do not use a raw cookie dump as the onboarding check.
 

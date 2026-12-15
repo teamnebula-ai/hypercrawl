@@ -10,7 +10,7 @@ import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
-import { isToolType, type ToolType } from "@hypercrawl/agent";
+import { isToolType, type ToolType } from "@hypercrawl/browser";
 import { authDelete, authList, authLoad, authSave, cookiesToStorageState, markSessionProfile, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { doctorCmd } from "./doctor.js";
@@ -576,7 +576,9 @@ async function main(): Promise<void> {
           platform, label, ...(proxyUrl ? { proxyUrl } : {}), pullCookies: async () => cookies,
         }).then(() => undefined),
         // Existing pins, so an account keeps its exit and accounts spread across exits.
-        (tenantId) => new AccountStore().listAllMeta(tenantId));
+        (tenantId) => new AccountStore().listAllMeta(tenantId),
+        // An org account's stored exit geo: its login browser speaks that geo's locale/timezone.
+        (tenantId, accountId) => new OrgAccountStore().get(tenantId, accountId).then((a) => a?.proxyGeo ?? null));
       serveDeps.guidedLogin = guidedLogin;
       lifetime.afterDrain(() => guidedLogin.closeAll());
       // Build each job's recovery/acquisition dependencies inside its claimed tenant.

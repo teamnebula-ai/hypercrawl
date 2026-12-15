@@ -48,6 +48,14 @@ export interface OpenHoldoutOptions {
   now?: () => Date;
 }
 
+/** The ledger is committed: replace the data root with $EXP and the home directory with ~. */
+export function redactPaths(text: string, env: Env = process.env): string {
+  let out = text.split(expRoot(env)).join("$EXP");
+  const home = env.HOME ?? homedir();
+  if (home && home !== "/") out = out.split(home).join("~");
+  return out;
+}
+
 /** Throws unless HYPERCRAWL_EXP_HOLDOUT=1; otherwise appends a ledger entry and returns it. */
 export function openHoldout(purpose: string, opts: OpenHoldoutOptions = {}): LedgerEntry {
   const env = opts.env ?? process.env;
@@ -64,7 +72,7 @@ export function openHoldout(purpose: string, opts: OpenHoldoutOptions = {}): Led
   const entry: LedgerEntry = {
     at: (opts.now ?? (() => new Date()))().toISOString(),
     gitSha: opts.gitSha ?? currentGitSha(),
-    purpose,
+    purpose: redactPaths(purpose, env),
     user: "exp",
   };
   ledger.push(entry);

@@ -42,7 +42,8 @@ class DockerfileServeContractTests(unittest.TestCase):
         self.assertNotIn("COPY . .", runtime)
         self.assertNotIn("npm run", runtime)
         self.assertIn("COPY --from=prod-deps /app/node_modules ./node_modules", runtime)
-        self.assertIn("COPY --from=build /app/packages/cli/dist/serve.mjs packages/cli/dist/serve.mjs", runtime)
+        # The whole dist dir: serve.mjs, its lazy chunks and office-parse.mjs.
+        self.assertIn("COPY --from=build /app/packages/cli/dist/ packages/cli/dist/", runtime)
 
     def test_runtime_ships_chromium_xvfb_tini_as_non_root(self):
         runtime = self.stages["runtime"]

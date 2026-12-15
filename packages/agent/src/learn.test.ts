@@ -18,7 +18,7 @@ import {
   type RegistryTestEnv,
 } from "@hypercrawl/registry/test-helpers";
 import { TemplateSchema } from "@hypercrawl/shared";
-import type { AgentResult, TranscriptStep, ToolCall, GuardDecision } from "./types.js";
+import type { AgentResult, TranscriptStep, ToolCall, GuardDecision } from "@hypercrawl/browser";
 import { deriveTemplate, learnFromRun } from "./learn.js";
 
 const ALLOW: GuardDecision = { allow: true };

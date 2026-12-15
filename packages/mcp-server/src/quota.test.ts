@@ -247,6 +247,27 @@ describe("admission per surface", () => {
     held();
   });
 
+  it("MCP: verbs are admitted by the tool they route to", async () => {
+    const q = new TenantQuotas({ defaults: limits({ usdPerDay: 0.1, maxBrowserContexts: 1 }) });
+    await q.recordSpend("t", 0.1);
+    for (const [name, args] of [
+      ["hypercrawl_read", { url: "https://x.test" }],
+      ["hypercrawl_act", { action: "agent", url: "https://x.test", goal: "g" }],
+      ["hypercrawl_act", { action: "apply", url: "https://x.test", profile: { fields: {} } }],
+      ["hypercrawl_data", { action: "acquire", url: "https://x.test" }],
+      ["hypercrawl_find", { action: "platform", platform: "reddit", query: "x" }],
+    ] as const) {
+      expect({ name, args, kind: (await admitMcp(q, "t", body(name, args)))?.kind }).toEqual({ name, args, kind: "usd_per_day" });
+    }
+    expect(await admitMcp(q, "t", body("hypercrawl_status", {}))).toBeNull();
+    expect(await admitMcp(q, "t", body("hypercrawl_session", { action: "list" }))).toBeNull();
+    const fresh = new TenantQuotas({ defaults: limits({ maxBrowserContexts: 1 }) });
+    const held = await fresh.acquireContext("t");
+    expect((await admitMcp(fresh, "t", body("hypercrawl_session", { action: "open", url: "https://x.test" })))?.kind).toBe("browser_contexts");
+    expect(await admitMcp(fresh, "t", body("hypercrawl_session", { action: "close", sessionId: "s" }))).toBeNull();
+    held();
+  });
+
   it("REST: the facade answers 429 with Retry-After from the admit hook", async () => {
     const q = new TenantQuotas({ defaults: limits({ requestsPerMinute: 1 }) });
     const deps = {

@@ -228,8 +228,8 @@ describe("buildServerDeps", () => {
     expect(deps.tenantId).toBe("acme");
   });
 
-  it("wires generate when ANTHROPIC_API_KEY is present", () => {
-    const deps = buildServerDeps({ ANTHROPIC_API_KEY: "sk-test" }, { version: "1.0.0" });
+  it("wires generate when HYPERCRAWL_LLM=1 and ANTHROPIC_API_KEY is present", () => {
+    const deps = buildServerDeps({ HYPERCRAWL_LLM: "1", ANTHROPIC_API_KEY: "sk-test" }, { version: "1.0.0" });
     expect(typeof deps.generate).toBe("function");
   });
 

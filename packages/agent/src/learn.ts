@@ -18,8 +18,8 @@ import {
   type SelectorsMeta,
   type SelectorSet,
 } from "@hypercrawl/shared";
-import type { AgentResult, ToolCall } from "./types.js";
-import type { ToolType } from "./tools.js";
+import type { AgentResult, ToolCall } from "@hypercrawl/browser";
+import type { ToolType } from "@hypercrawl/browser";
 
 /** Agent tool name -> the shared Template tool category (extract|click|fill|navigate). */
 const TOOL_TYPE_MAP: Partial<Record<ToolType, SelectorsMeta["type"]>> = {

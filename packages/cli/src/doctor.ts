@@ -7,7 +7,7 @@
  * their length), and probe errors are scrubbed of connection strings.
  */
 import { existsSync } from "node:fs";
-import { loadEnvConfig, type EnvConfig } from "@hypercrawl/shared";
+import { llmEnabled, loadEnvConfig, type EnvConfig } from "@hypercrawl/shared";
 
 type Env = Record<string, string | undefined>;
 
@@ -179,6 +179,17 @@ async function checkDatabase(cfg: EnvConfig, env: Env, deps: DoctorDeps, add: (c
 }
 
 function checkLlm(cfg: EnvConfig, env: Env, add: (c: DoctorCheck) => void) {
+  // The LLM rungs (agent, generate, SoM/vision tiers) are opt-in: a credential alone
+  // no longer turns them on, so say so rather than reporting the key as ready.
+  if (!llmEnabled(env)) {
+    const configured = Boolean(cfg.ANTHROPIC_API_KEY || cfg.HERMES_LLM_URL || env.HYPERCRAWL_LLM_PROVIDER ||
+      env.HYPERCRAWL_VISION_PROVIDER);
+    add(configured
+      ? { id: "llm", status: "warn", summary: "A model is configured but HYPERCRAWL_LLM is off: agent and generate are disabled",
+          fix: "Set HYPERCRAWL_LLM=1 to use the configured model, or unset the model settings." }
+      : { id: "llm", status: "pass", summary: "LLM rungs off (HYPERCRAWL_LLM unset): crawl, extract and apply run without a model" });
+    return;
+  }
   const provider = cfg.HYPERCRAWL_LLM_PROVIDER;
   if (provider === "cursor") {
     const ok = Boolean(cfg.HYPERCRAWL_CURSOR_BIN && cfg.CURSOR_API_KEY);
@@ -203,7 +214,7 @@ function checkLlm(cfg: EnvConfig, env: Env, add: (c: DoctorCheck) => void) {
   if (cfg.ANTHROPIC_API_KEY) {
     add({ id: "llm:anthropic", status: "pass", summary: `ANTHROPIC_API_KEY ${setOrUnset(env.ANTHROPIC_API_KEY)}` });
   } else {
-    add({ id: "llm:anthropic", status: "warn", summary: "ANTHROPIC_API_KEY unset: tool generation and agent tiers are unavailable", fix: "Set ANTHROPIC_API_KEY, or configure HERMES_LLM_URL with HYPERCRAWL_LLM_PROVIDER=hermes." });
+    add({ id: "llm:anthropic", status: "warn", summary: "ANTHROPIC_API_KEY unset: tool generation and agent tiers are unavailable", fix: "Set ANTHROPIC_API_KEY, or configure HERMES_LLM_URL with HYPERCRAWL_LLM_PROVIDER=hermes (HYPERCRAWL_LLM=1 is already set)." });
   }
 }
 

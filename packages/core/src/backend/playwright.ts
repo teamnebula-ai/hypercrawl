@@ -13,7 +13,9 @@ import { assertNoLinkedInStorageState } from "../linkedin-session.js";
 import { chromium, type Browser } from "playwright";
 import {
   serverBrowserArgs,
+  DEFAULT_USER_AGENT,
   buildContextOptions,
+  stealthInputsFor,
   type ActionablePage,
   type NavigablePage,
   type ChallengePage,
@@ -32,6 +34,18 @@ import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./typ
 import type { OpenedDrivablePage } from "./driver-types.js";
 import { BrowserPool } from "../browser-pool.js";
 import { installEgressRouteGuard } from "../egress.js";
+import { specIdentity } from "../identity.js";
+import { stealthEnabled } from "../stealth.js";
+import { chromiumChannel, headlessMode, launchWithChannelFallback, withStealthLaunchArgs } from "../stealth-launch.js";
+
+/** The full Chromium binary Playwright would run for channel "chromium", if resolvable. */
+function fullChromiumPath(): string | null {
+  try {
+    return chromium.executablePath() || null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * One bounded pool per distinct launch signature.
@@ -48,15 +62,37 @@ import { installEgressRouteGuard } from "../egress.js";
  */
 const pools = new Map<string, BrowserPool<Browser>>();
 
-function poolFor(headless: boolean, args: string[]): BrowserPool<Browser> {
-  const key = JSON.stringify({ headless, args });
+/**
+ * What a launch is for. Under HYPERCRAWL_HEADLESS_MODE=auto an anonymous crawl runs on the
+ * fast headless shell, and a page opened for an account (identity / saved session) or for
+ * the act/session tools (a drivable page) on full Chromium in new headless.
+ */
+export type LaunchPurpose = "anonymous" | "session";
+export function openPurpose(spec: Pick<OpenPageSpec, "identity" | "storageState">, drivable: boolean): LaunchPurpose {
+  return drivable || spec.identity || spec.storageState ? "session" : "anonymous";
+}
+/**
+ * Pools are split by purpose only when the purpose changes the build (auto mode); otherwise
+ * one pool, so HYPERCRAWL_BROWSER_MAX_CONCURRENCY stays a single cap.
+ */
+export function poolKey(headless: boolean, args: string[], purpose: LaunchPurpose, env: Record<string, string | undefined> = process.env): string {
+  return headlessMode(env) === "auto" ? JSON.stringify({ headless, args, purpose }) : JSON.stringify({ headless, args });
+}
+
+function poolFor(headless: boolean, args: string[], purpose: LaunchPurpose): BrowserPool<Browser> {
+  const key = poolKey(headless, args, purpose);
   let pool = pools.get(key);
   if (!pool) {
-    pool = new BrowserPool<Browser>(() => chromium.launch({ headless, args }), {
+    // Full Chromium (new headless) or the headless shell, by HYPERCRAWL_HEADLESS_MODE and purpose.
+    const channel = chromiumChannel(headless, { fullChromiumPath: fullChromiumPath(), purpose });
+    pool = new BrowserPool<Browser>(
+      () => launchWithChannelFallback((o) => chromium.launch(o), { headless, args, ...(channel ? { channel } : {}) }),
+      {
       // Opt-out that keeps the cap but restores launch-per-capture, for bisecting a
       // suspected cross-capture interaction without giving up the protection.
       reuse: process.env.HYPERCRAWL_BROWSER_REUSE !== "0",
-    });
+      },
+    );
     pools.set(key, pool);
   }
   return pool;
@@ -78,22 +114,25 @@ export class PlaywrightBackend implements BrowserBackend {
     // headless server). serverBrowserArgs appends --no-sandbox/--disable-dev-shm-usage
     // when HYPERCRAWL_BROWSER_NOSANDBOX is set, merged with any caller launchArgs.
     const headless = spec.headless ?? true;
-    const args = serverBrowserArgs(process.env, spec.launchArgs ?? []);
+    const args = withStealthLaunchArgs(serverBrowserArgs(process.env, spec.launchArgs ?? []), stealthEnabled(spec.stealth), spec.userAgent ?? DEFAULT_USER_AGENT);
     // Wait for a slot rather than launching unconditionally: over the cap, queueing is
     // slower, and launching is an outage.
-    const lease = await poolFor(headless, args).acquire();
+    const lease = await poolFor(headless, args, openPurpose(spec, false)).acquire();
     const browser = lease.browser;
     try {
       // buildContextOptions presents the shared realistic fingerprint (UA, locale,
       // viewport, Accept-Language) and folds in the resolved proxy + authed session.
       // One identity derived from the running browser (real major/full version, OS)
       // drives the UA, the Sec-CH-UA headers, navigator.userAgentData and the profile.
-      const identity = await resolveStealthIdentity(browser, spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {});
+      const bid = specIdentity(spec);
+      const identity = await resolveStealthIdentity(browser, stealthInputsFor({ ...(spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {}), identity: bid }));
       const context = await browser.newContext(
         buildContextOptions({
           userAgent: identity.userAgent,
           storageState: spec.storageState,
           proxyUrl: spec.proxyUrl,
+          identity: bid,
+          ...(spec.viewport ? { viewport: spec.viewport } : {}),
         }),
       );
       // Inject anti-bot stealth (Playwright's hand-rolled STEALTH_SCRIPTS) before any
@@ -141,16 +180,19 @@ export class PlaywrightBackend implements BrowserBackend {
   async openDrivable(spec: OpenPageSpec): Promise<OpenedDrivablePage> {
     assertNoLinkedInStorageState(spec.storageState);
     const headless = spec.headless ?? true;
-    const args = serverBrowserArgs(process.env, spec.launchArgs ?? []);
-    const lease = await poolFor(headless, args).acquire();
+    const args = withStealthLaunchArgs(serverBrowserArgs(process.env, spec.launchArgs ?? []), stealthEnabled(spec.stealth), spec.userAgent ?? DEFAULT_USER_AGENT);
+    const lease = await poolFor(headless, args, openPurpose(spec, true)).acquire();
     const browser = lease.browser;
     try {
-      const identity = await resolveStealthIdentity(browser, spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {});
+      const bid = specIdentity(spec);
+      const identity = await resolveStealthIdentity(browser, stealthInputsFor({ ...(spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {}), identity: bid }));
       const context = await browser.newContext(
         buildContextOptions({
           userAgent: identity.userAgent,
           storageState: spec.storageState,
           proxyUrl: spec.proxyUrl,
+          identity: bid,
+          ...(spec.viewport ? { viewport: spec.viewport } : {}),
         }),
       );
       await applyStealth(context as unknown as InitScriptTarget, spec.stealth, process.env, Math.random, identity);

@@ -45,14 +45,14 @@ import type {
   ToolResultBlock,
   TranscriptStep,
   UserContentBlock,
-} from "./types.js";
+} from "@hypercrawl/browser";
 import {
   BROWSER_TOOL_SPECS,
   validateToolInput,
   type ToolType,
-} from "./tools.js";
-import { checkLocation } from "./guard.js";
-import { wrapUntrusted } from "./untrusted.js";
+} from "@hypercrawl/browser";
+import { checkLocation } from "@hypercrawl/browser";
+import { wrapUntrusted } from "@hypercrawl/browser";
 
 /** Default per-read_page markdown cap (characters) for the model context. */
 export const DEFAULT_MAX_MARKDOWN_CHARS = 12_000;

@@ -1,0 +1,165 @@
+<!doctype html>
+<!--
+  Hand-written offline fixture for the P7.4 behaviour layer. It records pointer,
+  key and wheel events (timestamp, isTrusted, coordinates, target) and computes
+  common bot-tell metrics in page: inter-key interval CV, path straightness,
+  click-at-centre rate, zero-dwell actions and identical intervals.
+  No network, no third-party code. Served on loopback by the measurement script.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Behaviour fixture</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 24px; }
+  #grid { position: relative; height: 420px; border: 1px solid #ccc; margin-bottom: 16px; }
+  #grid button { position: absolute; }
+  .field { display: block; margin: 8px 0; }
+  input[type=text] { width: 320px; padding: 6px; font-size: 15px; }
+  #log { color: #666; font-size: 12px; }
+  article p { max-width: 70ch; }
+</style>
+</head>
+<body>
+<h1>Behaviour fixture</h1>
+<div id="grid">
+  <button id="b0" style="left:20px;top:20px;width:120px;height:36px">Alpha</button>
+  <button id="b1" style="left:480px;top:40px;width:90px;height:30px">Bravo</button>
+  <button id="b2" style="left:900px;top:30px;width:150px;height:44px">Charlie</button>
+  <button id="b3" style="left:240px;top:160px;width:60px;height:24px">Delta</button>
+  <button id="b4" style="left:700px;top:180px;width:200px;height:40px">Echo</button>
+  <button id="b5" style="left:60px;top:300px;width:100px;height:32px">Foxtrot</button>
+  <button id="b6" style="left:420px;top:330px;width:80px;height:28px">Golf</button>
+  <button id="b7" style="left:980px;top:300px;width:110px;height:36px">Hotel</button>
+  <button id="b8" style="left:600px;top:110px;width:40px;height:22px">India</button>
+  <button id="b9" style="left:150px;top:100px;width:130px;height:38px">Juliet</button>
+</div>
+<label class="field">Name <input type="text" id="t0" autocomplete="off"></label>
+<label class="field">City <input type="text" id="t1" autocomplete="off"></label>
+<label class="field">Email <input type="text" id="t2" autocomplete="off"></label>
+<label class="field">Note <input type="text" id="t3" autocomplete="off"></label>
+<label class="field">Search <input type="text" id="t4" autocomplete="off"></label>
+<div id="log"></div>
+<article>
+  <h2>Reading material</h2>
+  <p>The quick brown fox jumps over the lazy dog while the committee reviews the quarterly figures and the weather turns to rain over the hills. Several people wait at the station, reading, talking and checking the time.</p>
+  <p>A short note about gardens: tomatoes need sun, basil likes warmth, and mint spreads everywhere if nobody stops it. Water early in the day and mulch the beds before summer.</p>
+  <p>On the subject of bicycles, a well-adjusted saddle height saves knees, clean chains shift better, and tyre pressure matters more than most riders think on wet roads.</p>
+  <p>The library opens at nine on weekdays and ten on weekends. Returns go in the slot by the door; reservations can be collected from the front desk with a card.</p>
+  <p>Cooking rice is simple once the ratio is right: rinse, measure, simmer covered, then rest off the heat for ten minutes before fluffing with a fork.</p>
+  <p>Long walks along the river are best in the morning, when the light is low and the path is quiet except for runners and the occasional heron fishing in the shallows.</p>
+  <p>Every chapter ends with a question, and the reader is invited to answer it before turning the page, which slows the reading down in a useful way.</p>
+  <p>Maps of the old town show lanes that no longer exist, a market square that was moved twice, and a bridge that was rebuilt after the flood of the previous century.</p>
+</article>
+<div style="height:1600px"></div>
+<script>
+(function () {
+  var events = [];
+  var marks = [];
+  var counts = {};
+  var rects = {};
+  function rec(e) {
+    var t = e.target && e.target.id ? e.target.id : (e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "");
+    var row = { type: e.type, t: performance.now(), trusted: e.isTrusted, x: e.clientX, y: e.clientY, target: t, key: e.key };
+    if (e.type === "click" && e.target && e.target.getBoundingClientRect) {
+      var r = e.target.getBoundingClientRect();
+      row.rect = { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+    if (e.type === "wheel") row.dy = e.deltaY;
+    events.push(row);
+  }
+  ["pointermove", "pointerdown", "pointerup", "click", "keydown", "keyup", "wheel"].forEach(function (type) {
+    document.addEventListener(type, rec, { capture: true, passive: true });
+  });
+  document.getElementById("grid").addEventListener("click", function (e) {
+    if (e.target.tagName === "BUTTON") counts[e.target.id] = (counts[e.target.id] || 0) + 1;
+  });
+
+  window.__hc = {
+    mark: function (label) { marks.push({ label: label, t: performance.now(), n: events.length }); },
+    counts: function () { return counts; },
+    value: function (id) { return document.getElementById(id).value; },
+    events: function () { return events; },
+    reset: function () { events.length = 0; marks.length = 0; counts = {}; },
+    metrics: function () { return metrics(events, marks); }
+  };
+
+  function mean(a) { return a.length ? a.reduce(function (s, x) { return s + x; }, 0) / a.length : NaN; }
+  function sd(a) { var m = mean(a); return Math.sqrt(mean(a.map(function (x) { return (x - m) * (x - m); }))); }
+  function median(a) { if (!a.length) return NaN; var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.floor(s.length / 2)]; }
+
+  function metrics(ev, mk) {
+    // 1. Inter-key intervals (keydown to keydown) within a field, gaps < 2 s.
+    var ikis = [];
+    var prev = null;
+    ev.forEach(function (e) {
+      if (e.type !== "keydown") return;
+      if (prev && prev.target === e.target && e.t - prev.t < 2000) ikis.push(e.t - prev.t);
+      prev = e;
+    });
+    var ident = 0;
+    for (var i = 1; i < ikis.length; i++) if (Math.abs(ikis[i] - ikis[i - 1]) < 1) ident++;
+
+    // 2. Path straightness and centre rate per click.
+    var straight = [];
+    var teleports = 0;
+    var atCentre = 0;
+    var clicks = 0;
+    var moves = [];
+    var lastPos = null;
+    ev.forEach(function (e) {
+      if (e.type === "pointermove") { moves.push(e); return; }
+      if (e.type === "pointerdown") {
+        var pts = (lastPos ? [lastPos] : []).concat(moves.map(function (m) { return { x: m.x, y: m.y }; }));
+        pts.push({ x: e.x, y: e.y });
+        if (moves.length < 2) { teleports++; straight.push(1); }
+        else {
+          var len = 0;
+          for (var k = 1; k < pts.length; k++) len += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+          var chord = Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y);
+          straight.push(len > 0 ? chord / len : 1);
+        }
+        moves = [];
+        lastPos = { x: e.x, y: e.y };
+      }
+      if (e.type === "click" && e.rect && e.trusted) {
+        clicks++;
+        var cx = e.rect.x + e.rect.w / 2, cy = e.rect.y + e.rect.h / 2;
+        if (Math.abs(e.x - cx) <= 1 && Math.abs(e.y - cy) <= 1) atCentre++;
+      }
+    });
+
+    // 3. Dwell per action: first event after the action's mark minus the last event before it.
+    var dwells = [];
+    for (var j = 0; j < mk.length; j++) {
+      var m = mk[j];
+      var end = j + 1 < mk.length ? mk[j + 1].n : ev.length;
+      if (m.n >= end) continue;
+      var before = m.n > 0 ? ev[m.n - 1].t : 0;
+      dwells.push(ev[m.n].t - before);
+    }
+    var zeroDwell = dwells.filter(function (d) { return d < 50; }).length;
+
+    var untrusted = ev.filter(function (e) { return !e.trusted; }).length;
+    return {
+      events: ev.length,
+      untrustedEvents: untrusted,
+      keyIntervals: ikis.length,
+      ikiMeanMs: mean(ikis),
+      ikiCV: sd(ikis) / mean(ikis),
+      identicalIntervalRate: ikis.length > 1 ? ident / (ikis.length - 1) : NaN,
+      clicks: clicks,
+      clickAtCentreRate: clicks ? atCentre / clicks : NaN,
+      pathStraightnessMedian: median(straight),
+      straightPathRate: straight.length ? straight.filter(function (s) { return s >= 0.99; }).length / straight.length : NaN,
+      teleportClicks: teleports,
+      actions: dwells.length,
+      zeroDwellActions: zeroDwell,
+      zeroDwellRate: dwells.length ? zeroDwell / dwells.length : NaN,
+      dwellMedianMs: median(dwells)
+    };
+  }
+})();
+</script>
+</body>
+</html>

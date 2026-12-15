@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { lumaProvider, parseLumaPublicEvent } from "./luma.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 
 const JSON_LD_EVENT = `<!doctype html>
 <html><head>

@@ -1,11 +1,12 @@
 import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { createLinkedInVmProfiles } from "./guided-login.js";
-import { createDriver, createPlaywrightDriverPage } from "@hypercrawl/agent";
+import { createDriver, createPlaywrightDriverPage } from "@hypercrawl/browser";
+import { sessionDriver } from "./session-driver.js";
 import type { DrivablePage } from "@hypercrawl/core";
 import { z } from "zod";
 import { egressUrl } from "./egress-url.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { PageDriver } from "@hypercrawl/agent";
+import { PACING_MODE_NAMES, type DriverResult, type PageDriver } from "@hypercrawl/browser";
 import {
   configuredEgressIsIpRoyal,
   isProxyTunnelFailure,
@@ -27,6 +28,18 @@ async function navigateWithTunnelRetry<T>(url: string, navigate: () => Promise<T
     await new Promise((resolve) => setTimeout(resolve, 500));
     return navigate();
   }
+}
+
+/**
+ * Run one act step and, when the driver's pacer decided it, add `pacing: {mode, name,
+ * reason}` (mode off / light / full; name fast / careful / safe) to the step's result.
+ */
+async function withPacing(d: PageDriver, step: () => Promise<DriverResult>): Promise<DriverResult & { pacing?: { mode: string; name: string; reason: string } }> {
+  const before = d.pacing?.actions ?? 0;
+  const result = await step();
+  const last = d.pacing?.last;
+  if (!d.pacing || d.pacing.actions <= before || !last) return result;
+  return { ...result, pacing: { mode: last.mode, name: PACING_MODE_NAMES[last.mode], reason: last.reason } };
 }
 
 /**
@@ -117,7 +130,7 @@ export function registerBrowserTools(
           id = await store.open({}, owner, async () => {
             const profile = await profiles.open(owner, { mode: "read", headless: false, wait: false });
             const drivable: DrivablePage = { page: profile.browser.page as DrivablePage["page"], close: () => profile.close() };
-            return { drivable, driver: createDriver(createPlaywrightDriverPage(drivable.page)) };
+            return { drivable, driver: sessionDriver(createPlaywrightDriverPage(drivable.page), { account: `${owner}:linkedin` }) };
           });
           await store.get(id, owner)!.driver.navigate({ url: url ?? "https://www.linkedin.com/feed/", waitUntil: "domcontentloaded" });
           return text(JSON.stringify({ sessionId: id, url: url ?? "https://www.linkedin.com/feed/", auth: "linkedin-vm-profile" }));
@@ -164,7 +177,8 @@ export function registerBrowserTools(
               note: `${prior}${expiry}`,
             }, null, 2));
           }
-          return text(JSON.stringify({ sessionId: id, url: url ?? null, auth, ...extra }, null, 2));
+          const setting = id ? store.get(id, owner)?.driver.pacing?.setting : undefined;
+          return text(JSON.stringify({ sessionId: id, url: url ?? null, auth, ...extra, ...(setting ? { pacing: { setting } } : {}) }, null, 2));
         };
         try {
           await openAndNavigate(proxy);
@@ -234,7 +248,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, ...params }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.click(params)))),
+      withSession(id, async (d) => text(JSON.stringify(await withPacing(d, () => d.click(params))))),
   );
 
   server.registerTool(
@@ -256,7 +270,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, ...params }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.type(params)))),
+      withSession(id, async (d) => text(JSON.stringify(await withPacing(d, () => d.type(params))))),
   );
 
   // Off unless a deployment opts in. Running arbitrary script in a live,
@@ -302,7 +316,7 @@ export function registerBrowserTools(
       },
     },
     async ({ sessionId: id, selector, paths }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.upload({ selector, paths })))),
+      withSession(id, async (d) => text(JSON.stringify(await withPacing(d, () => d.upload({ selector, paths }))))),
   );
 
   server.registerTool(
@@ -312,7 +326,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, selector: z.string(), value: z.string() },
     },
     async ({ sessionId: id, selector, value }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.select({ selector, value })))),
+      withSession(id, async (d) => text(JSON.stringify(await withPacing(d, () => d.select({ selector, value }))))),
   );
 
   server.registerTool(
@@ -331,7 +345,7 @@ export function registerBrowserTools(
     },
     async ({ sessionId: id, direction, amount }) =>
       withSession(id, async (d) =>
-        text(JSON.stringify(await d.scroll({ direction: direction ?? "down", amount }))),
+        text(JSON.stringify(await withPacing(d, () => d.scroll({ direction: direction ?? "down", amount })))),
       ),
   );
 
@@ -342,7 +356,7 @@ export function registerBrowserTools(
       inputSchema: { sessionId, key: z.string() },
     },
     async ({ sessionId: id, key }) =>
-      withSession(id, async (d) => text(JSON.stringify(await d.key({ key })))),
+      withSession(id, async (d) => text(JSON.stringify(await withPacing(d, () => d.key({ key }))))),
   );
 
   server.registerTool(

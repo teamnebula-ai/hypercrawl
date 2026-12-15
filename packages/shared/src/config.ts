@@ -38,7 +38,26 @@ function flag(fallback: boolean) {
     .transform((v) => v ?? fallback);
 }
 
-/** A flag that is on for any non-empty value (Chromium-style switches). */
+/**
+ * Humanize setting: auto | off | light | full. auto (the default) picks a profile per
+ * action. The user-facing names are aliases: fast = off, careful = light, safe = full.
+ * Back-compat with the old 0/1 flag: the false words (0, off, false, no) are off and the
+ * true words (1, true, yes, on) are light.
+ */
+const HUMANIZE_ALIASES: Record<string, "off" | "light" | "full"> = { fast: "off", careful: "light", safe: "full" };
+function humanizeProfile() {
+  return z
+    .string()
+    .transform((v) => v.trim().toLowerCase())
+    .refine((v) => v === "auto" || v === "light" || v === "full" || v in HUMANIZE_ALIASES || TRUE_WORDS.has(v) || FALSE_WORDS.has(v), {
+      message: "expected auto | off | light | full (or fast / careful / safe, 0 / 1)",
+    })
+    .transform((v): "auto" | "off" | "light" | "full" =>
+      v === "auto" || v === "light" || v === "full" ? v : (HUMANIZE_ALIASES[v] ?? (FALSE_WORDS.has(v) ? "off" : "light")))
+    .optional()
+    .transform((v): "auto" | "off" | "light" | "full" => v ?? "auto");
+}
+
 function presence() {
   return z
     .string()
@@ -122,6 +141,14 @@ function list() {
     .optional()
     .transform((v) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean));
 }
+/** A comma list with a default when unset; "none" (or off) clears it. */
+function listDefault(fallback: readonly string[]) {
+  return z
+    .string()
+    .optional()
+    .transform((v) =>
+      v === undefined ? [...fallback] : ["none", "off"].includes(v.trim().toLowerCase()) ? [] : v.split(",").map((s) => s.trim()).filter(Boolean));
+}
 function proxyList() {
   return z
     .string()
@@ -202,10 +229,15 @@ export const ENV_VARS = {
   // ---- core
   HYPERCRAWL_DATA_DIR: v({ group: "core", schema: str(), default: "~/.hypercrawl", description: "Directory for local state (registry, sessions, caches)." }),
   HYPERCRAWL_TENANT_ID: v({ group: "core", schema: strDefault("local"), default: "local", description: "Tenant id for CLI and self-host operations." }),
+  HYPERCRAWL_ROUTER: v({ group: "core", schema: oneOf(["v0", "v1"] as const, "v0"), default: "v0", description: "Route chooser (@hypercrawl/router). v0: cheapest candidate with >= 95% success over HYPERCRAWL_ROUTER_MIN_RUNS recent runs. v1: Thompson sampling with a cost-aware reward." }),
+  HYPERCRAWL_ROUTER_MIN_RUNS: v({ group: "core", schema: int(10, 1), default: "10", description: "Recent runs a route needs before router v0 trusts its success rate." }),
+  HYPERCRAWL_ROUTER_LAMBDA: v({ group: "core", schema: num(1, 0), default: "1", description: "Router v1 cost weight: reward = success - lambda * USD / 0.10. 0 ignores cost." }),
+  HYPERCRAWL_ROUTER_LOG: v({ group: "core", schema: oneOf(["auto", "memory", "postgres", "off"] as const, "auto"), default: "auto", description: "Where the router request log (one row per read/data verb call: features, route, outcome, latency, USD) is kept. auto uses Postgres (route_requests) when APP_DATABASE_URL or DATABASE_URL is set, else process memory." }),
+  HYPERCRAWL_ROUTER_LOG_RETENTION_DAYS: v({ group: "core", schema: num(30, 0), default: "30", description: "Days of router request-log rows to keep. After a logged call, the tenant's older rows are deleted (at most once an hour per tenant). 0 keeps them forever." }),
   HYPERCRAWL_LOG_LEVEL: v({ group: "core", schema: oneOf(["debug", "info", "warn", "error"], "info"), default: "info", description: "Log verbosity." }),
   HYPERCRAWL_DEBUG_ERRORS: v({ group: "core", schema: flag(false), default: "0", description: "Print full stack traces for CLI failures." }),
   HYPERCRAWL_UPLOAD_ROOT: v({ group: "core", schema: absPath(), description: "Absolute directory the agent may upload files from. Unset disables uploads." }),
-  HYPERCRAWL_TOOLSETS: v({ group: "core", schema: strDefault("core"), default: "core", example: "core", description: "Comma-separated MCP toolsets to register; `all` registers every tool. Default is the core set." }),
+  HYPERCRAWL_TOOLSETS: v({ group: "core", schema: strDefault("verbs"), default: "verbs", example: "verbs,crawl", description: "Comma-separated MCP toolsets to register; `all` registers every tool. Default is the 8 verbs (hypercrawl_read/data/act/find/session/watch/runs/status); set `legacy` (or `core`, `crawl`, ...) to get the pre-Phase 7 tool names back." }),
   HYPERCRAWL_EVALUATE: v({ group: "core", schema: flag(false), default: "0", description: "Enable the arbitrary-JavaScript evaluate browser tool. Keep off on shared servers." }),
   HYPERCRAWL_EVENT_RING: v({ group: "core", schema: int(500, 1), default: "500", description: "Per-tenant event and session-notice ring size." }),
   HYPERCRAWL_RUNS_ENABLED: v({ group: "core", schema: flag(false), default: "0", description: "Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL)." }),
@@ -216,6 +248,7 @@ export const ENV_VARS = {
   HYPERCRAWL_DATA_TEXT_VERIFIED: v({ group: "core", schema: flag(true), default: "1", description: "Let a data request with a needle succeed from the page's main text when no structured data (API replay, hydration, JSON-LD) carries it. The needle must be a whole-token match in main content on a page that is not blocked, a soft 404, a login wall or an empty app shell. The result is marked `text-verified` with a lower confidence. 0 restores structured-data-only success." }),
   HYPERCRAWL_HEAL_MIN_CONFIDENCE: v({ group: "core", schema: num(0.7, 0, 1), default: "0.7", description: "Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor." }),
   HYPERCRAWL_STRUCTURE_REUSE: v({ group: "core", schema: flag(true), default: "1", description: "Check a stored extract tool's DOM structure fingerprint before running it on a revisit: and report reuse / heal / regenerate in the extract result (advisory; the tool always runs). 0 restores the behaviour before structure checks: no check, no metadata." }),
+  HYPERCRAWL_READ_SCRIPTS: v({ group: "core", schema: flag(true), default: "1", description: "Read scripts: after the first hydration win on a host and page pattern whose data is in the plain HTML, store a recipe and answer later pages of that pattern from one plain fetch (no browser), after a DOM structure check and the same checks the ladder uses. A recipe that misses twice in a row (fails its checks or no longer fits the page) is dropped and relearned. Needs learning on and fetch first. 0 turns recipes off." }),
 
   // ---- server
   HYPERCRAWL_HTTP_HOST: v({ group: "server", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the HTTP transport binds to." }),
@@ -254,6 +287,7 @@ export const ENV_VARS = {
   JEV_OPENROUTER_API_KEY: v({ group: "llm", schema: str(), secret: true, description: "OpenRouter key for JEV decisions (SERP relevance, browser checkpoint, residential and X read routing)." }),
   HYPERCRAWL_JEV_RELEVANCE: v({ group: "llm", schema: flag(false), default: "0", description: "Ask JEV to classify ambiguous SERP result sets (needs JEV_OPENROUTER_API_KEY)." }),
   HYPERCRAWL_JEV_BROWSER_CHECKPOINT: v({ group: "llm", schema: flag(false), default: "0", description: "Advisory JEV checkpoint in the visual browser loops (needs JEV_OPENROUTER_API_KEY)." }),
+  HYPERCRAWL_LLM: v({ group: "llm", schema: flag(false), default: "0", description: "Enable the LLM rungs (DOM agent, SoM, vision, tool generation). Off by default; when on they also need a model credential. A key alone no longer turns them on." }),
   HYPERCRAWL_LLM_PROVIDER: v({ group: "llm", schema: oneOf(["anthropic", "hermes", "auto", "cursor"], "anthropic"), default: "anthropic", description: "LLM backend for tool generation and agents: anthropic, hermes, auto (Hermes then fallback) or cursor." }),
   ANTHROPIC_API_KEY: v({ group: "llm", schema: str(), secret: true, description: "Anthropic API key for tool generation and the agent tiers." }),
   HERMES_LLM_URL: v({ group: "llm", schema: url(HTTP), description: "Base URL of a Hermes-compatible LLM endpoint." }),
@@ -269,6 +303,8 @@ export const ENV_VARS = {
   // ---- browser
   HYPERCRAWL_BACKEND: v({ group: "browser", schema: oneOf(["playwright", "puppeteer"], "playwright"), default: "playwright", description: "Browser automation backend." }),
   HYPERCRAWL_STEALTH: v({ group: "browser", schema: flag(true), default: "1", description: "Inject stealth patches before page scripts run." }),
+  HYPERCRAWL_STEALTH_PATCHES: v({ group: "browser", schema: oneOf(["minimal", "legacy"], "minimal"), default: "minimal", description: "Stealth init-script set: minimal (native switches and context options, measured fewer detector flags) or legacy (the full JS getter/wrapper set, for comparison)." }),
+  HYPERCRAWL_HEADLESS_MODE: v({ group: "browser", schema: oneOf(["new", "auto", "shell"], "new"), default: "new", description: "Headless build: new (full Chromium in new headless mode when installed, else the shell), auto (chromium-headless-shell for anonymous crawls, full Chromium for account and session browsers) or shell (chromium-headless-shell everywhere)." }),
   HYPERCRAWL_BROWSER_REUSE: v({ group: "browser", schema: flag(true), default: "1", description: "Reuse pooled browsers across requests." }),
   HYPERCRAWL_BROWSER_MAX_CONCURRENCY: v({ group: "browser", schema: intOpt(1), default: "clamp(cpus, 2, 6)", description: "Maximum concurrent pooled browsers." }),
   HYPERCRAWL_BROWSER_MAX_USES: v({ group: "browser", schema: int(20, 1), default: "20", description: "Leases per pooled browser before it is recycled." }),
@@ -285,6 +321,14 @@ export const ENV_VARS = {
   HYPERCRAWL_BROWSER_PROXY: v({ group: "browser", schema: url(PROXY), secret: true, description: "Proxy for the persistent browser." }),
   HYPERCRAWL_BROWSER_PROXY_SESSION: v({ group: "browser", schema: str(), description: "Sticky proxy session id for the persistent browser (required with HYPERCRAWL_BROWSER_PROXY)." }),
   HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: v({ group: "browser", schema: int(24, 1), default: "24", description: "Age after which stale browser temp directories are removed." }),
+  HYPERCRAWL_HUMANIZE: v({ group: "browser", schema: humanizeProfile(), default: "auto", example: "safe", description: "Human pacing on browser drivers built with createActDriver. auto (default) picks per action: fast for anonymous reading, navigation, clicks, scrolls and typing; careful for account-bound pages and commit actions (submit, post, apply, a confirmed script); safe on HYPERCRAWL_HUMANIZE_FULL_HOSTS, on account-bound pages of HYPERCRAWL_HUMANIZE_SAFE_HOSTS, and on any host where this session saw a challenge, a 429, a pacing refusal or an action that failed to verify (sticky for the session). Hard overrides: off or fast (no pacing), light or careful (curved mouse paths to a random point, varied fast typing, short think and dwell; about 0.3 s per click), full or safe (literature-prior think time, read dwell and typing; about 2 s per action). 0 = off and 1 = light for back-compat. Plain createDriver drivers and read paths are never paced." }),
+  HYPERCRAWL_HUMANIZE_FULL_HOSTS: v({ group: "browser", schema: list(), example: "linkedin.com,x.com", description: "Host suffixes (comma-separated) whose actions use the full (safe) humanize profile whatever HYPERCRAWL_HUMANIZE says, unless it is off. Empty by default." }),
+  HYPERCRAWL_HUMANIZE_SAFE_HOSTS: v({ group: "browser", schema: listDefault(["linkedin.com", "x.com", "twitter.com", "reddit.com", "facebook.com", "instagram.com", "tiktok.com"]), default: "linkedin.com,x.com,twitter.com,reddit.com,facebook.com,instagram.com,tiktok.com", example: "linkedin.com,x.com", description: "Under HYPERCRAWL_HUMANIZE=auto: host suffixes (comma-separated) whose account-bound pages (an account key or a saved session) use the full (safe) profile. Anonymous pages on these hosts stay fast. none clears the list." }),
+  HYPERCRAWL_HUMAN_TYPO_RATE: v({ group: "browser", schema: num(0.01, 0, 0.2), default: "0.01", description: "Per-letter chance of a typo that is then erased with Backspace while humanized typing (full profile; light never makes typos)." }),
+  HYPERCRAWL_HUMAN_MAX_DWELL_MS: v({ group: "browser", schema: int(5000, 0, 60000), default: "5000", description: "Cap on the read dwell before the first action on a page (the light profile is further capped at 250 ms)." }),
+  HYPERCRAWL_ACTION_DAILY_CAP: v({ group: "browser", schema: int(200, 0), default: "200", description: "Clicks, typed entries, key presses, selects and uploads allowed per account per local day on paced drivers. 0 disables the cap." }),
+  HYPERCRAWL_QUIET_HOURS: v({ group: "browser", schema: strDefault("23:00-07:00"), default: "23:00-07:00", description: "Local hours (HH:MM-HH:MM, owner's timezone) when paced drivers refuse actions, navigation, page scripts and downloads; off disables." }),
+  HYPERCRAWL_OWNER_TIMEZONE: v({ group: "browser", schema: str(), default: "host timezone", example: "America/New_York", description: "IANA timezone used for daily action caps and quiet hours." }),
   HYPERCRAWL_ASSUME_NO_KEYRING: v({ group: "browser", schema: flag(false), default: "0", description: "Treat a local Chrome profile as written without an OS keyring when importing cookies." }),
 
   // ---- profiles
@@ -301,6 +345,8 @@ export const ENV_VARS = {
   HYPERCRAWL_PROXY_TEMPLATE: v({ group: "proxy", schema: z.string().refine((s) => s.includes("{session}"), { message: "expected a {session} placeholder" }).optional(), secret: true, description: "Proxy URL with a {session} placeholder, expanded into a pool." }),
   HYPERCRAWL_PROXY_POOL_SIZE: v({ group: "proxy", schema: int(10, 1), default: "10", description: "Pool size for HYPERCRAWL_PROXY_TEMPLATE." }),
   HYPERCRAWL_PROXY_SESSION: v({ group: "proxy", schema: str(), description: "Sticky session id applied to the default proxy." }),
+  HYPERCRAWL_PROXY_HOME_GEO: v({ group: "proxy", schema: str(), example: "us/or/portland", description: "Owner home location (country[/region[/city]]) filled into {country}/{region}/{city} of an account's sticky exit when the caller gives no geo." }),
+  HYPERCRAWL_PROXY_GEO_CASE: v({ group: "proxy", schema: oneOf(["lower-alnum", "lower-underscore", "lower-dash"], "lower-alnum"), default: "lower-alnum", description: "How multi-word geo values are spelled in a proxy template (newyork, new_york, new-york)." }),
   HYPERCRAWL_PROXY_BYPASS: v({ group: "proxy", schema: strDefault(".gov,.mil"), default: ".gov,.mil", emptyIsValue: true, description: "Chromium-style proxy bypass list. Empty disables bypassing." }),
   HYPERCRAWL_RESIDENTIAL_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Residential exit used to escalate soft-blocked pages." }),
   HYPERCRAWL_NATIVE_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Sticky exit for native platform capture." }),
@@ -312,6 +358,7 @@ export const ENV_VARS = {
   HYPERCRAWL_IPROYAL_PAUSE_FILE: v({ group: "proxy", schema: str(), description: "File whose presence pauses IPRoyal admission without a restart." }),
   HYPERCRAWL_IPROYAL_API_TOKEN: v({ group: "proxy", schema: str(), secret: true, description: "IPRoyal Residential API token for the balance check before admitting a job." }),
   HYPERCRAWL_IPROYAL_RESERVE_GB: v({ group: "proxy", schema: num(0.25, 0), default: "0.25", description: "Remaining IPRoyal balance (GB) below which new jobs are refused." }),
+  HYPERCRAWL_PROXY_USD_PER_GB: v({ group: "proxy", schema: num(7, 0), default: "7", description: "Price of metered proxy traffic in USD per GB (10^9 bytes), used to price requests in the router request log." }),
 
   // ---- antibot
   HYPERCRAWL_BLOCK_DETECTION: v({ group: "antibot", schema: oneOf(["default", "legacy"], "default"), default: "default", description: "Block detector. `legacy` restores the old substring detector for one release." }),
@@ -374,6 +421,9 @@ export const ENV_VARS = {
   HYPERCRAWL_EGRESS_NAVIGATION_FETCH: v({ group: "egress", schema: flag(true), default: "1", description: "Route fallback only (HYPERCRAWL_EGRESS_GUARD=route, or no CDP): walk Playwright navigation redirect chains from Node so every hop is checked before it is sent. Set 0 to let Chrome send navigations itself (keeps Chrome's TLS fingerprint; later hops are only caught after they are sent). Ignored by the default cdp guard, which never fetches from Node." }),
 
   // ---- platforms
+  HYPERCRAWL_LINKEDIN_ACT: v({ group: "platforms", schema: flag(false), default: "0", description: "Owner decision: allow LinkedIn action scripts (hypercrawl_act action=script) on live LinkedIn hosts. Off by default; LinkedIn profile sessions stay read-only either way." }),
+  HYPERCRAWL_SCRIPT_DAILY_CAP: v({ group: "platforms", schema: int(20, 0), default: "20", description: "Irreversible actions (posts, replies, comments, form sends) one tenant may run per action script in any rolling 24 hours via hypercrawl_act action=script. 0 = no cap." }),
+  HYPERCRAWL_SCRIPT_MIN_GAP_S: v({ group: "platforms", schema: int(60, 0), default: "60", description: "Minimum seconds between two irreversible actions of one tenant and action script (hypercrawl_act action=script). 0 = no gap." }),
   HYPERCRAWL_INSTAGRAM_ACTIONS: v({ group: "platforms", schema: flag(false), default: "0", description: "Allow Instagram write actions." }),
   HYPERCRAWL_INSTAGRAM_DAILY_CEILING: v({ group: "platforms", schema: int(1000, 0), default: "1000", description: "Daily backstop on Instagram actions per account." }),
   HYPERCRAWL_ACCOUNT_LEASE_TTL_MS: v({ group: "platforms", schema: int(120000, 5000), default: "120000", description: "How long a worker holds a platform account before its lease expires unless renewed by heartbeat (a crashed holder's account is reclaimed after this)." }),
@@ -632,4 +682,13 @@ export function loadConfig(env: Env = process.env): HyperCrawlConfig {
     hermesLlmModel: values.HERMES_LLM_MODEL,
     issues,
   };
+}
+
+/**
+ * Are the LLM rungs (DOM agent, SoM, vision, tool generation) switched on?
+ * Only HYPERCRAWL_LLM=1 turns them on; a credential alone does not.
+ */
+export function llmEnabled(env: Env = process.env): boolean {
+  const raw = env.HYPERCRAWL_LLM?.trim().toLowerCase();
+  return raw !== undefined && TRUE_WORDS.has(raw);
 }

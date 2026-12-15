@@ -2,12 +2,12 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser, type Page } from "playwright";
-import { ariaElements, compactAriaSnapshot, createDriver } from "./driver.js";
-import { createPlaywrightDriverPage } from "./driver-playwright.js";
+import { ariaElements, compactAriaSnapshot, createDriver } from "@hypercrawl/browser";
+import { createPlaywrightDriverPage } from "@hypercrawl/browser";
 import { DEFAULT_MAX_MARKDOWN_CHARS, runAgent, snapshotToText } from "./loop.js";
-import { createGuard } from "./guard.js";
-import { ALL_TOOL_TYPES } from "./tools.js";
-import type { AgentMessage, AgentModel, AssistantTurn, PageSnapshot, ToolSpec } from "./types.js";
+import { createGuard } from "@hypercrawl/browser";
+import { ALL_TOOL_TYPES } from "@hypercrawl/browser";
+import type { AgentMessage, AgentModel, AssistantTurn, PageSnapshot, ToolSpec } from "@hypercrawl/browser";
 
 const PAGE = `<!doctype html><html><head><title>Order desk</title></head><body>
   <nav><a href="/home">Home</a> <a href="/help">Help</a></nav>

@@ -197,6 +197,20 @@
       "when": 1797141389811,
       "tag": "0027_browser_contexts",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797210420697,
+      "tag": "0028_script_action_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797210421697,
+      "tag": "0029_route_requests",
+      "breakpoints": true
     }
   ]
 }

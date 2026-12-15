@@ -21,6 +21,20 @@ export interface HostThrottleOptions {
    * spaced by the longer of this and `minIntervalMs`. Omit to use `minIntervalMs` alone.
    */
   siteDelayMs?: (url: string) => Promise<number>;
+  /**
+   * For this long after a URL takes its host's slot with `wait(url, { grantsGrace: true })` (a
+   * plain GET whose page may be rendered next), ONE re-request of that same URL does not take
+   * a slot and does not wait out the site's Crawl-delay: it is spaced only by `minIntervalMs` from
+   * the host's previous request. A crawl then a data call (a plain GET then a render of one page)
+   * is one visit to the page, not separate requests a Crawl-delay should space. The grace is used
+   * up by that one re-request: any further request of the URL takes a normal slot, so one URL is
+   * never sent more than twice per Crawl-delay. The re-request also moves the host's next slot
+   * out by `minIntervalMs`, so it never shares an instant with another URL's request. Every other
+   * URL on the host is still spaced by the longer of both delays. A slot taken without
+   * `grantsGrace` (an escalation rung: a retry at the site, not part of one visit) offers no
+   * grace. Default 0 (off).
+   */
+  sameUrlGraceMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   rng?: () => number;
@@ -44,8 +58,16 @@ export class HostThrottle {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly rng: () => number;
   private readonly siteDelayMs: ((url: string) => Promise<number>) | undefined;
+  private readonly sameUrlGraceMs: number;
+  /** The URL that last took each host's slot, that slot's time, and whether its one grace re-request is used. */
+  private readonly lastSlot = new Map<string, { url: string; at: number; used: boolean }>();
   /** Earliest time the NEXT request to a host may run. */
   private readonly nextAt = new Map<string, number>();
+  /**
+   * Earliest time any request to a host may run by HyperCrawl's own delay alone (no site delay).
+   * A grace re-request is held to this, so it keeps `minIntervalMs` from every other request.
+   */
+  private readonly ownNextAt = new Map<string, number>();
   /** A host's site-delay lookup that a first request did not wait for. */
   private readonly pendingSite = new Map<string, Promise<number>>();
   /** Sweep bookkeeping — see `sweep()`. */
@@ -58,6 +80,7 @@ export class HostThrottle {
     this.sleep = opts.sleep ?? defaultSleep;
     this.rng = opts.rng ?? Math.random;
     this.siteDelayMs = opts.siteDelayMs;
+    this.sameUrlGraceMs = Math.max(0, opts.sameUrlGraceMs ?? 0);
   }
 
   /**
@@ -77,6 +100,12 @@ export class HostThrottle {
     for (const [host, at] of this.nextAt) {
       if (at <= t) this.nextAt.delete(host);
     }
+    for (const [host, at] of this.ownNextAt) {
+      if (at <= t) this.ownNextAt.delete(host);
+    }
+    for (const [host, last] of this.lastSlot) {
+      if (t - last.at > this.sameUrlGraceMs) this.lastSlot.delete(host);
+    }
   }
 
   /** How many hosts are currently tracked. Exposed for tests and diagnostics. */
@@ -93,8 +122,24 @@ export class HostThrottle {
    * second request to the host waits for the lookup if it is still running, so the spacing the
    * site asks for is honored from the second request on.
    */
-  async wait(url: string): Promise<void> {
+  async wait(url: string, opts: { grantsGrace?: boolean } = {}): Promise<void> {
     const host = hostKey(url);
+    if (this.sameUrlGraceMs > 0) {
+      const last = this.lastSlot.get(host);
+      const t = this.now();
+      if (last && !last.used && last.url === url && t - last.at <= this.sameUrlGraceMs) {
+        // Never ahead of the slot it follows (that request may still be waiting for it), and
+        // spaced from every other request to the host by HyperCrawl's own delay. The host's next
+        // slot keeps the site's Crawl-delay and moves out only if our own delay needs it to.
+        last.used = true;
+        const at = Math.max(t, this.ownNextAt.get(host) ?? t);
+        const after = at + this.minIntervalMs;
+        this.ownNextAt.set(host, after);
+        this.nextAt.set(host, Math.max(this.nextAt.get(host) ?? after, after));
+        if (at > t) await this.sleep(at - t);
+        return;
+      }
+    }
     let siteDelay = 0;
     if (this.siteDelayMs) {
       const pending = this.pendingSite.get(host);
@@ -124,11 +169,16 @@ export class HostThrottle {
     const t = this.now();
     this.sweep(t);
     const earliest = this.nextAt.get(host) ?? t;
-    const slot = Math.max(t, earliest);
+    const slot = Math.max(t, earliest, this.ownNextAt.get(host) ?? t);
     // Reserve the following slot BEFORE awaiting, so a concurrent caller for the
     // same host takes the next one rather than colliding on this instant.
     const jitter = this.jitterMs > 0 ? Math.floor(this.rng() * this.jitterMs) : 0;
     this.nextAt.set(host, slot + interval + jitter);
+    if (this.sameUrlGraceMs > 0) {
+      this.ownNextAt.set(host, slot + this.minIntervalMs + jitter);
+      if (opts.grantsGrace) this.lastSlot.set(host, { url, at: slot, used: false });
+      else this.lastSlot.delete(host);
+    }
     const delay = slot - t;
     if (delay > 0) await this.sleep(delay);
   }
@@ -156,6 +206,12 @@ export const DEFAULT_CRAWL_DELAY_MS = 250;
  * the configured number recognisable: 2000 averages 2250.
  */
 export const DEFAULT_JITTER_FRACTION = 0.25;
+
+/**
+ * The server's same-URL grace (see `HostThrottleOptions.sameUrlGraceMs`): as long as the server
+ * reuses a plain-fetched page, so crawl then data on one URL never waits out a Crawl-delay.
+ */
+export const SAME_URL_GRACE_MS = 30_000;
 
 /**
  * Build a per-host crawl throttle from env.
@@ -195,6 +251,7 @@ export function crawlThrottleFromEnv(
   return new HostThrottle({
     minIntervalMs: delay,
     jitterMs,
+    sameUrlGraceMs: SAME_URL_GRACE_MS,
     ...(siteDelayMs ? { siteDelayMs } : {}),
     ...(clock?.now ? { now: clock.now } : {}),
     ...(clock?.sleep ? { sleep: clock.sleep } : {}),

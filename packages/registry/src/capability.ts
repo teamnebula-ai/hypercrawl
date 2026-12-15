@@ -121,8 +121,13 @@ export type CapabilityOutcome =
  * PATH TEMPLATE (`/p/:id`), so what one page taught serves its siblings.
  */
 export interface LearnedArtifact {
-  kind: "api" | "extractor";
-  /** Ladder tier that runs this artifact (api → 1, extractor → 2). */
+  /**
+   * `api` replay (tier 1), generated `extractor` (tier 2), or a read `recipe`
+   * (Phase 7 read scripts): run before the ladder, stored on tier 0, which no
+   * ladder rung uses, so its row never mixes with a rung's stats.
+   */
+  kind: "api" | "extractor" | "recipe";
+  /** Ladder tier that runs this artifact (recipe → 0, api → 1, extractor → 2). */
   tier: number;
   /** api: a parameterized CapturedRequest; extractor: a ToolDef. Opaque here. */
   payload: unknown;
@@ -189,14 +194,25 @@ export function usableArtifacts(
 }
 
 /**
+ * Consecutive misses (failed verification or a structure `regenerate`) after
+ * which a read recipe is demoted and relearned. A recipe never answers without
+ * full verification on every visit, so one miss on an odd page of its template
+ * (a category page under a product template) must not throw away a recipe that
+ * keeps answering its siblings: that made recipes thrash between page kinds.
+ */
+export const RECIPE_MISS_LIMIT = 2;
+
+/**
  * Apply one verification verdict. Success refreshes it; a single failure (the
  * artifact errored, returned nothing, or returned data the intent-aware check
  * rejected) DEMOTES it — a stale artifact must never answer again on its own.
+ * Read recipes are demoted after RECIPE_MISS_LIMIT consecutive failures instead.
  */
 export function applyVerification(a: LearnedArtifact, ok: boolean, nowMs: number): LearnedArtifact {
-  return ok
-    ? { ...a, lastVerifiedAt: nowMs, lastVerifyOk: true, failures: 0, demoted: false }
-    : { ...a, lastVerifiedAt: nowMs, lastVerifyOk: false, failures: a.failures + 1, demoted: true };
+  if (ok) return { ...a, lastVerifiedAt: nowMs, lastVerifyOk: true, failures: 0, demoted: false };
+  const failures = a.failures + 1;
+  const demoted = a.kind === "recipe" ? failures >= RECIPE_MISS_LIMIT : true;
+  return { ...a, lastVerifiedAt: nowMs, lastVerifyOk: false, failures, demoted };
 }
 
 /** Build a fresh artifact record (verified at learn time against its own page). */
@@ -208,7 +224,7 @@ export function newArtifact(
 ): LearnedArtifact {
   return {
     kind,
-    tier: kind === "api" ? 1 : 2,
+    tier: kind === "recipe" ? 0 : kind === "api" ? 1 : 2,
     payload,
     ...(opts.exactPath !== undefined ? { exactPath: opts.exactPath } : {}),
     ...(opts.learnedFrom !== undefined ? { learnedFrom: opts.learnedFrom } : {}),
@@ -235,12 +251,14 @@ export interface LearningMemory {
     ok: boolean,
     opts?: { now?: () => Date },
   ): Promise<void>;
+  /** The path templates this tenant has any memory for on `domain` (sibling evidence for templating). */
+  pageTypes?(tenantId: string, domain: string): Promise<string[]>;
 }
 
 function parseArtifact(v: unknown): LearnedArtifact | null {
   if (v === null || typeof v !== "object") return null;
   const a = v as Partial<LearnedArtifact>;
-  if ((a.kind !== "api" && a.kind !== "extractor") || typeof a.tier !== "number") return null;
+  if ((a.kind !== "api" && a.kind !== "extractor" && a.kind !== "recipe") || typeof a.tier !== "number") return null;
   return {
     kind: a.kind,
     tier: a.tier,
@@ -340,6 +358,15 @@ export class InMemoryCapabilityMemory implements LearningMemory {
     const a = byKind?.get(kind);
     if (!byKind || !a) return;
     byKind.set(kind, applyVerification(a, ok, (opts?.now ?? (() => new Date()))().getTime()));
+  }
+
+  async pageTypes(tenantId: string, domain: string): Promise<string[]> {
+    const out = new Set<string>();
+    for (const k of [...this.stats.keys(), ...this.artifacts.keys()]) {
+      const [t, d, p] = JSON.parse(k) as [string, string, string];
+      if (t === tenantId && d === domain) out.add(p);
+    }
+    return [...out];
   }
 
   async getEntry(tenantId: string, domain: string, pathTemplate: string): Promise<CapabilityEntry> {
@@ -546,6 +573,18 @@ export class CapabilityMemory implements LearningMemory {
           eq(capabilityMemory.tier, current.tier),
         ),
       );
+    });
+  }
+
+  /** The path templates this tenant has rows for on `domain`. */
+  async pageTypes(tenantId: string, domain: string): Promise<string[]> {
+    return this.scope(tenantId, async (db) => {
+      const rows = await db
+        .selectDistinct({ pageType: capabilityMemory.pageType })
+        .from(capabilityMemory)
+        .where(and(eq(capabilityMemory.tenantId, tenantId), eq(capabilityMemory.domain, domain)))
+        .limit(500);
+      return rows.map((r) => r.pageType);
     });
   }
 

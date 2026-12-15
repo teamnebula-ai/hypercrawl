@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Cookie } from "@hypercrawl/bridge";
-import { withDrivablePage } from "@hypercrawl/core";
+import { accountBrowserIdentity, withDrivablePage, type BrowserIdentity } from "@hypercrawl/core";
 import type { LoginPage, OpenedBrowser } from "./guided-login.js";
 import { pageCookies, VIEWPORT } from "./guided-login.js";
 
@@ -44,7 +44,11 @@ export function digest(value: string): string {
 
 export interface ProfileKey { tenantId: string; domain: string; account: string }
 
-export interface LaunchInput { userDataDir: string; proxyUrl: string; headless: boolean; userAgent?: string }
+export interface LaunchInput {
+  userDataDir: string; proxyUrl: string; headless: boolean; userAgent?: string;
+  /** The profile's seeded identity (tenant:domain:account): device, locale, timezone. */
+  identity?: BrowserIdentity;
+}
 
 export class ProfileBusyError extends Error {
   constructor(message = "this browser profile is in use by another login or read; try again shortly") {
@@ -171,7 +175,8 @@ export class SiteProfiles {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       // Last use, for storage cleanup's least-recently-used order.
       await writeFile(`${dir}.used`, "", { mode: 0o600 });
-      browser = await (this.deps.launch ?? launchProfileBrowser)({ userDataDir: dir, proxyUrl, headless: opts.headless, ...(userAgent ? { userAgent } : {}) });
+      const identity = accountBrowserIdentity({ tenantId: key.tenantId, platform: key.domain, label: key.account });
+      browser = await (this.deps.launch ?? launchProfileBrowser)({ userDataDir: dir, proxyUrl, headless: opts.headless, identity, ...(userAgent ? { userAgent } : {}) });
       if (opts.mode === "login") await this.pinExit(key, proxyUrl);
       let closed = false;
       const opened = browser;
@@ -285,6 +290,7 @@ export async function launchProfileBrowser(input: LaunchInput): Promise<OpenedBr
     // Guided login (headless:false) keeps an empty list so the live view is unblocked.
     blockResources: input.headless === false ? [] : ["image", "font", "media"],
     ...(input.userAgent ? { userAgent: input.userAgent } : {}),
+    ...(input.identity ? { identity: input.identity } : {}),
   });
   const context = (page as unknown as { context(): PlaywrightContext }).context();
   return {

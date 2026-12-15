@@ -10,7 +10,7 @@ const ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5"
 
 export interface PlainFetchOptions {
   /** Waited on before the request, so fetch-first obeys the same per-host spacing (and robots Crawl-delay) as every other rung. */
-  throttle?: { wait: (url: string) => Promise<void> };
+  throttle?: { wait: (url: string, opts?: { grantsGrace?: boolean }) => Promise<void> };
   /** The egress-policy-checked fetch. Defaults to core's egressFetch (public hosts only, pinned DNS, re-checked redirects). */
   fetchImpl?: typeof fetch;
   userAgent?: string;
@@ -52,7 +52,9 @@ export function makePlainFetch(opts: PlainFetchOptions = {}): (url: string, o?: 
   const now = opts.now ?? Date.now;
   const recent = new Map<string, { at: number; doc: Promise<FetchedDoc> }>();
   const fetchOnce = async (url: string, o: { deadlineAt?: number | null } = {}): Promise<FetchedDoc> => {
-    if (opts.throttle) await opts.throttle.wait(url);
+    // This GET and a render of the same page that follows (a data call after a crawl) are one
+    // visit, so the slot it takes offers the throttle's one same-URL grace.
+    if (opts.throttle) await opts.throttle.wait(url, { grantsGrace: true });
     const budget = o.deadlineAt ? Math.max(1, o.deadlineAt - Date.now()) : Infinity;
     const signal = AbortSignal.timeout(Math.min(opts.timeoutMs ?? PLAIN_FETCH_TIMEOUT_MS, budget));
     const res = await fetchImpl(url, {
@@ -91,8 +93,14 @@ export function makePlainFetch(opts: PlainFetchOptions = {}): (url: string, o?: 
     const hit = recent.get(url);
     if (hit) return hit.doc;
     const doc = fetchOnce(url, o);
-    recent.set(url, { at: t, doc });
+    const entry = { at: t, doc };
+    recent.set(url, entry);
     while (recent.size > REUSE_MAX_ENTRIES) recent.delete(recent.keys().next().value!);
+    // The window runs from when the page arrived: a request held in the throttle (a robots
+    // Crawl-delay can be 30 s) must not expire the moment it lands.
+    void doc.then(() => {
+      entry.at = now();
+    }, () => {});
     // A failed request is not remembered: the next call tries again.
     doc.catch(() => {
       if (recent.get(url)?.doc === doc) recent.delete(url);

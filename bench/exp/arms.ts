@@ -141,6 +141,9 @@ export function armEnv(base: Env, url: string, dbUrl: string): Env {
     env[k] = v;
   }
   env.DATABASE_URL = dbUrl;
+  // The harness calls hypercrawl_crawl / hypercrawl_acquire by name; since Phase 7 the default
+  // toolset is the 8 verbs, so pin the crawl toolset (present on A-main and the branch alike).
+  env.HYPERCRAWL_TOOLSETS = "crawl";
   // Local fixtures only: the egress guard refuses loopback otherwise, as it should for real pages.
   if (isLoopbackUrl(url)) env.HYPERCRAWL_ALLOW_PRIVATE_NETWORK = "1";
   return env;

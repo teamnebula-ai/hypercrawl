@@ -1,28 +1,30 @@
 import { existsSync } from "node:fs";
 import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, egressFetch, withDocumentRouting, fetchDocumentHtml, documentsEnabled, kindFromUrl, type DocumentFetcher, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
-import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
+import { loadConfig, resolveCapabilities, formatCapabilities, llmEnabled } from "@hypercrawl/shared";
+import type { LlmClient } from "@hypercrawl/toolgen";
 import { type Cookie } from "@hypercrawl/bridge";
 import {
   ALL_TOOL_TYPES,
-  createAnthropicAgentModel,
-  resolveAgentModel,
   createGuard,
   createPlaywrightDriver,
   createPuppeteerDriver,
-  runAgent,
-  type AgentModel,
   type AgentResult,
   type AgentRunConfig,
   type Guard,
   type GuardConfig,
   type PageDriver,
   type ToolType,
-} from "@hypercrawl/agent";
+} from "@hypercrawl/browser";
+import type { AgentModel } from "@hypercrawl/agent";
 import type { Page as PuppeteerPage } from "puppeteer";
 import { pullCookiesViaBridge } from "./session.js";
 type Env = Record<string, string | undefined>;
+
+/** The LLM commands' refusal while HYPERCRAWL_LLM is off (the default). */
+const LLM_OFF =
+  "the LLM rungs are off. Set HYPERCRAWL_LLM=1 and a model credential (ANTHROPIC_API_KEY, " +
+  "HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, or HYPERCRAWL_LLM_PROVIDER=cursor).";
 
 /**
  * Resolve the tenant for CLI / self-host operations. P0: a single tenant for
@@ -173,6 +175,17 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
   } catch {
     throw new Error(`hypercrawl agent: <start-url> must be an absolute URL, got "${startUrl}"`);
   }
+  // The LLM package loads only when the rungs are on (an injected model is an explicit
+  // opt-in). Refuse before the session lookup and before Chromium opens: with no model
+  // the run would load the page and then fail on its first model step.
+  if (typeof opts.model !== "object" && !llmEnabled(env)) {
+    throw new Error(`hypercrawl agent: ${LLM_OFF}`);
+  }
+  const agent = await import("@hypercrawl/agent");
+  if (typeof opts.model !== "object") {
+    const unavailable = agent.agentModelUnavailable(env);
+    if (unavailable) throw new Error(`hypercrawl agent: ${unavailable}`);
+  }
 
   const allowDomains = opts.allowDomains && opts.allowDomains.length > 0 ? opts.allowDomains : [host];
   const allowActions = opts.allowActions && opts.allowActions.length > 0 ? opts.allowActions : [...ALL_TOOL_TYPES];
@@ -207,15 +220,15 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
       : typeof opts.model === "string" && env.ANTHROPIC_API_KEY
         ? // An explicit model-id override is an Anthropic-specific knob; honor
           // it only when the key to use it exists.
-          createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model })
+          agent.createAnthropicAgentModel({ apiKey: env.ANTHROPIC_API_KEY, model: opts.model })
         : // Same env-driven ladder as the MCP server. auto falls back to the
           // local Cursor ask client when the shim cannot be reached.
-          resolveAgentModel(env);
+          agent.resolveAgentModel(env);
 
   // Driver: injected fake in tests; otherwise launch a real, session-seeded
   // Playwright page and tear it down after the run.
   if (opts.driver) {
-    const result = await runAgent(config, { model, driver: opts.driver, guard });
+    const result = await agent.runAgent(config, { model, driver: opts.driver, guard });
     return JSON.stringify(result, null, 2);
   }
 
@@ -232,7 +245,7 @@ export async function agentCmd(env: Env, startUrl: string, opts: AgentOpts): Pro
       backend === "puppeteer"
         ? createPuppeteerDriver(drivable.page as unknown as PuppeteerPage)
         : createPlaywrightDriver(drivable.page);
-    const result: AgentResult = await runAgent(config, { model, driver, guard });
+    const result: AgentResult = await agent.runAgent(config, { model, driver, guard });
     return JSON.stringify(result, null, 2);
   } finally {
     await drivable.close();
@@ -264,7 +277,9 @@ export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}
   // Same seam the agent uses. This hardcoded Anthropic, so a project configured
   // for Hermes was told to set ANTHROPIC_API_KEY — advice that was wrong for
   // its own configuration, and the reason the message below now names both.
-  const llm = opts.llm ?? resolveToolgenClient(env) ?? null;
+  if (!opts.llm && !llmEnabled(env)) return `Cannot generate tools: ${LLM_OFF}`;
+  const toolgen = await import("@hypercrawl/toolgen");
+  const llm = opts.llm ?? toolgen.resolveToolgenClient(env) ?? null;
   if (!llm) {
     return (
       "Cannot generate tools: no model is configured. Set ANTHROPIC_API_KEY, " +
@@ -274,7 +289,7 @@ export async function generateCmd(env: Env, url: string, opts: GenerateOpts = {}
   }
   const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
   const html = await fetchHtml(url);
-  const template = await generateTemplate({ url, html }, llm);
+  const template = await toolgen.generateTemplate({ url, html }, llm);
   const reg = new Registry();
   await reg.upsert(tenantOf(env), template);
   const names = template.tools.map((t) => t.name).join(", ") || "(none)";

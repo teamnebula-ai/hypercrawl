@@ -1,4 +1,8 @@
 import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
+import { createHash } from "node:crypto";
+import { runOnce, stable } from "./commit-once.js";
+import { currentTenant as currentTenantId } from "./tenant-context.js";
+import { sessionDriver } from "./session-driver.js";
 import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState, scrapeTimeoutMs, pageDeadlineAt, fetchFirst, fetchFirstEnabled, requiresIpRoyalProxy, crawlBudgetMs } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
@@ -10,7 +14,7 @@ import { saveBrowserLogin } from "./browser-login.js";
 import { registerRegistryTools } from "./registry-tools.js";
 import { registerTrackTools } from "./track-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
-import { publicGenerateInput, generatePublicTemplate } from "./public-generate.js";
+import { publicGenerateInput, generatePublicTemplate, runTemplateGeneration } from "./public-generate.js";
 import { z } from "zod";
 import { egressUrl } from "./egress-url.js";
 import {
@@ -31,6 +35,7 @@ import {
   type CrawlAction,
   type CapturedRequest,
   pathTemplateOf,
+  resolvePathTemplate,
   type RungResult,
   type RemainingBudget,
   toAcquireRecord,
@@ -61,30 +66,12 @@ import { buildReadRouting, staysOnRoutedRead, type ReadRouting } from "./read-ro
 import {
   ALL_TOOL_TYPES,
   defaultAllowActions,
-  createGuard,
   createDriver,
-  createPlaywrightDriver,
   createPlaywrightDriverPage,
-  createPuppeteerDriver,
   createPuppeteerDriverPage,
   detectFormActionViaPage,
   executeApplication as executeApplicationReal,
   isToolType,
-  resolveAgentModel,
-  agentModelUnavailable,
-  runAgent as runAgentReal,
-  runSomRungReal,
-  createClaudeCliComputerUseTransport,
-  createClaudeCliSomTransport,
-  createShimComputerUseTransport,
-  createShimSomTransport,
-  createFailoverComputerUseTransport,
-  createFailoverSomTransport,
-  createHermesComputerUseTransport,
-  createHermesSomTransport,
-  runVisionLoop as runVisionLoopReal,
-  runHermesVisionLoop as runHermesVisionLoopReal,
-  createBrowserCheckpointJudgeFromEnv,
   type AgentRunConfig,
   type AgentResult,
   type CreatorProfile,
@@ -96,73 +83,17 @@ import {
   type SubmittedOutcome,
   type PageDriver,
   type ToolType,
-  type VisionLoopConfig,
-  type VisionLoopResult,
-} from "@hypercrawl/agent";
+} from "@hypercrawl/browser";
+import type { VisionLoopConfig, VisionLoopResult } from "@hypercrawl/agent";
+import { loadLlmRungs, LLM_DISABLED } from "./llm-gate.js";
 import type { Page as PlaywrightPage } from "playwright";
-
-type VisionProvider = "anthropic" | "claude-cli" | "hermes" | "shim";
-
-/** Explicit vision pins win; unset pins inherit DOM Hermes/auto when a URL exists. */
-function resolveVisionProvider(env: NodeJS.ProcessEnv): VisionProvider {
-  const pinned = env.HYPERCRAWL_VISION_PROVIDER;
-  if (pinned === "claude-cli") return "claude-cli";
-  if (pinned === "hermes" || pinned === "shim") return env.HERMES_LLM_URL ? pinned : "anthropic";
-  if (pinned) return "anthropic";
-  const dom = env.HYPERCRAWL_LLM_PROVIDER;
-  if ((dom === "hermes" || dom === "auto") && env.HERMES_LLM_URL) return "hermes";
-  return "anthropic";
-}
-
-function hermesVisionOpts(env: NodeJS.ProcessEnv) {
-  return {
-    baseUrl: env.HERMES_LLM_URL!,
-    ...(env.HERMES_LLM_TOKEN ? { token: env.HERMES_LLM_TOKEN } : {}),
-    ...(env.HERMES_LLM_MODEL ? { model: env.HERMES_LLM_MODEL } : {}),
-  };
-}
-
-function visionTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): { transport?: ReturnType<typeof createClaudeCliComputerUseTransport> } {
-  if (provider === "claude-cli") {
-    return { transport: createClaudeCliComputerUseTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }) };
-  }
-  if (provider === "hermes") {
-    return { transport: createHermesComputerUseTransport(hermesVisionOpts(env)) };
-  }
-  if (provider === "shim") {
-    return { transport: createFailoverComputerUseTransport({
-      primary: createShimComputerUseTransport({ ...hermesVisionOpts(env), url: env.HERMES_LLM_URL! }),
-      fallback: createClaudeCliComputerUseTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }),
-    }) };
-  }
-  return {};
-}
-
-function somTransportFromEnv(provider: VisionProvider, env: NodeJS.ProcessEnv): { transport?: ReturnType<typeof createHermesSomTransport> } {
-  if (provider === "claude-cli") {
-    return { transport: createClaudeCliSomTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }) };
-  }
-  if (provider === "hermes") {
-    return { transport: createHermesSomTransport(hermesVisionOpts(env)) };
-  }
-  if (provider === "shim") {
-    return { transport: createFailoverSomTransport({
-      primary: createShimSomTransport({ ...hermesVisionOpts(env), url: env.HERMES_LLM_URL! }),
-      fallback: createClaudeCliSomTransport({ model: env.HYPERCRAWL_VISION_CLI_MODEL }),
-    }) };
-  }
-  return {};
-}
-
-function browserCheckpointFromEnv() {
-  const judge = createBrowserCheckpointJudgeFromEnv(process.env);
-  return judge ? { browserCheckpoint: judge } : {};
-}
-
 import type { Page as PuppeteerPage } from "puppeteer";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { cookieAccess } from "./cookie-access.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
+import { registerScriptTools } from "./script-tools.js";
+import { defaultScriptReceiptStore, pgTenantRunner } from "./script-receipts.js";
+import { pgActionHistory } from "./script-policy.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { TenantEventRings, TenantSessionNotices, processSessionNoticeStore, registerOpsTools } from "./ops-tools.js";
 import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@hypercrawl/registry";
@@ -226,6 +157,10 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
+  /** P7.3 action scripts (hypercrawl_act action=script): authored-script catalog; default process memory. */
+  scriptCatalog?: import("@hypercrawl/scripts").ScriptCatalog;
+  /** Runtime idempotency records for action scripts; default Postgres when a database is configured, else process memory. */
+  scriptIdempotencyStore?: import("@hypercrawl/scripts").IdempotencyStore;
   /**
    * Tool surface selection, same syntax as HYPERCRAWL_TOOLSETS (comma list of
    * toolsets or tool names; `all` = every tool). Omitted -> the env var, then `core`.
@@ -500,53 +435,6 @@ export * from "./quota.js";
 export * from "./browser-gate.js";
 export * from "./spend-ledger.js";
 
-/** Per-run browser-runtime selection for the default agent path (parity with capture). */
-interface RunAgentBackendOpts {
-  /** "playwright" (default) or "puppeteer" (puppeteer-extra-plugin-stealth escalation). */
-  backend?: BackendId;
-  /** Run a real (non-headless) window. Default true (headless). */
-  headless?: boolean;
-}
-
-/**
- * Default production runAgent: construct the real Anthropic model + a driver on the
- * requested backend + guard, launch a session-less page on that backend, drive it, then
- * tear down. Backend defaults to playwright (so omitted == today's behavior); puppeteer
- * opens the stealth page and wraps it with the Puppeteer driver adapter. The injected
- * test seam (`deps.runAgent`) keeps the plain `(config) => result` signature — backend
- * only matters on this real path, which actually opens a browser.
- */
-async function defaultRunAgent(
-  config: AgentRunConfig,
-  backendOpts: RunAgentBackendOpts = {},
-): Promise<AgentResult> {
-  if (isLinkedInUrl(config.startUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
-  assertNoLinkedInStorageState(config.storageState);
-  // No model credentials: fail now, before a browser opens and loads the page for nothing.
-  const unavailable = agentModelUnavailable(process.env);
-  if (unavailable) throw new Error(unavailable);
-  const model = resolveAgentModel(process.env);
-  const guard = createGuard(config.guard);
-  const backend = backendOpts.backend ?? "playwright";
-  const drivable = await withDrivablePage({
-    storageState: config.storageState,
-    ...(backendOpts.backend !== undefined ? { backend: backendOpts.backend } : {}),
-    ...(backendOpts.headless !== undefined ? { headless: backendOpts.headless } : {}),
-  });
-  try {
-    // withDrivablePage returns the live page (Playwright Page on the default path;
-    // Puppeteer page through the same field on the puppeteer path — see core's
-    // DrivablePage doc). Pick the matching adapter so the shared loop drives either.
-    const driver =
-      backend === "puppeteer"
-        ? createPuppeteerDriver(drivable.page as unknown as PuppeteerPage)
-        : createPlaywrightDriver(drivable.page);
-    return await runAgentReal(config, { model, driver, guard });
-  } finally {
-    await drivable.close();
-  }
-}
-
 /**
  * The apply result as returned to callers. A dry-run preview carried the same base64
  * PNG twice (top-level `screenshot` and `plan.screenshot`), doubling a payload that is
@@ -613,7 +501,7 @@ export async function defaultExecuteApplication(
         await raw.goto(cfg.url, { waitUntil: "domcontentloaded" });
         const driverPage = createPuppeteerDriverPage(raw);
         return {
-          driver: createDriver(driverPage),
+          driver: sessionDriver(driverPage, { accountBound: cfg.storageState !== undefined }),
           close: () => drivable.close(),
           detectFormAction: () => detectFormActionViaPage(driverPage),
         };
@@ -622,7 +510,7 @@ export async function defaultExecuteApplication(
       await raw.goto(cfg.url, { waitUntil: "domcontentloaded" });
       const driverPage = createPlaywrightDriverPage(raw);
       return {
-        driver: createDriver(driverPage),
+        driver: sessionDriver(driverPage, { accountBound: cfg.storageState !== undefined }),
         close: () => drivable.close(),
         detectFormAction: () => detectFormActionViaPage(driverPage),
       };
@@ -773,22 +661,39 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
     }
     // Pages the plain fetch served, so a later pageHtml() of one reads it instead of rendering.
     const plainPages = new Map<string, string>();
+    // One plain GET per URL per acquisition, shared by fetch first and the read recipe.
+    // The shared promise keeps the original rejection, so fetch first sees the real error.
+    const plainDocs = new Map<string, Promise<import("@hypercrawl/core").FetchedDoc>>();
+    const plainDoc = (uu: string) => {
+      let d = plainDocs.get(uu);
+      if (!d) {
+        plainDocs.set(uu, (d = deps.fetchPlain!(uu, { deadlineAt: Date.now() + crawlBudgetMs(process.env) })));
+        d.catch(() => undefined); // observed here; each consumer handles the rejection itself
+      }
+      return d;
+    };
     // Daily spend quota: refuse when exhausted, else never let one acquire exceed what is left.
     const leftToday = deps.spendBudget ? await deps.spendBudget() : undefined;
     const maxUsd = leftToday === undefined ? opts.maxUsd : Math.min(opts.maxUsd ?? defaultAcquireMaxUsd(), leftToday);
     const visionEnv = { ...process.env };
-    const visionProvider = resolveVisionProvider(visionEnv);
+    // The LLM rungs load only when HYPERCRAWL_LLM=1. Off, each is a stub with today's
+    // no-key outcome (agent/vision throw, SoM skips) that holds no browser slot.
+    const llm = () => loadLlmRungs(visionEnv);
     const captureOpts: FetchOpts = {
       ...(backend ? { backend } : {}),
       ...(headless !== undefined ? { headless } : {}),
     };
     const preApi = await deps.registry.findApiTemplate(deps.tenantId, hostOfApi(url), pathOfApi(url));
-    // Capability memory keyed by host + path template (Postgres, else process-local).
+    // Capability memory keyed by host + path template (Postgres, else process-local). The
+    // templates already known for the host are sibling evidence for a single-word slug.
+    const capStore = capabilityStoreFor(process.env, () => new CapabilityMemory());
+    let knownTemplates: string[] = [];
+    try { knownTemplates = (await capStore.pageTypes?.(deps.tenantId, hostOfApi(url))) ?? []; } catch { knownTemplates = []; }
     const acquireMemory = {
-      store: capabilityStoreFor(process.env, () => new CapabilityMemory()),
+      store: capStore,
       tenantId: deps.tenantId,
       domain: hostOfApi(url),
-      pageType: pathTemplateOf(url),
+      pageType: resolvePathTemplate(url, knownTemplates),
     };
     // One render per URL for every rung, recording its API traffic (single-pass learning).
     const pages = createPageMemo((u, onApiResponses) => deps.fetchHtml(u, { ...captureOpts, onApiResponses }));
@@ -842,15 +747,20 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         },
       };
       const started = Date.now();
+      const mod = deps.runAgent ? undefined : await llm();
+      if (!deps.runAgent && !mod) throw new Error(LLM_DISABLED);
       const r = await withBrowserContext("agent", deps.tenantId, () => deps.runAgent
         ? deps.runAgent(cfg)
-        : defaultRunAgent(cfg, {
+        : mod!.defaultRunAgent(cfg, {
             ...(backend !== undefined ? { backend } : {}),
             ...(headless !== undefined ? { headless } : {}),
           }));
       return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
     const runVisionRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
+      // An injected runner is an explicit seam: the module only supplies its transport.
+      const mod = deps.runVisionLoop ? await llm()?.catch(() => undefined) : await llm();
+      if (!deps.runVisionLoop && !mod) throw new Error(LLM_DISABLED);
       const cfg: VisionLoopConfig = {
         goal: dataGoal,
         url: u,
@@ -860,17 +770,18 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         apiKey: visionEnv.ANTHROPIC_API_KEY,
-        ...visionTransportFromEnv(visionProvider, visionEnv),
-        ...browserCheckpointFromEnv(),
+        ...(mod ? mod.visionTransportFromEnv(mod.resolveVisionProvider(visionEnv), visionEnv) : {}),
       };
       const started = Date.now();
-      const r = await withBrowserContext("agent", deps.tenantId, () => deps.runVisionLoop ? deps.runVisionLoop(cfg) : runVisionLoopReal(cfg));
+      const r = await withBrowserContext("agent", deps.tenantId, () => deps.runVisionLoop ? deps.runVisionLoop(cfg) : mod!.runVisionRungDefault(cfg));
       return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
     };
     const runSomRungRunner = async (u: string, remaining?: RemainingBudget): Promise<RungResult | null> => {
       if (deps.runSom) return deps.runSom(u, remaining);
+      const mod = await llm();
+      if (!mod) return null;
       const started = Date.now();
-      const r = await withBrowserContext("agent", deps.tenantId, () => runSomRungReal({
+      const r = await withBrowserContext("agent", deps.tenantId, () => mod.runSomRungDefault({
         url: u,
         goal: dataGoal,
         // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
@@ -878,7 +789,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(backend !== undefined ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
         ...(visionEnv.ANTHROPIC_API_KEY ? { apiKey: visionEnv.ANTHROPIC_API_KEY } : {}),
-        ...somTransportFromEnv(visionProvider, visionEnv),
+        ...mod.somTransportFromEnv(mod.resolveVisionProvider(visionEnv), visionEnv),
       }));
       return normalizeSomRung(r, { costUsd: r.usdSpent ?? 0, slotSeconds: (Date.now() - started) / 1000 });
     };
@@ -896,7 +807,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                     const { classifyCrawlBody } = await import("./site-tools.js");
                     const ff = await fetchFirst(
                       uu,
-                      { fetch: (x) => deps.fetchPlain!(x, { deadlineAt: Date.now() + crawlBudgetMs(process.env) }) },
+                      { fetch: (x) => plainDoc(x) },
                       { reject: (h) => classifyCrawlBody(h, { rendered: false, url: uu })?.code ?? null },
                     );
                     if (ff.via !== "fetch") return null;
@@ -920,6 +831,22 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
             ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
           }).then((r) => ({ ...r, ...(pages.captured(u) ? { captured: pages.captured(u) } : {}) })),
         pageHtml: (u) => (plainPages.has(u) ? Promise.resolve(plainPages.get(u)!) : pages.pageHtml(u)),
+        // Read scripts run only where fetch first may. The recipe's GET gets the page-class
+        // veto fetch first applies (challenge, WAF denial, soft-404, empty, sign-in wall),
+        // except an app shell: a shell that embeds its records is what a recipe answers.
+        ...(plainEligible
+          ? {
+              fetchPlainHtml: async (uu: string) => {
+                const d = await plainDoc(uu).catch(() => null);
+                if (!d || d.status < 200 || d.status >= 300) return null;
+                if (d.contentType && !/^(text\/html|application\/xhtml\+xml)\b/i.test(d.contentType.trim())) return null;
+                const { classifyCrawlBody } = await import("./site-tools.js");
+                const env = classifyCrawlBody(d.html, { rendered: false, url: uu, status: d.status });
+                if (env && env.pageClass !== "app-shell") return null;
+                return d.html;
+              },
+            }
+          : {}),
         ...(deps.generate
           ? {
               generateExtractor: async (u: string, html: string, fields?: string[]) => {
@@ -1009,12 +936,14 @@ async function openBrowserSession(
   opts: DrivablePageOptions,
 ): Promise<{ drivable: DrivablePage; driver: PageDriver }> {
   const drivable = await withDrivablePage(opts);
+  // A saved session makes the page account-bound: auto pacing treats it as an account.
+  const accountBound = opts.storageState !== undefined;
   if (opts.backend === "puppeteer") {
     const raw = drivable.page as unknown as PuppeteerPage;
-    return { drivable, driver: createDriver(createPuppeteerDriverPage(raw)) };
+    return { drivable, driver: sessionDriver(createPuppeteerDriverPage(raw), { accountBound }) };
   }
   const raw = drivable.page as unknown as PlaywrightPage;
-  return { drivable, driver: createDriver(createPlaywrightDriverPage(raw)) };
+  return { drivable, driver: sessionDriver(createPlaywrightDriverPage(raw), { accountBound }) };
 }
 
 /**
@@ -1340,7 +1269,7 @@ export function createServer(deps: ServerDeps): McpServer {
         "through that profile when the Collector is not connected.",
       inputSchema: {
         platform: z.string().describe("Platform id: x | linkedin | instagram | facebook | tiktok"),
-        label: z.string().describe("Label for this account in the pool, e.g. shawn"),
+        label: z.string().describe("Label for this account in the pool, e.g. alice"),
       },
     },
     async ({ platform, label }) => {
@@ -1614,8 +1543,12 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: publicCrawlInput,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
-    async ({ url }) => ({ content: [{ type: "text" as const, text: await readPublicMarkdown(url) }] }),
+    async ({ url }) => crawlPublicResult(url),
   );
+  // One public read path: hypercrawl_crawl_public is hypercrawl_crawl with public:true.
+  async function crawlPublicResult(url: string) {
+    return { content: [{ type: "text" as const, text: await readPublicMarkdown(url) }] };
+  }
 
   server.registerTool(
     "hypercrawl_crawl",
@@ -1628,7 +1561,8 @@ export function createServer(deps: ServerDeps): McpServer {
         "Pass includeData=true to also surface the data BEHIND the page — embedded JSON payloads " +
         "and detected frameworks — as a structured JSON block (ignored when format='html'). " +
         "When a YouTube or HTML5 <video> player is clearly present, prefers a caption transcript " +
-        "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells.",
+        "and otherwise attaches up to 6 PNG frame images so video pages are not empty text shells. " +
+        "public=true is hypercrawl_crawl_public: an anonymous bounded HTTP GET only.",
       inputSchema: z.object({
         url: egressUrl(),
         format: z.enum(["markdown", "html"]).optional(),
@@ -1638,9 +1572,11 @@ export function createServer(deps: ServerDeps): McpServer {
         backend: backendSchema,
         headless: headlessSchema,
         fetchFirst: z.boolean().optional(),
+        public: z.boolean().optional(),
       }).catchall(z.unknown()),
     },
     async (args) => {
+      if (args.public === true) return crawlPublicResult(args.url);
       // Match REST /v1/crawl: fetch failures become structured envelopes
       // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
       const { url, format, waitUntil, actions, includeData, backend, headless } = args;
@@ -1730,7 +1666,7 @@ export function createServer(deps: ServerDeps): McpServer {
       // video transcript or frames can rescue an otherwise EMPTY shell (#230).
       const { crawlWithVideoEnrichment, videoCrawlContentBlocks } = await import("./crawl-video.js");
       const bodyProblem = classifyCrawlBody(html, { url, rendered: via !== "fetch" });
-      const enriched = await crawlWithVideoEnrichment(html, url);
+      const enriched = await crawlWithVideoEnrichment(html, url, { deadlineAt });
       if (bodyProblem && bodyProblem.code !== "EMPTY") {
         return {
           isError: true,
@@ -1985,37 +1921,37 @@ export function createServer(deps: ServerDeps): McpServer {
       inputSchema: publicGenerateInput,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async (input) => {
-      const template = await generatePublicTemplate(input, deps);
-      return { content: [{ type: "text" as const,
-        text: `Generated ${template.tools.length} public extract tools for ${template.domain}: ${template.tools.map((tool) => tool.name).join(", ")}.`,
-      }] };
-    },
+    async (input) => generatePublicResult(input),
   );
+  async function generatePublicResult(input: unknown) {
+    const template = await generatePublicTemplate(input, deps);
+    return { content: [{ type: "text" as const,
+      text: `Generated ${template.tools.length} public extract tools for ${template.domain}: ${template.tools.map((tool) => tool.name).join(", ")}.`,
+    }] };
+  }
 
   server.registerTool(
     "hypercrawl_generate",
     {
-      description: "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry.",
-      inputSchema: { url: egressUrl() },
+      description: "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry. " +
+        "public=true is hypercrawl_generate_public (anonymous bounded GET, extract-only tools).",
+      inputSchema: { url: egressUrl(), public: z.boolean().optional() },
     },
-    async ({ url }) => {
+    async ({ url, public: isPublic }) => {
+      if (isPublic === true) return generatePublicResult({ url });
       if (!deps.generate) {
         return {
           isError: true,
           content: [
             {
               type: "text" as const,
-              text: "Tool generation is not configured: set ANTHROPIC_API_KEY, or "
+              text: "Tool generation is not configured: set HYPERCRAWL_LLM=1 and ANTHROPIC_API_KEY, or "
                 + "HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, and pass a `generate` dep.",
             },
           ],
         };
       }
-      const html = await deps.fetchHtml(url);
-      const tenantId = deps.tenantId;
-      const template = await deps.generate({ url, html, onUsdCost: (usd) => ledgerSpend(deps.recordSpend, "toolgen", tenantId, usd) });
-      await deps.registry.upsert(tenantId, template);
+      const template = await runTemplateGeneration({ url }, deps);
       const names = template.tools.map((t) => t.name).join(", ");
       return {
         content: [
@@ -2111,9 +2047,13 @@ export function createServer(deps: ServerDeps): McpServer {
       // tool allowlist), so those DOM-only fields are intentionally NOT threaded here.
       // backend/headless still apply (they open the page); headless defaults to FALSE in
       // the loop itself (headful is the vision norm) when omitted.
+      // LLM rungs are opt-in (HYPERCRAWL_LLM=1); an injected runner is an explicit opt-in.
+      const llm = () => loadLlmRungs(process.env);
       if (driver === "vision") {
         const visionEnv = { ...process.env };
-        const visionProvider = resolveVisionProvider(visionEnv);
+        const mod = deps.runVisionLoop ? await llm()?.catch(() => undefined) : await llm();
+        if (!deps.runVisionLoop && !mod) throw new Error(LLM_DISABLED);
+        const visionProvider = mod?.resolveVisionProvider(visionEnv);
         const visionConfig: VisionLoopConfig = {
           goal,
           url,
@@ -2125,25 +2065,13 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
           apiKey: visionEnv.ANTHROPIC_API_KEY,
-          ...visionTransportFromEnv(visionProvider, visionEnv),
-          ...browserCheckpointFromEnv(),
-        };
-        // Native endpoints use the configured image transport. Preserve the older
-        // OpenAI-shaped loop unless the endpoint explicitly selects native HTTP.
+          ...(mod ? mod.visionTransportFromEnv(visionProvider!, visionEnv) : {}),
+          };
         let visionResult: VisionLoopResult;
         try {
           visionResult = await withBrowserContext("agent", tenantId, () => deps.runVisionLoop
           ? deps.runVisionLoop(visionConfig)
-          : visionProvider === "hermes" && visionEnv.HERMES_LLM_API !== "native"
-            ? runHermesVisionLoopReal({
-                ...visionConfig,
-                hermesUrl: visionEnv.HERMES_LLM_URL!,
-                ...(visionEnv.HERMES_LLM_TOKEN
-                  ? { hermesToken: visionEnv.HERMES_LLM_TOKEN }
-                  : {}),
-                ...(visionEnv.HERMES_LLM_MODEL ? { model: visionEnv.HERMES_LLM_MODEL } : {}),
-              })
-            : runVisionLoopReal(visionConfig));
+          : mod!.runVisionToolDefault(visionConfig, visionProvider!, visionEnv));
         } catch (error) {
           if (isQuotaExceeded(error)) return quotaToolResult(error);
           throw error;
@@ -2178,11 +2106,13 @@ export function createServer(deps: ServerDeps): McpServer {
       };
       // Injected runAgent (tests) takes only config; the real default path also honors the
       // per-job backend/headless selection (it actually opens a browser).
+      const mod = deps.runAgent ? undefined : await llm();
+      if (!deps.runAgent && !mod) throw new Error(LLM_DISABLED);
       let result: AgentResult;
       try {
         result = await withBrowserContext("agent", tenantId, () => deps.runAgent
           ? deps.runAgent(config)
-          : defaultRunAgent(config, {
+          : mod!.defaultRunAgent(config, {
               ...(backend !== undefined ? { backend } : {}),
               ...(headless !== undefined ? { headless } : {}),
             }));
@@ -2238,9 +2168,12 @@ export function createServer(deps: ServerDeps): McpServer {
         // Bound the long-tail agent work (and, for vision, model spend).
         maxSteps: z.number().optional(),
         maxUsd: z.number().optional(),
+        // A confirmed submit runs once per key. Without one, the key is derived from the
+        // application itself (url, profile, context, session), as action scripts derive theirs.
+        idempotencyKey: z.string().min(1).max(200).optional(),
       },
     },
-    async ({ url, profile, context, confirm, backend, headless, driver, storageState, maxSteps, maxUsd }) => {
+    async ({ url, profile, context, confirm, backend, headless, driver, storageState, maxSteps, maxUsd, idempotencyKey }) => {
       if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
       assertNoLinkedInStorageState(storageState);
       // Validate the url up front (parity with hypercrawl_agent) so a bad URL is a clean error
@@ -2254,8 +2187,9 @@ export function createServer(deps: ServerDeps): McpServer {
 
       // `confirm` is threaded through VERBATIM by buildApplyConfig (inside runApplyWithBudget) —
       // the gate that honors it lives in the orchestrator core, never here.
-      try {
-        const payload = await runApplyWithBudget(deps, {
+      const submit = async () => {
+        try {
+          const payload = await runApplyWithBudget(deps, {
           url,
           profile: profile as CreatorProfile,
           context,
@@ -2264,16 +2198,48 @@ export function createServer(deps: ServerDeps): McpServer {
           headless,
           driver,
           storageState,
-          maxSteps,
-          maxUsd,
-        });
-        return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
-      } catch (error) {
-        if (isQuotaExceeded(error)) return quotaToolResult(error);
-        throw error;
-      }
+            maxSteps,
+            maxUsd,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
+        } catch (error) {
+          if (isQuotaExceeded(error)) return quotaToolResult(error);
+          throw error;
+        }
+      };
+      if (confirm !== true) return submit();
+      // A confirmed submit has no durable receipt: it runs once per key, and a repeat after a
+      // failure answers "in doubt" instead of submitting again (commit-once.ts).
+      const application = stable({ url, profile, context, storageState });
+      const key = idempotencyKey ?? `derived:${createHash("sha256").update(application).digest("hex")}`;
+      return (await runOnce(`apply\u0000${currentTenantId() ?? deps.tenantId ?? ""}\u0000${key}`, application, submit, {
+        keepOnFailure: true,
+        mismatch: () => ({
+          isError: true,
+          content: [{ type: "text" as const, text: `hypercrawl_apply: idempotencyKey "${key}" was already used for a different application; use a new key.` }],
+        }),
+        inDoubt: (detail) => ({
+          isError: true,
+          content: [{
+            type: "text" as const,
+            text:
+              `hypercrawl_apply: this application was already submitted with confirm:true and failed after it started (${detail}). ` +
+              "It may or may not have gone through, so it is not submitted again. Check the target" +
+              (idempotencyKey ? ", then use a new idempotencyKey if it did not go through." : ", then pass a new idempotencyKey if it did not go through."),
+          }],
+        }),
+      })) as Awaited<ReturnType<typeof submit>>;
     },
   );
+
+  // P7.3 action scripts in an open session (hypercrawl_act action=script).
+  const scriptReceipts = deps.scriptIdempotencyStore ?? defaultScriptReceiptStore(process.env);
+  registerScriptTools(server, browserSessions, () => deps.tenantId, {
+    ...(deps.scriptCatalog ? { catalog: deps.scriptCatalog } : {}),
+    ...(scriptReceipts ? { idempotencyStore: scriptReceipts } : {}),
+    // With a database the caps read the receipts table, so restarts and replicas share them.
+    ...(!deps.scriptIdempotencyStore && scriptReceipts ? { actionHistory: pgActionHistory(pgTenantRunner) } : {}),
+  });
 
   applyToolsets(server, toolCatalog, deps.toolsets ?? process.env.HYPERCRAWL_TOOLSETS);
   return server;
@@ -2283,7 +2249,7 @@ export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, ty
 export { egressRefusal, egressUrl } from "./egress-url.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";
 export { runWithTenant, currentTenant } from "./tenant-context.js";
-export { toolScope, TOOL_SCOPES, type ToolScope } from "./toolsets.js";
+export { toolScope, routeToolCall, TOOL_SCOPES, type ToolScope } from "./toolsets.js";
 export { buildProfileCrawler, type ProfileCrawler } from "./profile-crawl.js";
 export { createSiteProfiles } from "./site-seed.js";
 export { createProfileCleanup } from "./profile-cleanup.js";

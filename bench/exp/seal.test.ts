@@ -51,3 +51,13 @@ describe("seal: openHoldout", () => {
     expect(readFileSync(ledgerPath, "utf8")).toBe("{not json");
   });
 });
+
+describe("seal: ledger purpose is path-redacted", () => {
+  it("replaces the data root and the home directory so no local path is committed", () => {
+    const ledgerPath = tmpLedger();
+    const env = { HYPERCRAWL_EXP_HOLDOUT: "1", HOME: "/fixture/someone", HYPERCRAWL_EXP_DIR: "/fixture/someone/data/exp" };
+    const e = openHoldout("analyze /fixture/someone/data/exp/holdout/live vs /fixture/someone/other", { env, ledgerPath, gitSha: "abc" });
+    expect(e.purpose).toBe("analyze $EXP/holdout/live vs ~/other");
+    expect(readFileSync(ledgerPath, "utf8")).not.toContain("/fixture/someone");
+  });
+});

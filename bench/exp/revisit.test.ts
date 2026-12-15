@@ -82,6 +82,19 @@ describe("parseVisitOutcome", () => {
     const v = parseVisitOutcome({ isError: false, text: outcome({ via: "extract", data: { f: "v" }, attempts: [{ tier: 2, via: "extract", ok: true, artifact: { kind: "extractor", ok: true } }] }) });
     expect(v.reused).toBe("extractor");
   });
+  it("a read-recipe win (route=recipe) reports reuse of the recipe; a failed recipe is a stale artifact", () => {
+    const v = parseVisitOutcome({ isError: false, text: outcome({
+      via: "hydration", route: "recipe", data: [{ a: 1 }],
+      attempts: [{ tier: 0, via: "hydration", ok: true, artifact: { kind: "recipe", ok: true } }],
+    }) });
+    expect(v.reused).toBe("recipe");
+    const s = parseVisitOutcome({ isError: false, text: outcome({
+      via: "hydration", data: [{ a: 1 }],
+      attempts: [{ tier: 0, via: "hydration", ok: false, reason: "recipe_shape_changed", artifact: { kind: "recipe", ok: false } }, { tier: 1, via: "hydration", ok: true }],
+    }) });
+    expect(s.reused).toBeNull();
+    expect(s.staleArtifact).toBe("recipe");
+  });
   it("blocked, empty and error outcomes are not successes", () => {
     expect(parseVisitOutcome({ isError: false, text: outcome({ blocked: true, via: "markdown", reason: "no_rung_satisfied_intent" }) })).toMatchObject({ claimedSuccess: false, dataNonEmpty: false });
     expect(parseVisitOutcome({ isError: false, text: outcome({ via: "hydration", data: {} }) })).toMatchObject({ claimedSuccess: false, dataNonEmpty: false });

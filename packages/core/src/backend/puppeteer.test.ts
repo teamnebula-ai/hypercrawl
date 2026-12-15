@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { DEFAULT_USER_AGENT } from "../browser.js";
+import { createBrowserIdentity, defaultBrowserIdentity } from "../identity.js";
 import type { Page } from "puppeteer";
 
 /**
@@ -30,6 +31,15 @@ const h = vi.hoisted(() => {
       headers: undefined as Record<string, string> | undefined,
       initScripts: [] as string[],
       setCookieArgs: [] as unknown[],
+      cdp: [] as Array<{ method: string; params?: Record<string, unknown> }>,
+      createCDPSession: vi.fn(async function (this: ReturnType<typeof makeFakePage>) {
+        const sends = this.cdp;
+        return { send: async (method: string, params?: Record<string, unknown>) => void sends.push({ method, params }) };
+      }),
+      timezone: undefined as string | undefined,
+      emulateTimezone: vi.fn(async function (this: ReturnType<typeof makeFakePage>, tz: string) {
+        this.timezone = tz;
+      }),
 
       authenticate: vi.fn(async function (this: ReturnType<typeof makeFakePage>, c: { username: string; password: string }) {
         this.authenticateCalls.push(c);
@@ -117,7 +127,7 @@ vi.mock("puppeteer-extra-plugin-stealth", () => ({ default: () => ({ name: "stea
 vi.mock("puppeteer", () => ({ default: h.bareLauncher }));
 
 // Import the backend AFTER the mocks are declared (vi.mock is hoisted, so this is safe).
-import { newPuppeteerTab, PuppeteerBackend } from "./puppeteer.js";
+import { newPuppeteerTab, PuppeteerBackend, PUPPETEER_REPLACED_EVASIONS } from "./puppeteer.js";
 
 beforeEach(() => {
   // Reset shared recording state + the page fake between tests.
@@ -145,8 +155,9 @@ describe("PuppeteerBackend.open — realistic fingerprint", () => {
     expect(brands.find((b) => b.brand === "Google Chrome")?.version).toBe(major);
     expect(brands.find((b) => b.brand === "Chromium")?.version).toBe(major);
     expect(page.userAgentOptions!.platform).toBeTruthy();
-    // Default viewport matches the engine's shared 1366x900 fingerprint.
-    expect(page.viewport).toEqual({ width: 1366, height: 900 });
+    // Default viewport is the default identity's (shared with the Playwright path).
+    const d = defaultBrowserIdentity();
+    expect(page.viewport).toEqual({ ...d.viewport, deviceScaleFactor: d.deviceScaleFactor });
     // Accept-Language defaults to en-US with the q-weighted fallback the Playwright path sends.
     expect(page.headers).toEqual({ "Accept-Language": "en-US,en;q=0.9" });
   });
@@ -157,7 +168,48 @@ describe("PuppeteerBackend.open — realistic fingerprint", () => {
 
     const page = h.state.page;
     expect(page.userAgent).toBe("Custom/9");
+    // An explicit locale keeps the established "<locale>,en;q=0.9" header (other packages
+    // depend on it) and navigator.languages follows the same list.
     expect(page.headers).toEqual({ "Accept-Language": "fr-FR,en;q=0.9" });
+  });
+
+  it("passes an explicit viewport through unchanged (vision-loop coordinates stay 1:1)", async () => {
+    await new PuppeteerBackend().open({ viewport: { width: 900, height: 700 } });
+    expect(h.state.page.viewport).toEqual({ width: 900, height: 700 });
+  });
+
+  it("presents the identity's screen natively (new headless reports 800x600 otherwise) and its languages without q-values", async () => {
+    const identity = createBrowserIdentity({ id: "acct-3", os: "macOS", architecture: "arm", geo: { country: "de" } });
+    await new PuppeteerBackend().open({ identity });
+    const cdp = h.state.page.cdp;
+    const metrics = cdp.filter((c) => c.method === "Emulation.setDeviceMetricsOverride").at(-1)?.params;
+    expect(metrics).toMatchObject({
+      width: identity.viewport.width,
+      height: identity.viewport.height,
+      deviceScaleFactor: 2,
+      mobile: false,
+      screenWidth: identity.screen.width,
+      screenHeight: identity.screen.height,
+    });
+    const ua = cdp.find((c) => c.method === "Emulation.setUserAgentOverride")?.params;
+    expect(ua?.acceptLanguage).toBe("de-DE,de,en-US,en");
+    expect(cdp.find((c) => c.method === "Emulation.setLocaleOverride")?.params).toEqual({ locale: "de-DE" });
+  });
+
+  it("drops the stealth plugin evasions that lie about values the identity sets natively", () => {
+    // hardwareConcurrency=4 contradicted the worker scope (host cores); languages are native.
+    for (const e of ["navigator.hardwareConcurrency", "navigator.languages", "user-agent-override", "webgl.vendor"]) {
+      expect(PUPPETEER_REPLACED_EVASIONS).toContain(e);
+    }
+  });
+
+  it("applies a browser identity: timezone, viewport with DPR, Accept-Language", async () => {
+    const identity = createBrowserIdentity({ id: "acct-2", os: "macOS", architecture: "arm", geo: { country: "us", region: "tx" } });
+    await new PuppeteerBackend().open({ identity });
+    const page = h.state.page;
+    expect(page.timezone).toBe("America/Chicago");
+    expect(page.viewport).toEqual({ ...identity.viewport, deviceScaleFactor: 2 });
+    expect(page.headers).toEqual({ "Accept-Language": "en-US,en;q=0.9" });
   });
 
   it("injects the esbuild __name identity shim before navigation", async () => {

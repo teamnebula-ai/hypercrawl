@@ -19,8 +19,8 @@ import {
   parseHermesAction,
   type HermesTransport,
 } from "./model-hermes.js";
-import { BROWSER_TOOL_SPECS } from "./tools.js";
-import type { AgentMessage, ToolSpec } from "./types.js";
+import { BROWSER_TOOL_SPECS } from "@hypercrawl/browser";
+import type { AgentMessage, ToolSpec } from "@hypercrawl/browser";
 
 const tools: ToolSpec[] = BROWSER_TOOL_SPECS;
 

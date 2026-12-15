@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DrivablePage, DrivablePageOptions } from "@hypercrawl/core";
-import type { PageDriver } from "@hypercrawl/agent";
+import type { PageDriver } from "@hypercrawl/browser";
 
 /** A live session: the owned page handle plus the driver bound to it. */
 export interface SessionEntry {
