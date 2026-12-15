@@ -4,7 +4,7 @@
  */
 
 import { cursorAsk, type CursorAsk } from "@hypercrawl/shared";
-import type { AgentMessage, AgentModel, AssistantTurn, ToolCall, ToolSpec } from "./types.js";
+import type { AgentMessage, AgentModel, AssistantTurn, ToolCall, ToolSpec } from "@hypercrawl/browser";
 import { buildHermesPrompt, parseHermesAction } from "./model-hermes.js";
 
 export function createCursorAgentModel(opts: {

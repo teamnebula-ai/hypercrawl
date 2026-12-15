@@ -28,9 +28,9 @@ import type {
   ToolCall,
   AssistantContentBlock,
   UserContentBlock,
-} from "./types.js";
-import { UNTRUSTED_CONTENT_RULE } from "./untrusted.js";
-import { isToolType, type ToolType } from "./tools.js";
+} from "@hypercrawl/browser";
+import { UNTRUSTED_CONTENT_RULE } from "@hypercrawl/browser";
+import { isToolType, type ToolType } from "@hypercrawl/browser";
 
 /**
  * Low-level transport seam. A function that takes a rendered Hermes request

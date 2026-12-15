@@ -5,9 +5,13 @@
  * hypercrawl_browser_click). createServer captures those registrations, then
  * {@link applyToolsets} decides what is listed:
  *
- * - The default `core` toolset lists ~10 tools. Several are FACADES that route
- *   one `action`/`mode` argument to a captured legacy handler (hypercrawl_browser
- *   covers the 17 hypercrawl_browser_* tools).
+ * - The default `verbs` toolset lists the 8 verbs (read, data, act, find,
+ *   session, watch, runs, status; verbs.ts) plus hypercrawl_linkedin_read. Each
+ *   verb is a FACADE that routes one `action`/`mode` argument to a captured
+ *   legacy handler.
+ * - `core` (selectable) lists the older ~10 facades (hypercrawl_browser covers
+ *   the 17 hypercrawl_browser_* tools).
+ * - `legacy` lists every Phase 1 name, for one release.
  * - Every other toolset lists legacy names. Those names are aliases of a facade
  *   action and are registered only when their toolset is enabled.
  * - `all` lists everything: every Phase 1 name plus the facades.
@@ -21,6 +25,7 @@
  */
 import { z, type ZodRawShape } from "zod";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { VERB_FACADES } from "./verbs.js";
 
 interface ToolConfig {
   title?: string;
@@ -62,7 +67,7 @@ export function captureToolRegistrations(server: McpServer): ToolCatalog {
 /* Facades                                                                  */
 /* ------------------------------------------------------------------------ */
 
-type Route = { tool: string; args: Record<string, unknown> } | { error: string };
+export type Route = { tool: string; args: Record<string, unknown> } | { error: string };
 
 export interface Facade {
   name: string;
@@ -83,6 +88,16 @@ export interface Facade {
   annotations?: ToolConfig["annotations"];
   /** Accept unlisted keys and forward them (for hidden options such as crawl budgetMs). */
   passthrough?: boolean;
+  /**
+   * Every tool an action may route to, when the router picks among several
+   * (e.g. session list -> auth/account/browser list). The action is offered when
+   * any of them is registered. Defaults to `[actions[action]]`.
+   */
+  actionTargets?: Record<string, string[]>;
+  /** Target keys the router sets itself (not part of the public shape), per target. */
+  injects?: Record<string, string[]>;
+  /** Wraps the routed call (verb-level rules such as act's confirm and idempotency key). */
+  invoke?: (args: Record<string, unknown>, run: () => Promise<unknown>) => Promise<unknown>;
 }
 
 const str = (d?: string) => (d ? z.string().describe(d) : z.string()).optional();
@@ -123,6 +138,7 @@ export const FACADES: Facade[] = [
       backend,
       headless: bool(),
       fetchFirst: bool(),
+      public: bool("page: same as mode=public"),
       maxPages: num("site/map: default 50"),
       maxDepth: num(),
       sameOrigin: bool(),
@@ -149,14 +165,6 @@ export const FACADES: Facade[] = [
     },
     targets: ["hypercrawl_crawl", "hypercrawl_crawl_public", "hypercrawl_crawl_site", "hypercrawl_map"],
     passthrough: true,
-  },
-  {
-    name: "hypercrawl_data",
-    description:
-      "Get the structured data behind a page, cheapest first: learned API replay, embedded JSON, then " +
-      "a markdown floor. learn=true records the page's data API once for browserless replay.",
-    shape: { url: z.string(), needle: str("Substring expected in the data"), learn: bool(), backend, headless: bool() },
-    targets: ["hypercrawl_data"],
   },
   {
     name: "hypercrawl_acquire",
@@ -286,6 +294,8 @@ export const FACADES: Facade[] = [
     },
     targets: ["hypercrawl_run", "hypercrawl_run_get", "hypercrawl_run_list", "hypercrawl_dataset_get"],
   },
+  // The verbs (hypercrawl_data replaces the older data facade: an action-free call is unchanged).
+  ...VERB_FACADES,
 ];
 
 /* ------------------------------------------------------------------------ */
@@ -334,6 +344,7 @@ export const TOOL_SCOPES: Readonly<Record<string, ToolScope>> = {
   hypercrawl_quality: "read",
   hypercrawl_agent: "run",
   hypercrawl_apply: "run",
+  hypercrawl_script_run: "run",
   // browser sessions
   ...Object.fromEntries(
     BROWSER_ACTIONS.map((a) => [`hypercrawl_browser_${a}`, a === "list" || a === "tab_list" ? "read" : "run"] as const),
@@ -384,15 +395,8 @@ const SCOPE_RANK: Record<ToolScope, number> = { read: 0, run: 1, admin: 2 };
  * unknown (the handler would refuse the call).
  */
 export function facadeRouteTarget(facade: Facade, args: Record<string, unknown>): string | undefined {
-  if (facade.actions) {
-    const action = (typeof args.action === "string" ? args.action : undefined) ?? facade.defaultAction;
-    if (!action || !Object.hasOwn(facade.actions, action)) return undefined;
-    const r = facade.route?.({ ...args, action });
-    if (r && "tool" in r) return r.tool;
-    return r ? undefined : facade.actions[action];
-  }
-  const r = facade.route?.(args) ?? { tool: facade.targets[0]! };
-  return "tool" in r ? r.tool : undefined;
+  const r = resolveRoute(facade, args);
+  return r && "tool" in r ? r.tool : undefined;
 }
 
 /** The scope each action of a multiplexed facade needs (the routed tool's scope). */
@@ -432,12 +436,24 @@ export function toolScope(name: string, args?: unknown): ToolScope | undefined {
 /* Toolsets                                                                 */
 /* ------------------------------------------------------------------------ */
 
-export const DEFAULT_TOOLSETS = ["core"] as const;
+export const DEFAULT_TOOLSETS = ["verbs"] as const;
 
-/** Toolset name -> tool names it lists. `core` is the default surface. */
+const LEGACY_TOOLSETS = [
+  "crawl", "browser", "auth", "platforms", "registry", "analyze", "agent", "runs", "schedules", "webhooks", "track", "ops", "research",
+];
+
+/** Toolset name -> tool names it lists. `verbs` is the default surface. */
 export const TOOLSETS: Record<string, readonly string[]> = {
   // hypercrawl_linkedin_read keeps its own name: the Collector gateway intercepts it by name.
-  core: [...FACADES.map((f) => f.name), "hypercrawl_linkedin_read"],
+  verbs: [
+    "hypercrawl_read", "hypercrawl_data", "hypercrawl_act", "hypercrawl_find", "hypercrawl_session",
+    "hypercrawl_watch", "hypercrawl_runs", "hypercrawl_status", "hypercrawl_linkedin_read",
+  ],
+  core: [
+    "hypercrawl_crawl", "hypercrawl_data", "hypercrawl_acquire", "hypercrawl_extract", "hypercrawl_agent",
+    "hypercrawl_search", "hypercrawl_platform", "hypercrawl_auth", "hypercrawl_browser", "hypercrawl_runs",
+    "hypercrawl_linkedin_read",
+  ],
   crawl: [
     "hypercrawl_crawl", "hypercrawl_crawl_public", "hypercrawl_crawl_site", "hypercrawl_map",
     "hypercrawl_data", "hypercrawl_acquire",
@@ -456,9 +472,13 @@ export const TOOLSETS: Record<string, readonly string[]> = {
   webhooks: ["hypercrawl_webhook_create", "hypercrawl_webhook_list", "hypercrawl_webhook_set_enabled", "hypercrawl_webhook_delete"],
   track: ["hypercrawl_track_list", "hypercrawl_track_get", "hypercrawl_track_delete"],
   ops: ["hypercrawl_status", "hypercrawl_setup", "hypercrawl_metrics", "hypercrawl_events", "hypercrawl_speed"],
+  /** Registry housekeeping (rename/delete learned tools): operator work, not an agent verb. */
+  admin: ["hypercrawl_tool_rename", "hypercrawl_tool_delete"],
   /** Exact names that scoped research API keys may call (see cli mcp-research-scope.ts). */
   research: ["hypercrawl_crawl_public", "hypercrawl_crawl_site", "hypercrawl_search", "hypercrawl_generate_public", "hypercrawl_tools"],
 };
+/** Every Phase 1 name, for one release (`HYPERCRAWL_TOOLSETS=legacy`). */
+TOOLSETS.legacy = [...new Set(LEGACY_TOOLSETS.flatMap((k) => TOOLSETS[k]!))];
 
 /**
  * Shorter public descriptions for verbose legacy tools. The registering code
@@ -508,7 +528,7 @@ export interface ToolsetSelection {
   all: boolean;
 }
 
-/** Parse a HYPERCRAWL_TOOLSETS value. Empty or unset means the default (`core`). */
+/** Parse a HYPERCRAWL_TOOLSETS value. Empty or unset means the default (`verbs`). */
 export function parseToolsets(value: string | undefined): ToolsetSelection {
   const entries = (value ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   const requested = entries.length > 0 ? entries : [...DEFAULT_TOOLSETS];
@@ -520,7 +540,7 @@ export function parseToolsets(value: string | undefined): ToolsetSelection {
       all = true;
       continue;
     }
-    const set = entry === "default" ? TOOLSETS.core : TOOLSETS[entry];
+    const set = entry === "default" ? TOOLSETS[DEFAULT_TOOLSETS[0]] : TOOLSETS[entry];
     if (set) for (const n of set) names.add(n);
     else if (entry.startsWith("hypercrawl_")) names.add(entry);
     else unknown.push(entry);
@@ -582,20 +602,40 @@ async function dispatch(catalog: ToolCatalog, tool: string, args: Record<string,
   return target.handler(parsed.data as Record<string, unknown>, extra);
 }
 
+/** The route of one facade call, exactly as the facade handler resolves it (action must be known). */
+function resolveRoute(facade: Facade, args: Record<string, unknown>): Route | undefined {
+  if (facade.actions) {
+    const action = (typeof args.action === "string" ? args.action : undefined) ?? facade.defaultAction;
+    if (!action || !Object.hasOwn(facade.actions, action)) return undefined;
+    return facade.route?.({ ...args, action }) ?? { tool: facade.actions[action]!, args: omit(args, ["action"]) };
+  }
+  return facade.route?.(args) ?? { tool: facade.targets[0]!, args };
+}
+
+/**
+ * Where a call to facade `name` goes: the legacy tool and the arguments it gets,
+ * an error the facade would return, or undefined when `name` is not a facade or
+ * the action is missing/unknown. Used by gates that admit calls per routed tool
+ * (cli mcp-research-scope.ts).
+ */
+export function routeToolCall(name: string, args: Record<string, unknown>): Route | undefined {
+  const facade = FACADE_BY_NAME.get(name);
+  return facade ? resolveRoute(facade, args) : undefined;
+}
+
 function facadeHandler(catalog: ToolCatalog, facade: Facade, available: string[]) {
   return async (args: Record<string, unknown>, extra: unknown) => {
-    let route: Route;
     if (facade.actions) {
       const action = (args.action as string | undefined) ?? facade.defaultAction;
       if (!action || !available.includes(action)) {
         return errorResult(`${facade.name}: action must be one of ${available.join(", ")}.`);
       }
-      route = facade.route?.({ ...args, action }) ?? { tool: facade.actions[action]!, args: omit(args, ["action"]) };
-    } else {
-      route = facade.route?.(args) ?? { tool: facade.targets[0]!, args };
+      args = { ...args, action };
     }
+    const route = resolveRoute(facade, args)!;
     if ("error" in route) return errorResult(`${facade.name}: ${route.error}`);
-    return dispatch(catalog, route.tool, route.args, extra);
+    const run = () => dispatch(catalog, route.tool, route.args, extra);
+    return facade.invoke ? facade.invoke(args, run) : run();
   };
 }
 
@@ -632,7 +672,9 @@ export function applyToolsets(server: McpServer, catalog: ToolCatalog, value: st
     let shape: ZodRawShape = facade.shape;
     let available: string[] = [];
     if (facade.actions) {
-      available = Object.entries(facade.actions).filter(([, tool]) => catalog.tools.has(tool)).map(([action]) => action);
+      available = Object.entries(facade.actions)
+        .filter(([action, tool]) => (facade.actionTargets?.[action] ?? [tool]).some((t) => catalog.tools.has(t)))
+        .map(([action]) => action);
       const action = z.enum(available as [string, ...string[]]);
       shape = { action: facade.defaultAction ? action.optional() : action, ...facade.shape };
     }

@@ -61,7 +61,11 @@ Every request the server's fetch pipeline sends waits on the throttle. That pipe
 4. The residential proxy retry.
 5. The managed unblocker.
 
-These tools and routes fetch pages through that pipeline:
+These tools and routes fetch pages through that pipeline. The names below are the
+single-purpose tools; the default MCP verbs route to them (for example `hypercrawl_read` to
+`hypercrawl_crawl`, `hypercrawl_data action=acquire` to `hypercrawl_acquire`, `hypercrawl_find`
+to `hypercrawl_search` and `hypercrawl_map`, `hypercrawl_act` to `hypercrawl_browser_*`), so the
+same rules apply to a verb call as to the tool it routes to.
 
 - `hypercrawl_crawl`, `hypercrawl_data`, `hypercrawl_extract`, `hypercrawl_generate`
 - `hypercrawl_analyze` and `hypercrawl_quality`
@@ -169,41 +173,108 @@ CapSolver charges for each solve. HyperCrawl does not record that cost:
 The only switch is the process environment. Unset `HYPERCRAWL_CAPTCHA_API_KEY` and the step goes
 away for every caller. No request argument, header, API key scope, or tenant setting turns it off.
 
-## Fingerprint rotation
+## Browser identity and stealth
 
 Stealth is on by default. `HYPERCRAWL_STEALTH=0` turns it off for the Playwright browser.
 
-For each new Playwright browser context, HyperCrawl picks one of five desktop profiles at random
-(`packages/core/src/fingerprint.ts`): an Apple M2 Mac, an Intel Mac, and three Windows machines.
-The profile sets:
+**Launch.** Headless Playwright runs the full Chromium build in new headless mode (channel
+`chromium`) when it is installed, and falls back to `chromium-headless-shell` when it is not
+(`HYPERCRAWL_HEADLESS_MODE=shell` forces the shell). With stealth on, the launch also passes
+(`packages/core/src/stealth-launch.ts`):
 
-- `navigator.platform`
-- the WebGL vendor and renderer
-- screen width and height
-- CPU core count and device memory
+- `--disable-blink-features=AutomationControlled`, so `navigator.webdriver` is a native `false`;
+- `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, so WebRTC cannot reach STUN
+  outside the proxy;
+- `--user-agent=<UA>` (the job's explicit UA, else the derived one), so service workers do not
+  announce `HeadlessChrome` and agree with the page. A per-call `stealth: false` launches without
+  any of these.
 
-Every profile uses the languages `en-US` and `en`.
+**Init scripts.** By default only three run (`packages/core/src/stealth.ts`): a `window.chrome`
+stub where the build lacks one, a conditional `navigator.webdriver` guard, and the
+`navigator.userAgentData` backstop for frames the CDP override does not reach. The guard does
+nothing when the flag is already `false` (every browser HyperCrawl launches has the switch). It
+covers browsers HyperCrawl did not launch and so could not give the switch: a browser attached
+over CDP (`HYPERCRAWL_BROWSER_CDP`, e.g. the CLI's persistent browser, which Playwright launches
+with `--enable-automation`) and a caller-injected `opts.browser`. There it replaces the getter on
+`Navigator.prototype` (no own property on `navigator`) with one returning `false`; a detector that
+reads that getter's source can still tell, and worker scopes are not covered. The older hand-rolled set (navigator getters for webdriver, plugins, languages,
+platform, cores, memory and touch points, and wrappers around WebGL `getParameter`, canvas
+`toDataURL`, `AnalyserNode`, `RTCPeerConnection` and `permissions.query`) is opt-in via
+`HYPERCRAWL_STEALTH_PATCHES=legacy`. Detectors read each of those as a non-native function or an
+own property on `navigator`; in the Phase 7 measurement they raised Pixelscan's flags from 3 to 11.
 
-HyperCrawl applies these on every context, whatever the profile (`packages/core/src/stealth.ts`):
+**Identity** (`packages/core/src/identity.ts`). Every context presents one `BrowserIdentity`:
 
-- It hides `navigator.webdriver`, and adds a plugin list and a `chrome.runtime` stub.
-- It adds noise to canvas and audio reads.
-- It fixes color depth and touch points, and reports a default notification permission.
-- It removes ICE servers from WebRTC so STUN cannot report the host IP.
+- a device profile (GPU family, platform, screen, cores) drawn once from a seed, on the running
+  browser's OS and CPU;
+- a viewport derived from that screen minus the browser's own UI, and a device pixel ratio of 2
+  on macOS and 1 elsewhere;
+- a locale, `navigator.languages` and Accept-Language, and a timezone, taken from the identity's
+  geo through built-in city, region and country tables (no network lookup).
 
-These values do not vary:
+These are native context options (`locale`, `timezoneId`, `viewport`, `screen`,
+`deviceScaleFactor`, the Accept-Language header) and CDP overrides, not JS patches. A caller
+passes `identity` on `FetchOptions`, `DrivablePageOptions` or `OpenPageSpec`. An explicit
+`viewport` (the vision / Computer-Use loop, guided login's live view) keeps the identity's locale
+and timezone but uses a pixel ratio of 1, so screenshots are in the same CSS pixels as clicks.
 
-- The User-Agent is Chrome 124 on macOS for every profile. The Windows profiles send a Mac
-  User-Agent.
-- The viewport is 1366x900 and the locale is `en-US`. HyperCrawl does not set a timezone.
+Every account path opens with `accountBrowserIdentity`, seeded from `tenant:platform:label`, so
+each account keeps its own device in every session and accounts do not share one bundle: pool
+captures (`account-capture.ts`), pinned Instagram browsers and their verification
+(`account-browser.ts`), guided login (the session is minted in the identity it is later read
+with), and site profiles including the LinkedIn server profile (`tenant:<domain>:<account>`). The
+identity's geo is the account's stored `proxy_geo` (what its exit was filled with), else
+`HYPERCRAWL_PROXY_HOME_GEO`, else none (`en-US`, host timezone). An account that had sessions
+before this change presents its new identity from its next open (a one-time change of viewport,
+screen, locale and timezone; the pinned UA of a site profile is kept). `probeAccount` takes no
+account key and still uses the default identity; nothing in this repository calls it.
 
-The Puppeteer backend runs the logged-in platform captures. It uses `puppeteer-extra` stealth, not
-the profile pool, so its contexts do not rotate. `HYPERCRAWL_STEALTH` does not change it.
-HyperCrawl does not pin a profile to a pooled account.
+With no identity (anonymous crawls), a fixed host default is used: `en-US`, the host's timezone
+(right for a direct exit), and one consistent device. Anonymous crawls therefore no longer rotate
+the device per context.
 
-**Why.** A browser that presents the same device on every context links all its sessions. A site
-can tie separate crawls together through the GPU string alone. Sampling a profile per context
-removes that link.
+The GPU, core count and canvas are the host's real values. HyperCrawl no longer claims a GPU or
+core count the worker scope would contradict. The cost is that identities on one host share a
+canvas and GPU hash. On a Linux server without a GPU that GPU is SwiftShader, and every page can
+read it. Measured in the Playwright Linux image the Dockerfile uses (arm64 container, three runs
+per setting): spoofing only the WebGL vendor and renderer on top of the minimal set passed
+bot.sannysoft's renderer check but raised CreepJS's "stealth" score from 0% to 20%, because
+workers still report SwiftShader. So the renderer is left native. A real GPU, or a spoof that also covers workers, is follow-up work.
+
+Full Chromium costs more than the headless shell. On the same image, six contexts on a heavy page
+used about 768 MB PSS against 527 MB, and an idle browser about 207 MB against 118 MB.
+`HYPERCRAWL_HEADLESS_MODE=shell` trades the detection gains back for that memory.
+
+The Puppeteer backend applies the same identity: timezone, Intl locale, languages, viewport and
+screen, through CDP. It removes the `puppeteer-extra` evasions that the identity now sets
+natively (`navigator.languages`, `navigator.hardwareConcurrency`, user-agent, WebGL vendor).
+
+**What still shows.** These remain detectable:
+
+- Pixelscan reports "CDP detected". Playwright and Puppeteer enable the Runtime domain on every
+  page, and the egress guard adds `Runtime.enable` plus a binding on Puppeteer pages. Removing
+  this needs a patched driver, which is out of scope here.
+- On Playwright, `routeWebSocket` (the egress guard's WebSocket check) replaces `WebSocket` with a
+  non-native class and exposes `__pwWebSocketBinding`, `__pwWebSocketDispatch` and
+  `__playwright__binding__*`. On Puppeteer the guard's facade adds two random `__hc*` globals.
+- Anonymous crawls use the host's timezone. On a server set to UTC behind an exit elsewhere,
+  Pixelscan reports "Timezone spoofed". Accounts are not affected, since their timezone follows
+  their exit geo. On the Linux image Pixelscan also reports "Masking detected" even with the
+  timezone matched, for a reason not yet isolated (the x86_64 image could not be run here).
+- Puppeteer's launch gets no `--user-agent` switch (its build can differ from the version the
+  UA is derived from before launch), so its service-worker UA keeps `HeadlessChrome`.
+
+**Geo-pinned exits** (`packages/core/src/proxy-geo.ts`). Any sticky exit template can carry
+`{country}`, `{region}` and `{city}` wherever the provider expects them. `assignAccountExit` fills
+them for every platform, from the caller's geo or `HYPERCRAWL_PROXY_HOME_GEO`
+(`country[/region[/city]]`). `HYPERCRAWL_PROXY_GEO_CASE` sets how multi-word values are spelled.
+A template that needs a part neither source gives is refused, never pinned with a literal
+placeholder. HyperCrawl does not fall back from city to region to country, because that needs a
+live probe through the exit.
+
+The escalation ladder's `residentialGate` hook (`packages/core/src/escalate.ts`) is still not
+wired by any caller. Every blocked direct fetch takes the residential rung (`reason: "no_gate"`).
+This is the designed default, not a bug. A per-host memory ("direct first") remains P7.4 work.
 
 The browser does not identify itself as HyperCrawl. The `hypercrawl` name appears in robots.txt
 group matching, and in the User-Agent of the Reddit and Luma providers' plain HTTP requests.

@@ -1,0 +1,712 @@
+{
+ "note": "Phase 7 P7.1 tool-selection fixture: 50 agent prompts with the expected call on the verbs surface and on the older core surface (null when core cannot reach the capability). Scored by routed legacy tool (score.ts).",
+ "prompts": [
+  {
+   "id": "read-page",
+   "prompt": "Get me the text of https://example.org/blog/launch-notes as markdown.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {}
+   }
+  },
+  {
+   "id": "read-html",
+   "prompt": "I need the raw HTML of https://example.org/pricing, not markdown.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {}
+   }
+  },
+  {
+   "id": "read-spa",
+   "prompt": "https://jobs.example.org/search is a single-page app. Type 'nurse' into the search box, wait for results and give me the page text.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {}
+   }
+  },
+  {
+   "id": "read-public",
+   "prompt": "Read https://example.org/about anonymously: plain HTTP only, no browser and no saved logins.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {
+     "public": true
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {
+     "mode": "public"
+    }
+   }
+  },
+  {
+   "id": "read-site",
+   "prompt": "Crawl the docs at https://docs.example.org (up to 30 pages) and give me each page's markdown.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {
+     "mode": "site"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {
+     "mode": "site"
+    }
+   }
+  },
+  {
+   "id": "read-site-track",
+   "prompt": "Re-crawl https://example.org/changelog/ and tell me which pages changed since the last time you crawled it.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {
+     "mode": "site"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {
+     "mode": "site"
+    }
+   }
+  },
+  {
+   "id": "read-linkedin",
+   "prompt": "Open this LinkedIn profile and summarise it: https://www.linkedin.com/in/some-person/",
+   "verbs": {
+    "tool": "hypercrawl_linkedin_read",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_linkedin_read",
+    "args": {}
+   }
+  },
+  {
+   "id": "read-embedded",
+   "prompt": "Read https://shop.example.org/item/42 and also include any embedded JSON data on the page.",
+   "verbs": {
+    "tool": "hypercrawl_read",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-get",
+   "prompt": "What is the price on https://shop.example.org/item/42? Get it as structured data, cheapest way first.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_data",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-learn",
+   "prompt": "Get the listings data from https://rent.example.org/city/austin and remember its data API so later reads skip the browser.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_data",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-acquire",
+   "prompt": "Get the product data from https://hard.example.org/p/9 whatever it takes, up to $0.20.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "acquire"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_acquire",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-extract",
+   "prompt": "Run my saved tool extract_listing for example.org on https://example.org/listing/7.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "extract"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_extract",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-generate",
+   "prompt": "Learn reusable extraction tools for the product pages of https://shop.example.org/item/1.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "generate"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_extract",
+    "args": {
+     "action": "generate"
+    }
+   }
+  },
+  {
+   "id": "data-generate-public",
+   "prompt": "Generate extract tools from the public page https://news.example.org/story/1 using only an anonymous request.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "generate",
+     "public": true
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_extract",
+    "args": {
+     "action": "generate",
+     "public": true
+    }
+   }
+  },
+  {
+   "id": "data-inspect",
+   "prompt": "Before generating anything, show me the structure of https://example.org/catalog so I can see what fields exist.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "inspect"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "data-platform-posts",
+   "prompt": "Get the latest posts from the subreddit r/rust as structured records.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "platform"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_platform",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-platform-profile",
+   "prompt": "Get the Instagram profile details for the handle example_handle.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "platform"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_platform",
+    "args": {}
+   }
+  },
+  {
+   "id": "data-site",
+   "prompt": "For every product page on https://shop.example.org (max 20), extract the product data.",
+   "verbs": {
+    "tool": "hypercrawl_data",
+    "args": {
+     "action": "site"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {
+     "mode": "site"
+    }
+   }
+  },
+  {
+   "id": "find-search",
+   "prompt": "Search the web for 'open source web crawler benchmarks 2026'.",
+   "verbs": {
+    "tool": "hypercrawl_find",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_search",
+    "args": {}
+   }
+  },
+  {
+   "id": "find-search-scrape",
+   "prompt": "Search for 'rust async runtime comparison' and read the top results too.",
+   "verbs": {
+    "tool": "hypercrawl_find",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_search",
+    "args": {}
+   }
+  },
+  {
+   "id": "find-map",
+   "prompt": "List all the URLs on https://docs.example.org without reading them.",
+   "verbs": {
+    "tool": "hypercrawl_find",
+    "args": {
+     "action": "map"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {
+     "mode": "map"
+    }
+   }
+  },
+  {
+   "id": "find-map-sitemap",
+   "prompt": "What pages does https://example.org have? Just the URL list from its sitemap and links.",
+   "verbs": {
+    "tool": "hypercrawl_find",
+    "args": {
+     "action": "map"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_crawl",
+    "args": {
+     "mode": "map"
+    }
+   }
+  },
+  {
+   "id": "find-platform",
+   "prompt": "Search Reddit for posts about 'home espresso machines'.",
+   "verbs": {
+    "tool": "hypercrawl_find",
+    "args": {
+     "action": "platform"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_platform",
+    "args": {}
+   }
+  },
+  {
+   "id": "find-search-context",
+   "prompt": "Find the official website of Acme Robotics (the warehouse robot company, not the toy maker).",
+   "verbs": {
+    "tool": "hypercrawl_find",
+    "args": {}
+   },
+   "core": {
+    "tool": "hypercrawl_search",
+    "args": {}
+   }
+  },
+  {
+   "id": "act-click",
+   "prompt": "In my open browser session s-123, click the 'Next page' button.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "click"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "click"
+    }
+   }
+  },
+  {
+   "id": "act-type",
+   "prompt": "In browser session s-123, type 'hello world' into the search field and press Enter.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "type"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "type"
+    }
+   }
+  },
+  {
+   "id": "act-snapshot",
+   "prompt": "List the interactive elements on the page in browser session s-123 so I can pick one to click.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "snapshot"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "read_page"
+    }
+   }
+  },
+  {
+   "id": "act-screenshot",
+   "prompt": "Take a screenshot of browser session s-123.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "screenshot"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "screenshot"
+    }
+   }
+  },
+  {
+   "id": "act-navigate",
+   "prompt": "Send browser session s-123 to https://example.org/settings.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "navigate"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "navigate"
+    }
+   }
+  },
+  {
+   "id": "act-scroll",
+   "prompt": "Scroll down in browser session s-123.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "scroll"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "scroll"
+    }
+   }
+  },
+  {
+   "id": "act-agent",
+   "prompt": "Go to https://example.org/store and find the cheapest blue t-shirt; figure out the clicks yourself.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "agent"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_agent",
+    "args": {}
+   }
+  },
+  {
+   "id": "act-apply-preview",
+   "prompt": "Fill in the application form at https://jobs.example.org/apply/77 with my name Ada Lovelace and email ada@example.org, but don't submit yet.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "apply"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "act-apply-submit",
+   "prompt": "I've checked the preview. Now submit the application at https://jobs.example.org/apply/77 for real.",
+   "verbs": {
+    "tool": "hypercrawl_act",
+    "args": {
+     "action": "apply"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "session-list",
+   "prompt": "Which sites do I have saved logins for?",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "list"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_auth",
+    "args": {
+     "action": "list"
+    }
+   }
+  },
+  {
+   "id": "session-open",
+   "prompt": "Open a browser on https://login.example.org so I can work in it.",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "open"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "open"
+    }
+   }
+  },
+  {
+   "id": "session-save",
+   "prompt": "I've logged in to example.org in browser session s-123. Save that login.",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "save"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_auth",
+    "args": {
+     "action": "save"
+    }
+   }
+  },
+  {
+   "id": "session-check",
+   "prompt": "Do we still have working cookies for example.org?",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "check"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_auth",
+    "args": {
+     "action": "cookies"
+    }
+   }
+  },
+  {
+   "id": "session-login-start",
+   "prompt": "Start a guided Instagram login for the account label 'brand-main' so a person can sign in.",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "login_start"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_auth",
+    "args": {
+     "action": "login_start"
+    }
+   }
+  },
+  {
+   "id": "session-accounts",
+   "prompt": "List the accounts in the account pool.",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "list",
+     "kind": "account"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_auth",
+    "args": {
+     "action": "account_list"
+    }
+   }
+  },
+  {
+   "id": "session-close",
+   "prompt": "Close browser session s-123, I'm done with it.",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "close"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_browser",
+    "args": {
+     "action": "close"
+    }
+   }
+  },
+  {
+   "id": "session-delete",
+   "prompt": "Forget the saved login for example.org.",
+   "verbs": {
+    "tool": "hypercrawl_session",
+    "args": {
+     "action": "delete"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_auth",
+    "args": {
+     "action": "delete"
+    }
+   }
+  },
+  {
+   "id": "watch-schedule",
+   "prompt": "Crawl https://example.org/news every morning at 7am.",
+   "verbs": {
+    "tool": "hypercrawl_watch",
+    "args": {
+     "action": "create",
+     "type": "schedule"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "watch-webhook",
+   "prompt": "Notify https://hooks.example.org/hc whenever a run fails.",
+   "verbs": {
+    "tool": "hypercrawl_watch",
+    "args": {
+     "action": "create",
+     "type": "webhook"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "watch-list",
+   "prompt": "What recurring jobs do I have set up?",
+   "verbs": {
+    "tool": "hypercrawl_watch",
+    "args": {
+     "action": "list"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "watch-track",
+   "prompt": "Show me the change-tracking streams I have.",
+   "verbs": {
+    "tool": "hypercrawl_watch",
+    "args": {
+     "action": "list",
+     "type": "track"
+    }
+   },
+   "core": null
+  },
+  {
+   "id": "runs-start",
+   "prompt": "Start a background crawl run for https://example.org and give me the run id; don't wait for it.",
+   "verbs": {
+    "tool": "hypercrawl_runs",
+    "args": {
+     "action": "start"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_runs",
+    "args": {
+     "action": "start"
+    }
+   }
+  },
+  {
+   "id": "runs-get",
+   "prompt": "Is run 11111111-1111-4111-8111-111111111111 finished yet?",
+   "verbs": {
+    "tool": "hypercrawl_runs",
+    "args": {
+     "action": "get"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_runs",
+    "args": {
+     "action": "get"
+    }
+   }
+  },
+  {
+   "id": "status-server",
+   "prompt": "What version of HyperCrawl is this server running?",
+   "verbs": {
+    "tool": "hypercrawl_status",
+    "args": {}
+   },
+   "core": null
+  },
+  {
+   "id": "status-scripts",
+   "prompt": "Which learned extraction tools do I have for example.org?",
+   "verbs": {
+    "tool": "hypercrawl_status",
+    "args": {
+     "action": "scripts"
+    }
+   },
+   "core": {
+    "tool": "hypercrawl_extract",
+    "args": {
+     "action": "list"
+    }
+   }
+  },
+  {
+   "id": "status-setup",
+   "prompt": "Which capabilities are configured on this server and which are missing credentials?",
+   "verbs": {
+    "tool": "hypercrawl_status",
+    "args": {
+     "action": "setup"
+    }
+   },
+   "core": null
+  }
+ ]
+}

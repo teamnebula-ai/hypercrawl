@@ -280,6 +280,64 @@ export interface CrawlBodyOptions {
   url?: string;
 }
 
+/** Phrases of a site's own server-error page (often only in image alt text). */
+const SERVER_ERROR_MARKERS = [
+  "something went wrong on our end",
+  "internal server error",
+  "503 service unavailable",
+  "502 bad gateway",
+  "504 gateway time-out",
+  "504 gateway timeout",
+  "service temporarily unavailable",
+];
+/** A server-error page is short: under this much markdown it cannot also be an article. */
+const SERVER_ERROR_MAX_MARKDOWN = 1500;
+/**
+ * Without a 5xx status, the page must be essentially only the error: once the marker
+ * phrases are taken out, at most this many words of visible text remain (a logo, a
+ * "go back" link). A how-to or Q&A that discusses the error has more to say.
+ */
+const SERVER_ERROR_MAX_OTHER_WORDS = 40;
+
+/**
+ * What a reader sees: the title, the body text and image alt text (error pages often
+ * carry their message only in an image), without scripts, styles or templates.
+ */
+function visibleText(html: string): string {
+  const alts = [...html.matchAll(/<img\b[^>]*?\balt\s*=\s*("([^"]*)"|'([^']*)')/gi)].map((m) => m[2] ?? m[3] ?? "");
+  const text = html
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ");
+  return `${text} ${alts.join(" ")}`
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * A short page that is the site's server-error page. With a 5xx status a short page is
+ * enough. Without one, a marker must be in what a reader sees (not a script), and the
+ * page must be essentially only that error, so a short article about a 502 stays content.
+ */
+function looksServerErrorPage(html: string, status?: number): boolean {
+  const fivexx = status !== undefined && status >= 500 && status < 600;
+  if (!fivexx) {
+    if (!SERVER_ERROR_MARKERS.some((m) => html.toLowerCase().includes(m))) return false;
+    const seen = visibleText(html);
+    if (!SERVER_ERROR_MARKERS.some((m) => seen.includes(m))) return false;
+    let rest = seen;
+    for (const m of SERVER_ERROR_MARKERS) rest = rest.split(m).join(" ");
+    const otherWords = rest.split(/[^\p{L}\p{N}]+/u).filter(Boolean).length;
+    if (otherWords > SERVER_ERROR_MAX_OTHER_WORDS) return false;
+  }
+  return htmlToMarkdown(html).trim().length < SERVER_ERROR_MAX_MARKDOWN;
+}
+
 /**
  * {@link classifyBodyProblem} plus the page class (core `classifyPage`). Bot blocks, soft-404s
  * and empty bodies keep their existing codes and gain `pageClass`. A body the old checks
@@ -294,6 +352,14 @@ export function classifyCrawlBody(html: string, opts: CrawlBodyOptions = {}): Cr
     const botCode = problem.code === "CHALLENGE" || problem.code === "BLOCKED_403";
     const pageClass: PageClass = botCode ? "bot-block" : page.class === "content" || page.class === "bot-block" ? "empty" : page.class;
     return { ...problem, pageClass };
+  }
+  if (looksServerErrorPage(html, opts.status)) {
+    return {
+      code: "UNREACHABLE",
+      retryable: true,
+      error: "upstream served a server-error page (5xx / 'something went wrong') instead of content",
+      pageClass: "empty",
+    };
   }
   if (page.class === "app-shell") {
     return {

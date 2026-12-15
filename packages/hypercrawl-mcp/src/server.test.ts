@@ -37,21 +37,34 @@ async function connect(serverEnv: Record<string, string | undefined>, deps: Reco
 }
 
 describe.skipIf(!RUN)("createStdioServer", () => {
-  it("exposes the full HyperCrawl tool surface incl. the agent", async () => {
-    const client = await connect({}, { registry, fetchHtml: async () => "" });
-    const { tools } = await client.listTools();
-    const names = tools.map((t) => t.name);
-    expect(names).toEqual(
-      expect.arrayContaining([
-        "hypercrawl_status",
-        "hypercrawl_crawl",
-        "hypercrawl_tools",
-        "hypercrawl_extract",
-        "hypercrawl_generate",
-        "hypercrawl_cookie_sync",
-        "hypercrawl_agent",
-      ]),
-    );
+  it("exposes the 8 verbs by default and every legacy tool under legacy", async () => {
+    const saved = process.env.HYPERCRAWL_TOOLSETS;
+    try {
+      process.env.HYPERCRAWL_TOOLSETS = "";
+      const verbs = (await (await connect({}, { registry, fetchHtml: async () => "" })).listTools()).tools.map((t) => t.name);
+      // The stdio server wires no run store, so the runs verb (all its targets are run tools)
+      // is not listed; `hypercrawl serve` with runs enabled lists all 8.
+      expect(verbs.sort()).toEqual([
+        "hypercrawl_act", "hypercrawl_data", "hypercrawl_find", "hypercrawl_linkedin_read", "hypercrawl_read",
+        "hypercrawl_session", "hypercrawl_status", "hypercrawl_watch",
+      ]);
+      process.env.HYPERCRAWL_TOOLSETS = "legacy";
+      const legacy = (await (await connect({}, { registry, fetchHtml: async () => "" })).listTools()).tools.map((t) => t.name);
+      expect(legacy).toEqual(
+        expect.arrayContaining([
+          "hypercrawl_status",
+          "hypercrawl_crawl",
+          "hypercrawl_tools",
+          "hypercrawl_extract",
+          "hypercrawl_generate",
+          "hypercrawl_cookie_sync",
+          "hypercrawl_agent",
+        ]),
+      );
+    } finally {
+      if (saved === undefined) delete process.env.HYPERCRAWL_TOOLSETS;
+      else process.env.HYPERCRAWL_TOOLSETS = saved;
+    }
   });
 
   it("hypercrawl_status reports the package VERSION", async () => {
@@ -61,15 +74,15 @@ describe.skipIf(!RUN)("createStdioServer", () => {
     expect(text).toContain(VERSION);
   });
 
-  it("routes the injected runAgent through hypercrawl_agent (no real browser)", async () => {
+  it("routes the injected runAgent through hypercrawl_act action=agent (no real browser)", async () => {
     const fakeResult = { data: { ok: true }, transcript: [], finalUrl: "https://x.test", finalMarkdown: "", stoppedReason: "finished", steps: 1, usdSpent: 0 };
     const client = await connect(
       {},
       { registry, fetchHtml: async () => "", runAgent: async () => fakeResult },
     );
     const res = await client.callTool({
-      name: "hypercrawl_agent",
-      arguments: { url: "https://x.test", goal: "do the thing" },
+      name: "hypercrawl_act",
+      arguments: { action: "agent", url: "https://x.test", goal: "do the thing" },
     });
     const text = (res.content as { type: string; text: string }[])[0]!.text;
     expect(text).toContain("finished");

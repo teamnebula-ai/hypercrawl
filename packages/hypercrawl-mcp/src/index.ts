@@ -7,7 +7,7 @@
  */
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { createStdioServer, enginesStatus, VERSION } from "./server.js";
+import { createStdioServer, enginesStatus, llmStartupNotice, VERSION } from "./server.js";
 
 /** One-line install fix per engine, surfaced when its Chromium is missing. */
 const ENGINE_FIX: Record<string, string> = {
@@ -34,21 +34,9 @@ async function main(): Promise<void> {
         `  Fix once with:  ${ENGINE_FIX[e.engine]}`,
     );
   }
-  // A Hermes-configured install has no Anthropic key on purpose, and warning
-  // about a missing one told it to fix something that was not broken. Warn only
-  // when NO model of any kind is reachable.
-  const hermesConfigured =
-    (process.env.HYPERCRAWL_LLM_PROVIDER === "hermes" ||
-      process.env.HYPERCRAWL_LLM_PROVIDER === "auto") &&
-    Boolean(process.env.HERMES_LLM_URL);
-  const cursorConfigured = process.env.HYPERCRAWL_LLM_PROVIDER === "cursor";
-  if (!process.env.ANTHROPIC_API_KEY && !hermesConfigured && !cursorConfigured) {
-    console.error(
-      "hypercrawl-mcp: no model configured — the agent and generate tools need " +
-        "ANTHROPIC_API_KEY, HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, or " +
-        "HYPERCRAWL_LLM_PROVIDER=cursor with HYPERCRAWL_CURSOR_BIN and CURSOR_API_KEY.",
-    );
-  }
+  // The agent and generate tools are opt-in (HYPERCRAWL_LLM=1); say so once when it matters.
+  const llmNotice = llmStartupNotice(process.env);
+  if (llmNotice) console.error(llmNotice);
 
   const server = createStdioServer(process.env);
   await server.connect(new StdioServerTransport());

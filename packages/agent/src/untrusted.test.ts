@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeUntrusted, UNTRUSTED_CONTENT_RULE, wrapUntrusted } from "./untrusted.js";
+import { escapeUntrusted, UNTRUSTED_CONTENT_RULE, wrapUntrusted } from "@hypercrawl/browser";
 import { buildHermesPrompt } from "./model-hermes.js";
 
 describe("wrapUntrusted", () => {

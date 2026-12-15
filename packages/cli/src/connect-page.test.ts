@@ -16,6 +16,14 @@ describe("hosted login page", () => {
     expect(html).not.toContain("localStorage"); expect(html).not.toContain("sessionStorage");
     expect(html).toBe(CONNECT_PAGE);
   });
+  it("calls only tools on the default verb surface", async () => {
+    const { TOOLSETS, DEFAULT_TOOLSETS } = await import("../../mcp-server/src/toolsets.js");
+    const called = [...CONNECT_PAGE.matchAll(/rpc\('([a-z_]+)'/g)].map((m) => m[1]!);
+    expect(called.length).toBeGreaterThan(0);
+    const listed = new Set(TOOLSETS[DEFAULT_TOOLSETS[0]]);
+    expect(called.filter((name) => !listed.has(name))).toEqual([]);
+    expect(new Set(called)).toEqual(new Set(["hypercrawl_session", "hypercrawl_act"]));
+  });
   it.each([["POST", "/connect"], ["GET", "/mcp"]])("leaves %s %s to the existing handler", (method, url) => {
     expect(serveConnectPage({ method, url } as never, {} as never)).toBe(false);
   });

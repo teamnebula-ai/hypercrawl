@@ -15,9 +15,11 @@ import {
   readBrowserVersion,
   resolveStealthIdentity,
   userAgentOverride,
+  stealthPatchMode,
+  puppeteerIdentityScripts,
   type InitScriptTarget,
 } from "./stealth.js";
-import { FINGERPRINT_PROFILES } from "./fingerprint.js";
+import { DEFAULT_FINGERPRINT, FINGERPRINT_PROFILES } from "./fingerprint.js";
 
 describe("STEALTH_SCRIPTS", () => {
   it("is a non-empty list of JS snippet strings", () => {
@@ -25,8 +27,44 @@ describe("STEALTH_SCRIPTS", () => {
     for (const s of STEALTH_SCRIPTS) expect(typeof s).toBe("string");
   });
 
-  it("masks the webdriver flag (the primary headless tell)", () => {
-    expect(STEALTH_SCRIPTS.join("\n")).toContain("navigator, 'webdriver'");
+  it("legacy mode still masks the webdriver flag with a JS getter", () => {
+    expect(buildStealthScripts(DEFAULT_FINGERPRINT, undefined, "legacy").join("\n")).toContain("navigator, 'webdriver'");
+  });
+});
+
+describe("minimal stealth patches (default)", () => {
+  // Wave 0 measured Pixelscan flags 3 -> 11 with the hand-rolled patches on: every
+  // navigator getter is a non-native own property and every wrapper fails
+  // Function.prototype.toString. The default set keeps none of them.
+  it("defines no navigator getters and wraps no native functions", () => {
+    const joined = buildStealthScripts(DEFAULT_FINGERPRINT).join("\n");
+    expect(joined).not.toMatch(/defineProperty\(navigator/);
+    expect(joined).not.toMatch(/defineProperty\(screen/);
+    for (const wrapped of ["getParameter", "toDataURL", "AnalyserNode", "RTCPeerConnection", "permissions.query"]) {
+      expect(joined).not.toContain(wrapped);
+    }
+  });
+
+  it("is the default and the legacy set is opt-in via HYPERCRAWL_STEALTH_PATCHES=legacy", () => {
+    expect(stealthPatchMode({})).toBe("minimal");
+    expect(stealthPatchMode({ HYPERCRAWL_STEALTH_PATCHES: "legacy" })).toBe("legacy");
+    expect(buildStealthScripts(DEFAULT_FINGERPRINT, undefined, "legacy").length).toBeGreaterThan(buildStealthScripts(DEFAULT_FINGERPRINT).length);
+  });
+
+  it("keeps the userAgentData backstop and gives Puppeteer only that", () => {
+    const id = deriveStealthIdentity({ version: { fullVersion: "131.0.6778.85", architecture: "arm" }, rng: () => 0 });
+    const scripts = buildStealthScripts(id.profile, id);
+    expect(scripts.at(-1)).toContain("NavigatorUAData");
+    expect(puppeteerIdentityScripts(id)).toEqual([scripts.at(-1)]);
+  });
+
+  it("applyStealth follows the env's patch mode", async () => {
+    const legacy: string[] = [];
+    await applyStealth({ addInitScript: async (x: string) => void legacy.push(x) }, true, { HYPERCRAWL_STEALTH_PATCHES: "legacy" }, () => 0);
+    expect(legacy.join("\n")).toContain("navigator, 'webdriver'");
+    const minimal: string[] = [];
+    await applyStealth({ addInitScript: async (x: string) => void minimal.push(x) }, true, {}, () => 0);
+    expect(minimal.join("\n")).not.toContain("navigator, 'webdriver'");
   });
 });
 
@@ -50,7 +88,7 @@ describe("stealthEnabled", () => {
 describe("buildStealthScripts", () => {
   it("embeds the profile's fingerprint values (GPU, screen, platform, cores)", () => {
     const win = FINGERPRINT_PROFILES.find((p) => p.platform === "Win32")!;
-    const joined = buildStealthScripts(win).join("\n");
+    const joined = buildStealthScripts(win, undefined, "legacy").join("\n");
     expect(joined).toContain(win.webglRenderer);
     expect(joined).toContain(String(win.screen.width));
     expect(joined).toContain(win.platform);
@@ -63,14 +101,14 @@ describe("buildStealthScripts", () => {
   });
 
   it("different profiles yield different scripts (a varied GPU string)", () => {
-    const a = buildStealthScripts(FINGERPRINT_PROFILES[0]!).join("\n");
-    const b = buildStealthScripts(FINGERPRINT_PROFILES[2]!).join("\n");
+    const a = buildStealthScripts(FINGERPRINT_PROFILES[0]!, undefined, "legacy").join("\n");
+    const b = buildStealthScripts(FINGERPRINT_PROFILES[2]!, undefined, "legacy").join("\n");
     expect(a).not.toBe(b);
   });
 
-  it("keeps the webdriver mask first and profile-independent", () => {
-    const first0 = buildStealthScripts(FINGERPRINT_PROFILES[0]!)[0]!;
-    const first3 = buildStealthScripts(FINGERPRINT_PROFILES[3]!)[0]!;
+  it("keeps the webdriver mask first and profile-independent (legacy)", () => {
+    const first0 = buildStealthScripts(FINGERPRINT_PROFILES[0]!, undefined, "legacy")[0]!;
+    const first3 = buildStealthScripts(FINGERPRINT_PROFILES[3]!, undefined, "legacy")[0]!;
     expect(first0).toContain("navigator, 'webdriver'");
     expect(first0).toBe(first3);
   });
@@ -101,14 +139,14 @@ describe("applyStealth", () => {
   it("injects the sampled profile's fingerprint (rng picks the profile)", async () => {
     const scripts: string[] = [];
     const target = { addInitScript: async (s: string) => void scripts.push(s) };
-    await applyStealth(target, true, {}, () => 0); // -> profile[0]
+    await applyStealth(target, true, { HYPERCRAWL_STEALTH_PATCHES: "legacy" }, () => 0); // -> profile[0]
     expect(scripts.join("\n")).toContain(FINGERPRINT_PROFILES[0]!.webglRenderer);
   });
 
   it("gives two contexts different fingerprints (per-session variation)", async () => {
     const grab = async (rng: () => number): Promise<string> => {
       const s: string[] = [];
-      await applyStealth({ addInitScript: async (x: string) => void s.push(x) }, true, {}, rng);
+      await applyStealth({ addInitScript: async (x: string) => void s.push(x) }, true, { HYPERCRAWL_STEALTH_PATCHES: "legacy" }, rng);
       return s.join("\n");
     };
     const first = await grab(() => 0);
@@ -311,5 +349,36 @@ describe("applyStealthIdentity", () => {
     expect(sends[0]![1]).toMatchObject({ userAgent: id.userAgent, platform: id.navigatorPlatform, userAgentMetadata: id.metadata });
     // Idempotent per context.
     expect(await applyStealthIdentity(context, id)).toBe(0);
+  });
+});
+
+describe("Accept-Language agreement (header vs CDP override)", () => {
+  it("the CDP override carries the header's language list (Chrome adds the q-values itself)", async () => {
+    const { buildContextOptions } = await import("./browser.js");
+    const id = deriveStealthIdentity({ version: { fullVersion: "131.0.6778.85", architecture: "arm" }, rng: () => 0 });
+    const header = (buildContextOptions({ userAgent: id.userAgent }) as { extraHTTPHeaders: Record<string, string> })
+      .extraHTTPHeaders["Accept-Language"];
+    expect(header).toBe("en-US,en;q=0.9");
+    expect(id.acceptLanguage).toBe(header);
+    // Chrome takes the override as a plain language list: it derives navigator.languages
+    // from it verbatim and expands it to "en-US,en;q=0.9" on the wire. Passing q-values
+    // here would surface as navigator.languages = ["en-US", "en;q=0.9"].
+    expect(userAgentOverride(id).acceptLanguage).toBe("en-US,en");
+  });
+});
+
+
+describe("deriveStealthIdentity with a browser identity", () => {
+  it("takes the device profile and languages from the identity, so the header and the override agree", async () => {
+    const { createBrowserIdentity } = await import("./identity.js");
+    const bid = createBrowserIdentity({ id: "acct-9", os: "macOS", architecture: "arm", geo: { country: "de" } });
+    const id = deriveStealthIdentity({
+      version: { fullVersion: "131.0.6778.85", architecture: "arm" },
+      profile: bid.profile,
+      languages: bid.languages,
+    });
+    expect(id.profile).toEqual(bid.profile);
+    expect(id.acceptLanguage).toBe(bid.acceptLanguage);
+    expect(userAgentOverride(id).acceptLanguage).toBe("de-DE,de,en-US,en");
   });
 });

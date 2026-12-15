@@ -51,7 +51,7 @@ describe("LinkedIn server profile", () => {
   it("logs in through the tenant's sticky exit in a visible persistent profile and pins that exit", async () => {
     const { store, launch, dir } = await profiles();
     const opened = await store.open("A", { mode: "login", headless: false, wait: false });
-    expect(launch).toHaveBeenCalledWith({ userDataDir: store.dirFor("A"), proxyUrl: "http://u:p@exit-a:1", headless: false });
+    expect(launch).toHaveBeenCalledWith({ userDataDir: store.dirFor("A"), proxyUrl: "http://u:p@exit-a:1", headless: false, identity: expect.objectContaining({ id: "A:linkedin.com:vm-profile" }) });
     expect((await stat(store.dirFor("A"))).mode & 0o777).toBe(0o700);
     const pin = await readFile(`${store.dirFor("A")}.exit.json`, "utf8");
     expect(pin).not.toContain("exit-a");

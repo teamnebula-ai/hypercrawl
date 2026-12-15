@@ -32,6 +32,7 @@ let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
   savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
   for (const key of ENV_KEYS) delete process.env[key];
+  process.env.HYPERCRAWL_LLM = "1"; // these cases exercise the opt-in LLM defaults
   for (const fn of Object.values(seams)) fn.mockReset();
   seams.createClaudeCliComputerUseTransport.mockReturnValue(seams.cliVision);
   seams.createHermesComputerUseTransport.mockReturnValue(seams.hermesVision);

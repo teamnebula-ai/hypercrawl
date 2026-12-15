@@ -32,9 +32,18 @@ type Schema = typeof schema;
 let _appDb: NodePgDatabase<Schema> | null = null;
 let _appPool: Pool | null = null;
 
+/**
+ * The database the app (RLS) client connects to: APP_DATABASE_URL, else DATABASE_URL
+ * (blank values count as unset). Callers that pick Postgres-or-memory for state kept
+ * through withTenantContext (script receipts, the request log) use this same rule.
+ */
+export function appDatabaseUrl(env: Record<string, string | undefined> = process.env): string | undefined {
+  return env.APP_DATABASE_URL?.trim() || env.DATABASE_URL?.trim() || undefined;
+}
+
 function getAppDb(): NodePgDatabase<Schema> {
   if (_appDb) return _appDb;
-  const connStr = process.env.APP_DATABASE_URL ?? process.env.DATABASE_URL;
+  const connStr = appDatabaseUrl();
   if (!connStr) {
     throw new Error("APP_DATABASE_URL or DATABASE_URL environment variable is required");
   }

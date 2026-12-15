@@ -11,6 +11,7 @@ import {
   InMemoryCapabilityMemory,
   lastWonTier,
   newArtifact,
+  RECIPE_MISS_LIMIT,
   usableArtifacts,
   DEFAULT_START_RUNG_CONFIG,
   type TierStats,
@@ -78,5 +79,48 @@ describe("InMemoryCapabilityMemory", () => {
     expect(usableArtifacts(entry.artifacts, "/p/9", NOW).map((a) => a.kind)).toEqual(["extractor"]);
     // verifying a kind that was never learned is a no-op
     await m.verifyArtifact("t", "none.test", "/", "api", true, { now });
+  });
+});
+
+describe("read recipes (P7.2)", () => {
+  const now = () => new Date(NOW);
+
+  it("a recipe artifact lives on tier 0 (no ladder rung) and round-trips beside api/extractor", async () => {
+    expect(newArtifact("recipe", { v: 1 }, NOW)).toMatchObject({ kind: "recipe", tier: 0, demoted: false });
+    const m = new InMemoryCapabilityMemory();
+    await m.putArtifact("t", "shop.test", "/products/:slug", newArtifact("api", { a: 1 }, NOW));
+    await m.putArtifact("t", "shop.test", "/products/:slug", newArtifact("recipe", { r: 1 }, NOW));
+    const kinds = (await m.getArtifacts("t", "shop.test", "/products/:slug")).map((a) => a.kind).sort();
+    expect(kinds).toEqual(["api", "recipe"]);
+    // A recipe is demoted after RECIPE_MISS_LIMIT consecutive misses, not one (review: thrash).
+    await m.verifyArtifact("t", "shop.test", "/products/:slug", "recipe", false, { now });
+    let all = await m.getArtifacts("t", "shop.test", "/products/:slug");
+    expect(all.find((a) => a.kind === "recipe")).toMatchObject({ demoted: false, failures: 1 });
+    await m.verifyArtifact("t", "shop.test", "/products/:slug", "recipe", false, { now });
+    all = await m.getArtifacts("t", "shop.test", "/products/:slug");
+    expect(all.find((a) => a.kind === "recipe")).toMatchObject({ demoted: true, failures: 2 });
+    expect(all.find((a) => a.kind === "api")).toMatchObject({ demoted: false });
+  });
+
+  it("a recipe tolerates one miss between successes; an extractor/replay still demotes on the first", () => {
+    expect(RECIPE_MISS_LIMIT).toBe(2);
+    const r = newArtifact("recipe", {}, NOW);
+    const miss = applyVerification(r, false, NOW + 1);
+    expect(miss).toMatchObject({ demoted: false, failures: 1, lastVerifyOk: false });
+    // A success on the next sibling clears the miss: alternating page kinds never demote it.
+    const hit = applyVerification(miss, true, NOW + 2);
+    expect(hit).toMatchObject({ demoted: false, failures: 0 });
+    expect(applyVerification(applyVerification(hit, false, NOW + 3), false, NOW + 4)).toMatchObject({ demoted: true, failures: 2 });
+    expect(applyVerification(newArtifact("api", {}, NOW), false, NOW + 1)).toMatchObject({ demoted: true });
+    expect(applyVerification(newArtifact("extractor", {}, NOW), false, NOW + 1)).toMatchObject({ demoted: true });
+  });
+
+  it("pageTypes lists the path templates known for a host (sibling evidence for templating)", async () => {
+    const m = new InMemoryCapabilityMemory();
+    await m.record("t", "shop.test", "/products/:slug", 1, { kind: "success", costUsd: 0 }, { now });
+    await m.putArtifact("t", "shop.test", "/c/:id", newArtifact("recipe", {}, NOW));
+    await m.record("t", "other.test", "/x/:slug", 1, { kind: "success", costUsd: 0 }, { now });
+    await m.record("u", "shop.test", "/secret/:slug", 1, { kind: "success", costUsd: 0 }, { now });
+    expect((await m.pageTypes("t", "shop.test")).sort()).toEqual(["/c/:id", "/products/:slug"]);
   });
 });

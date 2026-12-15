@@ -65,3 +65,33 @@ describe("crawlWithVideoEnrichment", () => {
     expect(blocks.filter((b) => b.type === "image").length).toBeGreaterThan(0);
   });
 });
+
+describe("crawlWithVideoEnrichment page deadline", () => {
+  it("answers by the page deadline when frame capture hangs, with the page's own markdown", async () => {
+    const html = `<html><body><video src="https://cdn.example.com/a.mp4"></video><h1>Calendar prints</h1><p>Twelve fine art prints.</p></body></html>`;
+    const started = Date.now();
+    const out = await crawlWithVideoEnrichment(html, "https://shop.example.com/p", {
+      fetch: async () => new Response("no", { status: 404 }),
+      deadlineAt: Date.now() + 1_500,
+      openFramePage: () => new Promise(() => {}),
+    });
+    expect(Date.now() - started).toBeLessThan(2_500);
+    expect(out.usable).toBe(true);
+    expect(out.markdown).toContain("Calendar prints");
+  });
+
+  it("does not start frame capture when the page deadline has already passed", async () => {
+    let opened = 0;
+    const html = `<html><body><video src="https://cdn.example.com/a.mp4"></video><h1>Calendar prints</h1><p>Twelve fine art prints.</p></body></html>`;
+    const out = await crawlWithVideoEnrichment(html, "https://shop.example.com/p", {
+      fetch: async () => new Response("no", { status: 404 }),
+      deadlineAt: Date.now() - 1,
+      openFramePage: async () => {
+        opened++;
+        throw new Error("should not open");
+      },
+    });
+    expect(opened).toBe(0);
+    expect(out.markdown).toContain("Calendar prints");
+  });
+});

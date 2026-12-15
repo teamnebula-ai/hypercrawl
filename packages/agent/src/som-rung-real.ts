@@ -27,9 +27,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Page as PuppeteerPage } from "puppeteer";
 import { withDrivablePage, partialCostOf, type BackendId } from "@hypercrawl/core";
-import { createPlaywrightDriverPage } from "./driver-playwright.js";
-import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
-import { createDriver } from "./driver.js";
+import { createPlaywrightDriverPage } from "@hypercrawl/browser";
+import { createPuppeteerDriverPage } from "@hypercrawl/browser";
+import { createDriver } from "@hypercrawl/browser";
 import {
   runSomRung,
   type SomModel,

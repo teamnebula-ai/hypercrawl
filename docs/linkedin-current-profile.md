@@ -111,7 +111,7 @@ session separate from Chrome's.
    that only the service user can read, and configure a residential exit
    (`HYPERCRAWL_PROXIES` or `HYPERCRAWL_NATIVE_PROXY`). Without an exit the server
    refuses to open LinkedIn from its own IP.
-2. Call `hypercrawl_auth` with `action: "login_start"`, `platform: "linkedin"` (or
+2. Call `hypercrawl_session` with `action: "login_start"`, `platform: "linkedin"` (or
    `hypercrawl_auth_login_start` with the `auth` toolset). Open the
    returned `liveUrl` and sign in, including any code or check. The login
    reports `saved` once LinkedIn sets `li_at`. The session stays in the tenant's

@@ -34,7 +34,7 @@
  * or the reason the fallback could not cover for it.
  */
 
-import type { AgentModel, AgentMessage, AssistantTurn, ToolSpec } from "./types.js";
+import type { AgentModel, AgentMessage, AssistantTurn, ToolSpec } from "@hypercrawl/browser";
 
 export type ModelErrorClass = "retryable" | "fatal" | "unknown";
 

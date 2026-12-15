@@ -7,10 +7,13 @@
   "dependencies": {
     "@hypercrawl/agent": "*",
     "@hypercrawl/bridge": "*",
+    "@hypercrawl/browser": "*",
     "@hypercrawl/core": "*",
     "@hypercrawl/db": "*",
     "@hypercrawl/platforms": "*",
     "@hypercrawl/registry": "*",
+    "@hypercrawl/router": "*",
+    "@hypercrawl/scripts": "*",
     "@hypercrawl/shared": "*",
     "@hypercrawl/toolgen": "*",
     "@modelcontextprotocol/sdk": "^1.12.1",

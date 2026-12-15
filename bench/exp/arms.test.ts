@@ -113,6 +113,12 @@ describe("armEnv", () => {
     expect(e.DATABASE_URL).toBe("postgres://db/x");
     expect(e.PATH).toBe("/bin");
   });
+  it("pins the crawl toolset so every arm registers the tools the harness calls by name", () => {
+    // Phase 7 made the 8 verbs the default surface; hypercrawl_crawl / hypercrawl_acquire are
+    // only in the crawl (and legacy) toolsets now, on both A-main and the branch.
+    expect(armEnv(base, "https://example.org/", "d").HYPERCRAWL_TOOLSETS).toBe("crawl");
+    expect(armEnv({ ...base, HYPERCRAWL_TOOLSETS: "verbs" }, "https://example.org/", "d").HYPERCRAWL_TOOLSETS).toBe("crawl");
+  });
   it("allows the private network only for loopback targets (local fixtures)", () => {
     expect(armEnv(base, "https://example.org/", "d").HYPERCRAWL_ALLOW_PRIVATE_NETWORK).toBeUndefined();
     expect(armEnv({ PATH: "p" }, "http://127.0.0.1:9000/a", "d").HYPERCRAWL_ALLOW_PRIVATE_NETWORK).toBe("1");

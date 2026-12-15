@@ -9,7 +9,7 @@
 
 import { describe, it, expect } from "vitest";
 import { buildMarks, resolveMark, marksLegend } from "./som.js";
-import type { ElementRef } from "./types.js";
+import type { ElementRef } from "@hypercrawl/browser";
 
 /** A markable element centered at (x,y) with size w×h. */
 function el(ref: string, over: Partial<ElementRef> = {}): ElementRef {

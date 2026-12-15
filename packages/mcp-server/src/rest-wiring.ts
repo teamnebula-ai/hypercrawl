@@ -14,7 +14,6 @@ import { processSessionNoticeStore } from "./ops-tools.js";
 import type { CleanupStatus } from "./profile-cleanup.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
-  withDrivablePage,
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
@@ -46,7 +45,7 @@ import {
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore, InstagramReceiptStore, OrgAccountStore } from "@hypercrawl/registry";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
-import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import { openPinnedAccountBrowser, withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
 import { ledgerSpend } from "./spend-ledger.js";
 import type { ReceiptStoreLike } from "./instagram-actions.js";
 import { readViewerResult, healthAfter } from "./instagram-web.js";
@@ -839,8 +838,8 @@ export function buildRestFacadeDeps(
     },
     lock: (key, fn) => org().withLock(key, fn),
     // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
-    open: async ({ proxy, storageState }) => {
-      const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState });
+    open: async (o) => {
+      const { page, close } = await openPinnedAccountBrowser(o);
       return { page, close, cookies: () => pageCookies(page) };
     },
   };

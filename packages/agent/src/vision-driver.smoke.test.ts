@@ -28,7 +28,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { existsSync } from "node:fs";
 import type { Page as PuppeteerPage } from "puppeteer";
 import { withDrivablePage, getBackend, type DrivablePage } from "@hypercrawl/core";
-import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
+import { createPuppeteerDriverPage } from "@hypercrawl/browser";
 import { createVisionDriver, type VisionDriver } from "./vision-driver.js";
 
 /** Detect a real, installed Puppeteer Chromium without launching it. */

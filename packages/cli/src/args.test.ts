@@ -49,3 +49,13 @@ describe("parseCliArgs", () => {
     expect(usage).toContain("apikey create");
   });
 });
+
+describe("usage text and the LLM opt-in", () => {
+  it("says generate and agent need HYPERCRAWL_LLM=1, not only a key", () => {
+    const lines = usageText().split("\n");
+    for (const cmd of ["generate <url>", "agent <start-url>"]) {
+      const line = lines.find((l) => l.trim().startsWith(cmd));
+      expect(line, cmd).toMatch(/HYPERCRAWL_LLM=1/);
+    }
+  });
+});

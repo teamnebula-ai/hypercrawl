@@ -30,6 +30,7 @@ import type { BrowserBackend, EnginePage, OpenPageSpec, OpenedPage } from "./typ
 import type { OpenedDrivablePage } from "./driver-types.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { installEgressRouteGuard } from "../egress.js";
+import { specIdentity, type BrowserIdentity } from "../identity.js";
 
 // `puppeteer-extra` is a plugin host that wraps the base `puppeteer` module. The stealth
 // plugin is registered ONCE at module load for the default (stealth-on) path; when a job
@@ -41,9 +42,20 @@ import { installEgressRouteGuard } from "../egress.js";
 // user-agent-override builds its own brand list (and raced our setUserAgent), and its
 // webgl.vendor reports one fixed Intel GPU whatever the OS. Both now come from the one
 // StealthIdentity so UA, Sec-CH-UA, userAgentData, platform and WebGL agree.
+//
+// Two more are replaced by native values (P7.4 W2, measured): navigator.languages comes
+// from the identity's language list via CDP setUserAgentOverride (the plugin's fixed
+// ['en-US','en'] contradicts a non-English identity), and the plugin's
+// hardwareConcurrency=4 getter contradicted the worker scope, which reports the host's
+// real cores.
+export const PUPPETEER_REPLACED_EVASIONS: readonly string[] = [
+  "user-agent-override",
+  "webgl.vendor",
+  "navigator.languages",
+  "navigator.hardwareConcurrency",
+];
 const stealthPlugin = StealthPlugin();
-stealthPlugin.enabledEvasions?.delete("user-agent-override");
-stealthPlugin.enabledEvasions?.delete("webgl.vendor");
+for (const evasion of PUPPETEER_REPLACED_EVASIONS) stealthPlugin.enabledEvasions?.delete(evasion);
 const stealthPuppeteer = puppeteerExtra.use(stealthPlugin);
 // The plain runtime (no stealth plugin) for the stealth:false path. Imported lazily so we
 // only pull it in when a job opts out of stealth.
@@ -262,10 +274,15 @@ export class PuppeteerBackend implements BrowserBackend {
     try {
       // One identity per browser, derived from the running build (browser.version() /
       // userAgent()), shared by every tab it opens.
-      const identity = await resolveStealthIdentity(browser, spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {});
+      const bid = specIdentity(spec);
+      const identity = await resolveStealthIdentity(browser, {
+        ...(spec.userAgent !== undefined ? { userAgent: spec.userAgent } : {}),
+        profile: bid.profile,
+        languages: bid.languages,
+      });
       const page = await browser.newPage();
-      await this.preparePage(page, spec, parsedProxy, true, identity, stealth);
-      tabPreparers.set(page, (child) => this.preparePage(child, spec, parsedProxy, false, identity, stealth));
+      await this.preparePage(page, spec, parsedProxy, true, identity, stealth, bid);
+      tabPreparers.set(page, (child) => this.preparePage(child, spec, parsedProxy, false, identity, stealth, bid));
       return { browser, page };
     } catch (err) {
       // Avoid leaking the browser if setup fails before we hand back close().
@@ -281,6 +298,7 @@ export class PuppeteerBackend implements BrowserBackend {
     seedStorageState: boolean,
     identity: StealthIdentity,
     stealth: boolean,
+    bid: BrowserIdentity,
   ): Promise<void> {
     // Authenticate to the proxy when the URL carried user:pass (must precede navigation).
     if (parsedProxy?.username) {
@@ -301,14 +319,41 @@ export class PuppeteerBackend implements BrowserBackend {
     if (stealth) {
       for (const script of puppeteerIdentityScripts(identity)) await page.evaluateOnNewDocument(script);
     }
-    const viewport: Viewport = spec.viewport ?? { width: 1366, height: 900 };
-    await page.setViewport(viewport);
-    const headers = { ...(spec.extraHTTPHeaders ?? {}) };
-    // Match the Playwright path's default Accept-Language unless the caller overrides it.
-    if (headers["Accept-Language"] === undefined) {
-      const locale = spec.locale ?? "en-US";
-      headers["Accept-Language"] = `${locale},en;q=0.9`;
+    // navigator.languages + Accept-Language natively from the identity (the CDP override
+    // takes acceptLanguage; Puppeteer's setUserAgent does not), the Intl locale and the
+    // timezone. Best effort on pages without a CDP session (test fakes).
+    const cdpPage = page as unknown as { createCDPSession?: () => Promise<{ send(m: string, p?: object): Promise<unknown> }> };
+    let cdpSession: { send(m: string, p?: object): Promise<unknown> } | undefined;
+    if (typeof cdpPage.createCDPSession === "function") {
+      const session = (cdpSession = await cdpPage.createCDPSession());
+      await session.send("Emulation.setUserAgentOverride", {
+        userAgent: identity.userAgent,
+        acceptLanguage: identity.languages.join(","),
+        platform: identity.navigatorPlatform,
+        ...(identity.chromeLike ? { userAgentMetadata: identity.metadata } : {}),
+      });
+      await session.send("Emulation.setLocaleOverride", { locale: bid.locale }).catch(() => {});
     }
+    if (bid.timezoneId && typeof page.emulateTimezone === "function") await page.emulateTimezone(bid.timezoneId);
+    // An explicit viewport (vision loop) is passed through as given; the identity's carries its DPR.
+    const viewport: Viewport = spec.viewport ? { ...spec.viewport } : { ...bid.viewport, deviceScaleFactor: bid.deviceScaleFactor };
+    await page.setViewport(viewport);
+    // setViewport leaves window.screen at the headless default (800x600, smaller than
+    // the viewport): re-send the same metrics with the identity's screen.
+    if (cdpSession) {
+      await cdpSession
+        .send("Emulation.setDeviceMetricsOverride", {
+          width: viewport.width,
+          height: viewport.height,
+          deviceScaleFactor: viewport.deviceScaleFactor ?? 1,
+          mobile: false,
+          screenWidth: bid.screen.width,
+          screenHeight: bid.screen.height,
+        })
+        .catch(() => {});
+    }
+    const headers = { ...(spec.extraHTTPHeaders ?? {}) };
+    if (headers["Accept-Language"] === undefined) headers["Accept-Language"] = bid.acceptLanguage;
     if (Object.keys(headers).length > 0) {
       await page.setExtraHTTPHeaders(headers);
     }

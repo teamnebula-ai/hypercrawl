@@ -48,8 +48,8 @@ import { withDrivablePage, type DrivablePage, type DriverPage } from "@hypercraw
 import type { BackendId } from "@hypercrawl/core";
 import {
   createPlaywrightDriverPage,
-} from "./driver-playwright.js";
-import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
+} from "@hypercrawl/browser";
+import { createPuppeteerDriverPage } from "@hypercrawl/browser";
 import {
   createVisionDriver,
   COMPUTER_TOOL_TYPE,

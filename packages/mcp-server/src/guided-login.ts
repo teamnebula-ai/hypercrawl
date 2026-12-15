@@ -17,7 +17,7 @@ import { LINKEDIN_PROFILE_REQUIRED } from "@hypercrawl/core";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Cookie } from "@hypercrawl/bridge";
-import { withDrivablePage } from "@hypercrawl/core";
+import { accountBrowserIdentity, withDrivablePage, type BrowserIdentity } from "@hypercrawl/core";
 import { assignAccountProxy, LoginAttemptLimiter, type PinnedAccount } from "./account-proxy.js";
 import { LINKEDIN_PROFILE_DIR_ENV, LINKEDIN_PROFILE_LABEL, LinkedInVmProfiles, linkedInProfileRoot, type OpenedProfile } from "./linkedin-vm-profile.js";
 
@@ -85,8 +85,12 @@ export interface OpenedBrowser {
 }
 
 export interface GuidedLoginDeps {
-  /** Launch a visible browser through `proxyUrl`. */
-  open(proxyUrl: string | undefined): Promise<OpenedBrowser>;
+  /** Launch a visible browser through `proxyUrl`, presenting the account's identity. */
+  open(proxyUrl: string | undefined, identity?: BrowserIdentity): Promise<OpenedBrowser>;
+  /** Read for HYPERCRAWL_PROXY_HOME_GEO (the identity's geo when the account has none stored). */
+  env?: Env;
+  /** An org account's stored exit geo (proxy_geo), so its login matches its later reads. */
+  accountGeo?(tenantId: string, accountId: string): Promise<Record<string, string> | null | undefined>;
   /** The account's one residential exit (see account-proxy.ts); undefined = none configured. */
   resolveProxy(account: { tenantId: string; platform: string; label: string }): Promise<string | undefined> | string | undefined;
   limiter?: LoginAttemptLimiter;
@@ -176,7 +180,11 @@ export class GuidedLoginStore {
     };
     this.logins.set(token, login);
     try {
-      login.browser = await this.deps.open(proxyUrl);
+      const geo = input.accountId && this.deps.accountGeo ? await this.deps.accountGeo(input.tenantId, input.accountId) : null;
+      const identity = accountBrowserIdentity({
+        tenantId: input.tenantId, platform, label: input.label, geo: geo ?? null, env: this.deps.env ?? process.env,
+      });
+      login.browser = await this.deps.open(proxyUrl, identity);
       checkLoginResponse(await login.browser.page.goto(target.url), this.now());
     } catch (err) {
       await this.finish(login, "failed", `could not open the login page: ${(err as Error).message}`);
@@ -415,9 +423,11 @@ function toCookie(c: CdpCookie): Cookie {
  * xvfb-run). Puppeteer-stealth, like the native providers, so the session is
  * minted by the same browser family that will later use it.
  */
-export async function openLoginBrowser(proxyUrl: string | undefined): Promise<OpenedBrowser> {
+export async function openLoginBrowser(proxyUrl: string | undefined, identity?: BrowserIdentity): Promise<OpenedBrowser> {
   const { page, close } = await withDrivablePage({
     ...(proxyUrl ? { proxy: proxyUrl } : {}), backend: "puppeteer", headless: false, viewport: VIEWPORT,
+    // The live view maps clicks onto VIEWPORT; locale, timezone and device come from the identity.
+    ...(identity ? { identity } : {}),
   });
   return { page: page as unknown as LoginPage, close, cookies: () => pageCookies(page) };
 }
@@ -445,11 +455,14 @@ export function createGuidedLoginStore(
   env: Env,
   save: GuidedLoginDeps["save"],
   listAccounts: (tenantId: string) => Promise<PinnedAccount[]>,
+  accountGeo?: GuidedLoginDeps["accountGeo"],
 ): GuidedLoginStore {
   const linkedInProfile = createLinkedInVmProfiles(env);
   const publicBaseUrl = env.HYPERCRAWL_PUBLIC_URL?.trim() || (env.HYPERCRAWL_DOMAIN?.trim() ? `https://${env.HYPERCRAWL_DOMAIN.trim()}` : undefined);
   return new GuidedLoginStore({
     open: openLoginBrowser,
+    env,
+    ...(accountGeo ? { accountGeo } : {}),
     resolveProxy: async (account) => assignAccountProxy({ env, ...account, existing: await listAccounts(account.tenantId) }),
     save,
     ...(linkedInProfile ? { linkedInProfile } : {}),

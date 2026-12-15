@@ -6,16 +6,21 @@
  * Production systemd units must not load those via `tsx`; this script follows the same
  * pattern as package-collector-plugin.mjs: esbuild bundles `@hypercrawl/*` into
  * packages/cli/dist/serve.mjs and leaves npm dependencies external in node_modules.
+ *
+ * Code splitting keeps the opt-in LLM rungs (HYPERCRAWL_LLM=1) out of serve.mjs: the
+ * modules the default path reaches only through dynamic import() (mcp-server's
+ * llm-rungs.ts, @hypercrawl/agent, @hypercrawl/toolgen and the model SDK they import)
+ * land in separate chunk files next to serve.mjs, loaded only when the setting is on.
+ * Ship the whole packages/cli/dist directory.
  */
 import { build } from "esbuild";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
-const outfile = join(root, "packages/cli/dist/serve.mjs");
 const workspace = /^@hypercrawl\//;
 
 /** True when `specifier` resolves to packages/<ws>/node_modules for this importer. */
@@ -26,17 +31,30 @@ function nestedDependency(specifier, importer) {
   return existsSync(join(root, "packages", rel[1], "node_modules", name, "package.json"));
 }
 
-await mkdir(dirname(outfile), { recursive: true });
+/** Build serve.mjs (+ its lazily loaded chunk files) and office-parse.mjs into `outDir`. */
+export async function buildServe({ outDir = join(root, "packages/cli/dist"), logLevel = "info" } = {}) {
+const outfile = join(outDir, "serve.mjs");
+await mkdir(outDir, { recursive: true });
+// Drop chunks from an earlier build; their names carry content hashes.
+for (const f of await readdir(outDir)) {
+  if (f.endsWith(".mjs") && f !== "serve.mjs" && f !== "office-parse.mjs") await rm(join(outDir, f), { force: true });
+}
 
 await build({
   absWorkingDir: root,
-  entryPoints: ["packages/cli/src/index.ts"],
-  outfile,
+  entryPoints: { serve: "packages/cli/src/index.ts" },
+  outdir: outDir,
+  entryNames: "[name]",
+  // Chunks sit next to serve.mjs so import.meta.url lookups (the Office parse worker,
+  // the collector bridge script) resolve exactly as they did from one file.
+  chunkNames: "[name]-[hash]",
+  outExtension: { ".js": ".mjs" },
+  splitting: true,
   bundle: true,
   platform: "node",
   format: "esm",
   target: "node22",
-  logLevel: "info",
+  logLevel,
   // createRequire for CJS interop inside the ESM bundle (matches collector packaging).
   banner: {
     js: 'import { createRequire as __hcCreateRequire } from "node:module"; const require = __hcCreateRequire(import.meta.url);',
@@ -68,12 +86,12 @@ await build({
 await build({
   absWorkingDir: root,
   entryPoints: ["packages/core/src/documents/office-parse.ts"],
-  outfile: join(root, "packages/cli/dist/office-parse.mjs"),
+  outfile: join(outDir, "office-parse.mjs"),
   bundle: true,
   platform: "node",
   format: "esm",
   target: "node22",
-  logLevel: "info",
+  logLevel,
   banner: {
     js: 'import { createRequire as __hcCreateRequire } from "node:module"; const require = __hcCreateRequire(import.meta.url);',
   },
@@ -99,4 +117,9 @@ if (withNodeShebang === bundled && !bundled.startsWith("#!/usr/bin/env node\n"))
   await writeFile(outfile, withNodeShebang);
 }
 
-console.log(`built ${outfile}`);
+if (logLevel !== "silent") console.log(`built ${outfile}`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await buildServe();
+}

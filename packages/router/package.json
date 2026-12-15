@@ -1,0 +1,15 @@
+{
+  "name": "@hypercrawl/router",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "eval": "tsx src/eval.ts"
+  },
+  "dependencies": {
+    "@hypercrawl/db": "*",
+    "drizzle-orm": "^0.45.2",
+    "zod": "^4.6.7"
+  }
+}

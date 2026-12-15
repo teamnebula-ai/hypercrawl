@@ -7,7 +7,7 @@ import {
   mapVoyagerPosts,
 } from "./linkedin.js";
 import type { PlatformContext } from "../types.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 
 describe("linkedinProvider conformance", () => {
   it("satisfies the provider shape", () => {
