@@ -13,7 +13,7 @@ import sys
 
 DEST = "teamnebula-ai/hypercrawl"
 SOURCE = "ajsai47/hypercrawl-10x"
-IMPORTED = "6080978e0a9166f06b9fd3eaf05f75126df12a2f"
+IMPORTED = "9d540bedbe4c0c1d15965b8760612eb7dde7a123"
 SHA = r"[0-9a-f]{40}"
 
 
@@ -85,8 +85,16 @@ def forward(label, base, source):
             return
         # Recompute from the same private base even after an upstream force push.
         target = git("merge-base", old, target)
-    merged = subprocess.run(["git", "merge-tree", "--write-tree", "--merge-base=" + base,
-                             target, source], capture_output=True, text=True)
+    # Git 2.39 (Debian Bookworm CI) has merge-tree but lacks --merge-base.
+    # An unreferenced commit with the private tree and one parent gives Git
+    # exactly the source base. Only the resulting file delta can be published.
+    git("merge-base", "--is-ancestor", base, source)
+    projection = git("-c", "user.name=Upstream preview", "-c", "user.email=preview@example.invalid",
+                     "commit-tree", target + "^{tree}", "-p", base, "-m", "Temporary comparison")
+    merged = subprocess.run(["git", "merge-tree", "--write-tree", projection, source],
+                            capture_output=True, text=True)
+    if merged.returncode not in (0, 1):
+        raise RuntimeError(f"git merge-tree failed with exit code {merged.returncode}")
     if merged.returncode:
         raise RuntimeError("Upstream merge needs manual resolution")
     tree = merged.stdout.splitlines()[0]

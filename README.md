@@ -44,7 +44,7 @@ closed PR branches for review. It never merges, deploys or opens PRs.
 Open a Team Nebula PR for the branch you want to integrate. Check the source
 SHA in the commit title before reviewing. Conflicts, manually edited heads and
 unsupported paths or modes need manual review in the Actions run. The first
-import ends at `6080978e`. Advance `IMPORTED` in
+import ends at `9d540bed`. Advance `IMPORTED` in
 `scripts/ci/upstream_10x.py` only after integrating another main snapshot.
 
 ## Team Nebula deployment
