@@ -29,7 +29,7 @@ import type { Page as PuppeteerPage } from "puppeteer";
 import { withDrivablePage, partialCostOf, type BackendId } from "@hypercrawl/core";
 import { createPlaywrightDriverPage } from "@hypercrawl/browser";
 import { createPuppeteerDriverPage } from "@hypercrawl/browser";
-import { createDriver } from "@hypercrawl/browser";
+import { createDriver, type ElementRef } from "@hypercrawl/browser";
 import {
   runSomRung,
   type SomModel,
@@ -230,6 +230,28 @@ export interface SomRunConfig {
   somPage?: SomRungPage;
 }
 
+/** Adapt a low-level page plus its driver to the `SomRungPage` seam the loop drives. */
+export function toSomPage(
+  driverPage: {
+    evaluate<T>(fn: string | ((arg: unknown) => T), arg?: unknown): Promise<T>;
+    screenshotPng(): Promise<Buffer>;
+  },
+  driver: {
+    readPage(): Promise<{ elements: ElementRef[] }>;
+    click(target: { ref: string }): Promise<unknown>;
+  },
+): SomRungPage {
+  return {
+    // The overlay passes its marks as the argument; dropping it makes the draw throw.
+    evaluate: (fn, arg) => driverPage.evaluate(fn, arg),
+    screenshotPng: () => driverPage.screenshotPng(),
+    snapshotElements: async () => (await driver.readPage()).elements,
+    clickRef: async (ref) => {
+      await driver.click({ ref });
+    },
+  };
+}
+
 /**
  * Open the page (or use the injected one) and adapt it to the single `SomRungPage`
  * seam the loop drives: the low-level `DriverPage` supplies evaluate + screenshotPng
@@ -255,16 +277,7 @@ async function openSomPage(
       ? createPuppeteerDriverPage(drivable.page as unknown as PuppeteerPage)
       : createPlaywrightDriverPage(drivable.page);
   await driverPage.goto(config.url, { waitUntil: "domcontentloaded" });
-  const driver = createDriver(driverPage);
-  const page: SomRungPage = {
-    evaluate: (fn) => driverPage.evaluate(fn),
-    screenshotPng: () => driverPage.screenshotPng(),
-    snapshotElements: async () => (await driver.readPage()).elements,
-    clickRef: async (ref) => {
-      await driver.click({ ref });
-    },
-  };
-  return { page, close: () => drivable.close() };
+  return { page: toSomPage(driverPage, createDriver(driverPage)), close: () => drivable.close() };
 }
 
 /**
