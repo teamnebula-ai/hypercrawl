@@ -1190,6 +1190,11 @@ speaks a different Anthropic shape (regular `messages.create` with forced
 object and fabricates the `tool_use` block `parseSomReply` already reads —
 including that function's refusal to invent a `finish` from narration.
 
+The SoM rung draws numbered marks on the page before its screenshot. The page
+adapter used to drop the mark data, so on any page with a clickable element the
+draw threw and `acquire` moved on to the vision rung without asking the SoM
+model. `toSomPage` now passes it through.
+
 Two caveats carry over from the CLI transport, plus one of its own:
 
 - **`maxUsd` never trips** — the shim is flat-rate and reports no token usage.

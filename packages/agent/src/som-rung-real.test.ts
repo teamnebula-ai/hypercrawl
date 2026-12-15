@@ -4,9 +4,12 @@ import {
   createSomVisionModel,
   runSomRungReal,
   somTurnUsd,
+  toSomPage,
   type SomVisionTransport,
 } from "./som-rung-real.js";
 import type { SomRungPage } from "./som-rung.js";
+import { captureWithMarks } from "./som-overlay.js";
+import { buildMarks } from "./som.js";
 import type { ElementRef } from "@hypercrawl/browser";
 
 /** A raw Anthropic message with a single tool_use block. */
@@ -32,6 +35,27 @@ const TWO_ELEMENTS: ElementRef[] = [
   { ref: "e1", role: "button", name: "Show more", x: 50, y: 20, w: 80, h: 24 },
   { ref: "e2", role: "link", name: "Details", x: 50, y: 60, w: 80, h: 24 },
 ];
+
+describe("toSomPage", () => {
+  it("passes the marks through to the real page when the overlay is drawn", async () => {
+    const args: unknown[] = [];
+    const page = toSomPage(
+      {
+        evaluate: async <T>(_fn: string | ((arg: unknown) => T), arg?: unknown) => {
+          args.push(arg);
+          return undefined as T;
+        },
+        screenshotPng: async () => Buffer.from("png"),
+      },
+      { readPage: async () => ({ elements: TWO_ELEMENTS }), click: async () => undefined },
+    );
+    await captureWithMarks(page, buildMarks(await page.snapshotElements()));
+    expect(args).toHaveLength(2);
+    const drawn = args[0] as { id: string; marks: unknown[] };
+    expect(drawn.marks).toHaveLength(2);
+    expect(args[1]).toBe(drawn.id);
+  });
+});
 
 describe("parseSomReply", () => {
   it("maps a finish tool_use to a finish reply carrying the data", () => {
